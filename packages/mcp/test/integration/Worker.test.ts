@@ -13,7 +13,6 @@ import { fileURLToPath } from "node:url";
 import { requireTcpPort } from "../../../../test/TestHttpSupport.ts";
 import {
     asInstanceName,
-    processModelOutputHint,
     type ToolCallRecord,
 } from "@portable-devshell/shared";
 import {
@@ -52,12 +51,22 @@ import { tmpdir } from "node:os";
         error?: JsonValue;
         headers: Headers;
         result?: {
+            content?: Array<{ text?: string; type?: string }>;
             isError?: boolean;
             protocolVersion?: string;
             structuredContent?: Record<string, JsonValue>;
             supportedVersions?: string[];
             tools?: JsonValue[];
         };
+    }
+
+    function responseText(response: {
+        result?: { content?: Array<{ text?: string; type?: string }> };
+    }): string {
+        return (response.result?.content ?? [])
+            .filter((entry) => entry.type === "text" && typeof entry.text === "string")
+            .map((entry) => entry.text!)
+            .join("\n");
     }
 
     function asRecord(
@@ -191,7 +200,10 @@ import { tmpdir } from "node:os";
                 );
                 const workerBash = instance.listTools().find((tool) => tool.name === "bash_run");
                 const workerBashSchema = workerBash?.inputSchema as Record<string, unknown>;
-                assert.equal(bash?.description, `${workerBash?.description} ${processModelOutputHint}`);
+                assert.equal(
+                    bash?.description.startsWith(workerBash?.description ?? ""),
+                    true,
+                );
                 assert.match(bash?.description ?? "", /task_input/u);
                 assert.deepEqual(
                     Object.fromEntries(Object.entries(bash?.inputSchema ?? {}).filter(([key]) =>
@@ -214,9 +226,11 @@ import { tmpdir } from "node:os";
                     assert.notEqual(tool?.inputSchema.properties, undefined, name);
                     assert.equal((tool?.inputSchema.required as string[]).includes("ctxId"), true, name);
                     const worker = instance.listTools().find((entry) => entry.name === name);
-                    assert.equal(tool?.description, name === "task_input"
-                        ? `${worker?.description} ${processModelOutputHint}`
-                        : worker?.description, name);
+                    assert.equal(
+                        tool?.description.startsWith(worker?.description ?? ""),
+                        true,
+                        name,
+                    );
                 }
                 for (const retired of [
                     "file_find", "file_info", "file_search",
@@ -257,14 +271,8 @@ import { tmpdir } from "node:os";
                     JSON.stringify(batchRead),
                 );
                 assert.equal(batchRead.result?.isError, false);
-                assert.equal(
-                    (
-                        batchRead.result?.structuredContent as
-                            | { files?: Array<{ content?: JsonValue }> }
-                            | undefined
-                    )?.files?.[0]?.content,
-                    "1:legacy read",
-                );
+                assert.equal(batchRead.result?.structuredContent, undefined);
+                assert.match(responseText(batchRead), /^1:legacy read$/mu);
                 const callRequest = withToolContext(
                     await readFixture("mcp-tools-call.json"),
                     ctxId,
@@ -278,12 +286,7 @@ import { tmpdir } from "node:os";
                 assert.equal(call.error, undefined);
                 assert.equal(call.result?.isError, false);
                 assert.match(
-                    String(
-                        (
-                            call.result?.structuredContent as
-                                { stdout?: JsonValue } | undefined
-                        )?.stdout ?? "",
-                    ),
+                    responseText(call),
                     new RegExp(workspaceMarker, "u"),
                 );
 
@@ -331,10 +334,11 @@ import { tmpdir } from "node:os";
                 params: { arguments: { workspace }, name: "environ_info" },
             },
         );
-        const ctxId = response.result?.structuredContent?.ctxId;
-        assert.ok(typeof ctxId === "string");
-        assert.ok(Array.isArray(response.result?.structuredContent?.comment));
-        assert.equal(response.result?.structuredContent?.temporaryDirectory, undefined);
+        const text = responseText(response);
+        const ctxId = text.match(/^ctxId=([^\s]+)$/mu)?.[1];
+        assert.ok(typeof ctxId === "string", text);
+        assert.equal(response.result?.structuredContent, undefined);
+        assert.equal(text.includes("temporaryDirectory"), false);
         return ctxId;
     }
 
@@ -482,16 +486,21 @@ import { tmpdir } from "node:os";
                         command, ctxId, pty: true, waitMs: 50,
                     });
                     assert.equal(started.error, undefined, JSON.stringify(started));
-                    const task = readString(started.result?.structuredContent?.task, "task id");
-                    assert.equal(started.result?.structuredContent?.exitCode, undefined);
-                    assert.equal(typeof started.result?.structuredContent?.cursor, "string");
-                    assert.equal(started.result?.structuredContent?.termination, undefined);
+                    const startedText = processResponseText(started);
+                    const task = readMatchedField(startedText, /^task=([^\s]+)$/mu, "task id");
+                    const cursor = readQuotedField(startedText, /^cursor=(".*")$/mu);
+                    assert.doesNotMatch(startedText, /\bexitCode=/u);
+                    assert.equal(typeof cursor, "string");
+                    assert.doesNotMatch(startedText, /\btermination=/u);
 
                     const listed = await callTool("reused-process-call", "task_manage", {
                         command: "list", ctxId,
                     });
                     assert.equal(listed.error, undefined, JSON.stringify(listed));
-                    assert.ok(listed.result?.structuredContent?.tasks?.some((entry) => entry.id === task));
+                    const listedJson = JSON.parse(processResponseText(listed)) as {
+                        tasks?: Array<{ id?: string }>;
+                    };
+                    assert.ok(listedJson.tasks?.some((entry) => entry.id === task));
 
                     const inspected = await callTool("reused-process-call", "task_inspect", {
                         ctxId, task,
@@ -500,15 +509,15 @@ import { tmpdir } from "node:os";
 
                     const finished = await callTool("reused-process-call", "task_input", {
                         ctxId, task, input: "hello\r",
-                        ...(started.result?.structuredContent?.cursor === undefined ? {} : { cursor: started.result.structuredContent.cursor }),
+                        ...(cursor === undefined ? {} : { cursor }),
                         waitMs: 10_000, untilExit: true,
                     });
                     assert.equal(finished.error, undefined, JSON.stringify(finished));
-                    assert.equal(finished.result?.structuredContent?.exitCode, 0);
-                    assert.equal(finished.result?.structuredContent?.task, undefined);
-                    assert.equal(finished.result?.structuredContent?.termination, undefined);
-                    const output = (started.result?.structuredContent?.stdout ?? "") +
-                        (finished.result?.structuredContent?.stdout ?? "");
+                    const finishedText = processResponseText(finished);
+                    assert.match(finishedText, /\bexitCode=0\b/u);
+                    assert.doesNotMatch(finishedText, /^task=/mu);
+                    assert.doesNotMatch(finishedText, /\btermination=/u);
+                    const output = `${startedText}\n${finishedText}`;
                     assert.match(output, /READY/u);
                     assert.match(output, /received:hello/u);
                 },
@@ -531,26 +540,29 @@ import { tmpdir } from "node:os";
                         ctxId, waitMs: 250,
                     });
                     assert.equal(started.error, undefined, JSON.stringify(started));
-                    assert.equal(started.result?.structuredContent?.exitCode, undefined);
-                    assert.equal(typeof started.result?.structuredContent?.cursor, "string");
-                    assert.equal(started.result?.structuredContent?.termination, undefined);
-                    assert.equal(started.result?.structuredContent?.waitReason, undefined);
-                    assert.match(started.result?.structuredContent?.stdout ?? "", /EARLY/u);
-                    const task = readString(started.result?.structuredContent?.task, "task id");
+                    const startedText = processResponseText(started);
+                    assert.doesNotMatch(startedText, /\bexitCode=/u);
+                    const cursor = readQuotedField(startedText, /^cursor=(".*")$/mu);
+                    assert.equal(typeof cursor, "string");
+                    assert.doesNotMatch(startedText, /\btermination=/u);
+                    assert.doesNotMatch(startedText, /\bwaitReason=/u);
+                    assert.match(startedText, /EARLY/u);
+                    const task = readMatchedField(startedText, /^task=([^\s]+)$/mu, "task id");
 
                     const finished = await callTool("soft-wait-read", "task_input", {
                         ctxId, task,
-                        ...(started.result?.structuredContent?.cursor === undefined ? {} : { cursor: started.result.structuredContent.cursor }),
+                        ...(cursor === undefined ? {} : { cursor }),
                         waitMs: 10_000, untilExit: true,
                     });
                     assert.equal(finished.error, undefined, JSON.stringify(finished));
-                    assert.equal(finished.result?.structuredContent?.exitCode, 0);
-                    assert.equal(finished.result?.structuredContent?.task, undefined);
-                    assert.match(finished.result?.structuredContent?.stdout ?? "", /LATE/u);
-                    assert.doesNotMatch(finished.result?.structuredContent?.stdout ?? "", /EARLY/u);
+                    const finishedText = processResponseText(finished);
+                    assert.match(finishedText, /\bexitCode=0\b/u);
+                    assert.doesNotMatch(finishedText, /^task=/mu);
+                    assert.match(finishedText, /LATE/u);
+                    assert.doesNotMatch(finishedText, /EARLY/u);
                     const replay = await callTool("independent-read", "task_input", { ctxId, task });
                     assert.equal(replay.error, undefined, JSON.stringify(replay));
-                    assert.match(replay.result?.structuredContent?.stdout ?? "", /EARLY[\s\S]*LATE/u);
+                    assert.match(processResponseText(replay), /EARLY[\s\S]*LATE/u);
 
                     const records = await readToolCalls();
                     assert.equal(records.filter((record) => record.toolName === "bash_run").length, 1);
@@ -575,7 +587,10 @@ import { tmpdir } from "node:os";
                             : "/bin/bash",
                     });
                     assert.equal(created.error, undefined, JSON.stringify(created));
-                    const createdTask = created.result?.structuredContent?.task;
+                    const createdJson = JSON.parse(processResponseText(created)) as {
+                        task?: { id?: string; state?: string };
+                    };
+                    const createdTask = createdJson.task;
                     assert.ok(createdTask && typeof createdTask === "object");
                     const task = readString(createdTask.id, "terminal id");
                     assert.equal(createdTask.state, "running");
@@ -586,31 +601,33 @@ import { tmpdir } from "node:os";
                             : "printf '%s%s\\n' 'TERMINAL-' 'ALIVE'\r",
                     });
                     assert.equal(input.error, undefined, JSON.stringify(input));
-                    let stdout = input.result?.structuredContent?.stdout ?? "";
-                    let cursor = input.result?.structuredContent?.cursor;
+                    let stdout = processResponseText(input);
+                    let cursor = readQuotedField(stdout, /^cursor=(".*")$/mu);
                     for (let i = 0; i < 30 && !stdout.includes("TERMINAL-ALIVE"); i++) {
                         const page = await callTool("terminal-read", "task_input", {
                             ctxId: renewed, task, ...(cursor === undefined ? {} : { cursor }), waitMs: 1000,
                         });
                         assert.equal(page.error, undefined, JSON.stringify(page));
-                        stdout += page.result?.structuredContent?.stdout ?? "";
-                        cursor = page.result?.structuredContent?.cursor ?? cursor;
+                        const pageText = processResponseText(page);
+                        stdout += pageText;
+                        cursor = readQuotedField(pageText, /^cursor=(".*")$/mu) ?? cursor;
                     }
                     assert.match(stdout, /TERMINAL-ALIVE/u);
                     const inspected = await callTool("terminal-screen", "task_inspect", {
                         ctxId: renewed, task,
                     });
                     assert.equal(inspected.error, undefined, JSON.stringify(inspected));
-                    assert.match(inspected.result?.structuredContent?.text ?? "", /TERMINAL-ALIVE/u);
+                    assert.match(processResponseText(inspected), /TERMINAL-ALIVE/u);
                     const closed = await callTool("terminal-close", "task_manage", {
                         ctxId: renewed, command: "close", task,
                     });
                     assert.equal(closed.error, undefined, JSON.stringify(closed));
-                    assert.equal(closed.result?.structuredContent?.taskId, task);
-                    assert.equal(closed.result?.structuredContent?.killRequested, true);
-                    assert.match(closed.result?.structuredContent?.state ?? "", /^(running|exited)$/u);
-                    assert.equal("closedTask" in (closed.result?.structuredContent ?? {}), false);
-                    assert.equal("accepted" in (closed.result?.structuredContent ?? {}), false);
+                    const closedJson = JSON.parse(processResponseText(closed)) as Record<string, unknown>;
+                    assert.equal(closedJson.taskId, task);
+                    assert.equal(closedJson.killRequested, true);
+                    assert.match(String(closedJson.state ?? ""), /^(running|exited)$/u);
+                    assert.equal("closedTask" in closedJson, false);
+                    assert.equal("accepted" in closedJson, false);
 
                     let finalStdout = "";
                     let finalCursor: string | undefined;
@@ -621,10 +638,15 @@ import { tmpdir } from "node:os";
                             ...(finalCursor === undefined ? {} : { cursor: finalCursor }),
                         });
                         assert.equal(page.error, undefined, JSON.stringify(page));
-                        finalStdout += page.result?.structuredContent?.stdout ?? "";
-                        const result = page.result?.structuredContent;
-                        finished = typeof result?.exitCode === "number" || result?.termination === "signaled" || result?.termination === "timeout" || result?.termination === "exited";
-                        if (!finished) finalCursor = readString(result?.cursor, "terminal cursor");
+                        const pageText = processResponseText(page);
+                        finalStdout += pageText;
+                        finished = /\bexitCode=-?\d+\b/u.test(pageText) || /\btermination=(signaled|timeout|exited)\b/u.test(pageText);
+                        if (!finished) {
+                            finalCursor = readString(
+                                readQuotedField(pageText, /^cursor=(".*")$/mu),
+                                "terminal cursor",
+                            );
+                        }
                     }
                     assert.equal(finished, true);
                     assert.match(finalStdout, /TERMINAL-ALIVE/u);
@@ -648,10 +670,11 @@ import { tmpdir } from "node:os";
                             : "printf 'EARLY\\n'; printf 'LATE\\n'",
                     });
                     assert.equal(result.error, undefined, JSON.stringify(result));
-                    assert.equal(result.result?.structuredContent?.exitCode, 0);
-                    assert.equal(result.result?.structuredContent?.waitReason, undefined);
-                    assert.equal(result.result?.structuredContent?.task, undefined);
-                    assert.match(result.result?.structuredContent?.stdout ?? "", /EARLY[\s\S]*LATE/u);
+                    const text = processResponseText(result);
+                    assert.match(text, /\bexitCode=0\b/u);
+                    assert.doesNotMatch(text, /\bwaitReason=/u);
+                    assert.doesNotMatch(text, /^task=/mu);
+                    assert.match(text, /EARLY[\s\S]*LATE/u);
                     const records = await readToolCalls();
                     assert.equal(records.filter((record) => record.toolName === "bash_run").length, 1);
                     assert.equal(records.filter((record) => record.toolName === "task_input").length, 0);
@@ -675,15 +698,17 @@ import { tmpdir } from "node:os";
                         ctxId: firstContext, waitMs: 0,
                     });
                     assert.equal(started.error, undefined, JSON.stringify(started));
-                    const task = readString(started.result?.structuredContent?.task, "task id");
+                    const startedText = processResponseText(started);
+                    const task = readMatchedField(startedText, /^task=([^\s]+)$/mu, "task id");
+                    const cursor = readQuotedField(startedText, /^cursor=(".*")$/mu);
                     const refreshedContext = await createContext();
                     const result = await callTool("context-task-read", "task_input", {
                         ctxId: refreshedContext, task,
-                        ...(started.result?.structuredContent?.cursor === undefined ? {} : { cursor: started.result.structuredContent.cursor }),
+                        ...(cursor === undefined ? {} : { cursor }),
                         waitMs: 10_000, untilExit: true,
                     });
                     assert.equal(result.error, undefined, JSON.stringify(result));
-                    assert.match(result.result?.structuredContent?.stdout ?? "", /CONTEXT-REFRESHED/u);
+                    assert.match(processResponseText(result), /CONTEXT-REFRESHED/u);
                 },
             );
         },
@@ -726,11 +751,31 @@ import { tmpdir } from "node:os";
     interface ToolResponse {
         error?: { data?: { code?: string } };
         result?: {
+            content?: Array<{ text?: string; type?: string }>;
             protocolVersion?: string;
             structuredContent?: ToolStructuredContent;
             supportedVersions?: string[];
             tools?: ToolSummary[];
         };
+    }
+
+    function processResponseText(response: ToolResponse): string {
+        return (response.result?.content ?? [])
+            .filter((entry) => entry.type === "text" && typeof entry.text === "string")
+            .map((entry) => entry.text!)
+            .join("\n");
+    }
+
+    function readMatchedField(text: string, pattern: RegExp, name: string): string {
+        const match = text.match(pattern)?.[1];
+        assert.ok(typeof match === "string" && match.length > 0, `${name}: ${text}`);
+        return match;
+    }
+
+    function readQuotedField(text: string, pattern: RegExp): string | undefined {
+        const raw = text.match(pattern)?.[1];
+        if (raw === undefined) return undefined;
+        return JSON.parse(raw) as string;
     }
 
     interface JsonRpcResponse extends ToolResponse {
@@ -835,8 +880,9 @@ import { tmpdir } from "node:os";
                     undefined,
                     JSON.stringify(response),
                 );
-                return readString(
-                    response.result?.structuredContent?.ctxId,
+                return readMatchedField(
+                    processResponseText(response),
+                    /^ctxId=([^\s]+)$/mu,
                     "environ_info ctxId",
                 );
             };

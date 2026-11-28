@@ -113,11 +113,23 @@ export class McpEndpointCatalog {
         const name = entry.definition.name;
         if (this.#contextSelector.id === "stateless")
             return entry.scope === this.#instanceName && statelessToolNames.has(name);
+        if (this.#isLightweight()) {
+            return (
+                !name.startsWith("mcpapp_") &&
+                name !== "workspace_goal" &&
+                isModelFacingTool(entry.definition)
+            );
+        }
         return this.#appEnabled() || (!name.startsWith("mcpapp_") && isModelFacingTool(entry.definition));
+    }
+
+    #isLightweight(): boolean {
+        return !this.#appEnabled();
     }
 
     adapt(tool: ToolDefinition): McpTool {
         const stateless = this.#contextSelector.id === "stateless";
+        const lightweight = this.#isLightweight();
         if (stateless && tool.name === "bash_run") tool = withStatelessCwd(tool);
         const appEnabled = this.#appEnabled();
         const modelTool = appEnabled ? withBootstrapPresentation(
@@ -127,7 +139,7 @@ export class McpEndpointCatalog {
             this.#toolCallPresentationResourceUriForTool,
         ) : { ...tool, _meta: withoutAppMetadata(asRecord(tool._meta)) };
         const provenanceTool =
-            isBootstrapTool(modelTool.name) || !isModelFacingTool(modelTool)
+            lightweight || isBootstrapTool(modelTool.name) || !isModelFacingTool(modelTool)
                 ? modelTool
                 : withMcpProvenance(modelTool);
         const modelFacing = isModelFacingTool(provenanceTool);
@@ -137,7 +149,7 @@ export class McpEndpointCatalog {
             : explicit && !isBootstrapTool(provenanceTool.name)
                 ? withMcpContextId(provenanceTool)
                 : provenanceTool;
-        const exposed = isBootstrapTool(contextualTool.name)
+        const exposed = lightweight || isBootstrapTool(contextualTool.name)
             ? contextualTool
             : withMcpCommentOutputSchema(contextualTool);
         const description = (stateless ? statelessToolDescriptions[exposed.name] ?? exposed.description : exposed.description).trim();
@@ -151,18 +163,28 @@ export class McpEndpointCatalog {
                 hiddenInputProperties: [
                     ...mcpToolHiddenInputProperties(exposed._meta),
                     ...(!explicit && modelFacing ? ["ctxId"] : []),
+                    ...(lightweight && exposed.name === "file_edit" ? ["resultDetail"] : []),
                 ],
                 inputHints: {
                     ...mcpToolInputHints(exposed._meta),
                     ...(stateless ? statelessInputHints[exposed.name] : undefined),
                 },
                 modelFacing,
+                omitMeta: lightweight,
+                omitOutputSchema: lightweight,
                 preserveInputDescriptions: mcpToolPreserveInputDescriptions(
                     exposed._meta,
                 ),
                 exposeContextOutput: explicit && exposed.name === "environ_info",
             },
         );
+        if (lightweight) {
+            return {
+                description: adapted.description,
+                inputSchema: adapted.inputSchema,
+                name: adapted.name,
+            };
+        }
         const securitySchemes = mcpToolSecuritySchemes(this.#auth);
         const invocationStatus = mcpToolInvocationStatus(exposed._meta);
         const meta = {

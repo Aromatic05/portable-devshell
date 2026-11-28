@@ -4,7 +4,13 @@ import { join } from "node:path";
 import test from "node:test";
 import type { ToolCallExecutor } from "@portable-devshell/shared";
 import { throwIfToolCallAborted } from "../../../core/src/toolcall/execution/Error.ts";
-import { authFixture, contextId, resourceUri, type RpcPayload } from "./Round5NativeHttpFixture.ts";
+import {
+    authFixture,
+    contextId,
+    payloadJson,
+    resourceUri,
+    type RpcPayload,
+} from "./Round5NativeHttpFixture.ts";
 import { modernRequestInit, modernRpcHeaders, modernRpcRequest } from "./ModernProtocol.ts";
 import { parseMcpHttpResponse } from "../TestMcpHttpResponse.ts";
 
@@ -68,7 +74,7 @@ test("round5 REAL_HTTP_INTEGRATION quiet SSE heartbeats are request scoped besid
         if (chunk.done) break;
         text += new TextDecoder().decode(chunk.value);
     }
-    assert.equal(parseMcpHttpResponse<RpcPayload>(text).result?.structuredContent?.marker, "owner-only");
+    assert.equal(payloadJson(parseMcpHttpResponse<RpcPayload>(text)).marker, "owner-only");
     await f.protocol.drain({ timeoutMs: 1_000 });
 });
 
@@ -89,7 +95,7 @@ test("round5 real HTTP overlapping RPC IDs do not authorize a peer Context toolc
     assert.equal(text.includes(join(f.directory, "owner")), false);
     assert.equal(executions, 1);
     proceed.resolve();
-    assert.equal(parseMcpHttpResponse<RpcPayload>(await (await pending).text()).result?.structuredContent?.secret, "owner-output");
+    assert.equal(payloadJson(parseMcpHttpResponse<RpcPayload>(await (await pending).text())).secret, "owner-output");
     const own = await stream(f, peer.token, peerCtx, AbortSignal.timeout(5_000));
     assert.equal(parseMcpHttpResponse<RpcPayload>(await own.text()).result?.isError, false);
     const records = await f.execution.readToolCalls({ ctxId: peerCtx });
@@ -233,7 +239,7 @@ test("round5 real HTTP bearer expiry denies new work without cancelling an admit
     await f.seed.provider.AccessToken.adapter.upsert(access.jti, { ...original, exp: Math.floor(Date.now() / 1000) }, 3600);
     assert.equal((await f.raw(f.owner.token, "tools/call", { name: "round5_wait", arguments: { ctxId: f.ctxId } })).status, 401);
     proceed.resolve();
-    assert.equal(parseMcpHttpResponse<RpcPayload>(await response.text()).result?.structuredContent?.admittedBeforeExpiry, true);
+    assert.equal(payloadJson(parseMcpHttpResponse<RpcPayload>(await response.text())).admittedBeforeExpiry, true);
     await f.protocol.drain({ timeoutMs: 1_000 });
     const records = (await f.execution.readToolCalls({ ctxId: f.ctxId })).filter(({ toolName }) => toolName === "round5_wait");
     assert.equal(records.length, 1);
@@ -256,7 +262,7 @@ test("round5 real HTTP route restart preserves an old SSE response and restores 
     assert.equal((await f.raw(undefined, "resources/list")).status, 401);
     assert.equal((await f.raw(f.owner.token, "resources/read", { uri: resourceUri })).status, 200);
     proceed.resolve();
-    assert.equal(parseMcpHttpResponse<RpcPayload>(await response.text()).result?.structuredContent?.oldGeneration, true);
+    assert.equal(payloadJson(parseMcpHttpResponse<RpcPayload>(await response.text())).oldGeneration, true);
     await f.protocol.drain({ timeoutMs: 1_000 });
     } finally {
         // Release the active response before the fixture's drain/HTTP stop.

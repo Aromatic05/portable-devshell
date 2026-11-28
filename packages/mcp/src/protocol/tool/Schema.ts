@@ -1,17 +1,19 @@
 import type { JsonValue, ToolDefinition } from "@portable-devshell/shared";
 
 export interface McpTool {
-    [key: string]: JsonValue;
+    [key: string]: JsonValue | undefined;
     description: string;
     inputSchema: JsonValue;
     name: string;
-    outputSchema: JsonValue;
+    outputSchema?: JsonValue;
 }
 
 export interface McpToolSchemaAdapterOptions {
     hiddenInputProperties?: readonly string[];
     inputHints?: Readonly<Record<string, string>>;
     modelFacing?: boolean;
+    omitMeta?: boolean;
+    omitOutputSchema?: boolean;
     preserveInputDescriptions?: boolean;
     exposeContextOutput?: boolean;
 }
@@ -67,19 +69,28 @@ export class McpToolSchemaAdapter {
         const modelFacing = options.modelFacing === true;
 
         return {
-            ...(tool._meta === undefined ? {} : { _meta: tool._meta }),
+            ...(options.omitMeta === true || tool._meta === undefined
+                ? {}
+                : { _meta: tool._meta }),
             description,
             inputSchema: modelFacing
                 ? compactModelInputSchema(tool.inputSchema, options)
                 : normalizeModelInputSchema(tool.inputSchema),
             name: tool.name,
-            outputSchema: modelFacing
-                ? options.exposeContextOutput === true
-                    ? { type: "object", properties: {
-                        ctxId: { type: "string", minLength: 1 },
-                    } }
-                    : { type: "object" }
-                : normalizeModelSchema(tool.outputSchema),
+            ...(options.omitOutputSchema === true
+                ? {}
+                : {
+                      outputSchema: modelFacing
+                          ? options.exposeContextOutput === true
+                              ? {
+                                    type: "object",
+                                    properties: {
+                                        ctxId: { type: "string", minLength: 1 },
+                                    },
+                                }
+                              : { type: "object" }
+                          : normalizeModelSchema(tool.outputSchema),
+                  }),
         };
     }
 }

@@ -15,6 +15,7 @@ import {
     type Tool,
 } from "@modelcontextprotocol/server";
 import {
+    projectAgentModelToolResult,
     readToolCallErrorPayload,
     toRemoteErrorBody,
     type RemoteErrorBody,
@@ -207,6 +208,13 @@ export class McpEndpointBinding {
                     onProgress,
                 );
                 await progressTail;
+                if (endpoint.contextMode !== "openai-session") {
+                    return toLightweightCallToolResult(
+                        request.params.name,
+                        result,
+                        this.#modelOutput,
+                    );
+                }
                 return toCallToolResult(projectMcpModelOutput(
                     request.params.name,
                     result,
@@ -279,6 +287,45 @@ function toRequestId(value: unknown): string | undefined {
     }
 
     return undefined;
+}
+
+function toLightweightCallToolResult(
+    toolName: string,
+    result: McpEndpointResult,
+    policy: McpModelOutputBudget = {},
+) {
+    const structured = result instanceof McpNativeToolResult
+        ? result.structuredContent
+        : result;
+    const isError =
+        (result instanceof McpNativeToolResult && result.isError) ||
+        (typeof structured === "object" &&
+            structured !== null &&
+            !Array.isArray(structured) &&
+            typeof structured.error === "object" &&
+            structured.error !== null &&
+            !Array.isArray(structured.error));
+    const nonTextContent = result instanceof McpNativeToolResult
+        ? result.content.filter((item) => item.type !== "text")
+        : [];
+    const configuredTokens =
+        policy.byTool?.[toolName] ?? policy.defaultTokens ?? policy.maxTokens;
+    const maxCharacters =
+        configuredTokens === undefined
+            ? undefined
+            : Math.min(configuredTokens, policy.maxTokens ?? configuredTokens) * 3;
+    const text = projectAgentModelToolResult(
+        toolName,
+        structured,
+        maxCharacters === undefined ? undefined : { maxCharacters },
+    );
+    return {
+        content: [
+            ...(text.length > 0 ? [{ type: "text" as const, text }] : []),
+            ...nonTextContent,
+        ],
+        isError,
+    };
 }
 
 function toCallToolResult(result: McpEndpointResult, mirrorStructuredText: boolean) {

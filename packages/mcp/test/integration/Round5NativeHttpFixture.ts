@@ -25,8 +25,13 @@ export const resourceUri = "test://round5/authenticated-resource";
 export const config = { requiredScopes: ["mcp"], resourceName: "round5" };
 export interface RpcPayload {
     error?: { code: number; message: string; data?: { code?: string } };
-    result?: { structuredContent?: Record<string, JsonValue>; isError?: boolean;
-        resources?: Array<{ uri: string }>; contents?: Array<{ text: string }> };
+    result?: {
+        content?: Array<{ text?: string; type?: string }>;
+        structuredContent?: Record<string, JsonValue>;
+        isError?: boolean;
+        resources?: Array<{ uri: string }>;
+        contents?: Array<{ text: string }>;
+    };
 }
 
 // Explicit real-HTTP integration fixture: never switches to memory transport.
@@ -150,9 +155,22 @@ export async function authFixture(t: TestContext, mode: ControlMcpContextMode = 
 export function contextId(payload: RpcPayload): string {
     assert.equal(payload.error, undefined, JSON.stringify(payload));
     assert.equal(payload.result?.isError, false, JSON.stringify(payload));
-    const ctxId = payload.result?.structuredContent?.ctxId;
-    assert.equal(typeof ctxId, "string", JSON.stringify(payload));
-    return ctxId as string;
+    const structuredCtx = payload.result?.structuredContent?.ctxId;
+    if (typeof structuredCtx === "string") return structuredCtx;
+    for (const entry of payload.result?.content ?? []) {
+        if (entry.type !== "text" || typeof entry.text !== "string") continue;
+        const match = entry.text.match(/^ctxId=([^\s]+)$/mu);
+        if (match?.[1] !== undefined) return match[1];
+    }
+    assert.fail(JSON.stringify(payload));
+}
+
+export function payloadJson(payload: RpcPayload): Record<string, JsonValue> {
+    if (payload.result?.structuredContent !== undefined) {
+        return payload.result.structuredContent;
+    }
+    const text = payload.result?.content?.[0]?.text ?? "";
+    return JSON.parse(text) as Record<string, JsonValue>;
 }
 
 export function resourceText(content: unknown): string {

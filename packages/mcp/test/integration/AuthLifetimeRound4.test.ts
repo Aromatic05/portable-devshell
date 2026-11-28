@@ -128,5 +128,6 @@ test("round4 revocation blocks subsequent admission while already admitted work 
     proceed.resolve();
     const result = await pending;
     assert.equal(result.isError, false);
-    assert.equal((result.structuredContent as { completed: boolean }).completed, true);
+    const text = (result.content as Array<{ text?: string }>)[0]?.text ?? "";
+    assert.equal(JSON.parse(text).completed, true);
 });
