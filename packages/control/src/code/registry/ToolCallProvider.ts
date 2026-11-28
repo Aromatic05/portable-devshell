@@ -16,7 +16,7 @@ import type {
     ToolCallCodeObjectProviderOptions,
 } from "../Api.js";
 
-const RESERVED_TOOL_NAMESPACES = new Set(["environ", "mcpapp", "workspace"]);
+const RESERVED_TOOL_NAMESPACES = new Set(["code", "environ", "mcpapp", "workspace"]);
 
 const FALLBACK_WORKER_OBJECTS: readonly CodeObjectDescriptor[] = [
     {

@@ -90,16 +90,30 @@ export class CodeService implements CodeRuntime {
         ): Promise<string | undefined> => {
             if (requested === undefined) return activeInstance;
             if (principal.audience === "native") return requested;
-            if (requested === principal.instance) return requested;
+            if (requested === principal.instance) {
+                if (principal.ctxId !== undefined && this.#contexts !== undefined) {
+                    await this.#contexts.registry.assertInstanceAvailable(
+                        principal.ctxId,
+                        requested,
+                    );
+                }
+                return requested;
+            }
             if (principal.ctxId === undefined || this.#contexts === undefined) {
                 throw new Error(
                     "Model Code Mode cannot resolve remote instances without an active Context.",
                 );
             }
-            return await this.#contexts.registry.resolveRemoteInstanceHandle(
+            const resolved =
+                await this.#contexts.registry.resolveRemoteInstanceHandle(
+                    principal.ctxId,
+                    requested,
+                );
+            await this.#contexts.registry.assertInstanceAvailable(
                 principal.ctxId,
-                requested,
+                resolved,
             );
+            return resolved;
         };
 
         const bridge: QuickJsHostBridge = {

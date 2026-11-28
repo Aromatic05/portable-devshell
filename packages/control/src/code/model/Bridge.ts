@@ -208,18 +208,25 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
       rootNamespaces.set(id, makeNamespaceProxy(obj, undefined, instanceFactory));
     } else if (obj.callable) {
       const handleFactory = (target) => {
-        const opened = host.openHandle({
-          objectId: obj.id,
-          target: target === undefined ? {} : target,
-          instance: rootTarget.instance,
-          workspace: rootTarget.workspace,
-        });
+        let openedPromise;
+        const ensureOpen = () => {
+          if (openedPromise === undefined) {
+            openedPromise = host.openHandle({
+              objectId: obj.id,
+              target: target === undefined ? {} : target,
+              instance: rootTarget.instance,
+              workspace: rootTarget.workspace,
+            });
+          }
+          return openedPromise;
+        };
         return new Proxy(Object.create(null), {
           get(_t, methodProp) {
+            if (methodProp === Symbol.toStringTag) return "DevShellHandle(" + obj.id + ")";
             if (methodProp === "then") return undefined;
             if (typeof methodProp === "symbol") return undefined;
             return async (input) => {
-              const handleId = await opened;
+              const handleId = await ensureOpen();
               return await host.invokeHandle({
                 objectId: obj.id,
                 handleId,
