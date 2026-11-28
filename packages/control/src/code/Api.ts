@@ -142,6 +142,7 @@ export interface QuickJsEngineLimits {
     readonly maxConcurrentCalls: number;
     readonly maxLogBytes: number;
     readonly maxMemoryBytes: number;
+    readonly maxQueuedCalls: number;
     readonly maxStackBytes: number;
     readonly maxTimeoutMs: number;
     readonly maxValueBytes: number;

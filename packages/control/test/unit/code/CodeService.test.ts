@@ -464,3 +464,104 @@ test("DtsEmitter and Validate expand JSON Schema $ref/$defs and support method-l
         /files\[0\] must be an object \(got string\)[\s\S]*path: string/u,
     );
 });
+
+test("QuickJsEngine auto-awaits unawaited completion promises and safely disposes abandoned pending calls", async () => {
+    const { closedHandles, provider } = createMockProviders();
+    const failingHandleProvider: CodeObjectProvider = {
+        ...provider,
+        invokeHandle: async (_obj, _handleId, method) => {
+            if (method === "fail") {
+                throw new Error("Remote tool failed cleanly");
+            }
+            return { ok: true, method };
+        },
+    };
+    const service = new CodeService({ providers: [failingHandleProvider] });
+    const principal = createTestPrincipal();
+
+    // Unawaited promise completion value auto-awaits cleanly
+    const resolved = await service.eval(
+        {
+            instance: "alpha-local",
+            source: 'devshell.bash.run({ command: "pwd", delayMs: 15 })',
+            workspace: "/repo",
+        },
+        { principal },
+    );
+    assert.deepEqual(resolved.value, { exitCode: 0, stdout: "alpha-local:/repo:pwd" });
+
+    // Unawaited rejecting handle call produces a clean JS error instead of JS_FreeRuntime abort
+    await assert.rejects(
+        service.eval(
+            { source: 'devshell.session("ops").fail({ x: 1 })' },
+            { principal },
+        ),
+        /Remote tool failed cleanly/u,
+    );
+
+    // Abandoned fire-and-forget pending host promise disposes cleanly without aborting runtime
+    const abandoned = await service.eval(
+        {
+            instance: "alpha-local",
+            source: 'devshell.bash.run({ command: "slow", delayMs: 200 }); 42',
+            workspace: "/repo",
+        },
+        { principal },
+    );
+    assert.equal(abandoned.value, 42);
+    assert.ok(closedHandles.length >= 1);
+});
+
+test("QuickJsEngine queues Promise.all bursts above maxConcurrentCalls instead of throwing", async () => {
+    let active = 0;
+    let peak = 0;
+    const provider: CodeObjectProvider = {
+        describe: () => [
+            {
+                id: "work",
+                methods: [
+                    {
+                        audiences: ["native", "model"],
+                        inputSchema: {
+                            additionalProperties: false,
+                            properties: { id: { type: "number" } },
+                            required: ["id"],
+                            type: "object",
+                        },
+                        name: "step",
+                        summary: "Async step.",
+                    },
+                ],
+                scopeLevel: "control",
+                summary: "Work.",
+            },
+        ],
+        invoke: async (_obj, _method, input) => {
+            active += 1;
+            peak = Math.max(peak, active);
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            active -= 1;
+            return { id: (input as { id: number }).id * 2 };
+        },
+        owns: (id) => id === "work",
+    };
+
+    const service = new CodeService({
+        limits: { maxConcurrentCalls: 4, maxQueuedCalls: 64 },
+        providers: [provider],
+    });
+    const res = await service.eval(
+        {
+            source: `
+                const ids = Array.from({ length: 24 }, (_, i) => i + 1);
+                const out = await Promise.all(ids.map((id) => devshell.work.step({ id })));
+                return out.map((x) => x.id);
+            `,
+        },
+        { principal: createTestPrincipal() },
+    );
+    assert.equal(Array.isArray(res.value) ? res.value.length : 0, 24);
+    assert.equal((res.value as number[])[23], 48);
+    assert.ok(peak <= 4, `expected peak concurrency <= 4, got ${peak}`);
+    assert.ok(peak >= 2, `expected real parallelism >= 2, got ${peak}`);
+});

@@ -60,7 +60,7 @@ const FALLBACK_WORKER_OBJECTS: readonly CodeObjectDescriptor[] = [
                                     path: { type: "string" },
                                     selector: { type: "string" },
                                     view: {
-                                        enum: ["auto", "content", "metadata", "outline"],
+                                        enum: ["auto", "content", "metadata", "outline", "raw"],
                                         type: "string",
                                     },
                                 },
