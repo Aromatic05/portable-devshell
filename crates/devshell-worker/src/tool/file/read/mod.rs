@@ -46,7 +46,7 @@ impl ToolHandler for FileReadTool {
     fn catalog_entry(&self) -> ToolCatalogEntry {
         crate::tool::contract::catalog_entry_with_meta::<FileReadBatchInput, FileReadBatchOutput>(
             &self.name,
-            "Read file content, structural outline, metadata, or retained tool output. Use selectors to keep large text reads focused; content reads establish file_edit coverage and nextSelector continues truncated content.".to_string(),
+            "Read file content, raw unnumbered text (view=raw), structural outline, metadata, or retained tool output. Default content views prefix lines with 'N:' and establish file_edit coverage; use view=raw for exact unnumbered text (e.g. JSON/JSONL parsing), and selectors/nextSelector to paginate large files.".to_string(),
             [ToolCapability::Read],
             serde_json::json!({
                 "devshell": { "mcp": {
@@ -124,7 +124,7 @@ impl FileReadTool {
         {
             return Err(ToolError::new(
                 "tool.invalidArguments",
-                "selector is only valid with view=content or view=auto",
+                "selector is only valid with view=content, view=raw, or view=auto",
             ));
         }
         if input.view == FileReadView::Metadata {
@@ -154,12 +154,13 @@ impl FileReadTool {
             FileReadView::Metadata => {
                 unreachable!("metadata view is handled before text resolution")
             }
-            FileReadView::Content | FileReadView::Auto => self.read_content(
+            FileReadView::Content | FileReadView::Auto | FileReadView::Raw => self.read_content(
                 call,
                 &resolved,
                 &resolved.canonical,
                 &metadata,
                 input,
+                resolved_view == FileReadView::Raw,
                 ordinal,
             )?,
         };
@@ -175,9 +176,10 @@ impl FileReadTool {
         if matches!(input.view, FileReadView::Outline | FileReadView::Metadata) {
             return Err(ToolError::new(
                 "tool.invalidArguments",
-                "tool result paths support only view=auto or view=content",
+                "tool result paths support only view=auto, view=content, or view=raw",
             ));
         }
+        let raw_view = input.view == FileReadView::Raw;
         let lease = self
             .artifacts
             .acquire_lease(
@@ -219,7 +221,11 @@ impl FileReadTool {
                 if !content.is_empty() {
                     content.push('\n');
                 }
-                content.push_str(&format!("{line_no}:{line}"));
+                if raw_view {
+                    content.push_str(line);
+                } else {
+                    content.push_str(&format!("{line_no}:{line}"));
+                }
             }
             if let Some(next_line) = selected.next_line {
                 selector.truncated = true;
@@ -230,7 +236,11 @@ impl FileReadTool {
                 );
             }
             Ok(FileReadOutput {
-                view: FileReadResolvedView::Content,
+                view: if raw_view {
+                    FileReadResolvedView::Raw
+                } else {
+                    FileReadResolvedView::Content
+                },
                 content: Some(content),
                 metadata: None,
                 truncated: None,
@@ -304,13 +314,15 @@ impl FileReadTool {
         canonical_path: &std::path::Path,
         metadata: &TextMetadata,
         input: &FileReadRequest,
+        raw_view: bool,
         ordinal: u64,
     ) -> Result<FileReadOutput, ToolError> {
-        let full_auto = input.view == FileReadView::Auto
-            && input.selector.is_none()
-            && metadata.total_lines <= AUTO_CONTENT_MAX_LINES
-            && metadata.total_bytes <= AUTO_CONTENT_MAX_BYTES;
-        let mut selector = if full_auto {
+        let full_unselected = input.selector.is_none()
+            && ((raw_view && metadata.total_bytes <= MAX_CONTENT_BYTES)
+                || (input.view == FileReadView::Auto
+                    && metadata.total_lines <= AUTO_CONTENT_MAX_LINES
+                    && metadata.total_bytes <= AUTO_CONTENT_MAX_BYTES));
+        let mut selector = if full_unselected {
             ParsedSelector {
                 ranges: if metadata.total_lines == 0 {
                     Vec::new()
@@ -347,7 +359,11 @@ impl FileReadTool {
             if !content.is_empty() {
                 content.push('\n');
             }
-            content.push_str(&format!("{line_no}:{line}"));
+            if raw_view {
+                content.push_str(line);
+            } else {
+                content.push_str(&format!("{line_no}:{line}"));
+            }
             seen.push(*line_no);
         }
         if let Some(next_line) = selected.next_line {
@@ -396,7 +412,11 @@ impl FileReadTool {
         }
 
         Ok(FileReadOutput {
-            view: FileReadResolvedView::Content,
+            view: if raw_view {
+                FileReadResolvedView::Raw
+            } else {
+                FileReadResolvedView::Content
+            },
             content: Some(content),
             metadata: None,
             truncated: None,
@@ -519,6 +539,9 @@ fn resolve_view(
     path: &std::path::Path,
     metadata: &TextMetadata,
 ) -> FileReadView {
+    if input.view == FileReadView::Raw {
+        return FileReadView::Raw;
+    }
     if input.selector.is_some() {
         return FileReadView::Content;
     }
@@ -526,6 +549,7 @@ fn resolve_view(
         FileReadView::Content => FileReadView::Content,
         FileReadView::Metadata => FileReadView::Metadata,
         FileReadView::Outline => FileReadView::Outline,
+        FileReadView::Raw => FileReadView::Raw,
         FileReadView::Auto => {
             if metadata.total_lines <= AUTO_CONTENT_MAX_LINES
                 && metadata.total_bytes <= AUTO_CONTENT_MAX_BYTES
