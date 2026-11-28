@@ -54,24 +54,33 @@ test("MCP Extension manifest exposes separate native and model command surfaces 
     assert.equal(manifest.apiVersion, "5.0.0");
     assert.equal(manifest.activation, "lazy");
     assert.deepEqual(manifest.capabilities, []);
-    assert.deepEqual(manifest.extensions, {
-        "cli.native-commands": [
-            {
-                id: "mcp",
-                summary: "Manage MCP client profiles and requests",
-                title: "MCP Client",
-                usage: "mcp <command>",
-            },
-        ],
-        "cli.model-commands": [
-            {
-                id: "mcp",
-                summary: "Inspect MCP profiles and call their tools",
-                title: "MCP Client",
-                usage: "mcp <list|get|tools|call>",
-            },
-        ],
-    });
+    assert.deepEqual(manifest.extensions["cli.native-commands"], [
+        {
+            id: "mcp",
+            summary: "Manage MCP client profiles and requests",
+            title: "MCP Client",
+            usage: "mcp <command>",
+        },
+    ]);
+    assert.deepEqual(manifest.extensions["cli.model-commands"], [
+        {
+            id: "mcp",
+            summary: "Inspect MCP profiles and call their tools",
+            title: "MCP Client",
+            usage: "mcp <list|get|tools|call>",
+        },
+    ]);
+    const codeObjects = manifest.extensions["code.objects"];
+    assert.ok(Array.isArray(codeObjects) && codeObjects.length === 1);
+    const mcpObject = codeObjects[0] as Record<string, unknown>;
+    assert.equal(mcpObject.id, "mcp");
+    assert.equal(mcpObject.scopeLevel, "control");
+    assert.equal(mcpObject.callable, true);
+    assert.ok(Array.isArray(mcpObject.methods));
+    assert.deepEqual(
+        (mcpObject.methods as Array<{ name: string }>).map((m) => m.name),
+        ["list", "get", "add", "remove", "tools", "call"],
+    );
 });
 
 test("MCP command owns profile CRUD and restricts mutations to the local owner", async (t) => {

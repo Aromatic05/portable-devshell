@@ -26,6 +26,103 @@
                 "summary": "Inspect MCP profiles and call their tools",
                 "usage": "mcp <list|get|tools|call>"
             }
+        ],
+        "code.objects": [
+            {
+                "id": "mcp",
+                "scopeLevel": "control",
+                "callable": true,
+                "summary": "Manage MCP server profiles and invoke remote MCP tools; call devshell.mcp(name) to open a reusable scoped connection handle.",
+                "methods": [
+                    {
+                        "name": "list",
+                        "summary": "List configured MCP server profiles.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.mcp.list()"
+                    },
+                    {
+                        "name": "get",
+                        "summary": "Get one configured MCP server profile by name.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" }
+                            },
+                            "required": ["name"],
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.mcp.get({ name: 'github' })"
+                    },
+                    {
+                        "name": "add",
+                        "summary": "Add a Streamable HTTP MCP server profile (native local owner only).",
+                        "audiences": ["native"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "url": { "type": "string" }
+                            },
+                            "required": ["name", "url"],
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.mcp.add({ name: 'github', url: 'https://example.com/mcp' })"
+                    },
+                    {
+                        "name": "remove",
+                        "summary": "Remove a configured MCP server profile (native local owner only).",
+                        "audiences": ["native"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" }
+                            },
+                            "required": ["name"],
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.mcp.remove({ name: 'github' })"
+                    },
+                    {
+                        "name": "tools",
+                        "summary": "Connect to a configured MCP profile and list its available tools.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" }
+                            },
+                            "required": ["name"],
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.mcp.tools({ name: 'github' })"
+                    },
+                    {
+                        "name": "call",
+                        "summary": "Connect to a configured MCP profile and call one remote tool.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "tool": { "type": "string" },
+                                "arguments": {
+                                    "type": "object",
+                                    "additionalProperties": true
+                                }
+                            },
+                            "required": ["name", "tool"],
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.mcp.call({ name: 'github', tool: 'echo', arguments: { text: 'hello' } })"
+                    }
+                ]
+            }
         ]
     }
 }
