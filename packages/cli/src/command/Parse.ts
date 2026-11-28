@@ -1,4 +1,5 @@
 import { CliRenderError } from "../app/Failure.js";
+import { parseCodeCommand, type CliCodeCommand } from "./code/Parse.js";
 import { parseConfigCommand } from "./control/Parse.js";
 import { parseOAuthCommand } from "./control/OAuth.js";
 import { parseContextCommand } from "./context/Lifecycle.js";
@@ -113,6 +114,7 @@ export type CliParsedCommand =
     | { instance: string; kind: "watch.logs" }
     | { instance: string; kind: "watch.status" }
     | { command?: string; kind: "watch.help" }
+    | CliCodeCommand
     | CliTerminalCommand;
 
 export class CliParser {
@@ -146,6 +148,8 @@ export class CliParser {
                 return expectNoExtra(argv, { kind: "migrate" });
             case "update":
                 return parseUpdateCommand(argv);
+            case "code":
+                return parseCodeCommand(argv.slice(1));
             case "config":
                 return parseConfigCommand(argv.slice(1));
             case "approval":

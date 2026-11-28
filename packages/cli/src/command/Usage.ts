@@ -2,6 +2,7 @@ import type { CliCommandDescriptor } from "@portable-devshell/shared";
 
 export type CliHelpTopic =
     | "approval"
+    | "code"
     | "config"
     | "context"
     | "debug"
@@ -29,6 +30,7 @@ export function renderCliUsage(
         "  stop                           Stop Control",
         "  logs                           Show Control logs",
         "  overview                       Show operational overview and alerts",
+        "  code <source|file|->           Execute JavaScript against the DevShell Code Mode API",
         "  config <command>               Read, validate, or update configuration",
         "  approval <command>             Review or decide tool approvals",
         "  oauth <command>                Inspect MCP OAuth and decide approvals",
@@ -65,6 +67,22 @@ export function renderCliTopicUsage(
 ): string {
     const usage = (() => {
         switch (topic) {
+            case "code":
+                return [
+                    "Usage:",
+                    "  devshell code [options] <source-or-file>",
+                    "  devshell code [options] -f <file>",
+                    "  devshell code [options] -",
+                    "  devshell code --dts [target] [--filter <text>] [-i|--instance <name>]",
+                    "",
+                    "Options:",
+                    "  -i, --instance <name>    Target instance name",
+                    "  -w, --workspace <path>   Default workspace path",
+                    "  -f, --file <path>        Read JavaScript source from a file",
+                    "      --timeout <ms>       Execution timeout in milliseconds",
+                    "      --dts [target]       Print TypeScript definitions for the Code Mode API",
+                    "      --filter <text>      Filter --dts output by namespace or method text",
+                ].join("\n");
             case "config":
                 return [
                     "Usage:",
