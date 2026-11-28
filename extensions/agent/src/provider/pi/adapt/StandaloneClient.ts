@@ -19,7 +19,10 @@ import {
     type ToolTransport,
 } from "@portable-devshell/shared";
 
-import { projectAgentModelTools } from "../../../builtin/provider/AgentToolProjection.js";
+import {
+    isAgentCodeModeEnabled,
+    projectAgentModelTools,
+} from "../../../builtin/provider/AgentToolProjection.js";
 import type { DevshellPiToolSession } from "./Bridge.js";
 import type { DevshellPiTarget } from "./Target.js";
 import type { PiToolExposureSurface } from "./ToolExposure.js";
@@ -29,6 +32,7 @@ import { PiSdkLoader, type PiModelLike } from "../runtime/Sdk.js";
 
 export interface StandaloneDevshellPiOptions {
     autoStartControl?: boolean;
+    codeMode?: boolean;
     controlCommand?: string;
     cwd?: string;
     environment?: NodeJS.ProcessEnv;
@@ -160,10 +164,13 @@ export async function openStandaloneDevshellPiToolSession(
             inputSchema: tool.inputSchema,
             name: tool.name,
         }));
+        const codeMode =
+            options.codeMode ??
+            isAgentCodeModeEnabled(options.environment ?? process.env);
         let closed = false;
         return {
             target: { instance, workspace: opened.workspace },
-            modelTools: projectAgentModelTools(tools),
+            modelTools: projectAgentModelTools(tools, { codeMode }),
             tools,
             async callTool(toolName, input, operationId, signal, onProgress) {
                 signal?.throwIfAborted();

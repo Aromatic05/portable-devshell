@@ -9,7 +9,14 @@
         ".": {
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
+        },
+        "./mcp": {
+            "types": "./dist/provider/mcp/index.d.ts",
+            "default": "./dist/provider/mcp/index.js"
         }
+    },
+    "bin": {
+        "devshell-agent-mcp": "./dist/provider/mcp/CliEntry.js"
     },
     "files": [
         "dist/**/*.js",

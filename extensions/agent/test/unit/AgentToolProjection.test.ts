@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { JsonValue } from "@portable-devshell/shared";
+import type { AgentToolDefinition } from "../../src/builtin/provider/AgentToolSession.ts";
 import { projectAgentModelToolResult, projectAgentModelTools } from "../../src/builtin/provider/AgentToolProjection.ts";
 
 test("Agent model tools use the Worker tool description and field documentation", () => {
@@ -342,4 +343,115 @@ test("task observation keeps its cursor and terminal outcome when comments consu
     assert.match(cancelled, /^taskId=process-/u);
     assert.ok(cancelled.includes('cursor="tc3_resume"'));
     assert.ok(cancelled.includes("omit input"));
+});
+
+test("Agent model tool projection opts into code_eval and remote management cleanly", () => {
+    const catalog: AgentToolDefinition[] = [
+        {
+            name: "bash_run",
+            description: "Run shell commands",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    command: { type: "string" },
+                    ctxId: { type: "string" },
+                    explanation: { type: "string" },
+                    instance: { type: "string" },
+                    purpose: { type: "string" },
+                },
+                required: ["command", "ctxId"],
+            },
+        },
+        {
+            name: "code_eval",
+            description: "Run QuickJS Code Mode",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    ctxId: { type: "string" },
+                    describe: { type: "string" },
+                    source: { type: "string" },
+                },
+                required: ["ctxId"],
+            },
+        },
+        {
+            name: "environ_remote",
+            description: "Attach or mask remote instances",
+            inputSchema: {
+                type: "object",
+                properties: {
+                    command: { type: "string" },
+                    ctxId: { type: "string" },
+                },
+                required: ["command", "ctxId"],
+            },
+        },
+        {
+            name: "workspace_goal",
+            description: "UI goal widget",
+            inputSchema: { type: "object", properties: {} },
+        },
+    ];
+
+    const defaultTools = projectAgentModelTools(catalog);
+    assert.deepEqual(defaultTools.map((t) => t.name), ["bash_run"]);
+    const defaultBashProps = (defaultTools[0]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
+    assert.equal(defaultBashProps.ctxId, undefined);
+    assert.equal(defaultBashProps.instance, undefined);
+    assert.equal(defaultBashProps.purpose, undefined);
+    assert.equal(defaultBashProps.explanation, undefined);
+
+    const codeTools = projectAgentModelTools(catalog, { codeMode: true });
+    assert.deepEqual(codeTools.map((t) => t.name), ["bash_run", "code_eval"]);
+    const codeProps = (codeTools[1]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
+    assert.equal(codeProps.ctxId, undefined);
+    assert.ok(codeProps.source !== undefined);
+
+    const remoteTools = projectAgentModelTools(catalog, {
+        codeMode: true,
+        remoteManagement: true,
+    });
+    assert.deepEqual(remoteTools.map((t) => t.name), [
+        "bash_run",
+        "code_eval",
+        "environ_remote",
+    ]);
+    const remoteBashProps = (remoteTools[0]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
+    assert.equal(remoteBashProps.ctxId, undefined);
+    assert.ok(remoteBashProps.instance !== undefined);
+});
+
+test("Agent code_eval and environ_info results project into compact plain text", () => {
+    const evalText = projectAgentModelToolResult("code_eval", {
+        hasValue: true,
+        logs: [{ level: "log", text: "step 1", timestampMs: 123 }],
+        meta: {
+            callId: "code_abc",
+            durationMs: 42,
+            toolCalls: 3,
+            truncatedLogs: false,
+            truncatedValue: false,
+        },
+        mode: "eval",
+        value: { ok: true, count: 4 },
+    });
+    assert.match(evalText, /^durationMs=42 toolCalls=3$/mu);
+    assert.match(evalText, /logs:\n\[log\] step 1/u);
+    assert.match(evalText, /value:\n\{"ok":true,"count":4\}/u);
+    assert.doesNotMatch(evalText, /code_abc|truncatedLogs|truncatedValue/u);
+
+    const describeText = projectAgentModelToolResult("code_eval", {
+        dts: "declare namespace devshell { const file: unknown; }",
+        mode: "describe",
+        namespaces: ["file", "bash"],
+    });
+    assert.match(describeText, /^namespaces=file,bash$/mu);
+    assert.ok(describeText.includes("declare namespace devshell"));
+
+    const environText = projectAgentModelToolResult("environ_info", {
+        comment: ["Memory: /tmp/mem"],
+        ctxId: "ctx-123",
+    });
+    assert.match(environText, /^comment:\nMemory: \/tmp\/mem\nctxId=ctx-123$/u);
 });
