@@ -122,3 +122,12 @@ export { ReverseSseChannel } from "./transport/endpoint/channel/ReverseSse.js";
 export { createToolCallIngressTransport, createToolCallIngressTransportRoute } from "./execution/toolcall/IngressTransport.js";
 
 export { openToolSessionTransport, type OwnedToolSession, type ToolSessionBinding, type ToolSessionOpenInput } from "./execution/toolcall/SessionTransport.js";
+export {
+    isAgentCodeModeEnabled,
+    prepareAgentModelToolInput,
+    projectAgentModelToolResult,
+    projectAgentModelTools,
+    type AgentModelToolDefinitionLike,
+    type AgentModelToolProjectionOptions,
+    type AgentToolDefinitionLike,
+} from "./execution/toolcall/AgentProjection.js";

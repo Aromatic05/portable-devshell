@@ -49,12 +49,17 @@ export function installCodeTools(
             const instanceName = value.context.instance;
             const descriptor = instances.get(instanceName);
             const allowedExtensions = descriptor?.config.modelExtensions ?? [];
+            const forwardedCtxId =
+                value.context.ctxId !== undefined &&
+                value.context.source !== "cli"
+                    ? value.context.ctxId
+                    : undefined;
             const principal: CodeExecutionPrincipal = Object.freeze({
                 allowedExtensions,
                 audience: "model",
-                ...(value.context.ctxId === undefined
+                ...(forwardedCtxId === undefined
                     ? {}
-                    : { ctxId: value.context.ctxId }),
+                    : { ctxId: forwardedCtxId }),
                 instance: instanceName,
                 localOwner: false,
                 requestId: callId,
