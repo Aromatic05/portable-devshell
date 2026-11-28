@@ -6,6 +6,8 @@ import {
     cliModelCommandsSandboxCodec,
     cliNativeCommandsSandboxCodec,
 } from "../api/point/cli/Sandbox.js";
+import { codeObjectsExtensionPointDefinition } from "../api/point/code/Declaration.js";
+import { codeObjectsSandboxCodec } from "../api/point/code/Sandbox.js";
 import { controlRoutesExtensionPointDefinition } from "../api/point/control/Declaration.js";
 import { controlRoutesSandboxCodec } from "../api/point/control/Sandbox.js";
 import { controlStreamsExtensionPointDefinition, controlStreamsSandboxCodec } from "../api/point/control/Stream.js";
@@ -38,6 +40,7 @@ export function createControlExtensionPointRegistry(): ExtensionPointRegistry {
     const points = new ExtensionPointRegistry([
         cliModelCommandsExtensionPointDefinition,
         cliNativeCommandsExtensionPointDefinition,
+        codeObjectsExtensionPointDefinition,
         controlRoutesExtensionPointDefinition,
         controlStreamsExtensionPointDefinition,
         executionEnvironmentExtensionPointDefinition,
@@ -60,6 +63,7 @@ export function createControlExtensionSandboxPointRegistry(): ExtensionSandboxPo
     return new ExtensionSandboxPointCodecRegistry([
         cliModelCommandsSandboxCodec,
         cliNativeCommandsSandboxCodec,
+        codeObjectsSandboxCodec,
         controlRoutesSandboxCodec,
         controlStreamsSandboxCodec,
         executionEnvironmentSandboxCodec,
