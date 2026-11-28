@@ -104,6 +104,7 @@ test("testspace instance fixtures use v4 model ACL without retired MCP policy", 
             config,
             /^model = \["artifact", "comment", "instance", "mcp", "recall", "secret", "skill"\]$/mu,
         );
+        assert.match(config, /^\[security\]\nmode = "disabled"$/mu);
         assert.doesNotMatch(config, /^\[mcp\.tools\]$/mu);
         assert.doesNotMatch(config, /^groups =/mu);
         assert.doesNotMatch(config, /^capabilities =/mu);
