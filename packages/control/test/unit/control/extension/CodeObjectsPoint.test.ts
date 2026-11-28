@@ -20,37 +20,45 @@ test("code.objects point passes registry parity, declaration validation, and san
     const registry = createControlExtensionPointRegistry();
     assert.ok(registry.ids().includes(objects.id));
 
-    const parsed = registry.parseDeclaration(objects.id, {
-        callable: true,
-        id: "demo",
-        methods: [
-            {
-                audiences: ["native", "model"],
-                example: 'await devshell.demo.echo({ text: "hi" })',
-                inputSchema: {
-                    additionalProperties: false,
-                    properties: { text: { type: "string" } },
-                    required: ["text"],
-                    type: "object",
+    const parsed = registry.parseDeclaration(
+        objects.id,
+        {
+            callable: true,
+            id: "demo",
+            methods: [
+                {
+                    audiences: ["native", "model"],
+                    example: 'await devshell.demo.echo({ text: "hi" })',
+                    inputSchema: {
+                        additionalProperties: false,
+                        properties: { text: { type: "string" } },
+                        required: ["text"],
+                        type: "object",
+                    },
+                    name: "echo",
+                    summary: "Echo input text.",
                 },
-                name: "echo",
-                summary: "Echo input text.",
-            },
-        ],
-        scopeLevel: "control",
-        summary: "Demo structured code object.",
-    }) as CodeObjectDeclaration;
+            ],
+            scopeLevel: "control",
+            summary: "Demo structured code object.",
+        },
+        "ext-demo",
+    ) as CodeObjectDeclaration;
     assert.equal(parsed.id, "demo");
     assert.equal(parsed.scopeLevel, "control");
 
     assert.throws(
         () =>
-            registry.parseDeclaration(objects.id, {
-                id: "bad-id",
-                methods: [],
-                scopeLevel: "control",
-                summary: "Invalid id.",
-            }),
+            registry.parseDeclaration(
+                objects.id,
+                {
+                    id: "bad-id",
+                    methods: [],
+                    scopeLevel: "control",
+                    summary: "Invalid id.",
+                },
+                "ext-demo",
+            ),
         /camelCase/u,
     );
 
@@ -67,7 +75,12 @@ test("code.objects point passes registry parity, declaration validation, and san
         }),
         openHandle: async (target) => `h:${JSON.stringify(target)}`,
     };
-    const ctx = { extensionId: "ext-demo", id: "demo" };
+    const ctx = {
+        codeDirectory: "/tmp/ext-demo",
+        extensionId: "ext-demo",
+        id: "demo",
+        requestInterface: async () => undefined,
+    };
     const descriptor = codeObjectsSandboxCodec.describeBinding(targetBinding, ctx);
     const restored = createCodeObjectSandboxBinding(descriptor, ctx, {
         invokeBinding: async (_pointId, _id, payload, opts) =>
@@ -90,9 +103,12 @@ test("code.objects point passes registry parity, declaration validation, and san
                 extensionId: "ext-demo",
                 lease: {
                     generation: "g1",
+                    manifest: {} as never,
+                    registrations: {} as never,
                     release: () => {
                         released += 1;
                     },
+                    retirementSignal: new AbortController().signal,
                 },
                 registration: {
                     binding: restored,
@@ -105,7 +121,15 @@ test("code.objects point passes registry parity, declaration validation, and san
         },
         listDeclarations: (pointId) =>
             pointId === objects.id
-                ? [{ declaration: parsed, extensionId: "ext-demo", id: "demo", pointId }]
+                ? [
+                      {
+                          declaration: parsed,
+                          extensionId: "ext-demo",
+                          generation: "g1",
+                          id: "demo",
+                          pointId,
+                      },
+                  ]
                 : [],
     });
 

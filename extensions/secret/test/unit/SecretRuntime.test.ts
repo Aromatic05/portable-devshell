@@ -19,6 +19,7 @@ test("Secret Extension declares and activates one toolcall.rewrite binding", asy
         { id: "secret", pointId: "cli.native-commands" },
         { id: "secret", pointId: "cli.model-commands" },
         { id: "secret", pointId: "toolcall.rewrite" },
+        { id: "secret", pointId: "code.objects" },
     ]);
 
     const manifest = JSON.parse(

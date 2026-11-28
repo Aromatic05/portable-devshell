@@ -3,7 +3,9 @@ import {
     modelCommands,
     nativeCommands,
 } from "@portable-devshell/extension/cli";
+import { objects } from "@portable-devshell/extension/code";
 
+import { createRecallCodeObject } from "./RecallCodeObject.js";
 import {
     executeRecallModelCommand,
     executeRecallNativeCommand,
@@ -24,4 +26,5 @@ export function activate(context: ExtensionContext): void {
         async (argv, invocation) =>
             await executeRecallModelCommand(service, argv, invocation),
     );
+    context.register(objects, "recall", createRecallCodeObject(service));
 }
