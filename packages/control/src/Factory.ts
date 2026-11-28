@@ -416,9 +416,21 @@ export class ControlFactory {
                     await artifact.service.retireInstance(instance.name);
                 },
             );
+            const code = createCodeRuntime({
+                config: () => options.config.require(),
+                contexts: contexts.api,
+                endpoint: internalEndpoint,
+                extensionControl: extensions.control,
+                instanceCreate,
+                instanceEditor,
+                instances: options.instances.registry,
+                providers: [new CodeExtensionObjectService(extensions)],
+                toolRegistry,
+            });
             const state = new ControlState({
                 artifact,
                 builtinExtensionSources: this.#builtinExtensionSources,
+                code,
                 config: () => options.config.require(),
                 contexts,
                 extensions,
@@ -433,17 +445,6 @@ export class ControlFactory {
                     await state.extensions.retireInstanceGeneration(instance.name);
                 },
             );
-            const code = createCodeRuntime({
-                config: () => options.config.require(),
-                contexts: state.contexts.api,
-                endpoint: internalEndpoint,
-                extensionControl: state.extensions.control,
-                instanceCreate,
-                instanceEditor,
-                instances: options.instances.registry,
-                providers: [new CodeExtensionObjectService(state.extensions)],
-                toolRegistry,
-            });
             const composedServer = new ControlServer({
                 http,
                 artifact: state.artifact,

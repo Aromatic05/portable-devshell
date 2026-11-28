@@ -118,15 +118,37 @@ test("model Code Mode hides native-only namespaces, masks hidden instances, and 
     assert.ok(!described.namespaces.includes("config"));
     assert.ok(!described.namespaces.includes("blocked"));
 
-    // devshell.instance.list() returns current name + opaque handle and omits masked-prod
+    // devshell.instance.list() marks current: true without leaking raw instance names,
+    // emits opaque handles for peers, and omits masked-prod
     const listed = await service.eval(
         { source: "await devshell.instance.list()" },
         { principal: modelPrincipal },
     );
     assert.deepEqual(listed.value, [
-        { current: true, enabled: true, name: "primary-local", provider: "local" },
+        { current: true, enabled: true, provider: "local" },
         { current: false, enabled: true, handle: "inst_remote_opaque", provider: "local" },
     ]);
+
+    // devshell.name does not leak the raw Control instance name in model mode
+    const identity = await service.eval(
+        {
+            source: `
+                const peer = devshell.instance({ handle: "inst_remote_opaque", workspace: "/srv/remote" });
+                return { rootName: devshell.name, peerName: peer.name };
+            `,
+        },
+        { principal: modelPrincipal },
+    );
+    assert.deepEqual(identity.value, {
+        peerName: "inst_remote_opaque",
+        rootName: "current",
+    });
+
+    // describe("instance") reflects model-mode opaque handles rather than raw names
+    const instanceDts = service.describe({ target: "instance" }, modelPrincipal);
+    assert.match(instanceDts.dts, /handle\?: string; workspace: string/u);
+    assert.match(instanceDts.dts, /current: boolean/u);
+    assert.doesNotMatch(instanceDts.dts, /function call\(target:/u);
 
     // Using opaque handle resolves to remote-ssh
     const remoteRun = await service.eval(

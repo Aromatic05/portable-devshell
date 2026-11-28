@@ -70,7 +70,8 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
 
   function makeNamespaceProxy(obj, target, callableFn) {
     const methodMap = new Map(obj.methods.map((m) => [m.name, m]));
-    const base = callableFn || Object.create(null);
+    const base = callableFn || {};
+    const extraKeys = [...obj.methods.map((m) => m.name), "help"];
     return new Proxy(base, {
       get(_t, prop) {
         if (prop === Symbol.toStringTag) return "DevShellNamespace(" + obj.id + ")";
@@ -103,11 +104,13 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           "\\nAvailable on devshell." + obj.id + ":\\n" + formatAvailableMethods(obj)
         );
       },
-      ownKeys() {
-        return obj.methods.map((m) => m.name);
+      ownKeys(t) {
+        return Array.from(new Set([...Reflect.ownKeys(t), ...extraKeys]));
       },
-      getOwnPropertyDescriptor(_t, prop) {
-        if (typeof prop === "string" && methodMap.has(prop)) {
+      getOwnPropertyDescriptor(t, prop) {
+        const own = Reflect.getOwnPropertyDescriptor(t, prop);
+        if (own !== undefined) return own;
+        if (typeof prop === "string" && (methodMap.has(prop) || prop === "help")) {
           return { configurable: true, enumerable: true };
         }
         return undefined;
@@ -126,12 +129,12 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
       namespaces.set(id, makeNamespaceProxy(obj, bound));
     }
     const availableNames = [...instanceObjects.keys(), "name", "workspace", "withWorkspace", "ready"];
-    return new Proxy(Object.create(null), {
+    return new Proxy({}, {
       get(_t, prop) {
         if (prop === Symbol.toStringTag) return "DevShellInstanceHandle";
         if (prop === "then") return undefined;
         if (typeof prop === "symbol") return undefined;
-        if (prop === "name") return bound.instance || bound.handle || "";
+        if (prop === "name") return bound.handle || bound.instance || "";
         if (prop === "workspace") return bound.workspace || "";
         if (prop === "withWorkspace") {
           return (nextWorkspace) => {
@@ -143,7 +146,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         }
         if (prop === "ready") {
           return () => host.ready({
-            instance: bound.instance || bound.handle,
+            instance: bound.handle || bound.instance,
             workspace: bound.workspace,
           });
         }
@@ -220,7 +223,8 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           }
           return openedPromise;
         };
-        return new Proxy(Object.create(null), {
+        const handleKeys = ["help", "tools"];
+        return new Proxy({}, {
           get(_t, methodProp) {
             if (methodProp === Symbol.toStringTag) return "DevShellHandle(" + obj.id + ")";
             if (methodProp === "then") return undefined;
@@ -235,6 +239,15 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
               });
             };
           },
+          ownKeys() {
+            return handleKeys;
+          },
+          getOwnPropertyDescriptor(_t, prop) {
+            if (typeof prop === "string" && handleKeys.includes(prop)) {
+              return { configurable: true, enumerable: true };
+            }
+            return undefined;
+          },
         });
       };
       rootNamespaces.set(id, makeNamespaceProxy(obj, undefined, handleFactory));
@@ -244,7 +257,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   }
 
   const rootKeys = [...rootNamespaces.keys(), "name", "workspace", "withWorkspace", "ready", "help"];
-  const devshell = new Proxy(Object.create(null), {
+  const devshell = new Proxy({}, {
     get(_t, prop) {
       if (prop === Symbol.toStringTag) return "DevShellRoot";
       if (prop === "then") return undefined;

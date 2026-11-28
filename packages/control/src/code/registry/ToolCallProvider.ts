@@ -15,6 +15,7 @@ import type {
     CodeObjectProvider,
     ToolCallCodeObjectProviderOptions,
 } from "../Api.js";
+import { formatMethodSignature } from "../schema/DtsEmitter.js";
 
 const RESERVED_TOOL_NAMESPACES = new Set(["code", "environ", "mcpapp", "workspace"]);
 
@@ -50,15 +51,30 @@ const FALLBACK_WORKER_OBJECTS: readonly CodeObjectDescriptor[] = [
                 audiences: ["native", "model"],
                 example: 'await devshell.file.read({ files: [{ path: "README.md" }] })',
                 inputSchema: {
-                    additionalProperties: true,
+                    additionalProperties: false,
                     properties: {
-                        files: { type: "array" },
-                        path: { type: "string" },
+                        files: {
+                            items: {
+                                additionalProperties: false,
+                                properties: {
+                                    path: { type: "string" },
+                                    selector: { type: "string" },
+                                    view: {
+                                        enum: ["auto", "content", "metadata", "outline"],
+                                        type: "string",
+                                    },
+                                },
+                                required: ["path"],
+                                type: "object",
+                            },
+                            type: "array",
+                        },
                     },
+                    required: ["files"],
                     type: "object",
                 },
                 name: "read",
-                summary: "Read files from the target workspace.",
+                summary: "Read files from the target workspace (content lines are prefixed with `N:` line numbers).",
             },
             {
                 audiences: ["native", "model"],
@@ -175,10 +191,13 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
         const entry = this.#collectObjects(context.instance).get(objectId);
         const toolName = entry?.toolNames.get(method) ?? `${objectId}_${method}`;
         const transport = createToolTransport(this.#endpoint, context.instance);
-        return await transport.callStreaming(toolName, input, context.workspace, {
+        const output = await transport.callStreaming(toolName, input, context.workspace, {
             operationId: context.parentCallId,
             signal: context.signal,
         });
+        const descriptor = entry?.descriptor.methods.find((item) => item.name === method);
+        throwIfWorkerToolError(objectId, method, descriptor, output);
+        return output;
     }
 
     #collectObjects(
@@ -230,6 +249,10 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
             bucket.toolNames.set(parsed.method, definition.name);
             bucket.methods.push({
                 audiences: ["native", "model"],
+                ...(definition.description !== undefined &&
+                definition.description.trim().length > 0
+                    ? { description: definition.description.trim() }
+                    : {}),
                 inputSchema: (definition.inputSchema ?? {
                     additionalProperties: true,
                     type: "object",
@@ -308,5 +331,37 @@ function firstSentence(text: string | undefined): string {
     const trimmed = text.trim();
     const newline = trimmed.indexOf("\n");
     const line = newline === -1 ? trimmed : trimmed.slice(0, newline).trim();
-    return line.length <= 120 ? line : `${line.slice(0, 117)}...`;
+    return line.length <= 160 ? line : `${line.slice(0, 157)}...`;
+}
+
+function throwIfWorkerToolError(
+    objectId: string,
+    methodName: string,
+    method: CodeMethodDescriptor | undefined,
+    output: JsonValue,
+): void {
+    if (
+        typeof output !== "object" ||
+        output === null ||
+        Array.isArray(output) ||
+        output.result !== null
+    ) {
+        return;
+    }
+    const err = output.error;
+    if (
+        typeof err !== "object" ||
+        err === null ||
+        Array.isArray(err) ||
+        typeof err.message !== "string"
+    ) {
+        return;
+    }
+    const code = typeof err.code === "string" ? err.code : "tool.failed";
+    const base = `devshell.${objectId}.${methodName} failed [${code}]: ${err.message}`;
+    if (code === "tool.invalidArguments" && method !== undefined) {
+        const signature = formatMethodSignature(method, `devshell.${objectId}`);
+        throw new TypeError(`${base}\nSignature:\n  ${signature}`);
+    }
+    throw new Error(base);
 }

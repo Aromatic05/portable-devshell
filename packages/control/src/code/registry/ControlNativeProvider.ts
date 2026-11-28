@@ -6,6 +6,7 @@ import {
 
 import type {
     CodeExecutionPrincipal,
+    CodeMethodDescriptor,
     CodeMethodInvocationContext,
     CodeObjectDescriptor,
     CodeObjectProvider,
@@ -238,7 +239,11 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
     }
 
     describe(principal: CodeExecutionPrincipal): readonly CodeObjectDescriptor[] {
-        const all: CodeObjectDescriptor[] = [INSTANCE_OBJECT];
+        const instanceDescriptor =
+            principal.audience === "model"
+                ? buildModelInstanceDescriptor()
+                : buildNativeInstanceDescriptor();
+        const all: CodeObjectDescriptor[] = [instanceDescriptor];
         if (this.#options.config !== undefined) all.push(CONFIG_OBJECT);
         if (this.#options.extensionControl !== undefined) all.push(EXTENSION_OBJECT);
         if (this.#options.contexts !== undefined) all.push(CONTEXT_OBJECT);
@@ -293,12 +298,27 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                             .map((item) => ({
                                 current: true,
                                 enabled: item.enabled,
-                                name: item.name,
                                 provider: item.provider,
                             }));
                     }
                     const projected: JsonValue[] = [];
                     for (const item of raw) {
+                        if (item.name === context.instance) {
+                            try {
+                                await this.#options.contexts.registry.assertInstanceAvailable(
+                                    context.ctxId,
+                                    item.name,
+                                );
+                            } catch {
+                                continue;
+                            }
+                            projected.push({
+                                current: true,
+                                enabled: item.enabled,
+                                provider: item.provider,
+                            });
+                            continue;
+                        }
                         const reference =
                             await this.#options.contexts.registry.referenceInstance(
                                 context.ctxId,
@@ -306,13 +326,11 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                             );
                         if (reference === undefined) continue;
                         projected.push({
-                            current: reference.current,
+                            current: false,
                             enabled: item.enabled,
-                            ...(reference.current
-                                ? { name: item.name }
-                                : reference.handle === undefined
-                                  ? {}
-                                  : { handle: reference.handle }),
+                            ...(reference.handle === undefined
+                                ? {}
+                                : { handle: reference.handle }),
                             provider: item.provider,
                         });
                     }
@@ -321,10 +339,13 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                 return raw;
             }
             case "status": {
-                const name = await this.#resolveObservedInstanceName(input, context);
-                const process = createProcessTransport(this.#options.endpoint, name);
+                const resolved = await this.#resolveObservedInstance(input, context);
+                const process = createProcessTransport(this.#options.endpoint, resolved.name);
                 const envelope = await process.snapshot(context.signal);
-                return envelope.snapshot as unknown as JsonValue;
+                const snapshot = envelope.snapshot as unknown as JsonValue;
+                return context.audience === "model"
+                    ? redactModelInstanceIdentity(snapshot, resolved.name, resolved.label)
+                    : snapshot;
             }
             case "start": {
                 requireLocalOwner(context, "devshell.instance.start");
@@ -340,14 +361,17 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                 return (await process.stop(context.signal)) as unknown as JsonValue;
             }
             case "logs": {
-                const name = await this.#resolveObservedInstanceName(input, context);
+                const resolved = await this.#resolveObservedInstance(input, context);
                 const limit =
                     typeof input.limit === "number" ? input.limit : undefined;
-                const process = createProcessTransport(this.#options.endpoint, name);
-                return (await process.readLogs(
+                const process = createProcessTransport(this.#options.endpoint, resolved.name);
+                const logs = (await process.readLogs(
                     limit === undefined ? undefined : { limit },
                     context.signal,
                 )) as unknown as JsonValue;
+                return context.audience === "model"
+                    ? redactModelInstanceIdentity(logs, resolved.name, resolved.label)
+                    : logs;
             }
             case "enable": {
                 requireLocalOwner(context, "devshell.instance.enable");
@@ -474,10 +498,10 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
         }));
     }
 
-    async #resolveObservedInstanceName(
+    async #resolveObservedInstance(
         input: Record<string, JsonValue>,
         context: CodeMethodInvocationContext,
-    ): Promise<string> {
+    ): Promise<{ label: string; name: string }> {
         const handle =
             typeof input.handle === "string" && input.handle.length > 0
                 ? input.handle
@@ -487,10 +511,19 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                 ? input.name
                 : undefined;
         if (context.audience === "native") {
-            if (name !== undefined) return name;
+            if (name !== undefined) return { label: name, name };
             throw new TypeError('Missing required string field "name".');
         }
         if (handle !== undefined) {
+            if (handle === "current" && context.instance !== undefined) {
+                if (context.ctxId !== undefined && this.#options.contexts !== undefined) {
+                    await this.#options.contexts.registry.assertInstanceAvailable(
+                        context.ctxId,
+                        context.instance,
+                    );
+                }
+                return { label: "current", name: context.instance };
+            }
             if (context.ctxId === undefined || this.#options.contexts === undefined) {
                 throw new Error(
                     "Model Code Mode cannot resolve remote instance handles without an active Context.",
@@ -505,24 +538,129 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                 context.ctxId,
                 resolved,
             );
-            return resolved;
+            return { label: handle, name: resolved };
         }
-        if (name !== undefined && name === context.instance) {
+        if (name !== undefined && (name === "current" || name === context.instance) && context.instance !== undefined) {
             if (context.ctxId !== undefined && this.#options.contexts !== undefined) {
                 await this.#options.contexts.registry.assertInstanceAvailable(
                     context.ctxId,
-                    name,
+                    context.instance,
                 );
             }
-            return name;
+            return { label: "current", name: context.instance };
         }
         if (name === undefined && context.instance !== undefined) {
-            return context.instance;
+            if (context.ctxId !== undefined && this.#options.contexts !== undefined) {
+                await this.#options.contexts.registry.assertInstanceAvailable(
+                    context.ctxId,
+                    context.instance,
+                );
+            }
+            return { label: "current", name: context.instance };
         }
         throw new Error(
             "In model Code Mode, non-current instances must be referenced by an opaque handle from devshell.instance.list().",
         );
     }
+}
+
+function buildNativeInstanceDescriptor(): CodeObjectDescriptor {
+    return {
+        ...INSTANCE_OBJECT,
+        callableExample:
+            'const peer = devshell.instance({ name: "demo-remote", workspace: "/srv/app" }); await peer.bash.run({ command: "uname -a" });',
+        callableSignature:
+            "(target: { name?: string; workspace: string }): InstanceHandle",
+    };
+}
+
+function buildModelInstanceDescriptor(): CodeObjectDescriptor {
+    return {
+        ...INSTANCE_OBJECT,
+        callableExample:
+            'const peer = devshell.instance({ handle: "<ih-... from devshell.instance.list()>", workspace: "/srv/app" }); await peer.file.glob({ patterns: ["**/*"] });',
+        callableSignature:
+            "(target: { handle?: string; workspace: string }): InstanceHandle",
+        methods: INSTANCE_OBJECT.methods.map((method): CodeMethodDescriptor => {
+            if (method.name === "list") {
+                return {
+                    ...method,
+                    outputSchema: {
+                        items: {
+                            properties: {
+                                current: { type: "boolean" },
+                                enabled: { type: "boolean" },
+                                handle: { type: "string" },
+                                provider: { type: "string" },
+                            },
+                            required: ["current", "provider", "enabled"],
+                            type: "object",
+                        },
+                        type: "array",
+                    },
+                    summary:
+                        "List visible DevShell instances (current has current: true; peer instances expose opaque handle values for devshell.instance({ handle, workspace })).",
+                };
+            }
+            if (method.name === "status") {
+                return {
+                    ...method,
+                    example:
+                        'await devshell.instance.status() // or { handle: "<ih-...>" }',
+                    inputSchema: {
+                        additionalProperties: false,
+                        properties: { handle: { type: "string" } },
+                        type: "object",
+                    },
+                    summary:
+                        "Read runtime status for the current instance (omit handle) or a peer instance by opaque handle.",
+                };
+            }
+            if (method.name === "logs") {
+                return {
+                    ...method,
+                    example:
+                        'await devshell.instance.logs({ limit: 50 }) // or { handle: "<ih-...>", limit: 50 }',
+                    inputSchema: {
+                        additionalProperties: false,
+                        properties: {
+                            handle: { type: "string" },
+                            limit: { type: "integer" },
+                        },
+                        type: "object",
+                    },
+                    summary:
+                        "Read recent worker logs for the current instance (omit handle) or a peer instance by opaque handle.",
+                };
+            }
+            return method;
+        }),
+    };
+}
+
+function redactModelInstanceIdentity(
+    value: JsonValue,
+    rawName: string,
+    label: string,
+): JsonValue {
+    if (Array.isArray(value)) {
+        return value.map((entry) => redactModelInstanceIdentity(entry, rawName, label));
+    }
+    if (typeof value === "object" && value !== null) {
+        const next: Record<string, JsonValue> = {};
+        for (const [key, entry] of Object.entries(value)) {
+            if (
+                (key === "instance" || key === "instanceName" || key === "name") &&
+                entry === rawName
+            ) {
+                next[key] = label;
+            } else {
+                next[key] = redactModelInstanceIdentity(entry, rawName, label);
+            }
+        }
+        return next;
+    }
+    return value;
 }
 
 function asRecord(value: JsonValue): Record<string, JsonValue> {

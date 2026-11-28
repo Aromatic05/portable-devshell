@@ -55,8 +55,33 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
                 method.audiences.includes(principal.audience),
             );
             if (methods.length === 0 && decl.callable !== true) continue;
+            const mcpCallableMeta =
+                decl.id === "mcp" && decl.callable === true
+                    ? {
+                          callableExample:
+                              'const remote = devshell.mcp("ops"); await remote.help(); const res = await remote.some_tool({ arg: 1 });',
+                          callableInterface: [
+                              "interface McpToolResult {",
+                              "  content: Array<{ type: string; text?: string; [k: string]: unknown }>;",
+                              "  structuredContent?: unknown;",
+                              "  isError?: boolean;",
+                              "}",
+                              "interface McpProfileHandle {",
+                              "  /** Render TypeScript signatures for remote MCP tools (optional substring filter). */",
+                              "  help(filter?: string | { filter?: string }): Promise<string>;",
+                              "  /** List raw MCP tool definitions from the connected server. */",
+                              "  tools(): Promise<{ tools: unknown[] }>;",
+                              "  /** Call any remote MCP tool directly by name as a method (reuses one MCP connection). */",
+                              "  [toolName: string]: (args?: Record<string, unknown>) => Promise<McpToolResult>;",
+                              "}",
+                          ].join("\n"),
+                          callableSignature:
+                              "(target: string | { name: string }): McpProfileHandle",
+                      }
+                    : {};
             result.push({
                 ...(decl.callable === undefined ? {} : { callable: decl.callable }),
+                ...mcpCallableMeta,
                 extensionId: registration.extensionId,
                 id: decl.id,
                 methods: methods.map((method) => ({

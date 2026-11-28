@@ -1,0 +1,182 @@
+import {
+    controlErrorCodes,
+    createRemoteError,
+    type JsonValue,
+} from "@portable-devshell/shared";
+
+import type { InstanceRegistry } from "../../instance/Api.js";
+import type {
+    ToolCallDefinitionRegistration,
+    ToolCallRegistry,
+} from "../../toolcall/Api.js";
+import type { CodeExecutionPrincipal, CodePort } from "../Api.js";
+import { codeEvalDefinition, codeEvalToolName } from "./Definition.js";
+
+export { codeEvalDefinition, codeEvalToolName };
+
+export function installCodeTools(
+    code: CodePort,
+    instances: InstanceRegistry,
+    changes: { onChange(listener: () => void): () => void },
+    hooks: ToolCallRegistry,
+): () => void {
+    const registrations = new Map<string, ToolCallDefinitionRegistration>();
+    const definition = codeEvalDefinition();
+
+    const sync = () => {
+        const exposed = new Set(
+            instances
+                .list()
+                .filter((instance) => instance.config.mcpEnabled)
+                .map((instance) => instance.config.name),
+        );
+        for (const [instance, registration] of registrations) {
+            if (exposed.has(instance)) continue;
+            registration.dispose();
+            registrations.delete(instance);
+        }
+        for (const instance of exposed) {
+            if (registrations.has(instance)) continue;
+            registrations.set(instance, hooks.register(instance, [definition]));
+        }
+    };
+
+    sync();
+    const stopSync = changes.onChange(sync);
+    const unregisterExecute = hooks.registerExecute(
+        codeEvalToolName,
+        async (callId, rawInput, value, signal) => {
+            signal?.throwIfAborted();
+            const parsed = readCodeEvalToolInput(rawInput);
+            const instanceName = value.context.instance;
+            const descriptor = instances.get(instanceName);
+            const allowedExtensions = descriptor?.config.modelExtensions ?? [];
+            const principal: CodeExecutionPrincipal = Object.freeze({
+                allowedExtensions,
+                audience: "model",
+                ...(value.context.ctxId === undefined
+                    ? {}
+                    : { ctxId: value.context.ctxId }),
+                instance: instanceName,
+                localOwner: false,
+                requestId: callId,
+                ...(value.context.workspace === undefined
+                    ? {}
+                    : { workspace: value.context.workspace }),
+            });
+
+            if (parsed.describe !== undefined) {
+                const described = code.describe(
+                    {
+                        ...(parsed.filter === undefined
+                            ? {}
+                            : { filter: parsed.filter }),
+                        instance: instanceName,
+                        ...(parsed.describe.length === 0
+                            ? {}
+                            : { target: parsed.describe }),
+                    },
+                    principal,
+                );
+                return {
+                    dts: described.dts,
+                    mode: "describe",
+                    namespaces: [...described.namespaces],
+                } as JsonValue;
+            }
+
+            const result = await code.eval(
+                {
+                    source: parsed.source!,
+                    ...(parsed.timeoutMs === undefined
+                        ? {}
+                        : { timeoutMs: parsed.timeoutMs }),
+                },
+                {
+                    principal,
+                    ...(signal === undefined ? {} : { signal }),
+                },
+            );
+            return {
+                hasValue: result.hasValue,
+                logs: result.logs as unknown as JsonValue,
+                meta: result.meta as unknown as JsonValue,
+                mode: "eval",
+                ...(result.hasValue ? { value: result.value ?? null } : {}),
+            } as JsonValue;
+        },
+    );
+
+    return () => {
+        unregisterExecute();
+        stopSync();
+        for (const registration of registrations.values()) registration.dispose();
+        registrations.clear();
+    };
+}
+
+function readCodeEvalToolInput(input: JsonValue): {
+    describe?: string;
+    filter?: string;
+    source?: string;
+    timeoutMs?: number;
+} {
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+        throw invalid("code_eval input must be an object.");
+    }
+    const allowed = new Set(["describe", "filter", "source", "timeoutMs"]);
+    for (const key of Object.keys(input)) {
+        if (!allowed.has(key)) {
+            throw invalid(`code_eval received unknown field "${key}".`);
+        }
+    }
+    const describe =
+        input.describe === undefined
+            ? undefined
+            : expectString(input.describe, "describe");
+    const filter =
+        input.filter === undefined
+            ? undefined
+            : expectString(input.filter, "filter");
+    const source =
+        input.source === undefined
+            ? undefined
+            : expectString(input.source, "source");
+    let timeoutMs: number | undefined;
+    if (input.timeoutMs !== undefined) {
+        if (
+            typeof input.timeoutMs !== "number" ||
+            !Number.isSafeInteger(input.timeoutMs) ||
+            input.timeoutMs <= 0 ||
+            input.timeoutMs > 600_000
+        ) {
+            throw invalid("code_eval timeoutMs must be an integer between 1 and 600000.");
+        }
+        timeoutMs = input.timeoutMs;
+    }
+    if ((describe === undefined) === (source === undefined)) {
+        throw invalid('code_eval requires exactly one of "source" or "describe".');
+    }
+    if (source !== undefined && source.trim().length === 0) {
+        throw invalid("code_eval source must be a non-empty string.");
+    }
+    return {
+        ...(describe === undefined ? {} : { describe }),
+        ...(filter === undefined ? {} : { filter }),
+        ...(source === undefined ? {} : { source }),
+        ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    };
+}
+
+function expectString(value: JsonValue, field: string): string {
+    if (typeof value === "string") return value;
+    throw invalid(`code_eval ${field} must be a string.`);
+}
+
+function invalid(message: string): Error {
+    return createRemoteError({
+        code: controlErrorCodes.codeEvalInvalid,
+        message,
+        retryable: false,
+    });
+}

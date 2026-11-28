@@ -30,6 +30,7 @@ export interface CodeExecutionPrincipal {
 
 export interface CodeMethodDescriptor {
     readonly audiences: readonly CodeAudience[];
+    readonly description?: string;
     readonly example?: string;
     readonly inputSchema: JsonValue;
     readonly name: string;
@@ -39,6 +40,9 @@ export interface CodeMethodDescriptor {
 
 export interface CodeObjectDescriptor {
     readonly callable?: boolean;
+    readonly callableExample?: string;
+    readonly callableInterface?: string;
+    readonly callableSignature?: string;
     readonly extensionId?: string;
     readonly id: string;
     readonly methods: readonly CodeMethodDescriptor[];

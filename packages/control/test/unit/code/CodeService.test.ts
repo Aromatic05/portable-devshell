@@ -361,15 +361,106 @@ test("CodeService produces self-healing Proxy/schema errors, .d.ts help, and clo
         {
             source: `
                 const s = devshell.session("github");
-                return await s.ping({ hello: "world" });
+                const keys = Object.getOwnPropertyNames(s);
+                const protoOk = Object.getPrototypeOf(s) !== null;
+                const pinged = await s.ping({ hello: "world" });
+                return { keys, pinged, protoOk };
             `,
         },
         { principal: createTestPrincipal() },
     );
     assert.deepEqual(handleResult.value, {
-        handleId: 'handle:"github"',
-        input: { hello: "world" },
-        method: "ping",
+        keys: ["help", "tools"],
+        pinged: {
+            handleId: 'handle:"github"',
+            input: { hello: "world" },
+            method: "ping",
+        },
+        protoOk: true,
     });
     assert.deepEqual(closedHandles, ['handle:"github"']);
+});
+
+test("DtsEmitter and Validate expand JSON Schema $ref/$defs and support method-level drill-down", async () => {
+    const provider: CodeObjectProvider = {
+        describe: () => [
+            {
+                id: "file",
+                methods: [
+                    {
+                        audiences: ["native", "model"],
+                        description:
+                            "Read one or more files from the workspace.\nContent lines include `N:` prefixes; use selector `1-10:raw` for exact ranges.",
+                        inputSchema: {
+                            $defs: {
+                                FileReadRequest: {
+                                    additionalProperties: false,
+                                    properties: {
+                                        path: {
+                                            description: "Workspace-relative file path.",
+                                            type: "string",
+                                        },
+                                        selector: {
+                                            description: "Optional line selector such as 1-20:raw.",
+                                            type: "string",
+                                        },
+                                        view: {
+                                            $ref: "#/$defs/FileReadView",
+                                        },
+                                    },
+                                    required: ["path"],
+                                    type: "object",
+                                },
+                                FileReadView: {
+                                    enum: ["auto", "content", "metadata", "outline"],
+                                    type: "string",
+                                },
+                            },
+                            additionalProperties: false,
+                            properties: {
+                                files: {
+                                    items: { $ref: "#/$defs/FileReadRequest" },
+                                    type: "array",
+                                },
+                            },
+                            required: ["files"],
+                            type: "object",
+                        },
+                        name: "read",
+                        summary: "Read one or more files from the workspace.",
+                    },
+                ],
+                scopeLevel: "instance",
+                summary: "File inspection.",
+            },
+        ],
+        invoke: async () => ({ files: [] }),
+        owns: (id) => id === "file",
+    };
+
+    const service = new CodeService({ providers: [provider] });
+    const principal = createTestPrincipal();
+
+    // Namespace .d.ts expands $ref into structured object fields instead of unknown[]
+    const nsDts = service.describe({ target: "file" }, principal).dts;
+    assert.match(nsDts, /files: \{ path: string; selector\?: string; view\?: "auto" \| "content" \| "metadata" \| "outline" \}\[\]/u);
+
+    // Exact method drill-down renders full untruncated description + field docs
+    const methodDts = service.describe({ target: "file.read" }, principal).dts;
+    assert.match(methodDts, /Content lines include `N:` prefixes/u);
+    assert.match(methodDts, /files\[\]\.selector: Optional line selector/u);
+    assert.match(methodDts, /declare function devshell\.file\.read\(/u);
+
+    // Nested validation resolves $ref and rejects string elements with full expanded signature
+    await assert.rejects(
+        service.eval(
+            {
+                instance: "alpha-local",
+                source: 'await devshell.file.read({ files: ["README.md"] })',
+                workspace: "/repo",
+            },
+            { principal },
+        ),
+        /files\[0\] must be an object \(got string\)[\s\S]*path: string/u,
+    );
 });

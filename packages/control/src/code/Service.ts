@@ -25,7 +25,7 @@ import {
     QuickJsEngine,
     type QuickJsHostBridge,
 } from "./runtime/Engine.js";
-import { emitObjectDts, emitOverviewDts } from "./schema/DtsEmitter.js";
+import { emitMethodDts, emitObjectDts, emitOverviewDts } from "./schema/DtsEmitter.js";
 import { validateMethodInput } from "./schema/Validate.js";
 
 export class CodeService implements CodeRuntime {
@@ -90,14 +90,14 @@ export class CodeService implements CodeRuntime {
         ): Promise<string | undefined> => {
             if (requested === undefined) return activeInstance;
             if (principal.audience === "native") return requested;
-            if (requested === principal.instance) {
+            if (requested === "current" && principal.instance !== undefined) {
                 if (principal.ctxId !== undefined && this.#contexts !== undefined) {
                     await this.#contexts.registry.assertInstanceAvailable(
                         principal.ctxId,
-                        requested,
+                        principal.instance,
                     );
                 }
-                return requested;
+                return principal.instance;
             }
             if (principal.ctxId === undefined || this.#contexts === undefined) {
                 throw new Error(
@@ -116,9 +116,18 @@ export class CodeService implements CodeRuntime {
             return resolved;
         };
 
+        const activeInstanceLabel =
+            activeInstance === undefined
+                ? undefined
+                : principal.audience === "model"
+                  ? "current"
+                  : activeInstance;
+
         const bridge: QuickJsHostBridge = {
             catalog: buildBootstrapCatalog({
-                ...(activeInstance === undefined ? {} : { activeInstance }),
+                ...(activeInstanceLabel === undefined
+                    ? {}
+                    : { activeInstance: activeInstanceLabel }),
                 ...(activeWorkspace === undefined ? {} : { activeWorkspace }),
                 audience: principal.audience,
                 objects: descriptors,
@@ -248,19 +257,27 @@ export class CodeService implements CodeRuntime {
                         throw new Error(`Instance ${resolvedInstance} is unavailable.`);
                     }
                 }
+                const publicInstance =
+                    principal.audience === "model"
+                        ? call.instance === undefined ||
+                          call.instance === "current" ||
+                          call.instance === activeInstance
+                            ? "current"
+                            : call.instance
+                        : resolvedInstance;
                 if (this.#endpoint !== undefined) {
                     const envelope = await createProcessTransport(
                         this.#endpoint,
                         resolvedInstance,
                     ).snapshot(call.signal);
                     return {
-                        instance: resolvedInstance,
+                        instance: publicInstance,
                         state: envelope.snapshot.daemonState,
                         workspace,
                     };
                 }
                 return {
-                    instance: resolvedInstance,
+                    instance: publicInstance,
                     state: "ready",
                     workspace,
                 };
@@ -355,10 +372,16 @@ export class CodeService implements CodeRuntime {
         const dotIndex = normalized.indexOf(".");
         if (dotIndex > 0) {
             const ns = normalized.slice(0, dotIndex);
-            const methodFilter = normalized.slice(dotIndex + 1);
+            const methodName = normalized.slice(dotIndex + 1);
             const parent = objects.find((obj) => obj.id === ns);
             if (parent !== undefined) {
-                return emitObjectDts(parent, filter ?? methodFilter);
+                const exactMethod = parent.methods.find(
+                    (method) => method.name === methodName,
+                );
+                if (exactMethod !== undefined && filter === undefined) {
+                    return emitMethodDts(parent, exactMethod);
+                }
+                return emitObjectDts(parent, filter ?? methodName);
             }
         }
         return [
