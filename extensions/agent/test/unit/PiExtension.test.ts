@@ -162,6 +162,19 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
                 name: "code_eval",
             },
             {
+                description: "Edit files",
+                inputSchema: {
+                    additionalProperties: false,
+                    properties: {
+                        changes: { minLength: 1, type: "string" },
+                        resultDetail: { enum: ["summary", "diff"], type: "string" },
+                    },
+                    required: ["changes"],
+                    type: "object",
+                },
+                name: "file_edit",
+            },
+            {
                 description: "Manage tasks",
                 inputSchema: {
                     additionalProperties: false,
@@ -206,8 +219,10 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
     });
 
     const codeEvalTool = registeredTools.get("code_eval");
+    const fileEditTool = registeredTools.get("file_edit");
     const taskManageTool = registeredTools.get("task_manage");
     assert.notEqual(codeEvalTool, undefined);
+    assert.notEqual(fileEditTool, undefined);
     assert.notEqual(taskManageTool, undefined);
     assert.deepEqual(codeEvalTool?.parameters, {
         additionalProperties: false,
@@ -268,7 +283,7 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
     );
 
     const openaiGrammarTools = openaiResponses.convertResponsesTools(
-        [codeEvalTool!, taskManageTool!],
+        [codeEvalTool!, fileEditTool!, taskManageTool!],
         { strict: false, supportsOpenAIGrammarTools: true },
     );
     assert.equal(openaiGrammarTools[0]?.type, "custom");
@@ -277,13 +292,71 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
         syntax: "lark",
         type: "grammar",
     });
-    assert.equal(openaiGrammarTools[1]?.type, "function");
+    assert.equal(openaiGrammarTools[1]?.type, "custom");
+    assert.equal(openaiGrammarTools[1]?.name, "file_edit");
+    assert.equal(
+        (openaiGrammarTools[1]?.format as { syntax?: string; type?: string })?.type,
+        "grammar",
+    );
+    assert.equal(
+        (openaiGrammarTools[1]?.format as { syntax?: string })?.syntax,
+        "lark",
+    );
+    assert.match(
+        (openaiGrammarTools[1]?.format as { definition?: string })?.definition ?? "",
+        /\*\*\* Begin Patch[\s\S]*\*\*\* End Patch/u,
+    );
+    assert.match(fileEditTool?.description ?? "", /\*\*\* Begin Patch/u);
+    assert.equal(openaiGrammarTools[2]?.type, "function");
 
     const openaiFallbackTools = openaiResponses.convertResponsesTools(
-        [codeEvalTool!],
+        [codeEvalTool!, fileEditTool!],
         { strict: false, supportsOpenAIGrammarTools: false },
     );
     assert.equal(openaiFallbackTools[0]?.type, "function");
+    assert.equal(openaiFallbackTools[1]?.type, "function");
+
+    // Remote-enabled file_edit exposes `instance` and must stay a regular JSON tool.
+    let remoteFileEditTool: PiToolLike | undefined;
+    const remoteExtension = createDevshellPiExtension(
+        {
+            target: { instance: "worker-a", workspace: "/repo" },
+            modelTools: projectAgentModelTools(
+                [
+                    {
+                        description: "Edit files",
+                        inputSchema: {
+                            additionalProperties: false,
+                            properties: {
+                                changes: { minLength: 1, type: "string" },
+                                instance: { type: "string" },
+                            },
+                            required: ["changes"],
+                            type: "object",
+                        },
+                        name: "file_edit",
+                    },
+                ],
+                { remoteManagement: true },
+            ),
+            tools: [],
+            async callTool() {
+                return {};
+            },
+            close() {},
+        },
+        { closeSessionOnShutdown: false },
+    );
+    await remoteExtension({
+        getCommands: () => [],
+        on() {},
+        registerCommand() {},
+        registerTool(tool) {
+            remoteFileEditTool = tool;
+        },
+        sendUserMessage() {},
+    });
+    assert.equal(remoteFileEditTool?.constrainedSampling, undefined);
 
     // Ensure task_manage keeps top-level properties for Anthropic/Google/OpenAI compatibility.
     const taskManageParams = taskManageTool!.parameters as Record<string, unknown>;

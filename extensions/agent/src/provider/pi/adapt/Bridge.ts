@@ -149,6 +149,44 @@ const PI_CODE_EVAL_SAMPLING: NonNullable<PiToolLike["constrainedSampling"]> = {
     },
 };
 
+const PI_FILE_EDIT_DESCRIPTION =
+    "Apply one ordered multi-file change set (raw *** Begin Patch / *** End Patch text, no JSON or code fence); stops on first failure. Operations: *** Add File:, *** Rewrite File: (+ on every line), *** Delete File:, *** Update File: (optional *** Move to:, @@ or @@ <exact preceding line> hunks with space/-/+ lines strictly after the anchor, optional *** Beginning/End of File). Update matches exact context (3-way merge if read); Rewrite/Delete require prior read.";
+
+const PI_FILE_EDIT_LARK_GRAMMAR = [
+    "start: begin_patch operation+ end_patch",
+    "",
+    'begin_patch: "*** Begin Patch" LF',
+    'end_patch: "*** End Patch" LF?',
+    "",
+    "operation: add_file | delete_file | rewrite_file | update_file",
+    "",
+    'add_file: "*** Add File: " PATH LF add_line*',
+    'rewrite_file: "*** Rewrite File: " PATH LF add_line*',
+    'delete_file: "*** Delete File: " PATH LF',
+    'update_file: "*** Update File: " PATH LF (move_to update_hunk* | update_hunk+)',
+    "",
+    'move_to: "*** Move to: " PATH LF',
+    "update_hunk: hunk_header hunk_line+ hunk_boundary?",
+    'hunk_header: "@@" (" " /[^\\n]+/)? LF',
+    "hunk_line: context_line | delete_line | add_line | blank_line",
+    'hunk_boundary: ("*** Beginning of File" | "*** End of File") LF',
+    "",
+    'add_line: "+" /[^\\n]*/ LF',
+    'delete_line: "-" /[^\\n]*/ LF',
+    'context_line: " " /[^\\n]*/ LF',
+    "blank_line: LF",
+    "",
+    "PATH: /[^\\s\\n][^\\n]*/",
+    'LF: "\\n"',
+].join("\n");
+
+const PI_FILE_EDIT_SAMPLING: NonNullable<PiToolLike["constrainedSampling"]> = {
+    type: "grammar",
+    variants: {
+        openai_lark: PI_FILE_EDIT_LARK_GRAMMAR,
+    },
+};
+
 export interface DevshellPiExtensionAttachOptions {
     standaloneResources?: boolean;
 }
@@ -316,8 +354,15 @@ function toPiTool(
     taskHandles?: AgentTaskHandleRegistry,
 ): PiToolLike {
     const codeEval = definition.name === "code_eval";
+    const fileEditFreeform =
+        definition.name === "file_edit" &&
+        hasOnlySingleRequiredStringProperty(definition.inputSchema, "changes");
     return {
-        description: codeEval ? PI_CODE_EVAL_DESCRIPTION : definition.description,
+        description: codeEval
+            ? PI_CODE_EVAL_DESCRIPTION
+            : fileEditFreeform
+              ? PI_FILE_EDIT_DESCRIPTION
+              : definition.description,
         async execute(toolCallId, params, signal, onUpdate) {
             signal?.throwIfAborted();
             const updateCursor = !hasExplicitAgentTaskCursor(
@@ -404,7 +449,9 @@ function toPiTool(
             : (definition.inputSchema as TSchema),
         ...(codeEval
             ? { constrainedSampling: PI_CODE_EVAL_SAMPLING }
-            : {}),
+            : fileEditFreeform
+              ? { constrainedSampling: PI_FILE_EDIT_SAMPLING }
+              : {}),
         ...(definition.name === "file_edit"
             ? { renderShell: "self" as const }
             : {}),
@@ -450,4 +497,40 @@ function structuredPiToolErrorResult(error: PiToolErrorPayload): JsonValue {
 
 function isNamespacedToolErrorCode(code: string): boolean {
     return /^[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/u.test(code);
+}
+
+function hasOnlySingleRequiredStringProperty(
+    schema: JsonValue,
+    propertyName: string,
+): boolean {
+    if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+        return false;
+    }
+    if (schema.type !== "object") return false;
+    const properties = schema.properties;
+    if (
+        typeof properties !== "object" ||
+        properties === null ||
+        Array.isArray(properties)
+    ) {
+        return false;
+    }
+    const propertyNames = Object.keys(properties);
+    if (propertyNames.length !== 1 || propertyNames[0] !== propertyName) {
+        return false;
+    }
+    const property = properties[propertyName];
+    if (
+        typeof property !== "object" ||
+        property === null ||
+        Array.isArray(property) ||
+        property.type !== "string"
+    ) {
+        return false;
+    }
+    return (
+        Array.isArray(schema.required) &&
+        schema.required.length === 1 &&
+        schema.required[0] === propertyName
+    );
 }
