@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { launchInstalledPi } from "../../src/builtin/pi/PiLauncher.ts";
@@ -193,4 +194,53 @@ test("direct Pi preserves an explicit PI_CODING_AGENT_DIR", async () => {
         );
     });
     assert.notEqual(process.cwd(), h.projectDirectory);
+});
+
+test("direct Pi resolves provider enablement from SQLite extension-data when legacy providers.json is absent", async () => {
+    const h = await createLauncherHarness();
+    await rm(
+        join(
+            h.devshellHome,
+            "control",
+            "extensions",
+            "state",
+            "agent",
+            "providers.json",
+        ),
+    );
+    const dbDir = join(
+        h.dataHome,
+        "portable-devshell",
+        "extension-data",
+        "agent",
+    );
+    await mkdir(dbDir, { recursive: true });
+    const db = new DatabaseSync(join(dbDir, "providers.sqlite3"));
+    try {
+        db.exec(
+            "CREATE TABLE provider_registry (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot TEXT NOT NULL)",
+        );
+        db.prepare(
+            "INSERT INTO provider_registry (id, snapshot) VALUES (1, ?)",
+        ).run(
+            JSON.stringify({
+                providers: {
+                    pi: {
+                        enabled: true,
+                        installedVersion: "0.1.3",
+                    },
+                },
+                schemaVersion: 2,
+            }),
+        );
+    } finally {
+        db.close();
+    }
+
+    await withPiLaunchEnvironment(h, undefined, async () => {
+        await launchInstalledPi([], process.env, h.home);
+        const capture = JSON.parse(await readFile(h.capturePath, "utf8"));
+        assert.equal(capture.cwd, h.projectDirectory);
+        assert.equal(capture.workspace, h.projectDirectory);
+    });
 });
