@@ -153,7 +153,7 @@ fn sequential_four_k_window_reads_merge_without_crediting_unseen_lines() {
         "2",
         "file_edit",
         json!({
-            "changes": format!("*** Begin Edit\n*** Patch File: ./paged.txt\n@@\n-{}\n+WRONG\n*** End Edit", rows[220])
+            "changes": "*** Begin Patch\n*** Update File: ./paged.txt\n@@\n+WRONG\n*** End of File\n*** End Patch"
         }),
     );
     assert_eq!(
@@ -176,7 +176,7 @@ fn sequential_four_k_window_reads_merge_without_crediting_unseen_lines() {
         "4",
         "file_edit",
         json!({
-            "changes": format!("*** Begin Edit\n*** Patch File: ./paged.txt\n@@\n-{}\n+WRONG\n*** End Edit", rows[310])
+            "changes": "*** Begin Patch\n*** Update File: ./paged.txt\n@@\n+WRONG\n*** End of File\n*** End Patch"
         }),
     );
     assert_eq!(
@@ -227,7 +227,7 @@ fn over_four_k_output_budget_does_not_credit_full_unseen_source() {
         "2",
         "file_edit",
         json!({
-            "changes": format!("*** Begin Edit\n*** Patch File: ./oversized.txt\n@@\n-{}\n+WRONG\n*** End Edit", rows[100])
+            "changes": "*** Begin Edit\n*** Rewrite File: ./oversized.txt\nWRONG\n*** End Edit"
         }),
     );
     assert_eq!(edit["error"]["code"], "file.snapshotRequired", "{edit}");

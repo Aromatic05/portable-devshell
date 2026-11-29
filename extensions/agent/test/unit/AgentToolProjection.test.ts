@@ -45,7 +45,7 @@ test("Agent model tools project compact descriptions while retaining essential g
         },
     ]);
     assert.match(tools[0]!.description, /ordered multi-file change set/u);
-    assert.match(tools[0]!.description, /coverage/u);
+    assert.match(tools[0]!.description, /Rewrite\/Delete require prior read/u);
     const input = tools[0]!.inputSchema as {
         $defs?: unknown;
         $schema?: unknown;

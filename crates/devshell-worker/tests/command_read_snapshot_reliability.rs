@@ -134,14 +134,15 @@ fn twenty_concurrent_contexts_remain_isolated_and_can_patch_their_own_files() {
         "CONCURRENCY total=20 initial_retryable_rejections={}",
         rejected.len()
     );
-    let wrong = patch(
+    let wrong = call(
         &env,
         instance,
         "wrong",
         "ctx-1",
-        "concurrent/file_0.txt",
-        "target_0",
-        "bad",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Edit\n*** Rewrite File: ./concurrent/file_0.txt\nbad\n*** End Edit"
+        }),
     );
     assert_eq!(wrong["error"]["code"], "file.snapshotRequired", "{wrong}");
     for index in 0..20 {
@@ -272,14 +273,15 @@ fn binary_and_oversize_sources_do_not_get_credit() {
             json!({"command": format!("head -n 1 {file}"), "waitMs":5000}),
         );
         assert_eq!(read["type"], "reply", "{read}");
-        let edited = patch(
+        let edited = call(
             &env,
             instance,
             &format!("e-{i}"),
             &format!("ctx-{i}"),
-            file,
-            "target",
-            "patched",
+            "file_edit",
+            json!({
+                "changes": format!("*** Begin Edit\n*** Rewrite File: ./{file}\npatched\n*** End Edit")
+            }),
         );
         assert_eq!(edited["error"]["code"], "file.snapshotRequired", "{edited}");
     }
@@ -319,14 +321,15 @@ fn background_task_read_is_credited_to_context_that_consumes_the_output() {
         read["message"]["stdout"].as_str().is_some_and(|output| output.lines().any(|line| line == "outcome")),
         "{read}"
     );
-    let wrong = patch(
+    let wrong = call(
         &env,
         instance,
         "3",
         "ctx-a",
-        "source.txt",
-        "outcome",
-        "wrong",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Edit\n*** Rewrite File: ./source.txt\nwrong\n*** End Edit"
+        }),
     );
     assert_eq!(wrong["error"]["code"], "file.snapshotRequired", "{wrong}");
     let right = patch(

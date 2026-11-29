@@ -50,7 +50,7 @@ impl ToolHandler for FileEditTool {
     fn catalog_entry(&self) -> ToolCatalogEntry {
         crate::tool::contract::catalog_entry_with_meta::<FileChangeSetInput, FileChangeSetOutput>(
             &self.name,
-            "Apply one ordered multi-file change set. Establish edit coverage with file_read, file_grep or recognized command output before changing existing content; successful edits retain coverage. Later operations do not execute after a failure; inspect results before retrying.".to_string(),
+            "Apply one ordered multi-file change set. Context-anchored Update patches verify exact matches and guard against concurrent edits when read; Rewrite, Delete, Move, and unanchored inserts require prior read/grep coverage. Later operations do not execute after a failure; inspect results before retrying.".to_string(),
             [ToolCapability::Write],
             serde_json::json!({
                 "devshell": { "mcp": {
@@ -193,7 +193,17 @@ impl FileEditTool {
                     let base = if entry.known {
                         None
                     } else {
-                        Some(self.edit_base(call, &display, &resolved)?)
+                        match self.edit_base(call, &display, &resolved) {
+                            Ok(snapshot) => Some(snapshot),
+                            Err(error)
+                                if error.code == "file.snapshotRequired"
+                                    && patch_is_self_anchored(&patch)
+                                    && within_unread_patch_limit(&resolved) =>
+                            {
+                                None
+                            }
+                            Err(error) => return Err(error),
+                        }
                     };
                     entry.known = true;
                     virtual_entries.insert(resolved.clone(), entry);
@@ -352,41 +362,57 @@ impl FileEditTool {
                         patch,
                         base,
                     } => {
-                        let base = require_bound_base(base)?;
+                        let self_anchored = patch_is_self_anchored(&patch);
+                        if base.is_none()
+                            && (!self_anchored || !within_unread_patch_limit(&path))
+                        {
+                            return Err(snapshot_required(&path));
+                        }
                         let current = semantic_current(call, &display, &path, &virtual_files)?;
-                        let (original, may_merge) = match &base.content {
-                            SnapshotContent::Full(content) => (content.clone(), true),
-                            SnapshotContent::Sparse => {
-                                require_revision(&base, &current)?;
-                                (current.normalized(), false)
+                        let (normalized, seen) = if let Some(base) = base {
+                            let (original, may_merge) = match &base.content {
+                                SnapshotContent::Full(content) => (content.clone(), true),
+                                SnapshotContent::Sparse => {
+                                    require_revision(&base, &current)?;
+                                    (current.normalized(), false)
+                                }
+                            };
+                            let application = context_patch::apply(&original, &patch)?;
+                            if !application.unanchored_required_lines.is_empty() {
+                                require_coverage(call, &base, &application.unanchored_required_lines)?;
                             }
-                        };
-                        let application = context_patch::apply(&original, &patch)?;
-                        require_coverage(call, &base, &application.required_lines)?;
-                        let (normalized, merged) = if current.revision == base.revision {
-                            (application.normalized.clone(), false)
-                        } else if may_merge {
-                            (
-                                diff::merge_changes(
-                                    &original,
-                                    &current.normalized(),
+                            let (normalized, merged) = if current.revision == base.revision {
+                                (application.normalized.clone(), false)
+                            } else if may_merge {
+                                (
+                                    diff::merge_changes(
+                                        &original,
+                                        &current.normalized(),
+                                        &application.normalized,
+                                    )?,
+                                    true,
+                                )
+                            } else {
+                                return Err(revision_mismatch());
+                            };
+                            let seen = if merged {
+                                diff::rebase_generated_coverage(
                                     &application.normalized,
-                                )?,
-                                true,
-                            )
+                                    &normalized,
+                                    &application.resulting_known_lines,
+                                )
+                            } else {
+                                application.remap_seen_lines(&base.seen_lines)
+                            };
+                            (normalized, seen)
                         } else {
-                            return Err(revision_mismatch());
+                            if !self_anchored {
+                                return Err(snapshot_required(&path));
+                            }
+                            let application = context_patch::apply(&current.normalized(), &patch)?;
+                            (application.normalized, application.resulting_known_lines)
                         };
                         let updated = TextFile::from_normalized(&current, &normalized)?;
-                        let seen = if merged {
-                            diff::rebase_generated_coverage(
-                                &application.normalized,
-                                &normalized,
-                                &application.resulting_known_lines,
-                            )
-                        } else {
-                            application.remap_seen_lines(&base.seen_lines)
-                        };
                         let snapshot = semantic_snapshot(&path, &updated, seen);
                         virtual_files.insert(path.clone(), Some(SemanticFile { text: updated }));
                         local_snapshots.insert(path, snapshot);
@@ -737,23 +763,94 @@ impl FileEditTool {
         detail: FileChangeResultDetail,
         local_snapshots: &mut HashMap<PathBuf, ContextFileSnapshot>,
     ) -> Result<FileChangeOperationOutput, ToolError> {
-        let base = require_bound_base(base)?;
+        let self_anchored = patch_is_self_anchored(&patch);
         let resolved = rebind_for_execution(call, &display, &path)?;
         let lock = self.state.write_lock(&path);
         let _guard = lock.lock().unwrap();
-        if matches!(base.content, SnapshotContent::Sparse)
-            && detail == FileChangeResultDetail::Summary
-        {
-            return self.execute_sparse_patch(
-                call,
-                index,
-                display,
-                path,
-                patch,
-                base,
+        if let Some(base) = base {
+            if matches!(base.content, SnapshotContent::Sparse)
+                && detail == FileChangeResultDetail::Summary
+            {
+                return self.execute_sparse_patch(
+                    call,
+                    index,
+                    display,
+                    path,
+                    patch,
+                    base,
+                    &resolved,
+                    local_snapshots,
+                );
+            }
+            let current = TextFile::read_file(
+                resolved
+                    .open_file()
+                    .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
+                &call.cancellation,
+            )?;
+            let (original, may_merge) = match &base.content {
+                SnapshotContent::Full(content) => (content.clone(), true),
+                SnapshotContent::Sparse => {
+                    require_revision(&base, &current)?;
+                    (current.normalized(), false)
+                }
+            };
+            let application = context_patch::apply(&original, &patch)?;
+            if !application.unanchored_required_lines.is_empty() {
+                require_coverage(call, &base, &application.unanchored_required_lines)?;
+            }
+            let (normalized, merged) = if current.revision == base.revision {
+                (application.normalized.clone(), false)
+            } else if may_merge {
+                (
+                    diff::merge_changes(&original, &current.normalized(), &application.normalized)?,
+                    true,
+                )
+            } else {
+                return Err(revision_mismatch());
+            };
+            let updated = TextFile::from_normalized(&current, &normalized)?;
+            publish_text(
                 &resolved,
-                local_snapshots,
+                &updated,
+                Some(&current.revision),
+                &call.cancellation,
+            )?;
+
+            let seen = if merged {
+                diff::rebase_generated_coverage(
+                    &application.normalized,
+                    &normalized,
+                    &application.resulting_known_lines,
+                )
+            } else {
+                application.remap_seen_lines(&base.seen_lines)
+            };
+            let snapshot = self.remember_with_seen(call, &path, &updated, seen);
+            local_snapshots.insert(path.clone(), snapshot);
+            let mut output = applied_text_output(
+                index,
+                FileChangeAction::Patch,
+                display,
+                merged,
+                &current.normalized(),
+                &updated.normalized(),
+                &updated,
             );
+            output.added_lines = (application.added_lines > 0).then_some(application.added_lines);
+            output.removed_lines =
+                (application.removed_lines > 0).then_some(application.removed_lines);
+            return Ok(output);
+        }
+
+        if !self_anchored
+            || resolved
+                .metadata()
+                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?
+                .len()
+                > FULL_SNAPSHOT_LIMIT as u64
+        {
+            return Err(snapshot_required(&path));
         }
         let current = TextFile::read_file(
             resolved
@@ -761,49 +858,22 @@ impl FileEditTool {
                 .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
             &call.cancellation,
         )?;
-        let (original, may_merge) = match &base.content {
-            SnapshotContent::Full(content) => (content.clone(), true),
-            SnapshotContent::Sparse => {
-                require_revision(&base, &current)?;
-                (current.normalized(), false)
-            }
-        };
-        let application = context_patch::apply(&original, &patch)?;
-        require_coverage(call, &base, &application.required_lines)?;
-        let (normalized, merged) = if current.revision == base.revision {
-            (application.normalized.clone(), false)
-        } else if may_merge {
-            (
-                diff::merge_changes(&original, &current.normalized(), &application.normalized)?,
-                true,
-            )
-        } else {
-            return Err(revision_mismatch());
-        };
-        let updated = TextFile::from_normalized(&current, &normalized)?;
+        let application = context_patch::apply(&current.normalized(), &patch)?;
+        let updated = TextFile::from_normalized(&current, &application.normalized)?;
         publish_text(
             &resolved,
             &updated,
             Some(&current.revision),
             &call.cancellation,
         )?;
-
-        let seen = if merged {
-            diff::rebase_generated_coverage(
-                &application.normalized,
-                &normalized,
-                &application.resulting_known_lines,
-            )
-        } else {
-            application.remap_seen_lines(&base.seen_lines)
-        };
-        let snapshot = self.remember_with_seen(call, &path, &updated, seen);
+        let snapshot =
+            self.remember_with_seen(call, &path, &updated, application.resulting_known_lines);
         local_snapshots.insert(path.clone(), snapshot);
         let mut output = applied_text_output(
             index,
             FileChangeAction::Patch,
             display,
-            merged,
+            false,
             &current.normalized(),
             &updated.normalized(),
             &updated,
@@ -833,7 +903,9 @@ impl FileEditTool {
             &call.cancellation,
         )?;
         require_revision_value(&base, &plan.inspection.metadata.revision)?;
-        require_coverage(call, &base, &plan.required_lines)?;
+        if !plan.unanchored_required_lines.is_empty() {
+            require_coverage(call, &base, &plan.unanchored_required_lines)?;
+        }
         let seen = plan.remap_seen_lines(&base.seen_lines);
         let target = resolved
             .target()
@@ -1125,12 +1197,21 @@ fn bind_local_snapshot(
             path,
             patch,
             base,
-        } => Ok(PreparedOperation::Patch {
-            display,
-            base: Some(resolve_operation_base(base, local, &path)?),
-            path,
-            patch,
-        }),
+        } => {
+            let resolved = base.or_else(|| local.get(&path).cloned());
+            if resolved.is_none() && !patch_is_self_anchored(&patch) {
+                return Err(ToolError::new(
+                    "tool.internalError",
+                    format!("change-set snapshot chain is missing {}", path.display()),
+                ));
+            }
+            Ok(PreparedOperation::Patch {
+                display,
+                base: resolved,
+                path,
+                patch,
+            })
+        }
         PreparedOperation::Rewrite {
             display,
             path,
@@ -1462,6 +1543,23 @@ fn require_coverage(
     .with_details(serde_json::json!({
         "missingLines": missing,
     })))
+}
+
+fn patch_is_self_anchored(patch: &context_patch::Patch) -> bool {
+    !patch.0.is_empty() && patch.0.iter().all(|hunk| !hunk.old_lines.is_empty())
+}
+
+fn within_unread_patch_limit(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|metadata| metadata.len() <= FULL_SNAPSHOT_LIMIT as u64)
+}
+
+fn snapshot_required(path: &Path) -> ToolError {
+    ToolError::retryable(
+        "file.snapshotRequired",
+        "file must be read or searched in this context before editing",
+    )
+    .with_details(serde_json::json!({ "path": path.display().to_string() }))
 }
 
 fn revision_mismatch() -> ToolError {

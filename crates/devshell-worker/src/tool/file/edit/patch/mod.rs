@@ -24,7 +24,9 @@ pub(super) struct Patch(pub(super) Vec<Hunk>);
 #[derive(Debug)]
 pub struct PatchApplication {
     pub normalized: String,
+    #[allow(dead_code)]
     pub required_lines: BTreeSet<usize>,
+    pub unanchored_required_lines: BTreeSet<usize>,
     pub resulting_known_lines: BTreeSet<usize>,
     pub added_lines: usize,
     pub removed_lines: usize,
@@ -73,6 +75,7 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
     )?;
 
     let mut line_edits = Vec::new();
+    let mut unanchored_required_lines = BTreeSet::new();
     let mut added_lines = 0usize;
     let mut removed_lines = 0usize;
     for (position, hunk) in &located {
@@ -81,11 +84,13 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
             required_lines.insert(position + offset + 1);
         }
         if hunk.old_lines.is_empty() && !lines.is_empty() {
-            required_lines.insert(match hunk.boundary {
+            let boundary_line = match hunk.boundary {
                 Boundary::Beginning => 1,
                 Boundary::End => lines.len(),
                 Boundary::Anywhere => unreachable!(),
-            });
+            };
+            required_lines.insert(boundary_line);
+            unanchored_required_lines.insert(boundary_line);
         }
         line_edits.push((*position, hunk.old_lines.len(), hunk.new_lines.len()));
         added_lines += changed.1;
@@ -106,6 +111,7 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
     Ok(PatchApplication {
         normalized,
         required_lines,
+        unanchored_required_lines,
         resulting_known_lines,
         added_lines,
         removed_lines,

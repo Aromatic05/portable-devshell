@@ -198,7 +198,7 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
         {
             compact: {
                 description:
-                    "Apply one ordered multi-file change set. Requires prior read/grep coverage on existing content; stops on first failure.",
+                    "Apply one ordered multi-file change set; stops on first failure. Update patches match exact context (3-way merge on concurrent edits if read); Rewrite/Delete require prior read.",
                 properties: {
                     changes:
                         "*** Begin Patch / *** End Patch with *** Add/Update/Delete/Rewrite File: (+ lines for Add/Rewrite; optional *** Move to: and @@ [anchor] hunks with space/-/+ lines, optional *** Beginning/End of File).",
