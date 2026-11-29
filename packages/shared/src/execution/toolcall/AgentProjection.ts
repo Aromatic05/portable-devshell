@@ -166,7 +166,7 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
         {
             compact: {
                 description:
-                    "Run JS in QuickJS sandbox with global `devshell` (top-level await, last expr returns). Prefer for chaining >=2 steps, filtering large outputs, concurrent Promise.all, or remote MCP (`devshell.mcp(p)`). Shapes: `file.glob`->{entries}, `file.read({files:[{path,view:'raw'}]})`->{files:[{path,content}]}, `bash.run`->{stdout,stderr,exitCode}. Pass `describe` instead of `source` for `.d.ts` docs.",
+                    "Run JS in QuickJS sandbox with global `devshell` (top-level await, last expr returns). Prefer for chaining >=2 steps, filtering large outputs, concurrent Promise.all, or remote MCP (`devshell.mcp(p)`). Shapes: `devshell.file.glob`->{entries}, `devshell.file.read({files:[{path,view:'raw'}]})`->{files:[{path,content}]}, `devshell.bash.run`->{stdout,stderr,exitCode}, `devshell.mcp(p).<tool>(args)`->{content,structuredContent?}. Pass `describe` instead of `source` for `.d.ts` docs.",
                 properties: {
                     describe:
                         "Namespace ('' overview, 'file', 'file.read', 'mcp') for .d.ts.",
@@ -1213,12 +1213,13 @@ function renderCodeEvalModelToolResult(
 
         const sections: string[] = [];
         if (header.length > 0) sections.push(header);
-        if (clippedLogs !== undefined && clippedLogs.text.length > 0) {
+        const hasLogs = clippedLogs !== undefined && clippedLogs.text.length > 0;
+        if (hasLogs) {
             sections.push(`logs:\n${clippedLogs.text}`);
             if (clippedLogs.clipped) sections.push("logsProjectionClipped=true");
         }
         if (clippedValue !== undefined) {
-            sections.push(`value:\n${clippedValue.text}`);
+            sections.push(hasLogs ? `---\n${clippedValue.text}` : clippedValue.text);
             if (clippedValue.clipped) {
                 sections.push("valueProjectionClipped=true");
             }

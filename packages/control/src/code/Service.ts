@@ -409,6 +409,9 @@ function buildInvocationContext(options: {
         parentCallId: options.parentCallId,
         requestId: options.principal.requestId,
         signal: options.signal,
+        ...(options.principal.toolCtxId === undefined
+            ? {}
+            : { toolCtxId: options.principal.toolCtxId }),
         ...(options.workingDirectory === undefined
             ? {}
             : { workingDirectory: options.workingDirectory }),

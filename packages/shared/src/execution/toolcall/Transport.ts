@@ -20,6 +20,7 @@ import type {
 } from "./Model.js";
 
 export interface ToolCallOptions {
+    ctxId?: string;
     onProgress?(progress: JsonValue): void;
     operationId?: string;
     recording?: "caller" | "host";
@@ -63,6 +64,7 @@ export function createToolTransport(
             }),
         callStreaming: async (toolName, input, workspace, options = {}) => {
             const stream = await port.open("callStream", {
+                ...(options.ctxId === undefined ? {} : { ctxId: options.ctxId }),
                 input,
                 ...(options.operationId === undefined
                     ? {}

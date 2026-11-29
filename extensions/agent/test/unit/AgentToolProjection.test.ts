@@ -469,8 +469,23 @@ test("Agent code_eval and environ_info results project into compact plain text",
     });
     assert.match(evalText, /^durationMs=42 toolCalls=3$/mu);
     assert.match(evalText, /logs:\n\[log\] step 1/u);
-    assert.match(evalText, /value:\n\{"ok":true,"count":4\}/u);
-    assert.doesNotMatch(evalText, /code_abc|truncatedLogs|truncatedValue/u);
+    assert.match(evalText, /---\n\{"ok":true,"count":4\}/u);
+    assert.doesNotMatch(evalText, /value:\n|code_abc|truncatedLogs|truncatedValue/u);
+
+    const evalNoLogs = projectAgentModelToolResult("code_eval", {
+        hasValue: true,
+        logs: [],
+        meta: {
+            callId: "code_def",
+            durationMs: 12,
+            toolCalls: 1,
+            truncatedLogs: false,
+            truncatedValue: false,
+        },
+        mode: "eval",
+        value: { stdout: "ok" },
+    });
+    assert.equal(evalNoLogs, 'durationMs=12 toolCalls=1\n{"stdout":"ok"}');
 
     const describeText = projectAgentModelToolResult("code_eval", {
         dts: "declare namespace devshell { const file: unknown; }",
@@ -890,6 +905,12 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
         const serialized = JSON.stringify(tool.inputSchema);
         assert.doesNotMatch(serialized, /"\$schema"|"\$defs"|"title"|"default"|"minLength":1|"minItems":1|"additionalProperties":false/u, tool.name);
     }
+
+    const codeEval = projected.find((entry) => entry.name === "code_eval")!;
+    assert.match(codeEval.description, /devshell\.file\.glob/u);
+    assert.match(codeEval.description, /devshell\.file\.read/u);
+    assert.match(codeEval.description, /devshell\.bash\.run/u);
+    assert.match(codeEval.description, /devshell\.mcp\(p\)\.<tool>\(args\)/u);
 
     for (const name of ["task_input", "task_inspect", "task_manage"]) {
         const tool = projected.find((entry) => entry.name === name)!;

@@ -81,9 +81,8 @@ export function createToolIngressRouteModule(
         "tool",
         {
             call: async (request, context) => {
-                const { input, recording, toolName, workspace } = readToolCall(
-                    request.payload,
-                );
+                const { ctxId, input, recording, toolName, workspace } =
+                    readToolCall(request.payload);
                 try {
                     return await ingress.call(
                         context.host,
@@ -91,7 +90,7 @@ export function createToolIngressRouteModule(
                         input,
                         {
                             requestId: context.requestId,
-                            ctxId: context.sourceHost,
+                            ctxId: ctxId ?? context.sourceHost,
                             source: context.peer,
                             workspace,
                         },
@@ -108,8 +107,14 @@ export function createToolIngressRouteModule(
         },
         {
             callStream: async (stream, request, context) => {
-                const { input, operationId, recording, toolName, workspace } =
-                    readToolCall(request.payload);
+                const {
+                    ctxId,
+                    input,
+                    operationId,
+                    recording,
+                    toolName,
+                    workspace,
+                } = readToolCall(request.payload);
                 let sendTail = Promise.resolve();
                 const emitProgress = (progress: JsonValue) => {
                     sendTail = sendTail.then(() =>
@@ -127,7 +132,7 @@ export function createToolIngressRouteModule(
                             ...(operationId === undefined
                                 ? {}
                                 : { operationId }),
-                            ctxId: context.sourceHost,
+                            ctxId: ctxId ?? context.sourceHost,
                             source: context.peer,
                             workspace,
                         },

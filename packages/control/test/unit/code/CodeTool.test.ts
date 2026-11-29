@@ -3,11 +3,15 @@ import test from "node:test";
 
 import {
     createToolCallRuntime,
+    createToolIngressHost,
+    Endpoint,
+    Stream,
     type JsonValue,
     type ToolDefinition,
 } from "@portable-devshell/shared";
 
 import type { CodeObjectProvider } from "../../../src/code/Api.js";
+import { ToolCallCodeObjectProvider } from "../../../src/code/registry/ToolCallProvider.js";
 import { CodeService } from "../../../src/code/Service.js";
 import { codeEvalToolName } from "../../../src/code/tool/Definition.js";
 import { installCodeTools } from "../../../src/code/tool/Installer.js";
@@ -168,5 +172,190 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
     } finally {
         uninstall();
         unbind();
+    }
+});
+
+test("ToolCallCodeObjectProvider forwards caller ctxId through tool.callStream ingress", async () => {
+    const receivedContexts: Array<{ ctxId?: string; toolName: string; workspace?: string }> = [];
+    const ingressHost = createToolIngressHost({
+        call: async (_instance, toolName, _input, context) => {
+            receivedContexts.push({
+                ...(context.ctxId === undefined ? {} : { ctxId: context.ctxId }),
+                toolName,
+                ...(context.workspace === undefined ? {} : { workspace: context.workspace }),
+            });
+            return { files: [{ content: "ok", path: "a.txt" }] };
+        },
+    });
+    const callStreamHandler = ingressHost.ports[0]!.streams!.find(
+        (entry) => entry.name === "callStream",
+    )!;
+    const endpoint = new Endpoint({ host: "control-code" });
+    endpoint.connect = async (host, port) =>
+        endpoint.bind(`client-${port}`).connect(host, port);
+    const callPort = endpoint.bind("tool", "local");
+    const streams = new Stream(callPort);
+    streams.onOpen(async (stream, name, payload) => {
+        assert.equal(name, "callStream");
+        await callStreamHandler.handle(
+            stream,
+            { id: "req-stream-1", name, payload: payload as JsonValue },
+            {
+                afterReply: () => undefined,
+                connectionId: "conn-1",
+                host: "local",
+                peer: "cli",
+                requestId: "req-stream-1",
+                signal: new AbortController().signal,
+                sourceHost: "control-code",
+            },
+        );
+    });
+    try {
+        const provider = new ToolCallCodeObjectProvider({
+            endpoint,
+            instances: new InstanceRegistry([]),
+            toolRegistry: createToolCallRegistry(),
+        });
+        const code = new CodeService({ providers: [provider] });
+        const evaluated = await code.eval(
+            {
+                source: 'await devshell.file.read({ files: [{ path: "a.txt", view: "raw" }] })',
+            },
+            {
+                principal: {
+                    audience: "model",
+                    ctxId: "ctx-shared-42",
+                    instance: "local",
+                    localOwner: false,
+                    requestId: "req-1",
+                    workspace: "/repo",
+                },
+            },
+        );
+        assert.equal(evaluated.hasValue, true);
+        assert.deepEqual(receivedContexts, [
+            {
+                ctxId: "ctx-shared-42",
+                toolName: "file_read",
+                workspace: "/repo",
+            },
+        ]);
+    } finally {
+        streams.close();
+        endpoint.close();
+    }
+});
+
+test("installCodeTools forwards toolCtxId for cli callers without passing synthetic peer host as Control ctxId", async () => {
+    const receivedContexts: Array<{
+        ctxId?: string;
+        toolCtxId?: string;
+        toolName?: string;
+    }> = [];
+    const ingressHost = createToolIngressHost({
+        call: async (_instance, toolName, _input, context) => {
+            receivedContexts.push({
+                ...(context.ctxId === undefined ? {} : { ctxId: context.ctxId }),
+                toolName,
+            });
+            return { files: [{ content: "ok", path: "a.txt" }] };
+        },
+    });
+    const callStreamHandler = ingressHost.ports[0]!.streams!.find(
+        (entry) => entry.name === "callStream",
+    )!;
+    const endpoint = new Endpoint({ host: "control-code" });
+    endpoint.connect = async (host, port) =>
+        endpoint.bind(`client-${port}`).connect(host, port);
+    const callPort = endpoint.bind("tool", "local");
+    const streams = new Stream(callPort);
+    streams.onOpen(async (stream, name, payload) => {
+        await callStreamHandler.handle(
+            stream,
+            { id: "req-stream-cli-1", name, payload: payload as JsonValue },
+            {
+                afterReply: () => undefined,
+                connectionId: "conn-cli-1",
+                host: "local",
+                peer: "cli",
+                requestId: "req-stream-cli-1",
+                signal: new AbortController().signal,
+                sourceHost: "control-code",
+            },
+        );
+    });
+
+    const spyProvider: CodeObjectProvider = {
+        describe: () => [
+            {
+                extensionId: "probe",
+                id: "probe",
+                methods: [
+                    {
+                        audiences: ["model"],
+                        inputSchema: { type: "object" },
+                        name: "check",
+                        summary: "Inspect invocation context.",
+                    },
+                ],
+                scopeLevel: "control",
+                summary: "Probe provider.",
+            },
+        ],
+        owns: (id) => id === "probe",
+        invoke: async (_objectId, _method, _input, context) => {
+            receivedContexts.push({
+                ...(context.ctxId === undefined ? {} : { ctxId: context.ctxId }),
+                ...(context.toolCtxId === undefined ? {} : { toolCtxId: context.toolCtxId }),
+            });
+            return { ok: true };
+        },
+    };
+
+    const enabled = fakeInstance("local", true, ["probe"]);
+    const instances = new InstanceRegistry([enabled as never]);
+    const changes = new InstanceChangeHub();
+    const toolRegistry = createToolCallRegistry();
+    const unbind = toolRegistry.bind({
+        changes,
+        instances: {
+            list: () => instances.list() as never,
+            onAdding: (install) => instances.onAdding(install as never),
+        },
+    });
+    const workerProvider = new ToolCallCodeObjectProvider({
+        endpoint,
+        instances,
+        toolRegistry,
+    });
+    const code = new CodeService({ providers: [spyProvider, workerProvider] });
+    const uninstall = installCodeTools(code, instances, changes, toolRegistry);
+    try {
+        const evaluated = (await enabled.toolRuntime.api.call(
+            "local",
+            codeEvalToolName,
+            {
+                source: [
+                    "await devshell.probe.check();",
+                    'await devshell.file.read({ files: [{ path: "a.txt", view: "raw" }] });',
+                ].join("\n"),
+            },
+            {
+                ctxId: "peer-standalone-pi",
+                source: "cli",
+                workspace: "/repo",
+            },
+        )) as { mode: string };
+        assert.equal(evaluated.mode, "eval");
+        assert.deepEqual(receivedContexts, [
+            { toolCtxId: "peer-standalone-pi" },
+            { ctxId: "peer-standalone-pi", toolName: "file_read" },
+        ]);
+    } finally {
+        uninstall();
+        unbind();
+        streams.close();
+        endpoint.close();
     }
 });
