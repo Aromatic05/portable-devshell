@@ -49,6 +49,7 @@ function adaptWorkerSession(worker: ExtensionWorkerSession): AgentToolSession {
         ),
         modelTools: projectAgentModelTools(tools, {
             codeMode: isAgentCodeModeEnabled(),
+            taskHandles: true,
         }),
         tools,
         callTool: async (toolName, input, operationId, signal, onProgress) =>

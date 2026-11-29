@@ -170,7 +170,10 @@ export async function openStandaloneDevshellPiToolSession(
         let closed = false;
         return {
             target: { instance, workspace: opened.workspace },
-            modelTools: projectAgentModelTools(tools, { codeMode }),
+            modelTools: projectAgentModelTools(tools, {
+                codeMode,
+                taskHandles: true,
+            }),
             tools,
             async callTool(toolName, input, operationId, signal, onProgress) {
                 signal?.throwIfAborted();

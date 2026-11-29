@@ -123,11 +123,27 @@ export { createToolCallIngressTransport, createToolCallIngressTransportRoute } f
 
 export { openToolSessionTransport, type OwnedToolSession, type ToolSessionBinding, type ToolSessionOpenInput } from "./execution/toolcall/SessionTransport.js";
 export {
+    hasExplicitAgentTaskCursor,
     isAgentCodeModeEnabled,
+    modelToolsUseTaskHandles,
     prepareAgentModelToolInput,
     projectAgentModelToolResult,
     projectAgentModelTools,
     type AgentModelToolDefinitionLike,
     type AgentModelToolProjectionOptions,
+    type AgentModelToolResultProjectionOptions,
     type AgentToolDefinitionLike,
+    type PrepareAgentModelToolInputOptions,
 } from "./execution/toolcall/AgentProjection.js";
+export {
+    AgentTaskHandleRegistry,
+    type AgentTaskHandle,
+    type ResolvedAgentTaskReference,
+} from "./execution/toolcall/AgentTaskHandles.js";
+export {
+    compactModelInputSchema,
+    normalizeModelInputSchema,
+    normalizeModelSchema,
+    pruneUnusedLocalDefinitions,
+    type CompactModelInputSchemaOptions,
+} from "./execution/toolcall/SchemaCompaction.js";

@@ -1,4 +1,9 @@
-import { readToolCallErrorPayload, toRemoteErrorBody, type JsonValue } from "@portable-devshell/shared";
+import type { JsonValue } from "@portable-devshell/shared";
+
+const TOOL_CALL_ERROR_PAYLOAD_SYMBOL = Symbol.for(
+    "portable-devshell.toolcall.errorPayload",
+);
+const UNKNOWN_ERROR_CODE = "error.unknown";
 
 export interface AgentToolErrorPayload {
     cause?: JsonValue;
@@ -22,11 +27,11 @@ export function encodeAgentToolError(error: unknown): AgentToolErrorPayload {
         payload.retryable = error.retryable;
     if ("details" in error && isJsonValue(error.details))
         payload.details = error.details;
-    const cause = toRemoteErrorBody(error)?.cause;
-    if (cause !== undefined) payload.cause = cause as unknown as JsonValue;
+    const cause = extractErrorCauseBody(error);
+    if (cause !== undefined) payload.cause = cause;
     // ToolCall's Comment Hook attaches advice to its error payload, not to
     // Error.details. Preserve it across both Agent provider boundaries.
-    const attached = readToolCallErrorPayload(error);
+    const attached = readAttachedToolCallErrorPayload(error);
     const attachedComment = typeof attached === "object" && attached !== null &&
         !Array.isArray(attached) ? attached.comment : undefined;
     const directComment = "comment" in error ? error.comment : undefined;
@@ -48,6 +53,51 @@ export function encodeAgentToolError(error: unknown): AgentToolErrorPayload {
     if (typeof bytes === "number") payload.commentBytes = bytes;
     if (typeof expires === "number") payload.commentExpiresAtMs = expires;
     return payload;
+}
+
+function readAttachedToolCallErrorPayload(error: object): JsonValue | undefined {
+    return (error as Record<symbol, JsonValue | undefined>)[
+        TOOL_CALL_ERROR_PAYLOAD_SYMBOL
+    ];
+}
+
+function extractErrorCauseBody(error: object): JsonValue | undefined {
+    const rawCause = "cause" in error ? error.cause : undefined;
+    return toErrorBody(rawCause, new Set<object>([error]));
+}
+
+function toErrorBody(
+    value: unknown,
+    seen: Set<object>,
+): Record<string, JsonValue> | undefined {
+    if (typeof value !== "object" || value === null || Array.isArray(value))
+        return undefined;
+    if (seen.has(value)) return undefined;
+    const candidate = value as {
+        cause?: unknown;
+        code?: unknown;
+        details?: unknown;
+        message?: unknown;
+        retryable?: unknown;
+    };
+    if (typeof candidate.message !== "string") return undefined;
+    seen.add(value);
+    const cause = toErrorBody(candidate.cause, seen);
+    return {
+        code:
+            typeof candidate.code === "string"
+                ? candidate.code
+                : UNKNOWN_ERROR_CODE,
+        ...(cause === undefined ? {} : { cause }),
+        ...(isJsonValue(candidate.details)
+            ? { details: candidate.details }
+            : {}),
+        message: candidate.message,
+        retryable:
+            typeof candidate.retryable === "boolean"
+                ? candidate.retryable
+                : false,
+    };
 }
 
 // OpenCode's child protocol carries error text. Render the same structured

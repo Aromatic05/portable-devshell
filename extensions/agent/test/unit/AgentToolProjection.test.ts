@@ -2,21 +2,68 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { JsonValue } from "@portable-devshell/shared";
 import type { AgentToolDefinition } from "../../src/builtin/provider/AgentToolSession.ts";
-import { projectAgentModelToolResult, projectAgentModelTools } from "../../src/builtin/provider/AgentToolProjection.ts";
+import {
+    AgentTaskHandleRegistry,
+    hasExplicitAgentTaskCursor,
+    prepareAgentModelToolInput,
+    projectAgentModelToolResult,
+    projectAgentModelTools,
+} from "../../src/builtin/provider/AgentToolProjection.ts";
 
-test("Agent model tools use the Worker tool description and field documentation", () => {
-    const tools = projectAgentModelTools([{
-        name: "file_edit",
-        description: "Worker's canonical edit instructions",
-        inputSchema: {
-            type: "object",
-            properties: { changes: { type: "string", description: "Worker's five operations and edit syntax" } },
-            required: ["changes"],
+test("Agent model tools project compact descriptions while retaining essential grammar and unknown fields", () => {
+    const tools = projectAgentModelTools([
+        {
+            name: "file_edit",
+            description: "Worker's verbose edit instructions",
+            inputSchema: {
+                $defs: {
+                    FileChangeResultDetail: {
+                        enum: ["summary", "diff"],
+                        type: "string",
+                    },
+                },
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                additionalProperties: false,
+                properties: {
+                    changes: {
+                        description: "Worker's verbose changes doc",
+                        minLength: 1,
+                        type: "string",
+                    },
+                    extraFutureOption: {
+                        description: "Future worker field preserved automatically",
+                        type: "boolean",
+                    },
+                    resultDetail: {
+                        $ref: "#/$defs/FileChangeResultDetail",
+                    },
+                },
+                required: ["changes"],
+                title: "FileChangeSetInput",
+                type: "object",
+            },
         },
-    }]);
-    assert.equal(tools[0]?.description, "Worker's canonical edit instructions");
-    const input = tools[0]?.inputSchema as { properties?: { changes?: { description?: string } } };
-    assert.equal(input.properties?.changes?.description, "Worker's five operations and edit syntax");
+    ]);
+    assert.match(tools[0]!.description, /ordered multi-file change set/u);
+    assert.match(tools[0]!.description, /coverage/u);
+    const input = tools[0]!.inputSchema as {
+        $defs?: unknown;
+        $schema?: unknown;
+        additionalProperties?: unknown;
+        properties?: Record<string, { description?: string; minLength?: number }>;
+        title?: unknown;
+    };
+    assert.equal(input.$schema, undefined);
+    assert.equal(input.title, undefined);
+    assert.equal(input.$defs, undefined);
+    assert.equal(input.additionalProperties, undefined);
+    assert.equal(input.properties?.resultDetail, undefined);
+    assert.equal(input.properties?.changes?.minLength, undefined);
+    assert.match(input.properties?.changes?.description ?? "", /\*\*\* Begin Patch/u);
+    assert.equal(
+        input.properties?.extraFutureOption?.description,
+        "Future worker field preserved automatically",
+    );
 });
 
 test("Agent model tool results retain Comment advice and user instructions", () => {
@@ -86,63 +133,58 @@ test("Agent edit summary keeps all-success batches successful", () => {
     assert.doesNotMatch(text, /error=/u);
 });
 
-test("Agent model tool projection applies _meta.devshell.mcp.inputHints to matching properties", () => {
-    const tools = projectAgentModelTools([
-        {
-            name: "task_input",
-            description: "Send input or read task output",
-            _meta: {
-                devshell: {
-                    mcp: {
-                        inputHints: {
-                            ctxId: "Current Context ID.",
-                            input: "Raw UTF-8 text (use \\r for Enter, \\u0003 for Ctrl+C).",
-                            cursor: "Opaque cursor from bash_run, task_manage(create), or task_input.",
-                        },
-                    },
-                },
-            },
-            inputSchema: {
-                type: "object",
-                properties: {
-                    ctxId: { type: "string", description: "Consumer only" },
-                    task: { type: "string", description: "Original task description" },
-                    input: { type: "string", description: "Stale input doc" },
-                    cursor: { type: "string" },
-                },
-                required: ["ctxId", "task"],
-            },
-        },
-        {
-            name: "file_read",
-            description: "Read files",
-            _meta: {
-                devshell: {
-                    mcp: {
-                        inputHints: {
-                            selector: "Lines: N, N-M, N+count, or comma ranges; add :raw for exact ranges.",
-                        },
-                    },
-                },
-            },
-            inputSchema: {
-                type: "object",
-                properties: {
-                    files: {
-                        type: "array",
-                        items: {
-                            type: "object",
-                            properties: {
-                                path: { type: "string" },
-                                selector: { type: "string", description: "Stale selector doc" },
+test("Agent model tool projection applies compact hints to core tools and _meta.devshell.mcp.inputHints to non-overridden properties", () => {
+    const tools = projectAgentModelTools(
+        [
+            {
+                name: "task_input",
+                description: "Send input or read task output",
+                _meta: {
+                    devshell: {
+                        mcp: {
+                            inputHints: {
+                                ctxId: "Current Context ID.",
+                                customField: "Hint from _meta for future property.",
                             },
                         },
                     },
                 },
-                required: ["files"],
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        ctxId: { type: "string", description: "Consumer only" },
+                        task: { type: "string", description: "Original task description" },
+                        input: { type: "string", description: "Stale input doc" },
+                        cursor: { type: "string" },
+                        customField: { type: "string", description: "Stale custom doc" },
+                    },
+                    required: ["ctxId", "task"],
+                },
             },
-        },
-    ]);
+            {
+                name: "environ_remote",
+                description: "Manage remote instances",
+                _meta: {
+                    devshell: {
+                        mcp: {
+                            inputHints: {
+                                handle: "Remote handle name.",
+                            },
+                        },
+                    },
+                },
+                inputSchema: {
+                    type: "object",
+                    properties: {
+                        command: { type: "string" },
+                        handle: { type: "string", description: "Verbose handle doc" },
+                    },
+                    required: ["command"],
+                },
+            },
+        ],
+        { remoteManagement: true },
+    );
 
     const taskInputSchema = tools[0]?.inputSchema as {
         properties?: Record<string, { description?: string }>;
@@ -150,29 +192,18 @@ test("Agent model tool projection applies _meta.devshell.mcp.inputHints to match
     };
     assert.equal(taskInputSchema.properties?.ctxId, undefined);
     assert.deepEqual(taskInputSchema.required, ["task"]);
-    assert.equal(taskInputSchema.properties?.task?.description, "Original task description");
+    assert.equal(taskInputSchema.properties?.task?.description, "Task or terminal ID.");
+    assert.match(taskInputSchema.properties?.input?.description ?? "", /Raw UTF-8/u);
+    assert.match(taskInputSchema.properties?.cursor?.description ?? "", /cursor/u);
     assert.equal(
-        taskInputSchema.properties?.input?.description,
-        "Raw UTF-8 text (use \\r for Enter, \\u0003 for Ctrl+C).",
-    );
-    assert.equal(
-        taskInputSchema.properties?.cursor?.description,
-        "Opaque cursor from bash_run, task_manage(create), or task_input.",
+        taskInputSchema.properties?.customField?.description,
+        "Hint from _meta for future property.",
     );
 
-    const fileReadSchema = tools[1]?.inputSchema as {
-        properties?: {
-            files?: {
-                items?: {
-                    properties?: Record<string, { description?: string }>;
-                };
-            };
-        };
+    const remoteSchema = tools[1]?.inputSchema as {
+        properties?: Record<string, { description?: string }>;
     };
-    assert.equal(
-        fileReadSchema.properties?.files?.items?.properties?.selector?.description,
-        "Lines: N, N-M, N+count, or comma ranges; add :raw for exact ranges.",
-    );
+    assert.equal(remoteSchema.properties?.handle?.description, "Remote handle name.");
 });
 
 test("Agent complete process result omits internal metadata and empty streams", () => {
@@ -454,4 +485,426 @@ test("Agent code_eval and environ_info results project into compact plain text",
         ctxId: "ctx-123",
     });
     assert.match(environText, /^comment:\nMemory: \/tmp\/mem\nctxId=ctx-123$/u);
+});
+
+test("Agent task handles map short integer IDs and manage default cursors across bash_run, task_input, task_inspect, and task_manage", () => {
+    const taskHandles = new AgentTaskHandleRegistry();
+
+    // 1. bash_run returns a running task -> assigns handle 1, hides opaque cursor.
+    const bashText = projectAgentModelToolResult(
+        "bash_run",
+        {
+            cursor: "tc3_cursor_1",
+            stdout: "server listening\n",
+            stderr: "",
+            task: { id: "process-550e8400-e29b-41d4-a716-446655440000", status: "running" },
+            termination: "running",
+        },
+        { taskHandles },
+    );
+    assert.match(bashText, /^task=1$/mu);
+    assert.doesNotMatch(bashText, /process-550e8400/u);
+    assert.doesNotMatch(bashText, /cursor=/u);
+    assert.equal(taskHandles.getById(1)?.cursor, "tc3_cursor_1");
+
+    // 2. Streaming progress update must NOT overwrite committed cursor.
+    const progressText = projectAgentModelToolResult(
+        "task_input",
+        {
+            cursor: "tc3_partial_do_not_commit",
+            stdout: "streaming...",
+            stderr: "",
+            task: { id: "process-550e8400-e29b-41d4-a716-446655440000", status: "running" },
+            termination: "running",
+        },
+        { taskHandles, updateCursor: false },
+    );
+    assert.match(progressText, /^task=1$/mu);
+    assert.equal(taskHandles.getById(1)?.cursor, "tc3_cursor_1");
+
+    // 3. Routine poll with handle `1` auto-resolves UUID and injects stored cursor.
+    assert.equal(hasExplicitAgentTaskCursor("task_input", { task: 1 }), false);
+    const pollInput = prepareAgentModelToolInput(
+        "task_input",
+        { task: 1 },
+        { taskHandles },
+    );
+    assert.deepEqual(pollInput, {
+        cursor: "tc3_cursor_1",
+        task: "process-550e8400-e29b-41d4-a716-446655440000",
+    });
+
+    // 4. Final poll advances cursor to tc3_cursor_2.
+    projectAgentModelToolResult(
+        "task_input",
+        {
+            cursor: "tc3_cursor_2",
+            stdout: "next line\n",
+            stderr: "",
+            task: { id: "process-550e8400-e29b-41d4-a716-446655440000", status: "running" },
+            termination: "running",
+        },
+        { taskHandles, updateCursor: true },
+    );
+    assert.equal(taskHandles.getById(1)?.cursor, "tc3_cursor_2");
+
+    // 5. Passing cursor: "" explicitly replays from byte 0 (omits cursor to Worker).
+    assert.equal(hasExplicitAgentTaskCursor("task_input", { task: 1, cursor: "" }), false);
+    const replayInput = prepareAgentModelToolInput(
+        "task_input",
+        { cursor: "", task: 1 },
+        { taskHandles },
+    );
+    assert.deepEqual(replayInput, {
+        task: "process-550e8400-e29b-41d4-a716-446655440000",
+    });
+
+    // 6. Explicit non-empty cursor passes through and does not regress default cursor when updateCursor=false.
+    assert.equal(
+        hasExplicitAgentTaskCursor("task_input", { cursor: "tc3_old", task: 1 }),
+        true,
+    );
+    const explicitInput = prepareAgentModelToolInput(
+        "task_input",
+        { cursor: "tc3_old", task: 1 },
+        { taskHandles },
+    );
+    assert.deepEqual(explicitInput, {
+        cursor: "tc3_old",
+        task: "process-550e8400-e29b-41d4-a716-446655440000",
+    });
+
+    // 7. task_inspect and task_manage resolve handles in input and rewrite IDs in output.
+    assert.deepEqual(
+        prepareAgentModelToolInput("task_inspect", { task: 1 }, { taskHandles }),
+        { task: "process-550e8400-e29b-41d4-a716-446655440000" },
+    );
+    const inspectText = projectAgentModelToolResult(
+        "task_inspect",
+        {
+            alternateScreen: false,
+            cols: 120,
+            cursorCol: 0,
+            cursorRow: 0,
+            humanControl: false,
+            rows: 36,
+            seq: 5,
+            state: "running",
+            task: "process-550e8400-e29b-41d4-a716-446655440000",
+            text: "$ ",
+        },
+        { taskHandles },
+    );
+    assert.equal(JSON.parse(inspectText).task, 1);
+
+    const createText = projectAgentModelToolResult(
+        "task_manage",
+        {
+            cursor: "tc3_term_init",
+            task: {
+                id: "process-terminal-2",
+                kind: "terminal",
+                persistent: true,
+                pty: true,
+                state: "running",
+            },
+        },
+        { taskHandles },
+    );
+    const created = JSON.parse(createText);
+    assert.equal(created.task.id, 2);
+    assert.equal(created.cursor, undefined);
+    assert.equal(taskHandles.getById(2)?.cursor, "tc3_term_init");
+
+    const listText = projectAgentModelToolResult(
+        "task_manage",
+        {
+            tasks: [
+                { id: "process-550e8400-e29b-41d4-a716-446655440000", state: "running" },
+                { id: "process-external-3", state: "running" },
+            ],
+        },
+        { taskHandles },
+    );
+    assert.deepEqual(
+        JSON.parse(listText).tasks.map((entry: { id: number }) => entry.id),
+        [1, 3],
+    );
+
+    assert.deepEqual(
+        prepareAgentModelToolInput(
+            "task_manage",
+            { command: "close", task: 2 },
+            { taskHandles },
+        ),
+        { command: "close", task: "process-terminal-2" },
+    );
+    const closeText = projectAgentModelToolResult(
+        "task_manage",
+        { killRequested: true, state: "exited", taskId: "process-terminal-2" },
+        { taskHandles },
+    );
+    assert.equal(JSON.parse(closeText).taskId, 2);
+
+    // 8. Cancelled error details register resume cursor and project numeric handle.
+    const cancelText = projectAgentModelToolResult(
+        "task_input",
+        {
+            error: {
+                code: "core.toolCallCancelled",
+                details: {
+                    cursor: "tc3_resume_3",
+                    taskId: "process-external-3",
+                },
+                message: "cancelled",
+                retryable: false,
+            },
+        },
+        { taskHandles },
+    );
+    assert.match(cancelText, /"taskId": 3/u);
+    assert.doesNotMatch(cancelText, /tc3_resume_3/u);
+    assert.equal(taskHandles.getById(3)?.cursor, "tc3_resume_3");
+});
+
+test("Agent taskHandles projection switches task parameters to integer and keeps core catalog compact", () => {
+    const rawCatalog: AgentToolDefinition[] = [
+        {
+            name: "bash_run",
+            description: "Verbose bash description.",
+            inputSchema: {
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                additionalProperties: false,
+                properties: {
+                    command: { minLength: 1, type: "string" },
+                    cwd: { default: null, minLength: 1, type: ["string", "null"] },
+                    env: {
+                        additionalProperties: { type: ["string", "null"] },
+                        default: {},
+                        type: "object",
+                    },
+                    pty: { default: false, type: "boolean" },
+                    waitMs: {
+                        default: null,
+                        maximum: 3_600_000,
+                        minimum: 0,
+                        type: ["integer", "null"],
+                    },
+                },
+                required: ["command"],
+                title: "BashRunParams",
+                type: "object",
+            },
+        },
+        {
+            name: "task_input",
+            description: "Verbose task_input description.",
+            inputSchema: {
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                additionalProperties: false,
+                properties: {
+                    cursor: { default: null, type: ["string", "null"] },
+                    input: { default: null, type: ["string", "null"] },
+                    task: { minLength: 1, type: "string" },
+                    untilExit: { default: false, type: "boolean" },
+                    waitMs: {
+                        default: null,
+                        maximum: 3_600_000,
+                        minimum: 0,
+                        type: ["integer", "null"],
+                    },
+                },
+                required: ["task"],
+                title: "TaskInputParams",
+                type: "object",
+            },
+        },
+        {
+            name: "task_manage",
+            description: "Verbose task_manage description.",
+            inputSchema: {
+                $defs: {
+                    TaskManageCommand: {
+                        enum: ["list", "create", "close"],
+                        type: "string",
+                    },
+                },
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                additionalProperties: false,
+                properties: {
+                    cols: { default: null, maximum: 1000, minimum: 1, type: ["integer", "null"] },
+                    command: { $ref: "#/$defs/TaskManageCommand" },
+                    cwd: { default: null, minLength: 1, type: ["string", "null"] },
+                    name: { default: null, maxLength: 64, minLength: 1, type: ["string", "null"] },
+                    rows: { default: null, maximum: 1000, minimum: 1, type: ["integer", "null"] },
+                    shell: { default: null, minLength: 1, type: ["string", "null"] },
+                    task: { default: null, minLength: 1, type: ["string", "null"] },
+                },
+                required: ["command"],
+                title: "ManageParams",
+                type: "object",
+            },
+        },
+        {
+            name: "task_inspect",
+            description: "Verbose task_inspect description.",
+            inputSchema: {
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                additionalProperties: false,
+                properties: {
+                    task: { minLength: 1, type: "string" },
+                },
+                required: ["task"],
+                title: "InspectParams",
+                type: "object",
+            },
+        },
+        {
+            name: "file_read",
+            description: "Verbose file_read description.",
+            inputSchema: {
+                $defs: {
+                    FileReadRequest: {
+                        additionalProperties: false,
+                        properties: {
+                            path: { minLength: 1, type: "string" },
+                            selector: { minLength: 1, type: ["string", "null"] },
+                            view: { $ref: "#/$defs/FileReadView", default: "auto" },
+                        },
+                        required: ["path"],
+                        type: "object",
+                    },
+                    FileReadView: {
+                        oneOf: [
+                            { const: "auto", type: "string" },
+                            { const: "content", type: "string" },
+                            { const: "metadata", type: "string" },
+                            { const: "outline", type: "string" },
+                            { const: "raw", description: "Raw", type: "string" },
+                        ],
+                    },
+                },
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                additionalProperties: false,
+                properties: {
+                    files: {
+                        items: { $ref: "#/$defs/FileReadRequest" },
+                        minItems: 1,
+                        type: "array",
+                    },
+                },
+                required: ["files"],
+                title: "FileReadBatchInput",
+                type: "object",
+            },
+        },
+        {
+            name: "file_edit",
+            description: "Verbose file_edit description.",
+            inputSchema: {
+                $defs: {
+                    FileChangeResultDetail: {
+                        enum: ["summary", "diff"],
+                        type: "string",
+                    },
+                },
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                additionalProperties: false,
+                properties: {
+                    changes: { minLength: 1, type: "string" },
+                    resultDetail: { $ref: "#/$defs/FileChangeResultDetail" },
+                },
+                required: ["changes"],
+                title: "FileChangeSetInput",
+                type: "object",
+            },
+        },
+        {
+            name: "file_glob",
+            description: "Verbose file_glob description.",
+            inputSchema: {
+                $defs: {
+                    GlobType: { enum: ["file", "directory", "any"], type: "string" },
+                },
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                additionalProperties: false,
+                properties: {
+                    cursor: { minLength: 1, type: ["string", "null"] },
+                    gitignore: { type: ["boolean", "null"] },
+                    hidden: { type: ["boolean", "null"] },
+                    maxDepth: { minimum: 1, type: ["integer", "null"] },
+                    patterns: { items: { type: "string" }, minItems: 1, type: ["array", "null"] },
+                    type: { anyOf: [{ $ref: "#/$defs/GlobType" }, { type: "null" }] },
+                },
+                title: "FileGlobInput",
+                type: "object",
+            },
+        },
+        {
+            name: "file_grep",
+            description: "Verbose file_grep description.",
+            inputSchema: {
+                $defs: {
+                    SearchSyntax: { enum: ["literal", "regex"], type: "string" },
+                },
+                $schema: "https://json-schema.org/draft/2020-12/schema",
+                additionalProperties: false,
+                properties: {
+                    caseSensitive: { type: ["boolean", "null"] },
+                    context: { maximum: 20, minimum: 0, type: ["integer", "null"] },
+                    cursor: { minLength: 1, type: ["string", "null"] },
+                    gitignore: { type: ["boolean", "null"] },
+                    hidden: { type: ["boolean", "null"] },
+                    paths: { items: { type: "string" }, minItems: 1, type: ["array", "null"] },
+                    pattern: { minLength: 1, type: ["string", "null"] },
+                    startLine: { minimum: 1, type: ["integer", "null"] },
+                    syntax: { anyOf: [{ $ref: "#/$defs/SearchSyntax" }, { type: "null" }] },
+                },
+                title: "FileGrepInput",
+                type: "object",
+            },
+        },
+        {
+            name: "code_eval",
+            description: "Verbose code_eval description.",
+            inputSchema: {
+                additionalProperties: false,
+                properties: {
+                    describe: { type: "string" },
+                    filter: { type: "string" },
+                    source: { minLength: 1, type: "string" },
+                    timeoutMs: { maximum: 600_000, minimum: 1, type: "integer" },
+                },
+                type: "object",
+            },
+        },
+    ];
+
+    const projected = projectAgentModelTools(rawCatalog, {
+        codeMode: true,
+        taskHandles: true,
+    });
+    assert.equal(projected.length, 9);
+
+    for (const tool of projected) {
+        const serialized = JSON.stringify(tool.inputSchema);
+        assert.doesNotMatch(serialized, /"\$schema"|"\$defs"|"title"|"default"|"minLength":1|"minItems":1|"additionalProperties":false/u, tool.name);
+    }
+
+    for (const name of ["task_input", "task_inspect", "task_manage"]) {
+        const tool = projected.find((entry) => entry.name === name)!;
+        const props = (tool.inputSchema as { properties: Record<string, { type: string }> }).properties;
+        assert.equal(props.task?.type, "integer", name);
+    }
+
+    const bash = projected.find((entry) => entry.name === "bash_run")!;
+    const bashProps = (bash.inputSchema as { properties: Record<string, Record<string, unknown>> }).properties;
+    assert.deepEqual(bashProps.env?.additionalProperties, { type: ["string", "null"] });
+
+    // Regression budget guard: keep full 8 core tools + code_eval compact (~1,200 / ~1,420 tokens).
+    const coreOnly = projected.filter((tool) => tool.name !== "code_eval");
+    const coreBytes = JSON.stringify(coreOnly).length;
+    const allBytes = JSON.stringify(projected).length;
+    assert.ok(coreBytes <= 5_400, `Core 8 projected schemas grew too large: ${coreBytes} chars`);
+    assert.ok(allBytes <= 6_300, `Core 8 + code_eval projected schemas grew too large: ${allBytes} chars`);
 });

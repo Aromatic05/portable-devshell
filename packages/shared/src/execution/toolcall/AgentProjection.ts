@@ -1,8 +1,7 @@
 import type { JsonValue } from "../../types/Json.js";
-import {
-    compactProcessModelOutput,
-    processModelOutputHint,
-} from "../process/ModelOutput.js";
+import { compactProcessModelOutput } from "../process/ModelOutput.js";
+import type { AgentTaskHandleRegistry } from "./AgentTaskHandles.js";
+import { compactModelInputSchema } from "./SchemaCompaction.js";
 
 export interface AgentToolDefinitionLike {
     readonly _meta?: JsonValue;
@@ -22,6 +21,28 @@ export interface AgentModelToolProjectionOptions {
     readonly codeMode?: boolean;
     /** Expose remote instance management (`environ_remote`) and retain the `instance` routing parameter. */
     readonly remoteManagement?: boolean;
+    /**
+     * Expose short numeric task handles (`1`, `2`, ...) and harness-managed
+     * default cursors for `bash_run` / `task_input` / `task_inspect` / `task_manage`.
+     */
+    readonly taskHandles?: boolean;
+}
+
+export interface PrepareAgentModelToolInputOptions {
+    /** Optional per-session registry for resolving short task handles and default cursors. */
+    readonly taskHandles?: AgentTaskHandleRegistry;
+}
+
+export interface AgentModelToolResultProjectionOptions {
+    /** Optional maximum output character budget (defaults to 12,000). */
+    readonly maxCharacters?: number;
+    /** Optional per-session registry for projecting short task handles and updating default cursors. */
+    readonly taskHandles?: AgentTaskHandleRegistry;
+    /**
+     * Whether a returned cursor updates the registry's default cursor.
+     * Defaults to `true`; pass `false` for progress frames or explicit-cursor reads.
+     */
+    readonly updateCursor?: boolean;
 }
 
 const CONSUMER_ONLY_INPUT_PROPERTIES = new Set([
@@ -41,6 +62,12 @@ const TOOL_INTERNAL_INPUT_PROPERTIES = new Map<string, ReadonlySet<string>>([
     ["file_edit", new Set(["resultDetail"])],
 ]);
 
+const TASK_HANDLE_TOOL_NAMES = new Set([
+    "task_input",
+    "task_inspect",
+    "task_manage",
+]);
+
 const MAX_MODEL_TOOL_RESULT_CHARACTERS = 12_000;
 const MAX_SEMANTIC_CONTENT_CHARACTERS = 9_000;
 
@@ -51,14 +78,64 @@ export function isAgentCodeModeEnabled(
     return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }
 
+export function hasExplicitAgentTaskCursor(
+    toolName: string,
+    params: unknown,
+): boolean {
+    const normalized = stripDevshellPrefix(toolName);
+    if (normalized !== "task_input") return false;
+    if (typeof params !== "object" || params === null || Array.isArray(params)) {
+        return false;
+    }
+    const cursor = (params as Record<string, unknown>).cursor;
+    return typeof cursor === "string" && cursor.length > 0;
+}
+
+export function modelToolsUseTaskHandles(
+    tools: readonly { readonly inputSchema: unknown; readonly name: string }[],
+): boolean {
+    const taskTool = tools.find((tool) =>
+        TASK_HANDLE_TOOL_NAMES.has(stripDevshellPrefix(tool.name)),
+    );
+    if (taskTool === undefined) return false;
+    const schema = taskTool.inputSchema;
+    if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+        return false;
+    }
+    const properties = (schema as Record<string, unknown>).properties;
+    if (
+        typeof properties !== "object" ||
+        properties === null ||
+        Array.isArray(properties)
+    ) {
+        return false;
+    }
+    const taskProperty = (properties as Record<string, unknown>).task;
+    return (
+        typeof taskProperty === "object" &&
+        taskProperty !== null &&
+        !Array.isArray(taskProperty) &&
+        (taskProperty as Record<string, unknown>).type === "integer"
+    );
+}
+
 type AgentModelToolResultProjector = (
     value: Record<string, JsonValue>,
     semanticBudget: number,
+    options: AgentModelToolResultProjectionOptions,
 ) => string;
 
+interface CompactToolDescriptionSpec {
+    readonly description: string;
+    readonly taskHandleDescription?: string;
+    readonly properties: Readonly<Record<string, string>>;
+    readonly taskHandleProperties?: Readonly<Record<string, string>>;
+}
+
 interface AgentModelToolProjectionSpec {
-    optional?: "codeMode" | "internal" | "remote";
-    projectResult: AgentModelToolResultProjector;
+    readonly compact?: CompactToolDescriptionSpec;
+    readonly optional?: "codeMode" | "internal" | "remote";
+    readonly projectResult: AgentModelToolResultProjector;
 }
 
 const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
@@ -68,12 +145,36 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
     [
         "bash_run",
         {
+            compact: {
+                description:
+                    "Run a non-login shell command. Returns exitCode, or running task ID + cursor without stopping it. Run long-lived services in foreground with short waitMs (not '&'); stop with task_manage(close). Retained output paths are readable via file_read.",
+                taskHandleDescription:
+                    "Run a non-login shell command. Returns exitCode, or a running task handle without stopping it. Run long-lived services in foreground with short waitMs (not '&'); stop with task_manage(close). Retained output paths are readable via file_read.",
+                properties: {
+                    command: "Shell command.",
+                    cwd: "Workspace-relative or absolute directory.",
+                    env: "Env overrides; null unsets.",
+                    pty: "Allocate 120x36 PTY for interactive input.",
+                    waitMs: "Sync wait ms (default 10000; >=180000 detaches to durable Wait).",
+                },
+            },
             projectResult: renderBashModelToolResult,
         },
     ],
     [
         "code_eval",
         {
+            compact: {
+                description:
+                    "Run JS in QuickJS sandbox with global `devshell` (top-level await, last expr returns). Prefer for chaining >=2 steps, filtering large outputs, concurrent Promise.all, or remote MCP (`devshell.mcp(p)`). Shapes: `file.glob`->{entries}, `file.read({files:[{path,view:'raw'}]})`->{files:[{path,content}]}, `bash.run`->{stdout,stderr,exitCode}. Pass `describe` instead of `source` for `.d.ts` docs.",
+                properties: {
+                    describe:
+                        "Namespace ('' overview, 'file', 'file.read', 'mcp') for .d.ts.",
+                    filter: "Substring filter for describe.",
+                    source: "JS code to run.",
+                    timeoutMs: "Default 120000.",
+                },
+            },
             optional: "codeMode",
             projectResult: renderCodeEvalModelToolResult,
         },
@@ -95,30 +196,136 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
     [
         "file_edit",
         {
+            compact: {
+                description:
+                    "Apply one ordered multi-file change set. Requires prior read/grep coverage on existing content; stops on first failure.",
+                properties: {
+                    changes:
+                        "*** Begin Patch / *** End Patch with *** Add/Update/Delete/Rewrite File: (+ lines for Add/Rewrite; optional *** Move to: and @@ [anchor] hunks with space/-/+ lines, optional *** Beginning/End of File).",
+                },
+            },
             projectResult: renderFileEditModelToolResult,
         },
     ],
     [
         "file_glob",
         {
+            compact: {
+                description:
+                    "Find files/dirs by path or glob. Pass cursor alone for next page.",
+                properties: {
+                    cursor: "Next page cursor (omit other fields).",
+                    gitignore: "Default true.",
+                    hidden: "Default true.",
+                    maxDepth: "",
+                    patterns: "Paths/globs (required without cursor).",
+                    type: "Default any.",
+                },
+            },
             projectResult: renderFileGlobModelToolResult,
         },
     ],
     [
         "file_grep",
         {
+            compact: {
+                description:
+                    "Search text across files/dirs/globs (establishes file_edit coverage). Continue file truncation with startLine, pages with cursor alone.",
+                properties: {
+                    caseSensitive: "Default true.",
+                    context: "",
+                    cursor: "Next page cursor (omit other fields).",
+                    gitignore: "Default true.",
+                    hidden: "Default true.",
+                    paths: "Default ['./'].",
+                    pattern: "Required without cursor.",
+                    startLine: "Single exact file only.",
+                    syntax: "Default regex.",
+                },
+            },
             projectResult: renderFileGrepModelToolResult,
         },
     ],
     [
         "file_read",
         {
+            compact: {
+                description:
+                    "Read files or retained tool outputs. Default content prefixes 'N:' and establishes file_edit coverage; view=raw returns exact unnumbered text.",
+                properties: {
+                    files: "",
+                    path: "",
+                    selector:
+                        "Lines: N, N-M, N+count, comma ranges; :raw disables context expansion.",
+                    view: "",
+                },
+            },
             projectResult: renderFileReadModelToolResult,
         },
     ],
-    ["task_input", { projectResult: renderBashModelToolResult }],
-    ["task_inspect", { projectResult: renderProcessModelToolResult }],
-    ["task_manage", { projectResult: renderProcessModelToolResult }],
+    [
+        "task_input",
+        {
+            compact: {
+                description:
+                    "Poll output from a pipe/PTY task (omit input), or send raw UTF-8 to a running PTY and wait. Pass cursor when polling to avoid replaying from byte 0.",
+                taskHandleDescription:
+                    "Poll incremental output from a pipe/PTY task (omit input), or send raw UTF-8 to a running PTY and wait.",
+                properties: {
+                    cursor:
+                        "Opaque cursor from prior output; omit on write to anchor at tail.",
+                    input: "Raw UTF-8 for PTY (\\r Enter in TUI, \\n in line shell, \\u0003 Ctrl+C, \\u0004 Ctrl+D, \\u001b Esc). Omit to poll.",
+                    task: "Task or terminal ID.",
+                    untilExit: "Wait until non-persistent task exits.",
+                    waitMs: "Wait ms (default 5000; sync cap 120000; untilExit>=120000 detaches).",
+                },
+                taskHandleProperties: {
+                    cursor:
+                        'Optional cursor; omit for managed incremental read, or pass "" to replay from start.',
+                    task: "Task handle.",
+                },
+            },
+            projectResult: renderBashModelToolResult,
+        },
+    ],
+    [
+        "task_inspect",
+        {
+            compact: {
+                description:
+                    "PTY-only: read current visible terminal screen without advancing cursors (use task_input for pipe tasks).",
+                properties: {
+                    task: "PTY task/terminal ID.",
+                },
+                taskHandleProperties: {
+                    task: "PTY task handle.",
+                },
+            },
+            projectResult: renderTaskInspectModelToolResult,
+        },
+    ],
+    [
+        "task_manage",
+        {
+            compact: {
+                description:
+                    "Manage tasks and persistent login shells (use bash_run for one-shot/services). Fields: list={}, create={name?,cwd?,shell?,cols?,rows?}, close={task} (async; re-check via list if still running).",
+                properties: {
+                    cols: "Width (default 120).",
+                    command: "",
+                    cwd: "Working dir for create.",
+                    name: "Terminal name (alnum/._-).",
+                    rows: "Height (default 36).",
+                    shell: "Shell executable for create.",
+                    task: "ID for close.",
+                },
+                taskHandleProperties: {
+                    task: "Handle for close.",
+                },
+            },
+            projectResult: renderTaskManageModelToolResult,
+        },
+    ],
 ]);
 
 export function projectAgentModelTools(
@@ -127,6 +334,7 @@ export function projectAgentModelTools(
 ): AgentModelToolDefinitionLike[] {
     const codeMode = options.codeMode === true;
     const remoteManagement = options.remoteManagement === true;
+    const taskHandles = options.taskHandles === true;
     return tools
         .filter((tool) => {
             const projection = AGENT_MODEL_TOOL_PROJECTIONS.get(tool.name);
@@ -143,17 +351,22 @@ export function projectAgentModelTools(
                     `Missing Agent model tool projection: ${tool.name}`,
                 );
             }
+            const compact = projection.compact;
+            const description =
+                compact === undefined
+                    ? tool.description
+                    : taskHandles && compact.taskHandleDescription !== undefined
+                      ? compact.taskHandleDescription
+                      : compact.description;
             return {
-                description:
-                    (tool.name === "bash_run" || tool.name === "task_input") &&
-                    !tool.description.includes(processModelOutputHint)
-                        ? `${tool.description} ${processModelOutputHint}`
-                        : tool.description,
+                description,
                 inputSchema: projectAgentModelInputSchema(
                     tool.name,
                     tool.inputSchema,
                     tool._meta,
+                    compact,
                     remoteManagement,
+                    taskHandles,
                 ),
                 name: tool.name,
             };
@@ -163,22 +376,38 @@ export function projectAgentModelTools(
 export function prepareAgentModelToolInput(
     toolName: string,
     params: unknown,
+    options: PrepareAgentModelToolInputOptions = {},
 ): JsonValue {
     const input = asJsonValue(params);
-    if (
-        toolName !== "file_edit" ||
-        input === null ||
-        Array.isArray(input) ||
-        typeof input !== "object"
-    ) {
+    if (input === null || Array.isArray(input) || typeof input !== "object") {
         return input;
     }
-    return { ...input, resultDetail: "diff" };
-}
-
-export interface AgentModelToolResultProjectionOptions {
-    /** Optional maximum output character budget (defaults to 12,000). */
-    readonly maxCharacters?: number;
+    const normalized = stripDevshellPrefix(toolName);
+    if (normalized === "file_edit") {
+        return { ...input, resultDetail: "diff" };
+    }
+    const taskHandles = options.taskHandles;
+    if (taskHandles === undefined || !TASK_HANDLE_TOOL_NAMES.has(normalized)) {
+        return input;
+    }
+    const updated: Record<string, JsonValue> = { ...input };
+    let resolvedHandle = undefined;
+    if (updated.task !== undefined && updated.task !== null) {
+        const resolved = taskHandles.resolveReference(updated.task);
+        updated.task = resolved.taskId;
+        resolvedHandle = resolved.handle;
+    }
+    if (normalized === "task_input") {
+        if (updated.cursor === "") {
+            delete updated.cursor;
+        } else if (
+            (updated.cursor === undefined || updated.cursor === null) &&
+            resolvedHandle?.cursor !== undefined
+        ) {
+            updated.cursor = resolvedHandle.cursor;
+        }
+    }
+    return updated;
 }
 
 export function projectAgentModelToolResult(
@@ -196,13 +425,12 @@ export function projectAgentModelToolResult(
         MAX_SEMANTIC_CONTENT_CHARACTERS,
         Math.max(256, Math.floor(maxCharacters * 0.75)),
     );
-    const projectionName = toolName.startsWith("devshell_")
-        ? toolName.slice("devshell_".length)
-        : toolName;
+    const projectionName = stripDevshellPrefix(toolName);
     const rendered = renderAgentModelToolResult(
         projectionName,
         value,
         semanticBudget,
+        options,
     );
     const comments =
         isRecord(value) &&
@@ -219,7 +447,7 @@ export function projectAgentModelToolResult(
         comments.length === 0 ? "" : `comment:\n${comments.join("\n")}\n`;
     const task =
         rendered.length + advice.length > maxCharacters
-            ? retainedProcessRecovery(projectionName, value)
+            ? retainedProcessRecovery(projectionName, value, options)
             : "";
     const remaining = maxCharacters - task.length - advice.length;
     return remaining <= 0
@@ -227,7 +455,11 @@ export function projectAgentModelToolResult(
         : `${advice}${task}${limitModelToolResult(rendered, remaining)}`;
 }
 
-function retainedProcessRecovery(toolName: string, value: JsonValue): string {
+function retainedProcessRecovery(
+    toolName: string,
+    value: JsonValue,
+    options: AgentModelToolResultProjectionOptions,
+): string {
     if (
         (toolName !== "bash_run" &&
             toolName !== "task_input" &&
@@ -236,22 +468,36 @@ function retainedProcessRecovery(toolName: string, value: JsonValue): string {
     ) {
         return "";
     }
+    const taskHandles = options.taskHandles;
+    const updateCursor = options.updateCursor !== false;
     const details =
         isRecord(value.error) && isRecord(value.error.details)
             ? value.error.details
             : undefined;
     if (typeof details?.taskId === "string") {
+        const rawCursor =
+            typeof details.cursor === "string" ? details.cursor : undefined;
+        const displayId =
+            taskHandles === undefined
+                ? details.taskId
+                : String(
+                      taskHandles.register(
+                          details.taskId,
+                          rawCursor,
+                          updateCursor,
+                      ).id,
+                  );
         if (
             details.taskStart === "confirmed" ||
             details.taskStart === "unknown"
         ) {
-            return `taskId=${details.taskId} taskStart=${details.taskStart}. Inspect the task; do not repeat the creation call.\n`;
+            return `taskId=${displayId} taskStart=${details.taskStart}. Inspect the task; do not repeat the creation call.\n`;
         }
         return (
             [
-                `taskId=${details.taskId}`,
-                typeof details.cursor === "string"
-                    ? `cursor=${JSON.stringify(details.cursor)}`
+                `taskId=${displayId}`,
+                taskHandles === undefined && rawCursor !== undefined
+                    ? `cursor=${JSON.stringify(rawCursor)}`
                     : undefined,
                 "Observe the existing task with task_input; omit input to avoid replaying side effects.",
             ]
@@ -263,17 +509,23 @@ function retainedProcessRecovery(toolName: string, value: JsonValue): string {
         const projected = compactProcessModelOutput(value, true);
         const id = projected.task;
         if (typeof id !== "string") return "";
+        const rawCursor =
+            typeof projected.cursor === "string" ? projected.cursor : undefined;
+        const displayId =
+            taskHandles === undefined
+                ? id
+                : String(taskHandles.register(id, rawCursor, updateCursor).id);
         return (
             [
-                "task=" + id,
+                "task=" + displayId,
                 field("termination", projected.termination),
                 field("exitCode", projected.exitCode),
                 field("termSignal", projected.termSignal),
                 projected.detached === true ? "detached=true" : undefined,
                 field("humanControl", projected.humanControl),
                 field("alternateScreen", projected.alternateScreen),
-                typeof projected.cursor === "string"
-                    ? "cursor=" + JSON.stringify(projected.cursor)
+                taskHandles === undefined && rawCursor !== undefined
+                    ? "cursor=" + JSON.stringify(rawCursor)
                     : undefined,
                 typeof projected.stdoutPath === "string"
                     ? "stdoutRecovery=" + projected.stdoutPath
@@ -281,9 +533,15 @@ function retainedProcessRecovery(toolName: string, value: JsonValue): string {
                 typeof projected.stderrPath === "string"
                     ? "stderrRecovery=" + projected.stderrPath
                     : undefined,
-                field("stdoutArtifactTruncated", projected.stdoutArtifactTruncated),
-                field("stderrArtifactTruncated", projected.stderrArtifactTruncated),
-                ...(typeof projected.cursor === "string"
+                field(
+                    "stdoutArtifactTruncated",
+                    projected.stdoutArtifactTruncated,
+                ),
+                field(
+                    "stderrArtifactTruncated",
+                    projected.stderrArtifactTruncated,
+                ),
+                ...(rawCursor !== undefined
                     ? [
                           "Observe the existing task with task_input; omit input to avoid replaying side effects.",
                       ]
@@ -296,9 +554,15 @@ function retainedProcessRecovery(toolName: string, value: JsonValue): string {
     const task = isRecord(value.task) ? value.task : undefined;
     const id = task?.id ?? value.taskId;
     if (typeof id !== "string") return "";
+    const rawCursor =
+        typeof value.cursor === "string" ? value.cursor : undefined;
+    const displayId =
+        taskHandles === undefined
+            ? id
+            : String(taskHandles.register(id, rawCursor, updateCursor).id);
     return (
         [
-            `taskId=${id}`,
+            `taskId=${displayId}`,
             field("status", task?.status ?? task?.state ?? value.state),
             field("termination", value.termination),
             field("exitCode", value.exitCode),
@@ -306,8 +570,8 @@ function retainedProcessRecovery(toolName: string, value: JsonValue): string {
             field("waitReason", value.waitReason),
             value.detached === true ? "detached=true" : undefined,
             value.killRequested === true ? "killRequested=true" : undefined,
-            typeof value.cursor === "string"
-                ? `cursor=${JSON.stringify(value.cursor)}`
+            taskHandles === undefined && rawCursor !== undefined
+                ? `cursor=${JSON.stringify(rawCursor)}`
                 : undefined,
             typeof value.stdoutPath === "string"
                 ? `stdoutRecovery=${value.stdoutPath}`
@@ -315,7 +579,7 @@ function retainedProcessRecovery(toolName: string, value: JsonValue): string {
             typeof value.stderrPath === "string"
                 ? `stderrRecovery=${value.stderrPath}`
                 : undefined,
-            ...(typeof value.cursor === "string"
+            ...(rawCursor !== undefined
                 ? [
                       "Observe the existing task with task_input; omit input to avoid replaying side effects.",
                   ]
@@ -329,38 +593,57 @@ function retainedProcessRecovery(toolName: string, value: JsonValue): string {
 function projectAgentModelInputSchema(
     toolName: string,
     schema: JsonValue,
-    meta?: JsonValue,
-    remoteManagement = false,
+    meta: JsonValue | undefined,
+    compact: CompactToolDescriptionSpec | undefined,
+    remoteManagement: boolean,
+    taskHandles: boolean,
 ): JsonValue {
-    if (!isRecord(schema)) return schema;
-    const properties = isRecord(schema.properties)
-        ? { ...schema.properties }
-        : undefined;
-    if (properties === undefined) return schema;
-
     const consumerHidden = remoteManagement
         ? REMOTE_CONSUMER_ONLY_INPUT_PROPERTIES
         : CONSUMER_ONLY_INPUT_PROPERTIES;
-    const hidden = new Set([
+    const hidden = [
         ...consumerHidden,
         ...(TOOL_INTERNAL_INPUT_PROPERTIES.get(toolName) ?? []),
-    ]);
-    for (const property of hidden) delete properties[property];
-
-    const required = Array.isArray(schema.required)
-        ? schema.required.filter(
-              (entry) => typeof entry !== "string" || !hidden.has(entry),
-          )
-        : undefined;
-    const projected: Record<string, JsonValue> = {
-        ...schema,
-        properties,
-        ...(required === undefined ? {} : { required }),
+    ];
+    const metaHints = readInputHints(meta);
+    const inputHints: Record<string, string> = {
+        ...metaHints,
+        ...(compact?.properties ?? {}),
+        ...(taskHandles ? (compact?.taskHandleProperties ?? {}) : {}),
     };
-    const hints = readInputHints(meta);
-    return Object.keys(hints).length === 0
-        ? projected
-        : applyInputHints(projected, hints);
+    const compacted = compactModelInputSchema(schema, {
+        dropRedundantConstraints: true,
+        flattenOptionalNullables: true,
+        hiddenInputProperties: hidden,
+        inlineSingleUseObjectDefs: true,
+        inputHints,
+        preserveInputDescriptions: true,
+        stripDefaults: true,
+        stripUnlistedDescriptions: false,
+    });
+    if (!taskHandles || !TASK_HANDLE_TOOL_NAMES.has(toolName)) {
+        return compacted;
+    }
+    return projectTaskHandlePropertySchema(compacted);
+}
+
+function projectTaskHandlePropertySchema(schema: JsonValue): JsonValue {
+    if (!isRecord(schema) || !isRecord(schema.properties)) return schema;
+    const taskProp = schema.properties.task;
+    if (!isRecord(taskProp)) return schema;
+    const updatedTaskProp: Record<string, JsonValue> = {
+        ...taskProp,
+        type: "integer",
+    };
+    delete updatedTaskProp.minLength;
+    delete updatedTaskProp.maxLength;
+    return {
+        ...schema,
+        properties: {
+            ...schema.properties,
+            task: updatedTaskProp,
+        },
+    };
 }
 
 function readInputHints(
@@ -383,53 +666,53 @@ function readInputHints(
     );
 }
 
-function applyInputHints(
-    value: JsonValue,
-    hints: Readonly<Record<string, string>>,
-): JsonValue {
-    if (Array.isArray(value)) {
-        return value.map((entry) => applyInputHints(entry, hints));
-    }
-    if (!isRecord(value)) return value;
-    const updated: Record<string, JsonValue> = {};
-    for (const [key, entry] of Object.entries(value)) {
-        if (key === "properties" && isRecord(entry)) {
-            updated.properties = Object.fromEntries(
-                Object.entries(entry).map(([propertyName, propertySchema]) => {
-                    const recursed = applyInputHints(propertySchema, hints);
-                    const hint = hints[propertyName];
-                    if (hint !== undefined && isRecord(recursed)) {
-                        return [
-                            propertyName,
-                            { ...recursed, description: hint },
-                        ];
-                    }
-                    return [propertyName, recursed];
-                }),
-            );
-            continue;
-        }
-        updated[key] = applyInputHints(entry, hints);
-    }
-    return updated;
-}
-
 function renderAgentModelToolResult(
     toolName: string,
     value: JsonValue,
-    semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
+    semanticBudget: number,
+    options: AgentModelToolResultProjectionOptions,
 ): string {
     if (!isRecord(value)) return renderToolResult(value);
     // Structured tool failures need their own path: a success projector such
     // as bash_run or task_input otherwise renders this error as empty output.
-    if (isRecord(value.error)) return `error=${renderToolResult(value.error)}`;
+    if (isRecord(value.error)) {
+        return `error=${renderToolResult(projectErrorForTaskHandles(value.error, options))}`;
+    }
     return (
         AGENT_MODEL_TOOL_PROJECTIONS.get(toolName)?.projectResult(
             value,
             semanticBudget,
-        ) ??
-        renderToolResult(value)
+            options,
+        ) ?? renderToolResult(value)
     );
+}
+
+function projectErrorForTaskHandles(
+    error: Record<string, JsonValue>,
+    options: AgentModelToolResultProjectionOptions,
+): Record<string, JsonValue> {
+    const taskHandles = options.taskHandles;
+    if (taskHandles === undefined || !isRecord(error.details)) return error;
+    const details = error.details;
+    if (typeof details.taskId !== "string") return error;
+    const rawCursor =
+        typeof details.cursor === "string" ? details.cursor : undefined;
+    const handle = taskHandles.register(
+        details.taskId,
+        rawCursor,
+        options.updateCursor !== false,
+    );
+    const projectedDetails: Record<string, JsonValue> = {
+        ...details,
+        taskId: handle.id,
+    };
+    if (rawCursor !== undefined) {
+        delete projectedDetails.cursor;
+    }
+    return {
+        ...error,
+        details: projectedDetails,
+    };
 }
 
 function renderFileEditModelToolResult(
@@ -514,7 +797,10 @@ function renderFileEditModelToolResult(
 function renderBashModelToolResult(
     value: Record<string, JsonValue>,
     semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
+    options: AgentModelToolResultProjectionOptions = {},
 ): string {
+    const taskHandles = options.taskHandles;
+    const updateCursor = options.updateCursor !== false;
     const stdout = typeof value.stdout === "string" ? value.stdout : "";
     const stderr = typeof value.stderr === "string" ? value.stderr : "";
     const streams = [stdout.length > 0, stderr.length > 0].filter(Boolean).length;
@@ -536,6 +822,14 @@ function renderBashModelToolResult(
     const stderrMissingRecovery =
         projected.stderrPath === undefined &&
         projected.stderrTruncated === true;
+    const rawTaskId =
+        typeof projected.task === "string" ? projected.task : undefined;
+    const rawCursor =
+        typeof projected.cursor === "string" ? projected.cursor : undefined;
+    const handle =
+        taskHandles !== undefined && rawTaskId !== undefined
+            ? taskHandles.register(rawTaskId, rawCursor, updateCursor)
+            : undefined;
     const lines = [
         compactFields([
             field("termination", projected.termination),
@@ -575,9 +869,13 @@ function renderBashModelToolResult(
                 : "stderrTruncated=true",
         );
     }
-    if (typeof projected.task === "string") lines.push("task=" + projected.task);
-    if (projected.cursor !== undefined) {
-        lines.push("cursor=" + JSON.stringify(projected.cursor));
+    if (handle !== undefined) {
+        lines.push(`task=${handle.id}`);
+    } else {
+        if (rawTaskId !== undefined) lines.push("task=" + rawTaskId);
+        if (projected.cursor !== undefined) {
+            lines.push("cursor=" + JSON.stringify(projected.cursor));
+        }
     }
     for (const key of [
         "humanControl",
@@ -605,16 +903,69 @@ function renderBashModelToolResult(
         lines.push(
             "Output is incomplete. Do not rerun the command or resend input to recover omitted output.",
         );
-        if (
-            typeof projected.task === "string" &&
-            typeof projected.cursor === "string"
-        ) {
+        if (rawTaskId !== undefined && rawCursor !== undefined) {
             lines.push(
-                "Observe the existing task with its returned ID and cursor; omit input to avoid replaying side effects.",
+                handle !== undefined
+                    ? "Observe the existing task with task_input using its returned handle; omit input to avoid replaying side effects."
+                    : "Observe the existing task with its returned ID and cursor; omit input to avoid replaying side effects.",
             );
         }
     }
     return lines.filter((line) => line.length > 0).join("\n");
+}
+
+function renderTaskInspectModelToolResult(
+    value: Record<string, JsonValue>,
+    _semanticBudget: number,
+    options: AgentModelToolResultProjectionOptions = {},
+): string {
+    const taskHandles = options.taskHandles;
+    if (taskHandles === undefined || typeof value.task !== "string") {
+        return renderProcessModelToolResult(value);
+    }
+    const handle = taskHandles.register(value.task, undefined, false);
+    return renderProcessModelToolResult({
+        ...value,
+        task: handle.id,
+    });
+}
+
+function renderTaskManageModelToolResult(
+    value: Record<string, JsonValue>,
+    _semanticBudget: number,
+    options: AgentModelToolResultProjectionOptions = {},
+): string {
+    const taskHandles = options.taskHandles;
+    if (taskHandles === undefined) {
+        return renderProcessModelToolResult(value);
+    }
+    const updateCursor = options.updateCursor !== false;
+    const projected: Record<string, JsonValue> = { ...value };
+    if (Array.isArray(value.tasks)) {
+        projected.tasks = value.tasks.map((entry) => {
+            if (!isRecord(entry) || typeof entry.id !== "string") return entry;
+            const handle = taskHandles.register(entry.id, undefined, false);
+            return { ...entry, id: handle.id };
+        });
+    }
+    if (isRecord(value.task) && typeof value.task.id === "string") {
+        const rawCursor =
+            typeof value.cursor === "string" ? value.cursor : undefined;
+        const handle = taskHandles.register(
+            value.task.id,
+            rawCursor,
+            updateCursor,
+        );
+        projected.task = { ...value.task, id: handle.id };
+        if (rawCursor !== undefined) {
+            delete projected.cursor;
+        }
+    }
+    if (typeof value.taskId === "string") {
+        const handle = taskHandles.register(value.taskId, undefined, false);
+        projected.taskId = handle.id;
+    }
+    return renderProcessModelToolResult(projected);
 }
 
 function renderFileReadModelToolResult(
@@ -797,7 +1148,9 @@ function renderEnvironRemoteModelToolResult(
             typeof value.details === "string"
                 ? value.details
                 : JSON.stringify(value.details);
-        lines.push(previewText(detailsText, MAX_SEMANTIC_CONTENT_CHARACTERS).text);
+        lines.push(
+            previewText(detailsText, MAX_SEMANTIC_CONTENT_CHARACTERS).text,
+        );
     }
     return lines.length === 0 ? renderToolResult(value) : lines.join("\n");
 }
@@ -866,12 +1219,20 @@ function renderCodeEvalModelToolResult(
         }
         if (clippedValue !== undefined) {
             sections.push(`value:\n${clippedValue.text}`);
-            if (clippedValue.clipped) sections.push("valueProjectionClipped=true");
+            if (clippedValue.clipped) {
+                sections.push("valueProjectionClipped=true");
+            }
         }
         return sections.length === 0 ? "(no output)" : sections.join("\n");
     }
 
     return renderToolResult(value);
+}
+
+function stripDevshellPrefix(toolName: string): string {
+    return toolName.startsWith("devshell_")
+        ? toolName.slice("devshell_".length)
+        : toolName;
 }
 
 function renderStringWarnings(value: JsonValue | undefined): string[] {

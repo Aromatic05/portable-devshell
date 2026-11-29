@@ -7,8 +7,10 @@ import {
     createDevshellPiExtension,
     expandDevshellPiPromptTemplate,
     loadDevshellPiWorkspaceContext,
+    type DevshellPiToolDefinition,
     type PiToolLike,
 } from "../../src/provider/pi/adapt/index.ts";
+import { projectAgentModelTools } from "../../src/builtin/provider/AgentToolProjection.ts";
 
 type PiToolResult = Awaited<ReturnType<PiToolLike["execute"]>>;
 type PiTextContent = Extract<PiToolResult["content"][number], { type: "text" }>;
@@ -303,4 +305,143 @@ test("Pi devshell remote prompt expansion matches Pi positional and aggregate ar
         expandDevshellPiPromptTemplate(prompt, "v1 'release candidate'"),
         "one=v1 all=v1 release candidate fallback=stable tail=release candidate pair=release candidate",
     );
+});
+
+test("Pi devshell bridge translates short task handles and manages default cursors end to end", async () => {
+    const registered = new Map<string, PiToolLike>();
+    const rawCalls: Array<{ input: JsonValue; name: string }> = [];
+    const rawTools: DevshellPiToolDefinition[] = [
+        {
+            description: "Run bash",
+            inputSchema: {
+                properties: { command: { type: "string" } },
+                required: ["command"],
+                type: "object",
+            },
+            name: "bash_run",
+        },
+        {
+            description: "Task input",
+            inputSchema: {
+                properties: {
+                    cursor: { type: ["string", "null"] },
+                    input: { type: ["string", "null"] },
+                    task: { type: "string" },
+                },
+                required: ["task"],
+                type: "object",
+            },
+            name: "task_input",
+        },
+        {
+            description: "Task manage",
+            inputSchema: {
+                properties: {
+                    command: { enum: ["list", "create", "close"], type: "string" },
+                    task: { type: ["string", "null"] },
+                },
+                required: ["command"],
+                type: "object",
+            },
+            name: "task_manage",
+        },
+    ];
+    const modelTools = projectAgentModelTools(rawTools, { taskHandles: true });
+    const extension = createDevshellPiExtension(
+        {
+            target: { instance: "worker-a", workspace: "/repo" },
+            modelTools,
+            tools: rawTools,
+            async callTool(
+                name,
+                input,
+                _operationId,
+                _signal,
+                onProgress,
+            ): Promise<JsonValue> {
+                rawCalls.push({ input, name });
+                if (name === "bash_run") {
+                    onProgress?.({
+                        cursor: "tc3_progress_ignore",
+                        stdout: "booting",
+                        stderr: "",
+                        task: { id: "process-uuid-1", status: "running" },
+                        termination: "running",
+                    });
+                    return {
+                        cursor: "tc3_after_boot",
+                        stdout: "ready\n",
+                        stderr: "",
+                        task: { id: "process-uuid-1", status: "running" },
+                        termination: "running",
+                    };
+                }
+                if (name === "task_input") {
+                    return {
+                        cursor: "tc3_after_poll",
+                        stdout: "done\n",
+                        stderr: "",
+                        task: { id: "process-uuid-1", status: "exited" },
+                        termination: "exited",
+                        exitCode: 0,
+                    };
+                }
+                if (name === "task_manage") {
+                    return {
+                        killRequested: true,
+                        state: "exited",
+                        taskId: "process-uuid-1",
+                    };
+                }
+                return {};
+            },
+            close() {},
+        },
+        { closeSessionOnShutdown: false },
+    );
+
+    await extension({
+        getCommands: () => [],
+        on() {},
+        registerCommand() {},
+        registerTool(tool) {
+            registered.set(tool.name, tool);
+        },
+        sendUserMessage() {},
+    });
+
+    const updates: string[] = [];
+    const bashResult = await executePiTool(
+        registered.get("bash_run")!,
+        "call-1",
+        { command: "npm run dev" },
+        (update) => {
+            updates.push(firstText(update as PiToolResult));
+        },
+    );
+    assert.match(updates[0] ?? "", /^task=1$/mu);
+    assert.match(firstText(bashResult), /^task=1$/mu);
+    assert.doesNotMatch(firstText(bashResult), /process-uuid-1|tc3_/u);
+
+    const pollResult = await executePiTool(
+        registered.get("task_input")!,
+        "call-2",
+        { task: 1 },
+    );
+    assert.deepEqual(rawCalls[1], {
+        input: { cursor: "tc3_after_boot", task: "process-uuid-1" },
+        name: "task_input",
+    });
+    assert.match(firstText(pollResult), /exitCode=0/u);
+
+    const closeResult = await executePiTool(
+        registered.get("task_manage")!,
+        "call-3",
+        { command: "close", task: 1 },
+    );
+    assert.deepEqual(rawCalls[2], {
+        input: { command: "close", task: "process-uuid-1" },
+        name: "task_manage",
+    });
+    assert.equal(JSON.parse(firstText(closeResult)).taskId, 1);
 });

@@ -1,11 +1,17 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import {
+    AgentTaskHandleRegistry,
+    hasExplicitAgentTaskCursor,
     isAgentCodeModeEnabled,
+    modelToolsUseTaskHandles,
     prepareAgentModelToolInput as prepareSharedAgentModelToolInput,
     projectAgentModelToolResult as projectSharedAgentModelToolResult,
     projectAgentModelTools as projectSharedAgentModelTools,
     type AgentModelToolProjectionOptions,
+    type AgentModelToolResultProjectionOptions,
+    type AgentTaskHandle,
     type JsonValue,
+    type PrepareAgentModelToolInputOptions,
 } from "@portable-devshell/shared";
 
 import type {
@@ -13,7 +19,16 @@ import type {
     AgentToolDefinition,
 } from "./AgentToolSession.js";
 
-export { isAgentCodeModeEnabled, type AgentModelToolProjectionOptions };
+export {
+    AgentTaskHandleRegistry,
+    hasExplicitAgentTaskCursor,
+    isAgentCodeModeEnabled,
+    modelToolsUseTaskHandles,
+    type AgentModelToolProjectionOptions,
+    type AgentModelToolResultProjectionOptions,
+    type AgentTaskHandle,
+    type PrepareAgentModelToolInputOptions,
+};
 
 export function projectAgentModelTools(
     tools: readonly AgentToolDefinition[],
@@ -39,16 +54,23 @@ export function projectAgentModelTools(
 export function prepareAgentModelToolInput(
     toolName: string,
     params: unknown,
+    options?: PrepareAgentModelToolInputOptions,
 ): ExtensionJsonValue {
     return prepareSharedAgentModelToolInput(
         toolName,
         params,
+        options,
     ) as ExtensionJsonValue;
 }
 
 export function projectAgentModelToolResult(
     toolName: string,
     value: ExtensionJsonValue,
+    options?: AgentModelToolResultProjectionOptions,
 ): string {
-    return projectSharedAgentModelToolResult(toolName, value as JsonValue);
+    return projectSharedAgentModelToolResult(
+        toolName,
+        value as JsonValue,
+        options,
+    );
 }
