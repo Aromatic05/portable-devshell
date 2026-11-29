@@ -261,6 +261,7 @@ export function createDevshellPiWorkspaceBridge(
                     (names) => {
                         activeSkillNames = names;
                     },
+                    catalog,
                 );
             }
             pi.on("input", (event) => {

@@ -4,6 +4,7 @@ import test from "node:test";
 import type { JsonValue } from "@portable-devshell/shared";
 
 import {
+    buildDevshellPiSystemPrompt,
     createDevshellPiExtension,
     expandDevshellPiPromptTemplate,
     loadDevshellPiWorkspaceContext,
@@ -444,4 +445,64 @@ test("Pi devshell bridge translates short task handles and manages default curso
         name: "task_manage",
     });
     assert.equal(JSON.parse(firstText(closeResult)).taskId, 1);
+});
+
+test("buildDevshellPiSystemPrompt preserves focused file guidance and adds code_eval guidance only when enabled", () => {
+    const emptyResources = { contextFiles: [], prompts: [], skills: [] };
+    const target = { instance: "local", workspace: "/repo" };
+    const baseOptions = {
+        appendSystemPrompt: "",
+        contextFiles: [],
+        cwd: "/repo",
+        hiddenTools: [] as string[],
+        promptGuidelines: [],
+        sections: {},
+        selectedTools: [] as string[],
+        skills: [],
+        toolGuidelines: {},
+        toolSnippets: {},
+    };
+
+    const corePrompt = buildDevshellPiSystemPrompt(
+        {
+            ...baseOptions,
+            selectedTools: [
+                "file_read",
+                "file_glob",
+                "file_grep",
+                "file_edit",
+                "bash_run",
+                "task_input",
+                "task_inspect",
+                "task_manage",
+            ],
+        },
+        target,
+        emptyResources,
+        "/tmp/pi-agent",
+    );
+    for (const toolName of ["file_read", "file_grep", "file_edit"]) {
+        assert.match(corePrompt, new RegExp(`^- ${toolName}:`, "mu"));
+    }
+    assert.doesNotMatch(corePrompt, /^- (bash_run|file_glob|task_input|task_inspect|task_manage|code_eval|agent_spawn):/mu);
+
+    const codeModePrompt = buildDevshellPiSystemPrompt(
+        {
+            ...baseOptions,
+            selectedTools: [
+                "file_read",
+                "file_grep",
+                "file_edit",
+                "bash_run",
+                "code_eval",
+                "agent_spawn",
+            ],
+        },
+        target,
+        emptyResources,
+        "/tmp/pi-agent",
+    );
+    assert.match(codeModePrompt, /^- code_eval:/mu);
+    assert.match(codeModePrompt, /devshell\.mcp\(name\)/u);
+    assert.doesNotMatch(codeModePrompt, /^- (bash_run|agent_spawn):/mu);
 });
