@@ -135,20 +135,22 @@ function readCodeEvalToolInput(input: JsonValue): {
             throw invalid(`code_eval received unknown field "${key}".`);
         }
     }
-    const describe =
-        input.describe === undefined
+    const rawDescribe =
+        input.describe === undefined || input.describe === null
             ? undefined
             : expectString(input.describe, "describe");
-    const filter =
-        input.filter === undefined
+    const rawFilter =
+        input.filter === undefined || input.filter === null
             ? undefined
             : expectString(input.filter, "filter");
-    const source =
-        input.source === undefined
+    const filter =
+        rawFilter === undefined || rawFilter.length === 0 ? undefined : rawFilter;
+    const rawSource =
+        input.source === undefined || input.source === null
             ? undefined
             : expectString(input.source, "source");
     let timeoutMs: number | undefined;
-    if (input.timeoutMs !== undefined) {
+    if (input.timeoutMs !== undefined && input.timeoutMs !== null) {
         if (
             typeof input.timeoutMs !== "number" ||
             !Number.isSafeInteger(input.timeoutMs) ||
@@ -159,18 +161,32 @@ function readCodeEvalToolInput(input: JsonValue): {
         }
         timeoutMs = input.timeoutMs;
     }
-    if ((describe === undefined) === (source === undefined)) {
-        throw invalid('code_eval requires exactly one of "source" or "describe".');
+
+    const hasNonEmptySource = rawSource !== undefined && rawSource.trim().length > 0;
+    const hasNonEmptyDescribe = rawDescribe !== undefined && rawDescribe.trim().length > 0;
+
+    if (hasNonEmptySource) {
+        if (hasNonEmptyDescribe) {
+            throw invalid('code_eval requires exactly one of "source" or "describe".');
+        }
+        return {
+            source: rawSource,
+            ...(timeoutMs === undefined ? {} : { timeoutMs }),
+        };
     }
-    if (source !== undefined && source.trim().length === 0) {
+
+    if (rawDescribe !== undefined) {
+        return {
+            describe: rawDescribe.trim(),
+            ...(filter === undefined ? {} : { filter }),
+        };
+    }
+
+    if (rawSource !== undefined) {
         throw invalid("code_eval source must be a non-empty string.");
     }
-    return {
-        ...(describe === undefined ? {} : { describe }),
-        ...(filter === undefined ? {} : { filter }),
-        ...(source === undefined ? {} : { source }),
-        ...(timeoutMs === undefined ? {} : { timeoutMs }),
-    };
+
+    throw invalid('code_eval requires exactly one of "source" or "describe".');
 }
 
 function expectString(value: JsonValue, field: string): string {

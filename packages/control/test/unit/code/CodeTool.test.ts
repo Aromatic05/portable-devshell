@@ -359,3 +359,120 @@ test("installCodeTools forwards toolCtxId for cli callers without passing synthe
         endpoint.close();
     }
 });
+
+test("code_eval accepts strict-mode nullable and empty-placeholder arguments", async () => {
+    const provider: CodeObjectProvider = {
+        describe: () => [
+            {
+                extensionId: "skill",
+                id: "skill",
+                methods: [
+                    {
+                        audiences: ["native", "model"],
+                        inputSchema: { type: "object" },
+                        name: "list",
+                        summary: "List skills.",
+                    },
+                ],
+                scopeLevel: "control",
+                summary: "Skill catalog.",
+            },
+        ],
+        owns: (id) => id === "skill",
+        invoke: async () => ({ ok: true }),
+    };
+    const code = new CodeService({ providers: [provider] });
+    const enabled = fakeInstance("mcp-on", true, ["skill"]);
+    const instances = new InstanceRegistry([enabled as never]);
+    const changes = new InstanceChangeHub();
+    const toolRegistry = createToolCallRegistry();
+    const unbind = toolRegistry.bind({
+        changes,
+        instances: {
+            list: () => instances.list() as never,
+            onAdding: (install) => instances.onAdding(install as never),
+        },
+    });
+    const uninstall = installCodeTools(code, instances, changes, toolRegistry);
+    const ctx = { ctxId: "ctx-strict", source: "cli" as const, workspace: "/repo" };
+    try {
+        const schema = toolRegistry.get("mcp-on", codeEvalToolName)?.definition.inputSchema as {
+            properties: Record<string, { type?: unknown }>;
+        };
+        assert.deepEqual(schema.properties.describe?.type, ["string", "null"]);
+        assert.deepEqual(schema.properties.filter?.type, ["string", "null"]);
+        assert.deepEqual(schema.properties.source?.type, ["string", "null"]);
+        assert.deepEqual(schema.properties.timeoutMs?.type, ["integer", "null"]);
+
+        // Strict-mode eval with null placeholders
+        const evalWithNulls = (await enabled.toolRuntime.api.call(
+            "mcp-on",
+            codeEvalToolName,
+            { describe: null, filter: null, source: "await devshell.skill.list()", timeoutMs: null },
+            ctx,
+        )) as { mode: string; value: JsonValue };
+        assert.equal(evalWithNulls.mode, "eval");
+        assert.deepEqual(evalWithNulls.value, { ok: true });
+
+        // Strict-mode eval with empty-string placeholders
+        const evalWithEmpties = (await enabled.toolRuntime.api.call(
+            "mcp-on",
+            codeEvalToolName,
+            { describe: "", filter: "", source: "await devshell.skill.list()", timeoutMs: 120_000 },
+            ctx,
+        )) as { mode: string; value: JsonValue };
+        assert.equal(evalWithEmpties.mode, "eval");
+        assert.deepEqual(evalWithEmpties.value, { ok: true });
+
+        // Strict-mode describe with empty-string or null source
+        const descWithEmptySource = (await enabled.toolRuntime.api.call(
+            "mcp-on",
+            codeEvalToolName,
+            { describe: "skill", filter: "", source: "", timeoutMs: 120_000 },
+            ctx,
+        )) as { dts: string; mode: string };
+        assert.equal(descWithEmptySource.mode, "describe");
+        assert.match(descWithEmptySource.dts, /list/u);
+
+        const descOverviewWithNulls = (await enabled.toolRuntime.api.call(
+            "mcp-on",
+            codeEvalToolName,
+            { describe: "", filter: null, source: null, timeoutMs: null },
+            ctx,
+        )) as { mode: string; namespaces: string[] };
+        assert.equal(descOverviewWithNulls.mode, "describe");
+        assert.deepEqual(descOverviewWithNulls.namespaces, ["skill"]);
+
+        // Still rejects genuine conflicts and missing/empty inputs
+        await assert.rejects(
+            enabled.toolRuntime.api.call(
+                "mcp-on",
+                codeEvalToolName,
+                { describe: "skill", source: "1 + 1" },
+                ctx,
+            ),
+            /requires exactly one of "source" or "describe"/u,
+        );
+        await assert.rejects(
+            enabled.toolRuntime.api.call(
+                "mcp-on",
+                codeEvalToolName,
+                { describe: null, source: null },
+                ctx,
+            ),
+            /requires exactly one of "source" or "describe"/u,
+        );
+        await assert.rejects(
+            enabled.toolRuntime.api.call(
+                "mcp-on",
+                codeEvalToolName,
+                { source: "   " },
+                ctx,
+            ),
+            /source must be a non-empty string/u,
+        );
+    } finally {
+        uninstall();
+        unbind();
+    }
+});
