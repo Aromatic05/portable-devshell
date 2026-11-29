@@ -278,7 +278,7 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
                     input: 'Raw UTF-8 written verbatim to PTY (no escape decoding); send JSON control chars ("\\r" Enter in TUI/ConPTY, "\\n" line shell, "\\u0003" Ctrl+C, "\\u0004" Ctrl+D, "\\u001b" Esc), never "\\\\r". Omit to poll.',
                     task: "Task or terminal ID.",
                     untilExit: "Wait until non-persistent task exits.",
-                    waitMs: "Wait ms (default 5000; sync cap 120000; untilExit>=120000 detaches).",
+                    waitMs: "Max wait ms (default 5000; without untilExit returns early after 150ms quiet once non-echo output arrives; sync cap 120000; untilExit>=120000 detaches).",
                 },
                 taskHandleProperties: {
                     cursor:

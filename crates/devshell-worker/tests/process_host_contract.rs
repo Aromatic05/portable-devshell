@@ -1279,6 +1279,56 @@ fn task_input_settle_cap_returns_promptly_under_continuous_output() {
 }
 
 #[test]
+fn task_input_does_not_short_circuit_wait_ms_on_pty_echo_only() {
+    let fixture = WorkerFixture::start("process-pty-echo-wait");
+    let started = fixture.tool(
+        "bash_run",
+        json!({
+            "command": "printf 'READY\\n'; while IFS= read -r cmd; do sh -c \"$cmd\"; done",
+            "pty": true,
+            "waitMs": 500
+        }),
+    );
+    assert_eq!(started["termination"], "running", "{started}");
+    let id = started["task"]["id"].as_str().unwrap().to_owned();
+
+    // Delayed command: PTY echoes immediately, real output arrives at ~350ms (> 150ms settle).
+    let delayed = fixture.tool(
+        "task_input",
+        json!({
+            "task": id,
+            "input": "sleep 0.35; printf 'DELAYED-OUT\\n'\n",
+            "waitMs": 2500
+        }),
+    );
+    assert_eq!(delayed["termination"], "running", "{delayed}");
+    assert_eq!(delayed["waitReason"], "output", "{delayed}");
+    assert!(
+        delayed["stdout"].as_str().unwrap().contains("DELAYED-OUT"),
+        "PTY echo must not short-circuit before command output arrives: {delayed}"
+    );
+
+    // Silent command: PTY echoes immediately, no program output follows -> should wait full waitMs.
+    let begin = Instant::now();
+    let silent = fixture.tool(
+        "task_input",
+        json!({
+            "task": id,
+            "cursor": delayed["cursor"],
+            "input": "sleep 5\n",
+            "waitMs": 500
+        }),
+    );
+    let elapsed = begin.elapsed();
+    assert_eq!(silent["termination"], "running", "{silent}");
+    assert_eq!(silent["waitReason"], "timeout", "{silent}");
+    assert!(
+        elapsed >= Duration::from_millis(450),
+        "echo-only output should wait until waitMs expires (elapsed: {elapsed:?}, reply: {silent})"
+    );
+}
+
+#[test]
 fn persistent_terminal_closes_promptly_during_respawn_backoff() {
     let fixture = WorkerFixture::start("process-close-during-backoff");
     let created = fixture.tool(

@@ -33,7 +33,7 @@ struct TaskInputParams {
     /// Opaque cursor returned for this same task. Always pass cursor when polling; omitting it on a read-only poll replays from byte 0 (omitting it when writing input anchors at the current tail).
     #[serde(default)]
     cursor: Option<String>,
-    /// Milliseconds to wait for output or exit (default 5000, max 3600000; context-bound waits cap at 120000ms synchronously, and untilExit waits >= 120000ms detach to durable Wait).
+    /// Max milliseconds to wait for new output or exit (default 5000, max 3600000; without untilExit, returns early after a brief 150ms quiet settle once non-echo output arrives, capped at 600ms; context-bound waits cap at 120000ms synchronously, and untilExit waits >= 120000ms detach to durable Wait).
     #[serde(default)]
     #[schemars(range(min = 0, max = 3600000))]
     wait_ms: Option<u64>,
@@ -72,7 +72,7 @@ impl ToolHandler for TaskInputTool {
                         "task": "Task or persistent terminal ID returned by bash_run or task_manage.",
                         "input": "Raw UTF-8 bytes written verbatim to a running PTY task/terminal (no escape decoding). Send real JSON control chars: \"\\r\" (0x0d Enter in TUIs/ConPTY), \"\\n\" (0x0a line shells), \"\\u0003\" (Ctrl+C), \"\\u0004\" (Ctrl+D), \"\\u001b\" (Esc), \"\\u001b[A/B/C/D\" (arrows) — never double-escaped \"\\\\r\" or \"\\\\u000a\" (writes literal backslashes). Omit or pass \"\" to read/poll without writing. Writing without cursor returns only output after this input.",
                         "cursor": "Opaque cursor returned for this same task by bash_run, task_manage(create), or a previous task_input call. Always pass cursor when polling; omitting cursor on a read-only poll replays all retained output from byte 0.",
-                        "waitMs": "Milliseconds to wait for output or exit (default 5000, max 3600000; context-bound waits cap at 120000ms synchronously, and untilExit waits >= 120000ms detach to durable Wait).",
+                        "waitMs": "Max milliseconds to wait for new output or exit (default 5000, max 3600000; without untilExit, returns early after 150ms of quiet once non-echo output arrives, capped at 600ms; context-bound waits cap at 120000ms synchronously, and untilExit waits >= 120000ms detach to durable Wait).",
                         "untilExit": "Set true to wait until a non-persistent task exits rather than returning on new output (invalid for running persistent terminals)."
                     },
                     "title": "Send input or read task output"
@@ -185,6 +185,8 @@ impl ToolHandler for TaskInputTool {
         } else {
             0
         };
+        let echo_input = input_to_send
+            .filter(|text| until_output && (text.ends_with('\n') || text.ends_with('\r')));
         let observation_generation = (!wrote_input)
             .then_some(cursor.generation)
             .flatten();
@@ -201,13 +203,14 @@ impl ToolHandler for TaskInputTool {
             wait_ms,
             until_output,
             settle_ms,
+            echo_input,
             Some(&progress),
         );
         check_observation_cancelled(&call, &params.task, resume)?;
-        waited?;
+        let saw_output = waited?;
         let reason = if descriptor["state"] != "running" {
             "terminal"
-        } else if until_output && descriptor["latestSeq"].as_u64().unwrap_or(0) > wait_from_seq {
+        } else if until_output && saw_output {
             "output"
         } else {
             "timeout"
