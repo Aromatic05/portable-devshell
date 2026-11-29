@@ -125,6 +125,30 @@ export interface DevshellPiToolDefinition {
     name: string;
 }
 
+const PI_CODE_EVAL_DESCRIPTION =
+    "Run raw JS (not JSON, no markdown code fence) in QuickJS sandbox with global `devshell` (top-level await, last expr returns). Prefer for chaining >=2 steps, filtering large outputs, concurrent Promise.all, or remote MCP (`devshell.mcp(p)`). Shapes: `devshell.file.glob`->{entries}, `devshell.file.read({files:[{path,view:'raw'}]})`->{files:[{path,content}]}, `devshell.bash.run`->{stdout,stderr,exitCode}, `devshell.mcp(p).<tool>(args)`->{content,structuredContent?}. Call `devshell.help(target?, {filter?})` in JS for `.d.ts` docs (e.g. `devshell.help('mcp')`).";
+
+const PI_CODE_EVAL_PARAMETERS = {
+    additionalProperties: false,
+    properties: {
+        source: {
+            description:
+                "Raw JavaScript code to execute in DevShell Code Mode (no markdown code fence).",
+            minLength: 1,
+            type: "string",
+        },
+    },
+    required: ["source"],
+    type: "object",
+} as TSchema;
+
+const PI_CODE_EVAL_SAMPLING: NonNullable<PiToolLike["constrainedSampling"]> = {
+    type: "grammar",
+    variants: {
+        openai_lark: "start: /.+/s",
+    },
+};
+
 export interface DevshellPiExtensionAttachOptions {
     standaloneResources?: boolean;
 }
@@ -291,8 +315,9 @@ function toPiTool(
     structuredToolErrors: Map<string, PiToolErrorPayload>,
     taskHandles?: AgentTaskHandleRegistry,
 ): PiToolLike {
+    const codeEval = definition.name === "code_eval";
     return {
-        description: definition.description,
+        description: codeEval ? PI_CODE_EVAL_DESCRIPTION : definition.description,
         async execute(toolCallId, params, signal, onUpdate) {
             signal?.throwIfAborted();
             const updateCursor = !hasExplicitAgentTaskCursor(
@@ -374,7 +399,12 @@ function toPiTool(
         },
         label: definition.name,
         name: definition.name,
-        parameters: definition.inputSchema as TSchema,
+        parameters: codeEval
+            ? PI_CODE_EVAL_PARAMETERS
+            : (definition.inputSchema as TSchema),
+        ...(codeEval
+            ? { constrainedSampling: PI_CODE_EVAL_SAMPLING }
+            : {}),
         ...(definition.name === "file_edit"
             ? { renderShell: "self" as const }
             : {}),

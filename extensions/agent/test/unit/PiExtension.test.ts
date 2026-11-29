@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import type { JsonValue } from "@portable-devshell/shared";
 
@@ -122,6 +124,202 @@ test("Pi devshell tool forwards Worker progress through Pi onUpdate before the f
         stdout: "partial\nfinal\n",
         termination: "exited",
     });
+});
+
+async function loadPiAiModule<T>(...relativeParts: string[]): Promise<T> {
+    const codingAgentEntry = fileURLToPath(
+        import.meta.resolve("@earendil-works/pi-coding-agent"),
+    );
+    const codingAgentRoot = dirname(dirname(codingAgentEntry));
+    const modulePath = join(
+        dirname(dirname(codingAgentRoot)),
+        "@earendil-works",
+        "pi-ai",
+        "dist",
+        ...relativeParts,
+    );
+    return (await import(pathToFileURL(modulePath).href)) as T;
+}
+
+test("Pi code_eval exposes raw source with grammar-constrained sampling and passes pi-ai provider adapters", async () => {
+    const registeredTools = new Map<string, PiToolLike>();
+    const calls: JsonValue[] = [];
+    const modelTools = projectAgentModelTools(
+        [
+            {
+                description:
+                    "Execute JS. Pass `describe` instead of `source` for docs.",
+                inputSchema: {
+                    additionalProperties: false,
+                    properties: {
+                        describe: { type: "string" },
+                        filter: { type: "string" },
+                        source: { minLength: 1, type: "string" },
+                        timeoutMs: { type: "integer" },
+                    },
+                    type: "object",
+                },
+                name: "code_eval",
+            },
+            {
+                description: "Manage tasks",
+                inputSchema: {
+                    additionalProperties: false,
+                    properties: {
+                        cols: { type: ["integer", "null"] },
+                        command: { enum: ["list", "create", "close"], type: "string" },
+                        cwd: { type: ["string", "null"] },
+                        name: { type: ["string", "null"] },
+                        rows: { type: ["integer", "null"] },
+                        shell: { type: ["string", "null"] },
+                        task: { type: ["string", "null"] },
+                    },
+                    required: ["command"],
+                    type: "object",
+                },
+                name: "task_manage",
+            },
+        ],
+        { codeMode: true, taskHandles: true },
+    );
+    const extension = createDevshellPiExtension(
+        {
+            target: { instance: "worker-a", workspace: "/repo" },
+            modelTools,
+            tools: [],
+            async callTool(_toolName, input) {
+                calls.push(input);
+                return { hasValue: true, mode: "eval", value: 3 };
+            },
+            close() {},
+        },
+        { closeSessionOnShutdown: false },
+    );
+    await extension({
+        getCommands: () => [],
+        on() {},
+        registerCommand() {},
+        registerTool(tool) {
+            registeredTools.set(tool.name, tool);
+        },
+        sendUserMessage() {},
+    });
+
+    const codeEvalTool = registeredTools.get("code_eval");
+    const taskManageTool = registeredTools.get("task_manage");
+    assert.notEqual(codeEvalTool, undefined);
+    assert.notEqual(taskManageTool, undefined);
+    assert.deepEqual(codeEvalTool?.parameters, {
+        additionalProperties: false,
+        properties: {
+            source: {
+                description:
+                    "Raw JavaScript code to execute in DevShell Code Mode (no markdown code fence).",
+                minLength: 1,
+                type: "string",
+            },
+        },
+        required: ["source"],
+        type: "object",
+    });
+    assert.deepEqual(codeEvalTool?.constrainedSampling, {
+        type: "grammar",
+        variants: { openai_lark: "start: /.+/s" },
+    });
+    assert.doesNotMatch(codeEvalTool?.description ?? "", /\bdescribe\b/u);
+    assert.match(codeEvalTool?.description ?? "", /raw JS \(not JSON, no markdown code fence\)/u);
+    assert.match(codeEvalTool?.description ?? "", /devshell\.help\(/u);
+
+    // Verify real pi-ai grammar resolution, OpenAI Responses custom/function fallback,
+    // Google conversion, and argument validation against the registered Pi tools.
+    const constrained = await loadPiAiModule<{
+        resolveGrammarConstrainedSampling(
+            tool: PiToolLike,
+            supportsOpenAIGrammarTools: boolean,
+        ): { definition: string; format: string; inputProperty: string } | undefined;
+    }>("api", "constrained-sampling.js");
+    const openaiResponses = await loadPiAiModule<{
+        convertResponsesTools(
+            tools: PiToolLike[],
+            options?: { supportsOpenAIGrammarTools?: boolean; strict?: boolean | null },
+        ): Array<Record<string, unknown>>;
+    }>("api", "openai-responses-shared.js");
+    const googleShared = await loadPiAiModule<{
+        convertTools(tools: PiToolLike[]): Array<{ functionDeclarations: Array<Record<string, unknown>> }>;
+    }>("api", "google-shared.js");
+    const validation = await loadPiAiModule<{
+        validateToolArguments(
+            tool: PiToolLike,
+            toolCall: { arguments: Record<string, unknown>; name: string },
+        ): Record<string, unknown>;
+    }>("utils", "validation.js");
+
+    assert.deepEqual(
+        constrained.resolveGrammarConstrainedSampling(codeEvalTool!, true),
+        {
+            definition: "start: /.+/s",
+            format: "lark",
+            inputProperty: "source",
+        },
+    );
+    assert.equal(
+        constrained.resolveGrammarConstrainedSampling(codeEvalTool!, false),
+        undefined,
+    );
+
+    const openaiGrammarTools = openaiResponses.convertResponsesTools(
+        [codeEvalTool!, taskManageTool!],
+        { strict: false, supportsOpenAIGrammarTools: true },
+    );
+    assert.equal(openaiGrammarTools[0]?.type, "custom");
+    assert.deepEqual(openaiGrammarTools[0]?.format, {
+        definition: "start: /.+/s",
+        syntax: "lark",
+        type: "grammar",
+    });
+    assert.equal(openaiGrammarTools[1]?.type, "function");
+
+    const openaiFallbackTools = openaiResponses.convertResponsesTools(
+        [codeEvalTool!],
+        { strict: false, supportsOpenAIGrammarTools: false },
+    );
+    assert.equal(openaiFallbackTools[0]?.type, "function");
+
+    // Ensure task_manage keeps top-level properties for Anthropic/Google/OpenAI compatibility.
+    const taskManageParams = taskManageTool!.parameters as Record<string, unknown>;
+    assert.equal(taskManageParams.oneOf, undefined);
+    assert.equal(taskManageParams.anyOf, undefined);
+    assert.deepEqual(
+        Object.keys((taskManageParams.properties ?? {}) as Record<string, unknown>).sort(),
+        ["command", "cwd", "name", "task"],
+    );
+    const googleDecls = googleShared.convertTools([codeEvalTool!, taskManageTool!])[0]!.functionDeclarations;
+    assert.equal(googleDecls.length, 2);
+
+    assert.deepEqual(
+        validation.validateToolArguments(codeEvalTool!, {
+            arguments: { source: "1 + 1" },
+            name: "code_eval",
+        }),
+        { source: "1 + 1" },
+    );
+    assert.deepEqual(
+        validation.validateToolArguments(taskManageTool!, {
+            arguments: { command: "create", name: "sh1", task: 1 },
+            name: "task_manage",
+        }),
+        { command: "create", name: "sh1", task: 1 },
+    );
+
+    const result = await executePiTool(codeEvalTool!, "call-code", {
+        source: "const value = await devshell.file.glob({patterns: ['.']}); value.entries.length",
+    });
+    assert.deepEqual(calls, [
+        {
+            source: "const value = await devshell.file.glob({patterns: ['.']}); value.entries.length",
+        },
+    ]);
+    assert.equal(firstText(result), "3");
 });
 
 test("Pi devshell structured tool failures remain errors with model-visible metadata", async () => {
