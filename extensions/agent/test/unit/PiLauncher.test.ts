@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { launchInstalledPi } from "../../src/builtin/pi/PiLauncher.ts";
+import { PI_BOOTSTRAP_VERSION } from "../../src/provider/pi/install/ProviderInstaller.ts";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.ts";
 
 async function createLauncherHarness() {
@@ -24,7 +25,11 @@ async function createLauncherHarness() {
         "pi",
     );
     const managedInstallRoot = join(providerDirectory, "install");
-    const releaseRoot = join(managedInstallRoot, "releases", "0.99.1");
+    const releaseRoot = join(
+        managedInstallRoot,
+        "releases",
+        PI_BOOTSTRAP_VERSION,
+    );
     const packageRoot = join(
         releaseRoot,
         "node_modules",
@@ -65,7 +70,7 @@ async function createLauncherHarness() {
     );
     await writeFile(
         join(managedInstallRoot, "current-version"),
-        "0.99.1\n",
+        `${PI_BOOTSTRAP_VERSION}\n`,
         "utf8",
     );
     await writeFile(
@@ -85,7 +90,7 @@ async function createLauncherHarness() {
             main: "dist/index.js",
             name: "@earendil-works/pi-coding-agent",
             type: "module",
-            version: "0.99.1",
+            version: PI_BOOTSTRAP_VERSION,
         }),
         "utf8",
     );
