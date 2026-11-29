@@ -506,6 +506,7 @@ async function discoverExplicitMcpUrl(options: {
         const selectedInstance = selectInstanceName(
             options.instance,
             instances,
+            config.instances,
         );
         const host = normalizeClientHost(config.mcp.listenHost);
         return `http://${host}:${config.mcp.listenPort}/${selectedInstance}/mcp/explicit`;
@@ -516,7 +517,16 @@ async function discoverExplicitMcpUrl(options: {
 
 function selectInstanceName(
     requested: string | undefined,
-    instances: readonly { name: string; snapshot: { ready: boolean } }[],
+    instances: readonly {
+        enabled?: boolean;
+        name: string;
+        snapshot: { ready: boolean };
+    }[],
+    configuredInstances?: readonly {
+        enabled: boolean;
+        name: string;
+        provider: string;
+    }[],
 ): string {
     if (requested !== undefined) {
         if (!instances.some((entry) => entry.name === requested)) {
@@ -526,6 +536,23 @@ function selectInstanceName(
     }
     const local = instances.find((entry) => entry.name === "local");
     if (local !== undefined) return local.name;
+    if (configuredInstances !== undefined) {
+        const localProviderNames = new Set(
+            configuredInstances
+                .filter((entry) => entry.provider === "local")
+                .map((entry) => entry.name),
+        );
+        const localCandidates = instances.filter((entry) =>
+            localProviderNames.has(entry.name),
+        );
+        const enabledLocal = localCandidates.filter(
+            (entry) => entry.enabled !== false,
+        );
+        if (enabledLocal.length === 1) return enabledLocal[0]!.name;
+        const readyLocal = enabledLocal.filter((entry) => entry.snapshot.ready);
+        if (readyLocal.length === 1) return readyLocal[0]!.name;
+        if (localCandidates.length === 1) return localCandidates[0]!.name;
+    }
     const ready = instances.filter((entry) => entry.snapshot.ready);
     if (ready.length === 1) return ready[0]!.name;
     if (instances.length === 1) return instances[0]!.name;

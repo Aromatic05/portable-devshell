@@ -9,10 +9,12 @@ import {
     CONTROL_PROTOCOL_VERSION,
     Endpoint,
     connectControlChannel,
+    createConfigTransport,
     createInstanceTransport,
     createProcessTransport,
     createServerTransport,
     createToolTransport,
+    type ConfigTransport,
     type InstanceTransport,
     type ProcessTransport,
     type ServerTransport,
@@ -40,6 +42,7 @@ export interface StandaloneDevshellPiOptions {
 }
 
 interface StandaloneControlSession {
+    config: ConfigTransport;
     instance: InstanceTransport;
     service: ServerTransport;
     runtime(instance: string): ProcessTransport;
@@ -146,7 +149,7 @@ export async function openStandaloneDevshellPiToolSession(
         const requested = resolveStandaloneTarget(options);
         const instance =
             requested.instance ??
-            (await selectStandaloneInstance(control.instance));
+            (await selectStandaloneInstance(control.instance, control.config));
         const instances = await control.instance.listInstances();
         const selected = instances.find(
             (candidate) => candidate.name === instance,
@@ -266,6 +269,7 @@ function createStandaloneControl(
             ),
     });
     return {
+        config: createConfigTransport(endpoint),
         instance: createInstanceTransport(endpoint),
         runtime: (instance) => createProcessTransport(endpoint, instance),
         service: createServerTransport(endpoint, { clientKind: "cli" }),
@@ -302,14 +306,41 @@ function resolveStandaloneTarget(options: StandaloneDevshellPiOptions): {
     };
 }
 
-async function selectStandaloneInstance(
-    instance: InstanceTransport,
-): Promise<string> {
-    const instances = await instance.listInstances();
+export function selectDefaultLocalInstanceName(
+    instances: readonly {
+        readonly enabled?: boolean;
+        readonly name: string;
+        readonly snapshot: { readonly ready: boolean };
+    }[],
+    configuredInstances?: readonly {
+        readonly enabled: boolean;
+        readonly name: string;
+        readonly provider: string;
+    }[],
+): string {
     const namedLocal = instances.find(
         (candidate) => candidate.name === "local",
     );
     if (namedLocal !== undefined) return namedLocal.name;
+    if (configuredInstances !== undefined) {
+        const localProviderNames = new Set(
+            configuredInstances
+                .filter((candidate) => candidate.provider === "local")
+                .map((candidate) => candidate.name),
+        );
+        const localCandidates = instances.filter((candidate) =>
+            localProviderNames.has(candidate.name),
+        );
+        const enabledLocal = localCandidates.filter(
+            (candidate) => candidate.enabled !== false,
+        );
+        if (enabledLocal.length === 1) return enabledLocal[0]!.name;
+        const readyLocal = enabledLocal.filter(
+            (candidate) => candidate.snapshot.ready,
+        );
+        if (readyLocal.length === 1) return readyLocal[0]!.name;
+        if (localCandidates.length === 1) return localCandidates[0]!.name;
+    }
     const ready = instances.filter((candidate) => candidate.snapshot.ready);
     if (ready.length === 1) return ready[0]!.name;
     if (instances.length === 1) return instances[0]!.name;
@@ -318,6 +349,17 @@ async function selectStandaloneInstance(
             ? "No devshell instance is configured."
             : "Multiple devshell instances are available; set DEVSHELL_AGENT_TARGET=<instance>:<workspace>.",
     );
+}
+
+async function selectStandaloneInstance(
+    instance: InstanceTransport,
+    config: ConfigTransport,
+): Promise<string> {
+    const [instances, configView] = await Promise.all([
+        instance.listInstances(),
+        config.get().catch(() => undefined),
+    ]);
+    return selectDefaultLocalInstanceName(instances, configView?.instances);
 }
 
 async function startControl(

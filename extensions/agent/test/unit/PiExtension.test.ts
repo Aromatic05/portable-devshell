@@ -11,6 +11,7 @@ import {
     type DevshellPiToolDefinition,
     type PiToolLike,
 } from "../../src/provider/pi/adapt/index.ts";
+import { selectDefaultLocalInstanceName } from "../../src/provider/pi/adapt/StandaloneClient.ts";
 import { projectAgentModelTools } from "../../src/builtin/provider/AgentToolProjection.ts";
 
 type PiToolResult = Awaited<ReturnType<PiToolLike["execute"]>>;
@@ -287,6 +288,31 @@ test("Pi devshell workspace context respects tool capability restrictions", asyn
     assert.equal(calls, 0);
 });
 
+test("Pi devshell workspace context bounds root file_glob lookup to maxDepth 1", async () => {
+    const globInputs: JsonValue[] = [];
+    const contextFiles = await loadDevshellPiWorkspaceContext(
+        { instance: "worker-a", workspace: "/repo" },
+        new Set(["file_glob", "file_read"]),
+        async (toolName, input): Promise<JsonValue> => {
+            if (toolName === "file_glob") {
+                globInputs.push(input);
+                return { entries: [] };
+            }
+            return {};
+        },
+    );
+    assert.deepEqual(contextFiles, []);
+    assert.deepEqual(globInputs, [
+        {
+            gitignore: false,
+            hidden: true,
+            maxDepth: 1,
+            patterns: ["./AGENTS*", "./CLAUDE*"],
+            type: "file",
+        },
+    ]);
+});
+
 test("Pi devshell remote prompt expansion matches Pi positional and aggregate argument semantics", () => {
     const prompt = {
         content:
@@ -505,4 +531,20 @@ test("buildDevshellPiSystemPrompt preserves focused file guidance and adds code_
     assert.match(codeModePrompt, /^- code_eval:/mu);
     assert.match(codeModePrompt, /devshell\.mcp\(name\)/u);
     assert.doesNotMatch(codeModePrompt, /^- (bash_run|agent_spawn):/mu);
+});
+
+test("selectDefaultLocalInstanceName prefers the local-provider instance even when remote instances are also ready", () => {
+    const selected = selectDefaultLocalInstanceName(
+        [
+            { enabled: true, name: "aromatic-pc", snapshot: { ready: true } },
+            { enabled: true, name: "aromatic-server", snapshot: { ready: true } },
+            { enabled: true, name: "reverse-mac", snapshot: { ready: false } },
+        ],
+        [
+            { enabled: true, name: "aromatic-pc", provider: "local" },
+            { enabled: true, name: "aromatic-server", provider: "ssh" },
+            { enabled: true, name: "reverse-mac", provider: "reverse" },
+        ],
+    );
+    assert.equal(selected, "aromatic-pc");
 });
