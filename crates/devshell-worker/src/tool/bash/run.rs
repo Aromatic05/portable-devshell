@@ -50,7 +50,7 @@ impl ToolHandler for BashRunTool {
     fn catalog_entry(&self) -> ToolCatalogEntry {
         crate::tool::contract::catalog_entry_with_meta::<BashRunParams, BashRunOutput>(
             &self.name,
-            "Execute a shell command (non-login shell). Prefer bash_run for one-shot commands, exit codes, background services, or devshell CLI commands. waitMs controls how long to wait synchronously (default 10000ms; context-bound waits >= 180000ms hand off to a background durable Wait); a still-running command returns a task ID and cursor without stopping it. Do not background long-lived services with '&' (process groups are cleaned up on shell exit); instead run them in the foreground with a short waitMs and stop them via task_manage(command=\"close\"). Set pty=true to allocate a PTY for interactive input. Use task_input (omit input to poll any pipe or PTY task, or send input to a PTY), task_inspect (PTY screen only), and task_manage to list, create persistent shells, or close tasks. Retained output paths can be read with file_read.",
+            "Run a non-login shell command (one-shot commands, exit codes, background services, or devshell CLI). waitMs controls sync wait (default 10000ms; context-bound >= 180000ms detaches to durable Wait); still-running commands return task ID + cursor without stopping. Run long-lived services in foreground with short waitMs (not '&') and stop via task_manage(command=\"close\"). Set pty=true for interactive input. Use task_input (poll or send PTY input), task_inspect (PTY screen), and task_manage (list/create/close). Retained output paths are readable via file_read.",
             [ToolCapability::Execute],
             serde_json::json!({
                 "devshell": { "mcp": {

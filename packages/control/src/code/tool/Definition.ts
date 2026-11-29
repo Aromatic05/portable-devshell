@@ -31,10 +31,10 @@ export function codeEvalDefinition(): ToolDefinition {
             },
         },
         description: [
-            "Execute JavaScript in DevShell Code Mode (isolated QuickJS-NG sandbox) with global `devshell` bound to the current instance and workspace.",
-            "Prefer `code_eval` over multiple single tool calls when chaining >=2 steps, filtering/aggregating large output, running `Promise.all` concurrently (automatically queued within concurrency bounds), orchestrating across instances via `devshell.instance({ handle, workspace })`, or calling external MCP servers via `const remote = devshell.mcp(profile); await remote.<toolName>(args)` (use `await remote.help()` to inspect remote tools).",
-            'Key return shapes: `devshell.file.glob({ patterns })` -> `{ entries: [{ path, type }], nextCursor? }`; `devshell.file.read({ files: [{ path, view: "raw" }] })` -> `{ files: [{ path, content }] }` (use `view: "raw"` for exact unnumbered text suitable for `JSON.parse`; default `view: "auto"` prefixes `N:` line numbers); `devshell.bash.run({ command })` -> `{ stdout, stderr, exitCode }`; `devshell.mcp(profile).<tool>(args)` -> `{ content, structuredContent?, isError? }`.',
-            'Pass `describe` (e.g. `""` for overview, `"file"` or `"mcp"` for a namespace, or `"file.read"` for one method\'s full docs) instead of `source` (mutually exclusive) to inspect compact `.d.ts` signatures on demand.',
+            "Execute JS in DevShell Code Mode (QuickJS sandbox, top-level await, last expression returns) with global `devshell` bound to the current instance/workspace.",
+            "Prefer for chaining >=2 steps, filtering large outputs, concurrent `Promise.all`, multi-instance orchestration (`devshell.instance`), or external MCP (`devshell.mcp(profile).<tool>(args)`).",
+            'Shapes: `devshell.file.glob`->{entries,nextCursor?}; `devshell.file.read({files:[{path,view:"raw"}]})`->{files:[{path,content}]} (default view prefixes `N:`); `devshell.bash.run`->{stdout,stderr,exitCode}; `devshell.mcp(p).<tool>(args)`->{content,structuredContent?,isError?}.',
+            'Pass `describe` ("" overview, "file", "mcp", "file.read") instead of `source` for `.d.ts` docs.',
         ].join(" "),
         group: "code",
         inputSchema: {

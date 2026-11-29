@@ -121,6 +121,10 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
             toolRegistry.get("mcp-on", codeEvalToolName)?.definition.name,
             codeEvalToolName,
         );
+        assert.ok(
+            (toolRegistry.get("mcp-on", codeEvalToolName)?.definition.description.length ?? 0) <= 1024,
+            "code_eval MCP tool description must stay within OpenAI 1024-char limit",
+        );
         assert.equal(toolRegistry.get("mcp-off", codeEvalToolName), undefined);
 
         // 1. Describe mode respects modelExtensions ACL (`skill` yes, `secret` no)
