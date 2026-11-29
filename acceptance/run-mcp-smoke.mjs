@@ -56,6 +56,20 @@ try {
     const edit = await statelessCall("edit", "file_edit", { changes: changes(statelessFile) });
     assert.equal(edit.error, undefined, JSON.stringify(edit));
     assert.equal(await readFile(statelessFile, "utf8"), "patched without a prior read\n", JSON.stringify(edit));
+
+    // Verify file_edit accepts both raw and +-prefixed bodies on Add/Rewrite in MCP.
+    const dualFormatFile = join(fixture.workspace, "dual-format.md");
+    const rawAdd = await statelessCall("raw-add", "file_edit", {
+        changes: `*** Begin Patch\n*** Add File: ${dualFormatFile}\n# Notes\nintro\n+ bullet\noutro\n*** End Patch`,
+    });
+    assert.equal(rawAdd.error, undefined, JSON.stringify(rawAdd));
+    assert.equal(await readFile(dualFormatFile, "utf8"), "# Notes\nintro\n+ bullet\noutro\n");
+    const prefixedRewrite = await statelessCall("prefixed-rewrite", "file_edit", {
+        changes: `*** Begin Patch\n*** Rewrite File: ${dualFormatFile}\n+# Updated\n+body\n*** End Patch`,
+    });
+    assert.equal(prefixedRewrite.error, undefined, JSON.stringify(prefixedRewrite));
+    assert.equal(await readFile(dualFormatFile, "utf8"), "# Updated\nbody\n");
+
     const relativeRead = await statelessCall("relative-read", "file_read", {
         files: [{ path: "./README.md", view: "content" }],
     });

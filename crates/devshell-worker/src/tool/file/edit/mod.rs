@@ -714,12 +714,15 @@ impl FileEditTool {
         } else {
             None
         };
-        publish_text(
-            &resolved,
-            &rewritten,
-            Some(&base.revision),
-            &call.cancellation,
-        )?;
+        let unchanged = rewritten.revision == inspection.metadata.revision;
+        if !unchanged {
+            publish_text(
+                &resolved,
+                &rewritten,
+                Some(&base.revision),
+                &call.cancellation,
+            )?;
+        }
         let snapshot = self.remember_complete(call, &path, &rewritten);
         local_snapshots.insert(path.clone(), snapshot);
         let before = match &base.content {
@@ -738,8 +741,8 @@ impl FileEditTool {
             ));
         }
         Ok(FileChangeOperationOutput {
-            added_lines: (!rewritten.lines.is_empty()).then_some(rewritten.lines.len()),
-            removed_lines: (inspection.metadata.total_lines > 0)
+            added_lines: (!unchanged && !rewritten.lines.is_empty()).then_some(rewritten.lines.len()),
+            removed_lines: (!unchanged && inspection.metadata.total_lines > 0)
                 .then_some(inspection.metadata.total_lines),
             ..base_output(
                 index,
@@ -810,12 +813,14 @@ impl FileEditTool {
                 return Err(revision_mismatch());
             };
             let updated = TextFile::from_normalized(&current, &normalized)?;
-            publish_text(
-                &resolved,
-                &updated,
-                Some(&current.revision),
-                &call.cancellation,
-            )?;
+            if updated.revision != current.revision {
+                publish_text(
+                    &resolved,
+                    &updated,
+                    Some(&current.revision),
+                    &call.cancellation,
+                )?;
+            }
 
             let seen = if merged {
                 diff::rebase_generated_coverage(
@@ -860,12 +865,14 @@ impl FileEditTool {
         )?;
         let application = context_patch::apply(&current.normalized(), &patch)?;
         let updated = TextFile::from_normalized(&current, &application.normalized)?;
-        publish_text(
-            &resolved,
-            &updated,
-            Some(&current.revision),
-            &call.cancellation,
-        )?;
+        if updated.revision != current.revision {
+            publish_text(
+                &resolved,
+                &updated,
+                Some(&current.revision),
+                &call.cancellation,
+            )?;
+        }
         let snapshot =
             self.remember_with_seen(call, &path, &updated, application.resulting_known_lines);
         local_snapshots.insert(path.clone(), snapshot);
@@ -907,57 +914,60 @@ impl FileEditTool {
             require_coverage(call, &base, &plan.unanchored_required_lines)?;
         }
         let seen = plan.remap_seen_lines(&base.seen_lines);
-        let target = resolved
-            .target()
-            .map_err(|error| ToolError::new("file.writeFailed", error.to_string()))?;
-        #[cfg(unix)]
-        let permissions = Some(
-            resolved
-                .metadata()
-                .map_err(|error| ToolError::new("file.writeFailed", error.to_string()))?
-                .mode(),
-        );
-        #[cfg(not(unix))]
-        let permissions = None;
-        let expected_revision = base.revision.clone();
-        let mut updated_metadata = None;
-        publish::write_atomic_with(
-            &target,
-            PublishMode::Replace,
-            permissions,
-            |writer| {
-                updated_metadata =
-                    Some(plan.write(
+        let updated_metadata = if plan.added_lines == 0 && plan.removed_lines == 0 {
+            plan.inspection.metadata.clone()
+        } else {
+            let target = resolved
+                .target()
+                .map_err(|error| ToolError::new("file.writeFailed", error.to_string()))?;
+            #[cfg(unix)]
+            let permissions = Some(
+                resolved
+                    .metadata()
+                    .map_err(|error| ToolError::new("file.writeFailed", error.to_string()))?
+                    .mode(),
+            );
+            #[cfg(not(unix))]
+            let permissions = None;
+            let expected_revision = base.revision.clone();
+            let mut written_metadata = None;
+            publish::write_atomic_with(
+                &target,
+                PublishMode::Replace,
+                permissions,
+                |writer| {
+                    written_metadata = Some(plan.write(
                         resolved.open_file().map_err(|error| {
                             ToolError::new("file.readFailed", error.to_string())
                         })?,
                         writer,
                         &call.cancellation,
                     )?);
-                Ok(())
-            },
-            || {
-                let current = crate::tool::file::state::TextMetadata::inspect_file(
-                    resolved
-                        .open_file()
-                        .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
-                    &call.cancellation,
-                )?;
-                if current.revision != expected_revision {
-                    return Err(ToolError::retryable(
-                        "file.revisionMismatch",
-                        "file changed while preparing the write",
-                    ));
-                }
-                Ok(())
-            },
-        )?;
-        let updated_metadata = updated_metadata.ok_or_else(|| {
-            ToolError::new(
-                "tool.internalError",
-                "streaming patch did not produce output metadata",
-            )
-        })?;
+                    Ok(())
+                },
+                || {
+                    let current = crate::tool::file::state::TextMetadata::inspect_file(
+                        resolved
+                            .open_file()
+                            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
+                        &call.cancellation,
+                    )?;
+                    if current.revision != expected_revision {
+                        return Err(ToolError::retryable(
+                            "file.revisionMismatch",
+                            "file changed while preparing the write",
+                        ));
+                    }
+                    Ok(())
+                },
+            )?;
+            written_metadata.ok_or_else(|| {
+                ToolError::new(
+                    "tool.internalError",
+                    "streaming patch did not produce output metadata",
+                )
+            })?
+        };
         let ordinal = if call.stateless {
             0
         } else {
@@ -1837,6 +1847,111 @@ mod tests {
         assert!(matches!(operations[2], ParsedOperation::Rewrite { .. }));
         assert!(matches!(operations[3], ParsedOperation::Move { .. }));
         assert!(matches!(operations[4], ParsedOperation::Delete { .. }));
+    }
+
+    #[test]
+    fn patch_dialect_accepts_raw_and_prefixed_add_and_rewrite_bodies() {
+        let operations = parse_change_set(concat!(
+            "*** Begin Patch\n",
+            "*** Add File: ./raw.txt\n",
+            "plain\n",
+            "-body\n",
+            "*** Rewrite File: ./prefixed.txt\n",
+            "+new\n",
+            "+content\n",
+            "*** Add File: ./prefixed-add.txt\n",
+            "+added\n",
+            "*** Rewrite File: ./raw-rewrite.txt\n",
+            "rewritten\n",
+            "*** Add File: ./raw-with-plus.md\n",
+            "# Notes\n",
+            "intro line\n",
+            "+ a markdown bullet\n",
+            "outro line\n",
+            "*** Add File: ./raw-minus-list.md\n",
+            "- item one\n",
+            "- item two\n",
+            "*** Add File: ./empty.txt\n",
+            "*** Rewrite File: ./raw-trailing-blank.txt\n",
+            "line\n",
+            "\n",
+            "*** End Patch"
+        ))
+        .unwrap();
+
+        let ParsedOperation::Write { content, .. } = &operations[0] else {
+            panic!("expected raw add");
+        };
+        assert_eq!(content, "plain\n-body\n");
+        let ParsedOperation::Rewrite { content, .. } = &operations[1] else {
+            panic!("expected prefixed rewrite");
+        };
+        assert_eq!(content, "new\ncontent\n");
+        let ParsedOperation::Write { content, .. } = &operations[2] else {
+            panic!("expected prefixed add");
+        };
+        assert_eq!(content, "added\n");
+        let ParsedOperation::Rewrite { content, .. } = &operations[3] else {
+            panic!("expected raw rewrite");
+        };
+        assert_eq!(content, "rewritten\n");
+        let ParsedOperation::Write { content, .. } = &operations[4] else {
+            panic!("expected raw add with occasional plus line");
+        };
+        assert_eq!(content, "# Notes\nintro line\n+ a markdown bullet\noutro line\n");
+        let ParsedOperation::Write { content, .. } = &operations[5] else {
+            panic!("expected raw add with minus bullet list");
+        };
+        assert_eq!(content, "- item one\n- item two\n");
+        let ParsedOperation::Write { content, .. } = &operations[6] else {
+            panic!("expected empty raw add");
+        };
+        assert_eq!(content, "");
+        let ParsedOperation::Rewrite { content, .. } = &operations[7] else {
+            panic!("expected raw rewrite with trailing blank line");
+        };
+        assert_eq!(content, "line\n\n");
+    }
+
+    #[test]
+    fn patch_dialect_rejects_mixed_prefixed_and_raw_literal_bodies() {
+        for invalid in [
+            concat!(
+                "*** Begin Patch\n",
+                "*** Rewrite File: ./mixed.txt\n",
+                "+prefixed\n",
+                "raw\n",
+                "*** End Patch"
+            ),
+            concat!(
+                "*** Begin Patch\n",
+                "*** Add File: ./unprefixed-blank.txt\n",
+                "+first\n",
+                "\n",
+                "+second\n",
+                "*** End Patch"
+            ),
+            concat!(
+                "*** Begin Patch\n",
+                "*** Rewrite File: ./pasted-diff.txt\n",
+                "-old\n",
+                "+new\n",
+                "*** End Patch"
+            ),
+            concat!(
+                "*** Add File: ./missing-begin.txt\n",
+                "plain\n",
+                "*** End Patch"
+            ),
+            concat!(
+                "*** Begin Patch\n",
+                "*** Add File: ./missing-end.txt\n",
+                "plain\n"
+            ),
+        ] {
+            let error = parse_change_set(invalid).unwrap_err();
+            assert_eq!(error.code, "file.invalidEdit", "{invalid}");
+        }
     }
 
     #[test]

@@ -163,7 +163,12 @@ pub(in crate::tool::file::edit) fn plan_streaming(
                 }
             }
         }
-        let position = unique_position(&candidates[index], index, Some(MAX_REPORTED_CANDIDATES))?;
+        let position = unique_position(
+            &candidates[index],
+            index,
+            anchor,
+            Some(MAX_REPORTED_CANDIDATES),
+        )?;
         located.push(LocatedHunk {
             hunk: hunk.clone(),
             position,

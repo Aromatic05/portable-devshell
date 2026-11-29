@@ -201,7 +201,7 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
                     "Apply one ordered multi-file change set; stops on first failure. Update patches match exact context (3-way merge on concurrent edits if read); Rewrite/Delete require prior read.",
                 properties: {
                     changes:
-                        "*** Begin Patch / *** End Patch with *** Add/Update/Delete/Rewrite File: (+ lines for Add/Rewrite; optional *** Move to: and @@ [anchor] hunks with space/-/+ lines, optional *** Beginning/End of File).",
+                        "*** Begin Patch / *** End Patch with *** Add/Update/Delete/Rewrite File: (Add/Rewrite: + on every line or raw text; Update: optional *** Move to: and @@ or @@ <exact preceding line> hunks with space/-/+ lines strictly after the anchor, optional *** Beginning/End of File).",
                 },
             },
             projectResult: renderFileEditModelToolResult,

@@ -3463,3 +3463,91 @@ fn file_read_raw_view_returns_unnumbered_content_and_establishes_edit_coverage()
 
     env.json_command(&["stop", "--instance", instance]);
 }
+
+#[test]
+fn file_edit_noop_patch_and_rewrite_do_not_rewrite_file_on_disk() {
+    let env = TestEnv::new();
+    let instance = "aromatic-file-edit-noop-skip-publish";
+    let target = env.workspace().join("steady.txt");
+    fs::write(&target, "alpha\nbeta\n").unwrap();
+    start(&env, instance);
+
+    let read = call(
+        &env,
+        instance,
+        "1",
+        "ctx-a",
+        "file_read",
+        json!({ "files": [{ "path": "steady.txt", "selector": "1-2:raw" }] }),
+    );
+    assert_eq!(read["type"], "reply", "{read}");
+
+    let before_meta = fs::metadata(&target).unwrap();
+    #[cfg(unix)]
+    let before_ino = {
+        use std::os::unix::fs::MetadataExt;
+        before_meta.ino()
+    };
+
+    let noop_patch = call(
+        &env,
+        instance,
+        "2",
+        "ctx-a",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Patch\n*** Update File: steady.txt\n@@\n alpha\n beta\n*** End Patch"
+        }),
+    );
+    assert_eq!(noop_patch["type"], "reply", "{noop_patch}");
+    assert_eq!(
+        noop_patch["message"]["operations"][0]["status"],
+        "applied",
+        "{noop_patch}"
+    );
+    assert!(noop_patch["message"]["operations"][0].get("addedLines").is_none());
+    assert!(noop_patch["message"]["operations"][0].get("removedLines").is_none());
+
+    let after_patch_meta = fs::metadata(&target).unwrap();
+    assert_eq!(
+        after_patch_meta.modified().unwrap(),
+        before_meta.modified().unwrap()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(after_patch_meta.ino(), before_ino);
+    }
+
+    let noop_rewrite = call(
+        &env,
+        instance,
+        "3",
+        "ctx-a",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Patch\n*** Rewrite File: steady.txt\nalpha\nbeta\n*** End Patch"
+        }),
+    );
+    assert_eq!(noop_rewrite["type"], "reply", "{noop_rewrite}");
+    assert_eq!(
+        noop_rewrite["message"]["operations"][0]["status"],
+        "applied",
+        "{noop_rewrite}"
+    );
+    assert!(noop_rewrite["message"]["operations"][0].get("addedLines").is_none());
+    assert!(noop_rewrite["message"]["operations"][0].get("removedLines").is_none());
+
+    let after_rewrite_meta = fs::metadata(&target).unwrap();
+    assert_eq!(
+        after_rewrite_meta.modified().unwrap(),
+        before_meta.modified().unwrap()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(after_rewrite_meta.ino(), before_ino);
+    }
+
+    env.json_command(&["stop", "--instance", instance]);
+}
