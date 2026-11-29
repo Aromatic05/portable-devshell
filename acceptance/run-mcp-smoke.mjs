@@ -31,6 +31,16 @@ try {
     }
     const statelessBash = statelessTools.find(({ name }) => name === "bash_run");
     assert.ok(statelessBash.inputSchema.required.includes("cwd"));
+    const statelessManage = statelessTools.find(({ name }) => name === "task_manage");
+    assert.equal(statelessManage.inputSchema.oneOf, undefined);
+    assert.equal(statelessManage.inputSchema.anyOf, undefined);
+    assert.deepEqual(statelessManage.inputSchema.required, ["command"]);
+    for (const field of ["command", "task", "name", "cwd"]) {
+        assert.equal(Object.hasOwn(statelessManage.inputSchema.properties, field), true, field);
+    }
+    for (const omitted of ["shell", "cols", "rows"]) {
+        assert.equal(Object.hasOwn(statelessManage.inputSchema.properties, omitted), false, omitted);
+    }
 
     const statelessCall = async (id, name, args) => (await postJson(statelessEndpoint, {
         jsonrpc: "2.0", id: `req-stateless-${id}`, method: "tools/call",
@@ -154,6 +164,7 @@ try {
         ["bash_run", { command: "pwd", cwd: "./", pty: true }],
         ["task_manage", { command: "create", cwd: "./" }],
         ["task_manage", { command: "create" }],
+        ["task_manage", { command: "create", cwd: fixture.workspace, workdir: fixture.workspace }],
     ]) {
         const result = await statelessCall(`invalid-${tool}-${JSON.stringify(args)}`, tool, args);
         assert.ok(result.error, JSON.stringify(result));
@@ -167,9 +178,9 @@ try {
     };
     const noTask = await statelessCall("input-empty", "task_input", { task: "missing", input: "x" });
     assert.ok(noTask.error, JSON.stringify(noTask));
-    await processToolJson("list-before", "task_manage", { command: "list" });
+    await processToolJson("list-before", "task_manage", { command: "list", name: "ignored-extra" });
     const created = await processToolJson("create-terminal", "task_manage", {
-        command: "create", name: "stateless-smoke", cwd: fixture.workspace,
+        command: "create", name: "stateless-smoke", cwd: fixture.workspace, task: "ignored-extra",
     });
     const terminal = created.task?.id;
     assert.equal(typeof terminal, "string");
@@ -197,7 +208,7 @@ try {
     assert.doesNotMatch(finishedText, /^task=/mu, finishedText);
     assert.match(finishedText, /received:hello/u, finishedText);
     await processToolJson("close-terminal", "task_manage", {
-        command: "close", task: terminal,
+        command: "close", task: terminal, name: "ignored-extra", cwd: fixture.workspace,
     });
     const closedRes = await statelessCall("read-closed", "task_input", {
         task: terminal, untilExit: true, waitMs: 3000,

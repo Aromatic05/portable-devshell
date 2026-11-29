@@ -240,7 +240,7 @@ const statelessInputHints: Readonly<Record<string, Record<string, string>>> = {
     file_read: { path: "Absolute Worker file path or a retained bash_run output path." },
     file_glob: { patterns: "Absolute Worker paths or globs; required without cursor." },
     file_grep: { paths: "Absolute Worker paths or globs; required without cursor." },
-    task_manage: { cwd: "Required absolute Worker directory for command=\"create\" (forbidden for list/close)." },
+    task_manage: { cwd: "Required absolute Worker directory for command=\"create\"." },
 };
 
 function isBootstrapTool(name: string): boolean {

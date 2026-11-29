@@ -60,6 +60,7 @@ const REMOTE_CONSUMER_ONLY_INPUT_PROPERTIES = new Set([
 
 const TOOL_INTERNAL_INPUT_PROPERTIES = new Map<string, ReadonlySet<string>>([
     ["file_edit", new Set(["resultDetail"])],
+    ["task_manage", new Set(["cols", "rows", "shell"])],
 ]);
 
 const TASK_HANDLE_TOOL_NAMES = new Set([
@@ -274,7 +275,7 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
                 properties: {
                     cursor:
                         "Opaque cursor from prior output; omit on write to anchor at tail.",
-                    input: "Raw UTF-8 for PTY (\\r Enter in TUI, \\n in line shell, \\u0003 Ctrl+C, \\u0004 Ctrl+D, \\u001b Esc). Omit to poll.",
+                    input: 'Raw UTF-8 written verbatim to PTY (no escape decoding); send JSON control chars ("\\r" Enter in TUI/ConPTY, "\\n" line shell, "\\u0003" Ctrl+C, "\\u0004" Ctrl+D, "\\u001b" Esc), never "\\\\r". Omit to poll.',
                     task: "Task or terminal ID.",
                     untilExit: "Wait until non-persistent task exits.",
                     waitMs: "Wait ms (default 5000; sync cap 120000; untilExit>=120000 detaches).",
@@ -309,14 +310,11 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
         {
             compact: {
                 description:
-                    "Manage tasks and persistent login shells (use bash_run for one-shot/services). Fields: list={}, create={name?,cwd?,shell?,cols?,rows?}, close={task} (async; re-check via list if still running).",
+                    "Manage tasks and persistent login shells (use bash_run for one-shot/services). Fields: list={}, create={name?,cwd?}, close={task} (async; re-check via list if still running).",
                 properties: {
-                    cols: "Width (default 120).",
                     command: "",
                     cwd: "Working dir for create.",
                     name: "Terminal name (alnum/._-).",
-                    rows: "Height (default 36).",
-                    shell: "Shell executable for create.",
                     task: "ID for close.",
                 },
                 taskHandleProperties: {

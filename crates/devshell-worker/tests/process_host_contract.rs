@@ -1067,14 +1067,49 @@ fn task_input_opaque_cursor_and_manage_validation() {
 
     // task_manage validation checks.
     for invalid in [
-        json!({"command": "list", "task": id}),
         json!({"command": "close"}),
-        json!({"command": "create", "task": id}),
+        json!({"command": "close", "task": "   "}),
         json!({"command": "create", "name": "-invalid-start"}),
+        json!({"command": "create", "workdir": "./"}),
+        json!({"command": "unknown"}),
     ] {
         let response = fixture.tool_raw("task_manage", invalid.clone());
         assert_eq!(response["type"], "error", "{invalid}: {response}");
     }
+
+    // Known fields from another command do not invalidate an otherwise clear operation.
+    let listed_with_extra = fixture.tool(
+        "task_manage",
+        json!({"command": "list", "task": id, "name": "ignored", "cwd": "ignored"}),
+    );
+    assert!(listed_with_extra["tasks"].is_array(), "{listed_with_extra}");
+
+    let created_with_extra = fixture.tool(
+        "task_manage",
+        json!({
+            "command": "create",
+            "task": id,
+            "name": "lenient-create",
+            "cwd": "./",
+            "shell": "/bin/sh",
+            "cols": 80,
+            "rows": 24
+        }),
+    );
+    let terminal_id = created_with_extra["task"]["id"].as_str().unwrap();
+    let closed_with_extra = fixture.tool(
+        "task_manage",
+        json!({
+            "command": "close",
+            "task": terminal_id,
+            "name": "ignored",
+            "cwd": "ignored",
+            "shell": "/bin/sh",
+            "cols": 80,
+            "rows": 24
+        }),
+    );
+    assert_eq!(closed_with_extra["taskId"], terminal_id, "{closed_with_extra}");
 }
 
 #[test]

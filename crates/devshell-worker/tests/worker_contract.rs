@@ -422,8 +422,11 @@ fn handshake_tools_and_bash_run_flow_work_over_framed_rpc() {
     }
     let task_manage = catalog.iter().find(|tool| tool["name"] == "task_manage").unwrap();
     assert_eq!(task_manage["inputSchema"]["required"], serde_json::json!(["command"]));
-    for field in ["command", "task", "name", "cwd", "shell", "cols", "rows"] {
+    for field in ["command", "task", "name", "cwd"] {
         assert!(task_manage["inputSchema"]["properties"].get(field).is_some(), "task_manage missing {field}");
+    }
+    for omitted in ["shell", "cols", "rows"] {
+        assert!(task_manage["inputSchema"]["properties"].get(omitted).is_none(), "task_manage should omit {omitted}");
     }
     let file_edit_schema = catalog
         .iter()

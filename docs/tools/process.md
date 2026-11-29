@@ -34,7 +34,7 @@ Worker 内部仍返回完整的 `BashRunOutput`；MCP 与 Agent 的模型结果�
 ```
 
 - 省略 `input` 或传入 `""` 时只轮询/等待新输出而不写入输入；此时可用于 Pipe 命令或 PTY 命令。
-- 传入非空 `input` 时向任务写入原始字符串（TUI/ConPTY 回车推荐 `\r`，普通行 shell 可用 `\n`，Ctrl+C 为 `\u0003`，Ctrl+D 为 `\u0004`）；要求目标为 `pty: true` 启动的 PTY 任务或 `task_manage` 创建的持久终端，非 PTY 的 Pipe 命令会拒绝非空输入。
+- 传入非空 `input` 时按原始 UTF-8 字节**原样写入** PTY（传输层不做反斜杠转义解码）：控制字符必须以 JSON 控制字符传入（例如 JSON `"\r"` 对应 `0x0d` 作为 TUI/ConPTY 回车、`"\n"` 对应 `0x0a` 用于普通行 shell、`"\u0003"` 为 Ctrl+C、`"\u0004"` 为 Ctrl+D、`"\u001b"` 为 Esc），切勿双重转义为 `"\\r"` 或 `"\\u000a"`（否则会把字面反斜杠直接写进 PTY）。要求目标为 `pty: true` 启动的 PTY 任务或 `task_manage` 创建的持久终端，非 PTY 的 Pipe 命令会拒绝非空输入。
 - `cursor` 为绑定到单个任务的不透明字符串，只能和返回它的任务 ID 一起使用（来自 `bash_run`、`task_manage(command="create")` 或上一次 `task_input`）。写入非空 `input` 但省略 `cursor` 时，默认从当前输出尾部开始采集，避免重放整个终端历史；纯读省略 `cursor` 时会从第 0 字节重放全部历史，因此轮询时应始终传回上次返回的 `cursor`。
 - `waitMs` 控制等待时长，默认 `5000`（5 秒）；未指定 `untilExit: true` 时在收到新输出后会短暂聚合（150ms，且总聚合延长不超过 600ms 防止持续日志流拖满 `waitMs`）以减少流式输出轮询风暴。
 - `untilExit: true` 等待非持久任务退出（不可用于持久交互终端，因为持久终端退出会自动重启）；否则在新输出可用或达到 `waitMs` 时返回。

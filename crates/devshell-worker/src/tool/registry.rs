@@ -107,7 +107,16 @@ fn flatten_root_object_union(value: &mut serde_json::Value) {
             .get("properties")
             .and_then(serde_json::Value::as_object)
         {
-            properties.extend(fields.clone());
+            for (name, field) in fields {
+                if let Some(existing) = properties.get_mut(name)
+                    && is_enum_or_const_schema(existing)
+                    && is_enum_or_const_schema(field)
+                {
+                    merge_discriminator_values(existing, field);
+                } else {
+                    properties.insert(name.clone(), field.clone());
+                }
+            }
         }
     }
     let required = intersect_required(&variants);
@@ -147,6 +156,51 @@ fn flatten_root_object_union(value: &mut serde_json::Value) {
             serde_json::Value::Bool(false),
         );
     }
+}
+
+fn is_enum_or_const_schema(value: &serde_json::Value) -> bool {
+    value.get("const").is_some()
+        || value
+            .get("enum")
+            .and_then(serde_json::Value::as_array)
+            .is_some()
+}
+
+fn push_unique_value(values: &mut Vec<serde_json::Value>, candidate: serde_json::Value) {
+    if !values.contains(&candidate) {
+        values.push(candidate);
+    }
+}
+
+fn merge_discriminator_values(
+    existing: &mut serde_json::Value,
+    incoming: &serde_json::Value,
+) {
+    let mut values = Vec::new();
+    if let Some(value) = existing.get("const") {
+        push_unique_value(&mut values, value.clone());
+    }
+    if let Some(existing_values) = existing.get("enum").and_then(serde_json::Value::as_array) {
+        for value in existing_values {
+            push_unique_value(&mut values, value.clone());
+        }
+    }
+    if let Some(value) = incoming.get("const") {
+        push_unique_value(&mut values, value.clone());
+    }
+    if let Some(incoming_values) = incoming.get("enum").and_then(serde_json::Value::as_array) {
+        for value in incoming_values {
+            push_unique_value(&mut values, value.clone());
+        }
+    }
+    if values.len() < 2 {
+        return;
+    }
+    let Some(schema) = existing.as_object_mut() else {
+        return;
+    };
+    schema.remove("const");
+    schema.insert("enum".to_string(), serde_json::Value::Array(values));
 }
 
 fn resolve_object_variants(
@@ -293,5 +347,44 @@ mod tests {
             assert!(properties.contains_key(name), "missing property {name}");
         }
         assert!(schema.get("required").is_none());
+    }
+
+    #[test]
+    fn normalize_schema_merges_any_discriminator_const_values_across_variants() {
+        let mut schema = json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "required": ["action"],
+                    "properties": {
+                        "action": { "type": "string", "const": "start" }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["action", "target"],
+                    "properties": {
+                        "action": { "type": "string", "const": "stop" },
+                        "target": { "type": "string" }
+                    }
+                },
+                {
+                    "type": "object",
+                    "required": ["action"],
+                    "properties": {
+                        "action": { "type": "string", "const": "start" }
+                    }
+                }
+            ]
+        });
+        normalize_schema(&mut schema);
+
+        assert_eq!(schema.get("type"), Some(&json!("object")));
+        assert_eq!(schema.get("required"), Some(&json!(["action"])));
+        assert_eq!(
+            schema["properties"]["action"],
+            json!({ "type": "string", "enum": ["start", "stop"] })
+        );
+        assert!(schema["properties"].get("target").is_some());
     }
 }
