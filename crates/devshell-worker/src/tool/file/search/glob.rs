@@ -63,7 +63,8 @@ impl ToolHandler for FileGlobTool {
             crate::tool::file::authorize(&call, crate::instance::sandbox::path::PathNamespace::Absolute, false)?;
         }
         let input: FileGlobInput = call.parse_params()?;
-        let (mut continuation, source_cursor) = if let Some(cursor) = input.cursor {
+        let (mut continuation, source_cursor) =
+            if let Some(cursor) = input.cursor.filter(|cursor| !cursor.is_empty()) {
             if input.patterns.is_some()
                 || input.entry_type.is_some()
                 || input.hidden.is_some()

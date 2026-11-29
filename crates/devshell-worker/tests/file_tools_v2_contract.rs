@@ -1263,6 +1263,44 @@ fn file_edit_requires_prior_read_for_oversized_unread_patch() {
 }
 
 #[test]
+fn file_glob_and_file_grep_ignore_empty_cursor() {
+    let env = TestEnv::new();
+    let instance = "aromatic-file-empty-cursor";
+    fs::write(env.workspace().join("document.txt"), "hello world\n").unwrap();
+    start(&env, instance);
+
+    let glob_empty_cursor = call(
+        &env,
+        instance,
+        "1",
+        "ctx-empty-cursor",
+        "file_glob",
+        json!({ "patterns": ["*.txt"], "cursor": "" }),
+    );
+    assert_eq!(glob_empty_cursor["type"], "reply", "{glob_empty_cursor}");
+    assert_eq!(
+        glob_empty_cursor["message"]["entries"][0]["path"],
+        "./document.txt"
+    );
+
+    let grep_empty_cursor = call(
+        &env,
+        instance,
+        "2",
+        "ctx-empty-cursor",
+        "file_grep",
+        json!({ "pattern": "hello", "cursor": "" }),
+    );
+    assert_eq!(grep_empty_cursor["type"], "reply", "{grep_empty_cursor}");
+    assert_eq!(
+        grep_empty_cursor["message"]["files"][0]["path"],
+        "./document.txt"
+    );
+
+    env.json_command(&["stop", "--instance", instance]);
+}
+
+#[test]
 fn file_edit_three_way_merges_non_conflicting_external_changes() {
     let env = TestEnv::new();
     let instance = "aromatic-file-three-way-v2";

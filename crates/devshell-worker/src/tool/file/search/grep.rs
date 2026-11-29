@@ -116,7 +116,8 @@ impl ToolHandler for FileGrepTool {
             crate::tool::file::authorize(&call, crate::instance::sandbox::path::PathNamespace::Absolute, false)?;
         }
         let input: FileGrepInput = call.parse_params()?;
-        let (mut continuation, source_cursor) = if let Some(cursor) = input.cursor {
+        let (mut continuation, source_cursor) =
+            if let Some(cursor) = input.cursor.filter(|cursor| !cursor.is_empty()) {
             if input.pattern.is_some()
                 || input.paths.is_some()
                 || input.syntax.is_some()
