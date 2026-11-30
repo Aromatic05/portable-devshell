@@ -25,7 +25,7 @@ export async function runTestspaceLongWaitSmoke({ endpoint, workspace }) {
             name: "environ_info",
         });
         assertToolSuccess(environment, "long wait environ_info");
-        const ctxId = environment.structuredContent?.ctxId;
+        const ctxId = resultText(environment).match(/^ctxId=([^\s]+)$/mu)?.[1];
         if (typeof ctxId !== "string" || ctxId.length === 0) {
             throw new Error("long wait environ_info did not return a ctxId");
         }
@@ -52,9 +52,12 @@ export async function runTestspaceLongWaitSmoke({ endpoint, workspace }) {
         );
         const detachedAfterMs = Date.now() - startedAt;
         assertToolSuccess(launched, "long wait bash_run");
-        const launch = launched.structuredContent;
-        const taskId = readTaskId(launch);
-        if (launch?.detached !== true || launch.exitCode !== undefined || typeof launch.cursor !== "string") {
+        const launch = resultText(launched);
+        const taskId = launch.match(/^task=([^\s]+)$/mu)?.[1];
+        const encodedCursor = launch.match(/^cursor=(".*")$/mu)?.[1];
+        const cursor = encodedCursor === undefined ? undefined : JSON.parse(encodedCursor);
+        if (typeof taskId !== "string" || typeof cursor !== "string" ||
+            !/\bdetached=true\b/u.test(launch) || /\bexitCode=/u.test(launch)) {
             throw new Error(
                 `long wait bash_run did not hand off a running task: ${JSON.stringify(launch)}`,
             );
@@ -73,7 +76,7 @@ export async function runTestspaceLongWaitSmoke({ endpoint, workspace }) {
             {
                 arguments: {
                     ctxId,
-                    cursor: launch.cursor,
+                    cursor,
                     untilExit: true,
                     task: taskId,
                     waitMs: FINAL_READ_TIMEOUT_MS,
@@ -87,13 +90,14 @@ export async function runTestspaceLongWaitSmoke({ endpoint, workspace }) {
         );
         const finalReadMs = Date.now() - readStartedAt;
         assertToolSuccess(completed, "long wait task_input");
-        const completion = completed.structuredContent;
-        if (completion?.exitCode !== 0) {
+        const completion = resultText(completed);
+        if (!/\bexitCode=0\b/u.test(completion)) {
             throw new Error(
                 `long wait task_input did not return a successful task: ${JSON.stringify(completion)}`,
             );
         }
-        if (typeof completion?.stdout !== "string" || !completion.stdout.includes(marker)) {
+        const stdout = completion.match(/^stdout(?: \([^\n]*\))?:\r?\n([^\r\n]*)/mu)?.[1];
+        if (typeof stdout !== "string" || !stdout.includes(marker)) {
             throw new Error(
                 `long wait task_input missed the completion marker: ${JSON.stringify(completion)}`,
             );
@@ -103,7 +107,7 @@ export async function runTestspaceLongWaitSmoke({ endpoint, workspace }) {
             detached: true,
             detachedAfterMs,
             finalReadMs,
-            task: { id: taskId, status: String(completion.exitCode) },
+            task: { id: taskId, status: "0" },
         };
     } finally {
         await client.close().catch(() => undefined);
@@ -116,12 +120,9 @@ function assertToolSuccess(result, label) {
     }
 }
 
-function readTaskId(value) {
-    const id = value?.task;
-    if (typeof id !== "string" || id.length === 0) {
-        throw new Error(
-            `long wait result is missing a task id: ${JSON.stringify(value)}`,
-        );
-    }
-    return id;
+function resultText(result) {
+    return (result.content ?? [])
+        .filter((entry) => entry.type === "text" && typeof entry.text === "string")
+        .map((entry) => entry.text)
+        .join("\n");
 }
