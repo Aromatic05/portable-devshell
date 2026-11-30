@@ -24,6 +24,8 @@ export interface CodeExecutionPrincipal {
     readonly instance?: string;
     readonly localOwner: boolean;
     readonly requestId: string;
+    /** Caller ToolCall context id forwarded to Worker tool calls (may differ from Control Context Registry `ctxId`, e.g. standalone `cli` peer host). */
+    readonly toolCtxId?: string;
     readonly workingDirectory?: string;
     readonly workspace?: string;
 }
@@ -58,6 +60,7 @@ export interface CodeMethodInvocationContext {
     readonly parentCallId: string;
     readonly requestId: string;
     readonly signal: AbortSignal;
+    readonly toolCtxId?: string;
     readonly workingDirectory?: string;
     readonly workspace?: string;
 }

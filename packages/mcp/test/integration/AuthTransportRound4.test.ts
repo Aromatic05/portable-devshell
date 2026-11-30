@@ -4,7 +4,13 @@ import { join } from "node:path";
 import test from "node:test";
 import { createMcpRouteEntries } from "../../src/protocol/Route.ts";
 import { McpExtensionRegistry } from "../../src/protocol/extension/Registry.ts";
-import { authFixture, contextId, resourceUri, resourceText } from "./AuthTransportRound4Support.ts";
+import {
+    authFixture,
+    contextId,
+    extractContextIdFromResult,
+    resourceUri,
+    resourceText,
+} from "./AuthTransportRound4Support.ts";
 
 test("round4 HTTP auth gates discovery and resources before dispatch", async (t) => {
     const f = await authFixture(t);
@@ -29,8 +35,8 @@ test("round4 two SDK clients isolate Context despite forged principal and identi
     const info = (client: typeof a, workspace: string) => client.callTool({ name: "environ_info", arguments: { workspace },
         _meta: { "openai/session": "same-session", principal: "forged-subject" } });
     const [ar, br] = await Promise.all([info(a, join(f.directory, "a")), info(b, join(f.directory, "b"))]);
-    const aId = (ar.structuredContent as { ctxId: string }).ctxId;
-    const bId = (br.structuredContent as { ctxId: string }).ctxId;
+    const aId = extractContextIdFromResult(ar)!;
+    const bId = extractContextIdFromResult(br)!;
     assert.ok(aId);
     assert.ok(bId);
     assert.notEqual(aId, bId);
@@ -176,7 +182,7 @@ test("round4 same verified subject may reuse its Context through two distinct OA
     const ctxId = contextId((await f.raw(alpha.token, "tools/call", { name: "environ_info", arguments: { workspace: join(f.directory, "owner") } })).payload);
     const b = await f.connect(beta.token);
     const result = await b.callTool({ name: "environ_info", arguments: { ctxId, workspace: join(f.directory, "owner-updated") } });
-    assert.equal((result.structuredContent as { ctxId: string }).ctxId, ctxId);
+    assert.equal(extractContextIdFromResult(result), ctxId);
     assert.equal((await f.runtime.contexts.registry.list()).length, 1);
     assert.equal((await f.runtime.contexts.registry.lookup(ctxId, { principal: alpha.subject })).environments[0]?.workspace, join(f.directory, "owner-updated"));
 });

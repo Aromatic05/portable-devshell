@@ -13,6 +13,7 @@ const MAX_TOOL_CALL_READ_LIMIT = 1_000;
 const MAX_TOOL_CALL_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 export function readToolCall(payload?: JsonValue): {
+    ctxId?: string;
     input: JsonValue;
     operationId?: string;
     recording?: "caller" | "host";
@@ -33,6 +34,12 @@ export function readToolCall(payload?: JsonValue): {
         throw invalid("tool.call requires workspace.");
     }
     if (
+        payload.ctxId !== undefined &&
+        (typeof payload.ctxId !== "string" || payload.ctxId.length === 0)
+    ) {
+        throw invalid("tool.call ctxId must be a non-empty string.");
+    }
+    if (
         payload.operationId !== undefined &&
         (typeof payload.operationId !== "string" ||
             payload.operationId.length === 0)
@@ -47,6 +54,7 @@ export function readToolCall(payload?: JsonValue): {
         throw invalid("tool.call recording must be caller or host.");
     }
     return {
+        ...(payload.ctxId === undefined ? {} : { ctxId: payload.ctxId }),
         input: payload.input ?? null,
         ...(payload.operationId === undefined
             ? {}

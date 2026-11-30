@@ -240,12 +240,14 @@ test("legacy clients explicitly select Context by URL without activating OpenAI 
             assert.equal(bootstrap?.inputSchema?.properties?.ctxId, undefined);
             assert.notEqual(bootstrap?.inputSchema?.required?.includes("ctxId"), true);
         }
-        assert.notEqual(
+        assert.equal(
             listed.result?.tools?.find((tool) => tool.name === "environ_info")
-                ?.outputSchema?.properties?.ctxId, undefined,
+                ?.outputSchema,
+            undefined,
         );
         assert.equal(bash?._meta?.["openai/outputTemplate"], undefined);
         assert.equal(listed.result?.tools?.some((tool) => tool.name === "mcpapp_open"), false);
+        assert.equal(listed.result?.tools?.some((tool) => tool.name === "workspace_goal"), false);
         const remoteHelp = await legacyRpc(30, "tools/call", {
             name: "environ_remote", arguments: { command: "help" },
         });
@@ -253,10 +255,11 @@ test("legacy clients explicitly select Context by URL without activating OpenAI 
         const info = await legacyRpc(3, "tools/call", {
             name: "environ_info", arguments: { workspace },
         });
-        const ctxId = (JSON.parse(info.result?.content?.[0]?.text ?? "{}") as { ctxId?: string }).ctxId;
+        const infoText = info.result?.content?.[0]?.text ?? "";
+        const ctxId = infoText.match(/^ctxId=([^\s]+)$/mu)?.[1];
         assert.ok(typeof ctxId === "string", JSON.stringify(info));
         assert.match(ctxId, /^ctx-/u);
-        assert.equal(info.result?.structuredContent?.ctxId, ctxId);
+        assert.equal(info.result?.structuredContent, undefined);
         const missingWorkspace = await legacyRpc(4, "tools/call", {
             name: "environ_info", arguments: { ctxId },
         });
@@ -265,14 +268,14 @@ test("legacy clients explicitly select Context by URL without activating OpenAI 
             name: "bash_run", arguments: { ctxId, command: "pwd" },
         });
         assert.equal(executed.error, undefined);
-        assert.equal(JSON.parse(executed.result?.content?.[0]?.text ?? "{}").stdout, "ok\n");
+        assert.match(executed.result?.content?.[0]?.text ?? "", /stdout:\nok/u);
         const remote = await host.contexts.registry.referenceInstance(ctxId, "remote-test");
         assert.ok(remote);
         const masked = await legacyRpc(31, "tools/call", {
             name: "environ_remote", arguments: { command: "mask", handle: remote.handle },
         });
         assert.equal(masked.error, undefined, JSON.stringify(masked));
-        assert.equal(masked.result?.structuredContent?.ctxId, ctxId);
+        assert.match(masked.result?.content?.[0]?.text ?? "", new RegExp(`ctxId=${ctxId}`, "u"));
 
         const foreignMetadata = await legacyRpc(6, "tools/list", {
             _meta: { "openai/session": "must-not-select-other-mode" },
@@ -338,8 +341,13 @@ test("automatic route schemas stay fixed without session metadata and only bind 
             _meta: { [key]: "chat" },
         });
         assert.equal(bound.error, undefined);
-        assert.ok(bound.result?.structuredContent);
-        assert.equal(bound.result.structuredContent.ctxId, undefined);
+        if (suffix === "") {
+            assert.ok(bound.result?.structuredContent);
+            assert.equal(bound.result.structuredContent.ctxId, undefined);
+        } else {
+            assert.equal(bound.result?.structuredContent, undefined);
+            assert.doesNotMatch(bound.result?.content?.[0]?.text ?? "", /ctxId=/u);
+        }
         const missingWorkspace = await rpc(suffix, "tools/call", {
             name: "environ_info", arguments: {}, _meta: { [key]: "chat" },
         });
@@ -349,12 +357,18 @@ test("automatic route schemas stay fixed without session metadata and only bind 
             _meta: { [key]: "chat" },
         });
         assert.equal(call.error, undefined);
-        assert.equal(call.result?.structuredContent?.stdout, "ok\n");
-        assert.equal(call.result?.structuredContent?.ctxId, undefined);
+        if (suffix === "") {
+            assert.equal(call.result?.structuredContent?.stdout, "ok\n");
+            assert.equal(call.result?.structuredContent?.ctxId, undefined);
+        } else {
+            assert.equal(call.result?.structuredContent, undefined);
+            assert.match(call.result?.content?.[0]?.text ?? "", /stdout:\nok/u);
+            assert.doesNotMatch(call.result?.content?.[0]?.text ?? "", /ctxId=/u);
+        }
     }
     const agyParams = { arguments: { command: "pwd" }, _meta: { [agy]: "chat" } };
     const text = await rpc("/agy-session", "tools/call", { name: "bash_run", ...agyParams });
-    assert.equal(JSON.parse(text.result?.content?.[0]?.text ?? "{}").stdout, "ok\n");
+    assert.match(text.result?.content?.[0]?.text ?? "", /stdout:\nok/u);
     assert.equal((await list("/agy-session")).some((tool) => tool.name.startsWith("mcpapp_")), false);
     const app = await rpc("/agy-session", "tools/call", { name: "mcpapp_open", arguments: {}, _meta: agyParams._meta });
     assert.match(app.error?.message ?? "", /not exposed/u);
@@ -378,7 +392,11 @@ test("automatic route schemas stay fixed without session metadata and only bind 
         assert.equal((await host.contexts.registry.lookup(old.ctxId, { principal: "local" })).status, "disabled");
         const call = await rpc(suffix, "tools/call", { name: "bash_run", arguments: { command: "pwd" }, _meta: metadata });
         assert.equal(call.error, undefined);
-        assert.equal(call.result?.structuredContent?.stdout, "ok\n");
+        if (suffix === "") {
+            assert.equal(call.result?.structuredContent?.stdout, "ok\n");
+        } else {
+            assert.match(call.result?.content?.[0]?.text ?? "", /stdout:\nok/u);
+        }
     }
 });
 
@@ -422,9 +440,10 @@ test("quiet ToolCall keeps the HTTP connection live before the Worker finishes",
         assert.match(response.headers.get("content-type") ?? "", /^text\/event-stream\b/iu);
         resume();
         const result = parseMcpHttpResponse<{ result?: {
+            content?: Array<{ text?: string }>;
             structuredContent?: { stdout?: string };
         } }>(await response.text());
-        assert.equal(result.result?.structuredContent?.stdout, "ok\n");
+        assert.match(result.result?.content?.[0]?.text ?? "", /stdout:\nok/u);
         const short = await postModern(endpoint, "short-call", "tools/call", {
             name: "environ_info",
             arguments: { workspace: "/workspace" },
@@ -498,7 +517,10 @@ test("tools/call forwards Worker progress updates as MCP notifications/progress 
             .map((line) => JSON.parse(line.slice(5).trim()) as {
                 method?: string;
                 params?: { progressToken?: string | number; progress?: number; message?: string };
-                result?: { structuredContent?: { stdout?: string } };
+                result?: {
+                    content?: Array<{ text?: string }>;
+                    structuredContent?: { stdout?: string };
+                };
             });
         const progressEvents = messages.filter(
             (message) => message.method === "notifications/progress",
@@ -515,7 +537,7 @@ test("tools/call forwards Worker progress updates as MCP notifications/progress 
             message: "running, 5s, 480 stdout bytes, 12 stderr bytes",
         });
         const finalResult = messages.find((message) => message.result !== undefined);
-        assert.equal(finalResult?.result?.structuredContent?.stdout, "ok\n");
+        assert.match(finalResult?.result?.content?.[0]?.text ?? "", /stdout:\nok/u);
     } finally {
         await host.stop();
     }

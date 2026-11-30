@@ -5,7 +5,10 @@ import type {
 import type { ExtensionWorkerSession } from "@portable-devshell/extension/worker";
 
 import type { AgentToolSession } from "./provider/AgentToolSession.js";
-import { projectAgentModelTools } from "./provider/AgentToolProjection.js";
+import {
+    isAgentCodeModeEnabled,
+    projectAgentModelTools,
+} from "./provider/AgentToolProjection.js";
 import {
     parseAgentWorkerTarget,
     type AgentWorkerTarget,
@@ -44,7 +47,10 @@ function adaptWorkerSession(worker: ExtensionWorkerSession): AgentToolSession {
         target: parseAgentWorkerTarget(
             `${worker.instance}:${worker.workspace}`,
         ),
-        modelTools: projectAgentModelTools(tools),
+        modelTools: projectAgentModelTools(tools, {
+            codeMode: isAgentCodeModeEnabled(),
+            taskHandles: true,
+        }),
         tools,
         callTool: async (toolName, input, operationId, signal, onProgress) =>
             await worker.callTool(toolName, input, {

@@ -26,8 +26,13 @@ export const resourceUri = "test://round4/authenticated-resource";
 export const config = { requiredScopes: ["mcp"], resourceName: "round4" };
 export interface RpcPayload {
     error?: { code: number; message: string; data?: { code?: string } };
-    result?: { structuredContent?: Record<string, JsonValue>; isError?: boolean;
-        resources?: Array<{ uri: string }>; contents?: Array<{ text: string }> };
+    result?: {
+        content?: Array<{ text?: string; type?: string }>;
+        structuredContent?: Record<string, JsonValue>;
+        isError?: boolean;
+        resources?: Array<{ uri: string }>;
+        contents?: Array<{ text: string }>;
+    };
 }
 
 // TCP by default, explicit memory HTTP simulation when requested. Real Express,
@@ -144,9 +149,35 @@ export async function authFixture(t: TestContext, mode: ControlMcpContextMode = 
 export function contextId(payload: RpcPayload): string {
     assert.equal(payload.error, undefined, JSON.stringify(payload));
     assert.equal(payload.result?.isError, false, JSON.stringify(payload));
-    const ctxId = payload.result?.structuredContent?.ctxId;
+    const ctxId = extractContextIdFromResult(payload.result);
     assert.equal(typeof ctxId, "string", JSON.stringify(payload));
     return ctxId as string;
+}
+
+export function extractContextIdFromResult(result: unknown): string | undefined {
+    if (typeof result !== "object" || result === null) return undefined;
+    const record = result as {
+        content?: Array<{ text?: unknown; type?: unknown }>;
+        structuredContent?: { ctxId?: unknown };
+    };
+    if (typeof record.structuredContent?.ctxId === "string") {
+        return record.structuredContent.ctxId;
+    }
+    for (const entry of record.content ?? []) {
+        if (entry.type !== "text" || typeof entry.text !== "string") continue;
+        const match = entry.text.match(/^ctxId=([^\s]+)$/mu);
+        if (match?.[1] !== undefined) return match[1];
+    }
+    return undefined;
+}
+
+export function resultText(result: unknown): string {
+    if (typeof result !== "object" || result === null) return "";
+    const content = (result as { content?: Array<{ text?: unknown; type?: unknown }> }).content;
+    return (content ?? [])
+        .filter((entry) => entry.type === "text" && typeof entry.text === "string")
+        .map((entry) => entry.text as string)
+        .join("\n");
 }
 
 export function resourceText(content: unknown): string {

@@ -59,6 +59,7 @@ export const devshellPiRendererToolNames = Object.freeze([
     "agent_poll",
     "agent_spawn",
     "bash_run",
+    "code_eval",
     "file_edit",
     "file_glob",
     "file_grep",
@@ -147,6 +148,21 @@ export function formatPiToolCall(
             return formatAgentCall(toolName, record, theme);
         case "bash_run":
             return formatShellCall(record, theme);
+        case "code_eval": {
+            const describe = stringField(record, "describe");
+            const source = stringField(record, "source");
+            const detail =
+                describe !== undefined
+                    ? [`describe=${JSON.stringify(describe)}`]
+                    : source !== undefined
+                      ? [source.split("\n", 1)[0]!.trim().slice(0, 80)]
+                      : summarizeRecord(record);
+            return joinCall(
+                style(theme, "toolTitle", "code", true),
+                detail,
+                theme,
+            );
+        }
         case "file_edit":
             return formatFileEditStaticCall(
                 stringField(record, "changes"),

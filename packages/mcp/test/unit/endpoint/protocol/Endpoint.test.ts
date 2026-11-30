@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { requireTcpPort } from "../../../../../../test/TestHttpSupport.ts";
 import { parseMcpHttpResponse } from "../../../TestMcpHttpResponse.ts";
 
-import { attachToolCallErrorPayload, createRemoteError, processModelOutputHint } from "@portable-devshell/shared";
+import { attachToolCallErrorPayload, createRemoteError } from "@portable-devshell/shared";
 
 import {
     McpEndpointBinding,
@@ -148,8 +148,7 @@ test("a real SDK v2 client negotiates the modern wire and drives tools/list and 
             arguments: { workspace: "/workspace" },
             name: "environ_info",
         });
-        const ctxId = (environment.structuredContent as { ctxId?: unknown })
-            .ctxId;
+        const ctxId = extractContextId(environment);
         assert.equal(typeof ctxId, "string");
 
         const called = await client.callTool({
@@ -157,10 +156,10 @@ test("a real SDK v2 client negotiates the modern wire and drives tools/list and 
             name: "bash_run",
         });
         assert.equal(called.isError, false);
-        assert.deepEqual(called.structuredContent, {
-            exitCode: 0,
-            stdout: "/workspace\n",
-        });
+        assert.equal(called.structuredContent, undefined);
+        const calledText = (called.content as Array<{ text?: string }>)[0]?.text ?? "";
+        assert.match(calledText, /exitCode=0/u);
+        assert.match(calledText, /stdout:\n\/workspace/u);
         assert.equal(harness.calls.length, 1);
         assert.equal(harness.calls[0]?.toolName, "bash_run");
         assert.equal(harness.calls[0]?.ctxId, ctxId);
@@ -170,9 +169,10 @@ test("a real SDK v2 client negotiates the modern wire and drives tools/list and 
     }
 });
 
-test("tool descriptors advertise endpoint authentication schemes", () => {
+test("tool descriptors advertise endpoint authentication schemes on openai-session and omit them in lightweight mode", () => {
     const harness = createWorkerHarness();
     const base = {
+        contextMode: "openai-session" as const,
         instanceName: "demo",
         context: harness.context,
         tools: harness.tools,
@@ -187,6 +187,16 @@ test("tool descriptors advertise endpoint authentication schemes", () => {
         (noauth?._meta as { securitySchemes?: JsonValue })?.securitySchemes,
         [{ type: "noauth" }],
     );
+
+    const lightweight = createTestMcpEndpoint({
+        ...base,
+        contextMode: "explicit",
+    })
+        .listTools()
+        .find((tool) => tool.name === "bash_run");
+    assert.equal(lightweight?.securitySchemes, undefined);
+    assert.equal(lightweight?._meta, undefined);
+    assert.equal(lightweight?.outputSchema, undefined);
 
     const oauth = createTestMcpEndpoint({
         ...base,
@@ -600,18 +610,19 @@ test("tools/list exposes the fixed worker catalog without group or capability fi
         const names = listedTools.map((tool: { name: string }) => tool.name);
         assert.equal(names.includes("bash_run"), true);
         assert.equal(names.includes("file_logs"), true);
+        assert.equal(names.includes("workspace_goal"), false);
         const bashTool = listedTools.find(
             (tool: { name: string }) => tool.name === "bash_run",
         ) as
             | {
                   _meta?: { securitySchemes?: unknown };
+                  outputSchema?: unknown;
                   securitySchemes?: unknown;
               }
             | undefined;
-        assert.deepEqual(bashTool?.securitySchemes, [{ type: "noauth" }]);
-        assert.deepEqual(bashTool?._meta?.securitySchemes, [
-            { type: "noauth" },
-        ]);
+        assert.equal(bashTool?.securitySchemes, undefined);
+        assert.equal(bashTool?._meta, undefined);
+        assert.equal(bashTool?.outputSchema, undefined);
     } finally {
         await server.close();
     }
@@ -654,7 +665,7 @@ test("stateless tools/list preserves bash lifecycle guidance without advertising
             inputSchema: { required: string[]; properties: Record<string, { description?: string }> };
         }>;
         assert.equal(bash?.name, "bash_run");
-        assert.equal(bash.description, `${description} ${processModelOutputHint}`);
+        assert.equal(bash.description.startsWith(description), true);
         assert.equal(bash.inputSchema.properties.command?.description, commandHint);
         assert.deepEqual(bash.inputSchema.required, ["command", "cwd"]);
         assert.equal(bash.inputSchema.properties.cwd?.description, "Required absolute working directory on the Worker.");
@@ -699,7 +710,8 @@ test("caller-correctable process tool errors map to JSON-RPC InvalidParams", asy
                 },
                 session.headers,
             );
-            const ctxId = envResponse.body.result.structuredContent.ctxId as string;
+            const ctxId = extractContextId(envResponse.body.result)!;
+            assert.equal(typeof ctxId, "string");
             const response = await postJson(
                 server.url,
                 {
@@ -799,14 +811,11 @@ test("tools/call delegates through the host ToolCall API", async () => {
             toolName: "bash_run",
         });
         assert.equal(response.body.result?.isError, false);
+        assert.equal(response.body.result?.structuredContent, undefined);
         assert.deepEqual(response.body.result?.content, [{
             type: "text",
-            text: '{"exitCode":0,"stdout":"/workspace\\n"}',
+            text: "exitCode=0\nstdout:\n/workspace\n",
         }]);
-        assert.deepEqual(response.body.result?.structuredContent, {
-            exitCode: 0,
-            stdout: "/workspace\n",
-        });
     } finally {
         await server.close();
     }
@@ -1026,14 +1035,13 @@ test("tools/call appends a worker result hint and keeps the flat shape", async (
         );
 
         assert.equal(response.status, 200);
-        const structured = response.body.result?.structuredContent;
-        assert.equal(structured?.exitCode, 7);
-        assert.equal(structured?.stderr, "boom");
-        assert.equal(structured?.result, undefined);
-        assert.match(structured?.comment?.[0] ?? "", /^\[bash\.nonZeroExit\] /);
-        for (const entry of structured?.comment as string[]) {
-            assert.equal(entry.includes("boom"), false);
-        }
+        assert.equal(response.body.result?.structuredContent, undefined);
+        const text = response.body.result?.content?.[0]?.text as string;
+        assert.match(text, /^comment:\n\[bash\.nonZeroExit\] /u);
+        assert.match(text, /exitCode=7/u);
+        assert.match(text, /stderr:\nboom/u);
+        const commentLine = text.split("\n")[1] ?? "";
+        assert.equal(commentLine.includes("boom"), false);
     } finally {
         await server.close();
     }
@@ -1071,18 +1079,9 @@ test("explicit context mode exposes ctxId and does not bind authority to OpenAI 
         }
     ).properties;
     assert.notEqual(bashProperties?.ctxId, undefined);
-    assert.deepEqual(bashProperties?.purpose, {
-        description: "Intended outcome.",
-        maxLength: 160,
-        minLength: 1,
-        type: "string",
-    });
-    assert.deepEqual(bashProperties?.explanation, {
-        description: "Why this call is useful.",
-        maxLength: 1000,
-        minLength: 1,
-        type: "string",
-    });
+    assert.equal(bashProperties?.purpose, undefined);
+    assert.equal(bashProperties?.explanation, undefined);
+    assert.equal(bashTool?.outputSchema, undefined);
     const environmentTool = endpoint
         .listTools()
         .find((tool) => tool.name === "environ_info");
@@ -1094,11 +1093,7 @@ test("explicit context mode exposes ctxId and does not bind authority to OpenAI 
     assert.equal(environmentInputProperties?.purpose, undefined);
     assert.equal(environmentInputProperties?.explanation, undefined);
     assert.equal(environmentInputProperties?.ctxId, undefined);
-    assert.notEqual(
-        (environmentTool?.outputSchema as { properties?: Record<string, unknown> })
-            .properties?.ctxId,
-        undefined,
-    );
+    assert.equal(environmentTool?.outputSchema, undefined);
 
     const requestContext = {
         principal: "subject-1",
@@ -1180,8 +1175,9 @@ test("explicit context mode ignores OpenAI session metadata unless ctxId is supp
             session.headers,
         );
         assert.equal(environment.status, 200);
-        const ctxId = environment.body.result?.structuredContent?.ctxId;
+        const ctxId = extractContextId(environment.body.result);
         assert.equal(typeof ctxId, "string");
+        const boundCtxId = ctxId as string;
 
         const run = await postJson(
             server.url,
@@ -1191,7 +1187,7 @@ test("explicit context mode ignores OpenAI session metadata unless ctxId is supp
                 method: "tools/call",
                 params: {
                     _meta: meta,
-                    arguments: { command: "pwd", ctxId },
+                    arguments: { command: "pwd", ctxId: boundCtxId },
                     name: "bash_run",
                 },
             },
@@ -1199,7 +1195,7 @@ test("explicit context mode ignores OpenAI session metadata unless ctxId is supp
         );
         assert.equal(run.status, 200);
         assert.equal(run.body.error, undefined, JSON.stringify(run.body));
-        assert.equal(harness.calls[0]?.ctxId, ctxId);
+        assert.equal(harness.calls[0]?.ctxId, boundCtxId);
         assert.deepEqual(harness.calls[0]?.input, { command: "pwd" });
 
         const missingContext = await postJson(
@@ -1398,23 +1394,12 @@ test("tools/call applies the configured model output budget on the HTTP wire", a
         );
         assert.equal(response.status, 200);
         assert.equal(response.body.result?.isError, false);
-        const projected = response.body.result?.structuredContent as {
-            stdout: string;
-            stdoutPath: string;
-            stdoutTruncated: boolean;
-        };
-        assert.equal(Buffer.byteLength(JSON.stringify(projected)) <= 6_000, true);
-        const text = response.body.result?.content?.[0]?.text;
-        assert.equal(text, JSON.stringify(projected));
-        assert.equal(
-            Buffer.byteLength(JSON.stringify(projected), "utf8") +
-                Buffer.byteLength(text ?? "", "utf8") <= 6_000,
-            true,
-        );
-        assert.equal(projected.stdoutPath, original.stdoutPath);
-        assert.equal(projected.stdoutTruncated, true);
-        assert.equal(projected.stdout.startsWith("first"), true);
-        assert.equal(projected.stdout.endsWith("last"), true);
+        assert.equal(response.body.result?.structuredContent, undefined);
+        const text = response.body.result?.content?.[0]?.text as string;
+        assert.equal(Buffer.byteLength(text, "utf8") <= 6_000, true);
+        assert.match(text, /stdoutRecovery=\/\.devshell\/tool-results\/verified\/stdout/u);
+        assert.match(text, /stdout.*:\nfirst\n/u);
+        assert.match(text, /\nlast\n/u);
         assert.equal(original.stdout.length > 26_000, true);
         assert.equal(harness.calls.length, 1);
     } finally {
@@ -1544,9 +1529,26 @@ async function createContext(
         undefined,
         `environ_info returned a JSON-RPC error: ${JSON.stringify(response.body.error)}`,
     );
-    const ctxId = response.body.result?.structuredContent?.ctxId;
+    const ctxId = extractContextId(response.body.result);
     assert.equal(typeof ctxId, "string", JSON.stringify(response.body.result));
-    return ctxId;
+    return ctxId!;
+}
+
+function extractContextId(result: unknown): string | undefined {
+    if (typeof result !== "object" || result === null) return undefined;
+    const record = result as {
+        content?: Array<{ text?: unknown; type?: unknown }>;
+        structuredContent?: { ctxId?: unknown };
+    };
+    if (typeof record.structuredContent?.ctxId === "string") {
+        return record.structuredContent.ctxId;
+    }
+    for (const entry of record.content ?? []) {
+        if (entry.type !== "text" || typeof entry.text !== "string") continue;
+        const match = entry.text.match(/^ctxId=([^\s]+)$/mu);
+        if (match?.[1] !== undefined) return match[1];
+    }
+    return undefined;
 }
 
 function withToolContext(body: JsonValue, ctxId: string): JsonValue {

@@ -52,7 +52,11 @@ export async function runTestspaceCommentSmoke({
             arguments: { workspace },
             name: "environ_info",
         });
-        const ctxId = environment.structuredContent?.ctxId;
+        const ctxId =
+            environment.structuredContent?.ctxId ??
+            environment.content
+                ?.find((block) => block?.type === "text" && typeof block.text === "string")
+                ?.text.match(/^ctxId=([^\s]+)$/mu)?.[1];
         if (typeof ctxId !== "string" || ctxId.length === 0) {
             throw new Error("environ_info did not return a ctxId");
         }
@@ -87,9 +91,16 @@ export async function runTestspaceCommentSmoke({
             name: "bash_run",
         });
         const comments = result.structuredContent?.comment;
-        if (!Array.isArray(comments) || !comments.includes(marker)) {
+        const resultText = (result.content ?? [])
+            .filter((block) => block?.type === "text" && typeof block.text === "string")
+            .map((block) => block.text)
+            .join("\n");
+        const hasComment =
+            (Array.isArray(comments) && comments.includes(marker)) ||
+            resultText.includes(marker);
+        if (!hasComment) {
             throw new Error(
-                `MCP tool result did not contain the queued Comment: ${JSON.stringify(result.structuredContent)}`,
+                `MCP tool result did not contain the queued Comment: ${JSON.stringify(result.structuredContent ?? result.content)}`,
             );
         }
 

@@ -51,18 +51,38 @@ export function buildDevshellPiSystemPrompt(
     target: DevshellPiTarget,
     resources: DevshellPiWorkspaceResources,
     agentDir = getAgentDir(),
+    availableTools?: readonly { readonly name: string }[],
 ): string {
     const remoteWorkspace = `${target.instance}:${target.workspace}`;
+    const activeToolSet = resolveActivePiToolSet(options, availableTools);
+    const toolLines = [
+        ...(activeToolSet === undefined || activeToolSet.has("file_read")
+            ? [
+                  "- file_read: Read file contents, outlines, or metadata from the devshell workspace",
+              ]
+            : []),
+        ...(activeToolSet === undefined || activeToolSet.has("file_grep")
+            ? [
+                  "- file_grep: Search file contents in the devshell workspace",
+              ]
+            : []),
+        ...(activeToolSet === undefined || activeToolSet.has("file_edit")
+            ? [
+                  "- file_edit: Edit workspace files with devshell Write/Patch/Rewrite/Delete/Move edit blocks",
+              ]
+            : []),
+        ...(activeToolSet?.has("code_eval") === true
+            ? [
+                  "- code_eval: Run JS in the DevShell QuickJS sandbox when chaining multiple steps, filtering large outputs, running concurrent calls, or calling external MCP servers via devshell.mcp(name)",
+              ]
+            : []),
+    ];
     const sections = [
         [
             "You are a coding agent working in a DevShell workspace.",
             "",
             `Workspace: ${remoteWorkspace}. Use DevShell tools for all project filesystem, shell, process, and artifact operations.`,
-            "",
-            "Available tools:",
-            "- file_read: Read file contents, outlines, or metadata from the devshell workspace",
-            "- file_grep: Search file contents in the devshell workspace",
-            "- file_edit: Edit workspace files with devshell Write/Patch/Rewrite/Delete/Move edit blocks",
+            ...(toolLines.length === 0 ? [] : ["", "Available tools:", ...toolLines]),
             "",
             "Engineering workflow:",
             "- Prefer authoritative sources; inspect historical or superseded material only when needed.",
@@ -91,11 +111,32 @@ export function buildDevshellPiSystemPrompt(
         .join("\n\n");
 }
 
+function resolveActivePiToolSet(
+    options: BeforeAgentStartEvent["systemPromptOptions"],
+    availableTools?: readonly { readonly name: string }[],
+): ReadonlySet<string> | undefined {
+    const hidden = new Set(options.hiddenTools ?? []);
+    if (Array.isArray(options.selectedTools) && options.selectedTools.length > 0) {
+        return new Set(
+            options.selectedTools.filter((name) => !hidden.has(name)),
+        );
+    }
+    if (availableTools !== undefined && availableTools.length > 0) {
+        return new Set(
+            availableTools
+                .map((tool) => tool.name)
+                .filter((name) => !hidden.has(name)),
+        );
+    }
+    return undefined;
+}
+
 export function attachStandaloneWorkspaceResources(
     pi: StandalonePiResourcesApiLike,
     target: DevshellPiTarget,
     resources: DevshellPiWorkspaceResources,
     setActiveSkillNames: (names: ReadonlySet<string>) => void,
+    availableTools?: readonly { readonly name: string }[],
 ): void {
     pi.on("session_start", () => {
         const protectedCommandNames = new Set(
@@ -148,6 +189,8 @@ export function attachStandaloneWorkspaceResources(
             event.systemPromptOptions,
             target,
             resources,
+            undefined,
+            availableTools,
         ),
     }));
 }

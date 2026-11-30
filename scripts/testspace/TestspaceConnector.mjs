@@ -281,7 +281,7 @@ async function connect(endpoint, workspace) {
         arguments: { workspace },
         name: "environ_info",
     });
-    const ctxId = environment.structuredContent?.ctxId;
+    const ctxId = extractContextId(environment);
     if (typeof ctxId !== "string" || ctxId.length === 0) {
         await client.close();
         throw new Error("environ_info did not return a ctxId");
@@ -291,6 +291,18 @@ async function connect(endpoint, workspace) {
         ctxId,
         toolNames: new Set(listed.tools.map((tool) => tool.name)),
     };
+}
+
+function extractContextId(result) {
+    if (typeof result?.structuredContent?.ctxId === "string") {
+        return result.structuredContent.ctxId;
+    }
+    for (const block of result?.content ?? []) {
+        if (block?.type !== "text" || typeof block.text !== "string") continue;
+        const match = block.text.match(/^ctxId=([^\s]+)$/mu);
+        if (match?.[1]) return match[1];
+    }
+    return undefined;
 }
 
 async function readGoalState(client, ctxId) {

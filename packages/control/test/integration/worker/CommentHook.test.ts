@@ -155,7 +155,9 @@ test("Comment #stop/#resume/#push gate real MCP tools/call through ToolCall Hook
         modernRpcRequest("environment", "tools/call", environmentParams),
         modernRpcHeaders("tools/call", environmentParams),
     );
-    const ctxId = context.result?.structuredContent?.ctxId;
+    assert.equal(context.result?.structuredContent, undefined);
+    const ctxId = context.result?.content?.find((item) => item.type === "text")
+        ?.text?.match(/^ctxId=([^\s]+)$/mu)?.[1];
     assert.ok(typeof ctxId === "string", JSON.stringify(context));
 
     await queueComment(comment, ctxId, "#stop Stop before any more tools");
@@ -259,7 +261,11 @@ test("Comment #stop/#resume/#push gate real MCP tools/call through ToolCall Hook
     await queueComment(comment, ctxId, "Native MCP results must deliver this Comment");
     const native = await callBash(endpoint, headers, ctxId, "native-comment");
     assert.equal(native.error, undefined, JSON.stringify(native));
-    assert.deepEqual(native.result?.structuredContent?.comment, ["Native MCP results must deliver this Comment"]);
+    assert.equal(native.result?.structuredContent, undefined);
+    const nativeText = native.result?.content?.filter((item) => item.type === "text")
+        .map((item) => item.text).join("\n") ?? "";
+    assert.match(nativeText, /Native MCP results must deliver this Comment/u);
+    assert.match(nativeText, /native presentation/u);
     assert.equal(executions, 7);
 });
 
@@ -420,6 +426,7 @@ interface TestRpcResponse {
         isError?: boolean;
         protocolVersion?: string;
         structuredContent?: Record<string, JsonValue>;
+        content?: Array<{ type: string; text?: string }>;
     };
 }
 

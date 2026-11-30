@@ -11,6 +11,9 @@ import type {
 import type { AgentProviderHandle } from "../../builtin/provider/AgentProvider.js";
 import { formatAgentToolError } from "../../builtin/provider/AgentToolError.js";
 import {
+    AgentTaskHandleRegistry,
+    hasExplicitAgentTaskCursor,
+    modelToolsUseTaskHandles,
     prepareAgentModelToolInput,
     projectAgentModelToolResult,
 } from "../../builtin/provider/AgentToolProjection.js";
@@ -130,6 +133,7 @@ class OpenCodeManagedProcess {
     readonly #controller = new AbortController();
     readonly #ownerHeartbeat: NodeJS.Timeout;
     readonly #options: OpenCodeAgentProcessStartOptions;
+    readonly #taskHandles?: AgentTaskHandleRegistry;
     readonly #close: () => void;
     #readyReject?: (error: Error) => void;
     #readyResolve?: () => void;
@@ -143,6 +147,9 @@ class OpenCodeManagedProcess {
     ) {
         this.#child = child;
         this.#options = options;
+        if (modelToolsUseTaskHandles(options.tools.modelTools)) {
+            this.#taskHandles = new AgentTaskHandleRegistry();
+        }
         let close!: () => void;
         this.closed = new Promise<void>((resolve) => {
             close = resolve;
@@ -277,9 +284,15 @@ class OpenCodeManagedProcess {
         message: Extract<OpenCodeChildMessage, { type: "tool.call" }>,
     ): Promise<void> {
         try {
+            const taskHandles = this.#taskHandles;
+            const updateCursor = !hasExplicitAgentTaskCursor(
+                message.toolName,
+                message.input,
+            );
             const input = prepareAgentModelToolInput(
                 message.toolName,
                 message.input,
+                taskHandles === undefined ? undefined : { taskHandles },
             );
             const result = await this.#options.tools.callTool(
                 message.toolName,
@@ -290,7 +303,13 @@ class OpenCodeManagedProcess {
             await this.#send({
                 callId: message.callId,
                 ok: true,
-                result: projectAgentModelToolResult(message.toolName, result),
+                result: projectAgentModelToolResult(
+                    message.toolName,
+                    result,
+                    taskHandles === undefined
+                        ? undefined
+                        : { taskHandles, updateCursor },
+                ),
                 type: "tool.result",
             });
         } catch (error) {

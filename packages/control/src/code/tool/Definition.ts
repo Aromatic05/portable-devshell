@@ -43,23 +43,23 @@ export function codeEvalDefinition(): ToolDefinition {
                 describe: {
                     description:
                         'Return compact TypeScript `.d.ts` declarations for `""` (overview) or a namespace such as `"file"` or `"mcp"`. Exclusive with `source`.',
-                    type: "string",
+                    type: ["string", "null"],
                 },
                 filter: {
                     description: "Optional substring filter used with `describe`.",
-                    type: "string",
+                    type: ["string", "null"],
                 },
                 source: {
                     description:
                         "JavaScript snippet to execute. Top-level `await` is supported and the last expression returns automatically.",
                     minLength: 1,
-                    type: "string",
+                    type: ["string", "null"],
                 },
                 timeoutMs: {
                     description: "Optional timeout in milliseconds (default 120000, max 600000).",
                     maximum: 600_000,
                     minimum: 1,
-                    type: "integer",
+                    type: ["integer", "null"],
                 },
             },
             type: "object",

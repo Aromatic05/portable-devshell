@@ -187,12 +187,7 @@ test(
             });
             assert.equal(result.isError, false);
             assert.match(
-                String(
-                    (
-                        result.structuredContent as
-                            { stdout?: string } | undefined
-                    )?.stdout ?? "",
-                ),
+                toolText(result),
                 new RegExp(workspaceMarker.value, "u"),
             );
             assert.equal(
@@ -340,12 +335,9 @@ test(
                 },
                 name: "bash_run",
             });
-            assert.deepEqual(
-                (first.structuredContent as { comment?: string[] } | undefined)
-                    ?.comment,
-                [
-                    "Inspect this result before continuing\n\nCompare it with the next call",
-                ],
+            assert.match(
+                toolText(first),
+                /^comment:\nInspect this result before continuing\n\nCompare it with the next call\n/u,
             );
             const audited = (await instance.readToolCalls()).find(
                 (record) =>
@@ -384,11 +376,7 @@ test(
                 arguments: { command: "pwd", ctxId, waitMs: 30_000 },
                 name: "bash_run",
             });
-            assert.equal(
-                (second.structuredContent as { comment?: string[] } | undefined)
-                    ?.comment,
-                undefined,
-            );
+            assert.doesNotMatch(toolText(second), /^comment:\n/u);
             const third = await client.callTool({
                 arguments: {
                     command: readRelativeMarkerCommand(workspaceMarker.name),
@@ -484,12 +472,7 @@ test(
             });
             assert.equal(result.isError, false);
             assert.match(
-                String(
-                    (
-                        result.structuredContent as
-                            { stdout?: string } | undefined
-                    )?.stdout ?? "",
-                ),
+                toolText(result),
                 new RegExp(workspaceMarker.value, "u"),
             );
             await client.close();
@@ -689,13 +672,7 @@ test(
                     (tool) => tool.name === "bash_run",
                 );
                 assert.notEqual(bashTool, undefined);
-                assert.deepEqual(
-                    (
-                        bashTool?._meta as
-                            { securitySchemes?: unknown } | undefined
-                    )?.securitySchemes,
-                    [{ type: "oauth2", scopes: ["mcp"] }],
-                );
+                assert.equal(bashTool?._meta, undefined);
                 const ctxId = await readContextId(client, workspacePath);
                 const result = await client.callTool({
                     arguments: {
@@ -706,15 +683,7 @@ test(
                     name: "bash_run",
                 });
                 assert.equal(result.isError, false);
-                assert.match(
-                    String(
-                        (
-                            result.structuredContent as
-                                { stdout?: string } | undefined
-                        )?.stdout ?? "",
-                    ),
-                    new RegExp(markerValue, "u"),
-                );
+                assert.match(toolText(result), new RegExp(markerValue, "u"));
             } finally {
                 await client.close();
             }
@@ -1248,6 +1217,19 @@ function mergeCookieHeader(existing: string, response: Response): string {
         .join("; ");
 }
 
+function toolText(result: {
+    content?: unknown;
+    structuredContent?: unknown;
+}): string {
+    const content = Array.isArray(result.content)
+        ? (result.content as Array<{ text?: unknown; type?: unknown }>)
+        : [];
+    return content
+        .filter((entry) => entry.type === "text" && typeof entry.text === "string")
+        .map((entry) => entry.text as string)
+        .join("\n");
+}
+
 async function readContextId(
     client: Client,
     workspace: string,
@@ -1256,10 +1238,14 @@ async function readContextId(
         arguments: { workspace },
         name: "environ_info",
     });
-    const ctxId = (
+    const structured = (
         environment.structuredContent as { ctxId?: string } | undefined
     )?.ctxId;
-    assert.equal(typeof ctxId, "string");
+    const ctxId =
+        typeof structured === "string"
+            ? structured
+            : toolText(environment).match(/^ctxId=([^\s]+)$/mu)?.[1];
+    assert.equal(typeof ctxId, "string", JSON.stringify(environment));
     return ctxId!;
 }
 

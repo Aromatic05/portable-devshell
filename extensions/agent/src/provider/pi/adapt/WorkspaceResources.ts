@@ -58,15 +58,18 @@ export async function loadDevshellPiWorkspaceResources(
     toolNames: ReadonlySet<string>,
     callTool: DevshellPiToolCall,
 ): Promise<DevshellPiWorkspaceResources> {
-    const contextFiles = await loadDevshellPiWorkspaceContext(
-        target,
-        toolNames,
-        callTool,
-    );
     if (!toolNames.has("file_glob") || !toolNames.has("file_read")) {
+        const contextFiles = await loadDevshellPiWorkspaceContext(
+            target,
+            toolNames,
+            callTool,
+        );
         return { contextFiles, prompts: [], skills: [] };
     }
-    const resourcePaths = await projectResourcePaths(toolNames, callTool);
+    const [contextFiles, resourcePaths] = await Promise.all([
+        loadDevshellPiWorkspaceContext(target, toolNames, callTool),
+        projectResourcePaths(toolNames, callTool),
+    ]);
     if (resourcePaths.length === 0)
         return { contextFiles, prompts: [], skills: [] };
     const found = asRecord(
@@ -262,6 +265,7 @@ export async function loadDevshellPiWorkspaceContext(
             {
                 gitignore: false,
                 hidden: true,
+                maxDepth: 1,
                 patterns: ["./AGENTS*", "./CLAUDE*"],
                 type: "file",
             },

@@ -79,10 +79,11 @@ const FALLBACK_WORKER_OBJECTS: readonly CodeObjectDescriptor[] = [
             {
                 audiences: ["native", "model"],
                 inputSchema: {
-                    additionalProperties: true,
+                    additionalProperties: false,
                     properties: {
-                        patch: { type: "string" },
+                        changes: { type: "string" },
                     },
+                    required: ["changes"],
                     type: "object",
                 },
                 name: "edit",
@@ -92,13 +93,15 @@ const FALLBACK_WORKER_OBJECTS: readonly CodeObjectDescriptor[] = [
                 audiences: ["native", "model"],
                 example: 'await devshell.file.glob({ patterns: ["src/**/*.rs"] })',
                 inputSchema: {
-                    additionalProperties: true,
+                    additionalProperties: false,
                     properties: {
-                        cwd: { type: "string" },
-                        maxResults: { type: "integer" },
+                        cursor: { type: "string" },
+                        gitignore: { type: "boolean" },
+                        hidden: { type: "boolean" },
+                        maxDepth: { type: "integer" },
                         patterns: { items: { type: "string" }, type: "array" },
+                        type: { enum: ["any", "directory", "file"], type: "string" },
                     },
-                    required: ["patterns"],
                     type: "object",
                 },
                 name: "glob",
@@ -108,12 +111,18 @@ const FALLBACK_WORKER_OBJECTS: readonly CodeObjectDescriptor[] = [
                 audiences: ["native", "model"],
                 example: 'await devshell.file.grep({ pattern: "TODO" })',
                 inputSchema: {
-                    additionalProperties: true,
+                    additionalProperties: false,
                     properties: {
-                        cwd: { type: "string" },
+                        caseSensitive: { type: "boolean" },
+                        context: { type: "integer" },
+                        cursor: { type: "string" },
+                        gitignore: { type: "boolean" },
+                        hidden: { type: "boolean" },
+                        paths: { items: { type: "string" }, type: "array" },
                         pattern: { type: "string" },
+                        startLine: { type: "integer" },
+                        syntax: { enum: ["literal", "regex"], type: "string" },
                     },
-                    required: ["pattern"],
                     type: "object",
                 },
                 name: "grep",
@@ -190,8 +199,10 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
         }
         const entry = this.#collectObjects(context.instance).get(objectId);
         const toolName = entry?.toolNames.get(method) ?? `${objectId}_${method}`;
+        const effectiveCtxId = context.toolCtxId ?? context.ctxId;
         const transport = createToolTransport(this.#endpoint, context.instance);
         const output = await transport.callStreaming(toolName, input, context.workspace, {
+            ...(effectiveCtxId === undefined ? {} : { ctxId: effectiveCtxId }),
             operationId: context.parentCallId,
             signal: context.signal,
         });

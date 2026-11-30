@@ -15,6 +15,7 @@ import {
     type Tool,
 } from "@modelcontextprotocol/server";
 import {
+    projectAgentModelToolResult,
     readToolCallErrorPayload,
     toRemoteErrorBody,
     type RemoteErrorBody,
@@ -207,6 +208,13 @@ export class McpEndpointBinding {
                     onProgress,
                 );
                 await progressTail;
+                if (endpoint.contextMode !== "openai-session") {
+                    return toLightweightCallToolResult(
+                        request.params.name,
+                        result,
+                        this.#modelOutput,
+                    );
+                }
                 return toCallToolResult(projectMcpModelOutput(
                     request.params.name,
                     result,
@@ -279,6 +287,52 @@ function toRequestId(value: unknown): string | undefined {
     }
 
     return undefined;
+}
+
+function toLightweightCallToolResult(
+    toolName: string,
+    result: McpEndpointResult,
+    policy: McpModelOutputBudget = {},
+) {
+    const structured = result instanceof McpNativeToolResult
+        ? result.structuredContent
+        : result;
+    const isError =
+        (result instanceof McpNativeToolResult && result.isError) ||
+        (typeof structured === "object" &&
+            structured !== null &&
+            !Array.isArray(structured) &&
+            typeof structured.error === "object" &&
+            structured.error !== null &&
+            !Array.isArray(structured.error));
+    const nativeContent = result instanceof McpNativeToolResult ? result.content : [];
+    const nonTextContent = nativeContent.filter((item) => item.type !== "text");
+    const configuredTokens =
+        policy.byTool?.[toolName] ?? policy.defaultTokens ?? policy.maxTokens;
+    const maxCharacters =
+        configuredTokens === undefined
+            ? undefined
+            : Math.min(configuredTokens, policy.maxTokens ?? configuredTokens) * 3;
+    const options = maxCharacters === undefined ? undefined : { maxCharacters };
+    const projected = projectAgentModelToolResult(toolName, structured, options);
+    // Native presentation is authoritative after outbound Rewrite. Retain
+    // distinct text alongside the compact structured projection, without
+    // restoring structuredContent or duplicating an exact JSON mirror.
+    const nativeText = nativeContent.flatMap((item) =>
+        item.type === "text" && item.text !== projected &&
+        item.text !== JSON.stringify(structured) ? [item.text] : []);
+    const text = nativeText.length === 0 ? projected : projectAgentModelToolResult(
+        toolName,
+        [structured === null ? "" : projected, ...nativeText].filter(Boolean).join("\n"),
+        options,
+    );
+    return {
+        content: [
+            ...(text.length > 0 ? [{ type: "text" as const, text }] : []),
+            ...nonTextContent,
+        ],
+        isError,
+    };
 }
 
 function toCallToolResult(result: McpEndpointResult, mirrorStructuredText: boolean) {

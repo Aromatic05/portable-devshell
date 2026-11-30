@@ -1,6 +1,7 @@
 import { lstat, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { AgentProviderRuntimePaths } from "../provider/AgentProviderRuntimePaths.js";
@@ -61,14 +62,13 @@ export async function resolveInstalledPiRuntime(
         "state",
         "agent",
     );
-    const registry = JSON.parse(
-        await readFile(resolve(agentStateDirectory, "providers.json"), "utf8"),
-    ) as {
-        providers?: Record<string, PiProviderRegistryEntry>;
-        schemaVersion?: unknown;
-    };
+    const registry = await readAgentProviderRegistry(
+        installRoot,
+        agentStateDirectory,
+    );
     const entry =
-        registry.schemaVersion === 1 || registry.schemaVersion === 2
+        registry !== undefined &&
+        (registry.schemaVersion === 1 || registry.schemaVersion === 2)
             ? registry.providers?.[PI_PROVIDER_ID]
             : undefined;
     if (entry === undefined || entry.enabled !== true) {
@@ -195,4 +195,62 @@ async function assertPlainFile(path: string, label: string): Promise<void> {
     if (metadata.isSymbolicLink() || !metadata.isFile()) {
         throw new Error(label + " must be a plain file.");
     }
+}
+
+interface PiProviderRegistrySnapshot {
+    providers?: Record<string, PiProviderRegistryEntry>;
+    schemaVersion?: unknown;
+}
+
+async function readAgentProviderRegistry(
+    installRoot: string,
+    agentStateDirectory: string,
+): Promise<PiProviderRegistrySnapshot | undefined> {
+    const databasePath = resolve(
+        installRoot,
+        "extension-data",
+        "agent",
+        "providers.sqlite3",
+    );
+    const fromDatabase = await readRegistryFromSqlite(databasePath);
+    if (fromDatabase !== undefined) return fromDatabase;
+    const legacyPath = resolve(agentStateDirectory, "providers.json");
+    try {
+        return JSON.parse(
+            await readFile(legacyPath, "utf8"),
+        ) as PiProviderRegistrySnapshot;
+    } catch (error) {
+        if (isMissingFile(error)) return undefined;
+        throw error;
+    }
+}
+
+async function readRegistryFromSqlite(
+    databasePath: string,
+): Promise<PiProviderRegistrySnapshot | undefined> {
+    try {
+        await assertPlainFile(databasePath, "Agent provider registry database");
+    } catch (error) {
+        if (isMissingFile(error)) return undefined;
+        throw error;
+    }
+    const db = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+        const row = db
+            .prepare("SELECT snapshot FROM provider_registry WHERE id = 1")
+            .get() as { snapshot?: unknown } | undefined;
+        if (typeof row?.snapshot !== "string") return undefined;
+        return JSON.parse(row.snapshot) as PiProviderRegistrySnapshot;
+    } finally {
+        db.close();
+    }
+}
+
+function isMissingFile(error: unknown): boolean {
+    return (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        (error as { code?: unknown }).code === "ENOENT"
+    );
 }

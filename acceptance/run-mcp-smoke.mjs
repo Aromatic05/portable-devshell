@@ -45,7 +45,9 @@ try {
     const absoluteCwd = await statelessCall("absolute-cwd", "bash_run", {
         command: "pwd", cwd: fixture.workspace, waitMs: 30_000,
     });
-    assert.equal(absoluteCwd.result?.structuredContent?.stdout?.trim(), fixture.workspace, JSON.stringify(absoluteCwd));
+    assert.equal(absoluteCwd.error, undefined, JSON.stringify(absoluteCwd));
+    assert.equal(absoluteCwd.result?.structuredContent, undefined);
+    assert.match(responseText(absoluteCwd), new RegExp(escapeRegExp(fixture.workspace), "u"));
 
     const statelessFile = join(fixture.workspace, "README.md");
     const changes = (path) => `*** Begin Patch\n*** Update File: ${path}\n@@\n-portable-devshell acceptance workspace\n+patched without a prior read\n*** End Patch`;
@@ -61,8 +63,8 @@ try {
     const absoluteRead = await statelessCall("absolute-read", "file_read", {
         files: [{ path: statelessFile, view: "content", selector: "1:raw" }],
     });
-    assert.equal(absoluteRead.result?.structuredContent?.files?.[0]?.content,
-        "1:patched without a prior read", JSON.stringify(absoluteRead));
+    assert.equal(absoluteRead.result?.structuredContent, undefined);
+    assert.match(responseText(absoluteRead), /^1:patched without a prior read$/mu);
 
     const largeCommand = process.platform === "win32"
         ? "1..2400 | ForEach-Object { [Console]::WriteLine(('line-{0:D4}' -f $_)) }"
@@ -70,15 +72,19 @@ try {
     const statelessOutput = await statelessCall("output", "bash_run", {
         command: largeCommand, cwd: fixture.workspace, waitMs: 30_000,
     });
-    const retained = statelessOutput.result?.structuredContent;
-    assert.equal(retained?.exitCode, 0, JSON.stringify(statelessOutput));
-    assert.equal(retained.stdoutTruncated, true);
-    assert.match(retained.stdoutPath, /^\/\.devshell\/tool-results\//u);
+    const statelessOutputText = responseText(statelessOutput);
+    assert.equal(statelessOutput.result?.structuredContent, undefined);
+    assert.match(statelessOutputText, /\bexitCode=0\b/u, statelessOutputText);
+    assert.match(statelessOutputText, /semantic preview clipped|worker-truncated/u, statelessOutputText);
+    const statelessStdoutPath = readField(statelessOutputText, /^stdoutRecovery=(\/\.devshell\/tool-results\/[^\s]+)$/mu, "stdoutRecovery");
     const statelessRecovered = await statelessCall("recover", "file_read", {
-        files: [{ path: retained.stdoutPath, view: "content", selector: "1200-1202:raw" }],
+        files: [{ path: statelessStdoutPath, view: "content", selector: "1200-1202:raw" }],
     });
-    assert.equal(statelessRecovered.result?.structuredContent?.files?.[0]?.content,
-        "1200:line-1200\n1201:line-1201\n1202:line-1202", JSON.stringify(statelessRecovered));
+    assert.match(
+        responseText(statelessRecovered),
+        /1200:line-1200\n1201:line-1201\n1202:line-1202/u,
+        JSON.stringify(statelessRecovered),
+    );
     // Search continuation tokens must work across independent MCP requests.
     const searchDir = join(fixture.workspace, "stateless-search");
     await mkdir(searchDir);
@@ -86,9 +92,9 @@ try {
         `entry-${String(index).padStart(3, "0")}-${"a".repeat(40)}.txt`);
     await Promise.all(searchNames.map((name) =>
         writeFile(join(searchDir, name), "stateless-search-marker\n")));
-    for (const [tool, query, key] of [
-        ["file_glob", { patterns: [join(searchDir, "*.txt")] }, "entries"],
-        ["file_grep", { paths: [join(searchDir, "*.txt")], pattern: "stateless-search-marker" }, "files"],
+    for (const [tool, query] of [
+        ["file_glob", { patterns: [join(searchDir, "*.txt")] }],
+        ["file_grep", { paths: [join(searchDir, "*.txt")], pattern: "stateless-search-marker" }],
     ]) {
         let cursor;
         let pages = 0;
@@ -96,14 +102,31 @@ try {
         do {
             const result = await statelessCall(`${tool}-${pages++}`, tool, cursor ? { cursor } : query);
             assert.equal(result.error, undefined, JSON.stringify(result));
-            const output = result.result.structuredContent;
-            for (const entry of output[key]) {
-                const path = entry.path.replaceAll("\\", "/");
-                assert.ok(!paths.has(path), path);
-                paths.add(path);
-                if (tool === "file_grep") assert.match(entry.content, /stateless-search-marker/u);
+            const text = responseText(result);
+            const lines = text.split("\n");
+            let nextCursor;
+            for (const line of lines) {
+                const cursorMatch = /^nextCursor=([^\s;]+)/u.exec(line);
+                if (cursorMatch !== null) {
+                    nextCursor = cursorMatch[1];
+                    continue;
+                }
+                if (tool === "file_glob") {
+                    if (line.trim().length === 0 || line.startsWith("projectionClipped=")) continue;
+                    const path = line.trim().replaceAll("\\", "/");
+                    assert.ok(!paths.has(path), path);
+                    paths.add(path);
+                } else {
+                    const fileMatch = /^file=(.+)$/u.exec(line);
+                    if (fileMatch !== null) {
+                        const path = fileMatch[1].trim().replaceAll("\\", "/");
+                        assert.ok(!paths.has(path), path);
+                        paths.add(path);
+                    }
+                }
             }
-            cursor = output.nextCursor;
+            if (tool === "file_grep") assert.match(text, /stateless-search-marker/u);
+            cursor = nextCursor;
             assert.ok(pages < 20, "search cursor must terminate");
         } while (cursor);
         assert.ok(pages > 1);
@@ -122,44 +145,52 @@ try {
         assert.ok(result.error, JSON.stringify(result));
     }
 
-    const processTool = async (id, tool, args) => {
+    const processToolJson = async (id, tool, args) => {
         const result = await statelessCall(id, tool, args);
         assert.equal(result.error, undefined, JSON.stringify(result));
-        return result.result.structuredContent;
+        assert.equal(result.result?.structuredContent, undefined);
+        return JSON.parse(responseText(result));
     };
     const noTask = await statelessCall("input-empty", "task_input", { task: "missing", input: "x" });
     assert.ok(noTask.error, JSON.stringify(noTask));
-    await processTool("list-before", "task_manage", { command: "list" });
-    const created = await processTool("create-terminal", "task_manage", {
+    await processToolJson("list-before", "task_manage", { command: "list" });
+    const created = await processToolJson("create-terminal", "task_manage", {
         command: "create", name: "stateless-smoke", cwd: fixture.workspace,
     });
     const terminal = created.task?.id;
     assert.equal(typeof terminal, "string");
-    const listed = await processTool("list-terminals", "task_manage", { command: "list" });
+    const listed = await processToolJson("list-terminals", "task_manage", { command: "list" });
     assert.ok(listed.tasks.some((entry) => entry.id === terminal && entry.persistent === true && entry.pty === true));
-    await processTool("inspect-terminal", "task_inspect", { task: terminal });
+    await processToolJson("inspect-terminal", "task_inspect", { task: terminal });
     const interactive = process.platform === "win32"
         ? '$value = Read-Host "ready"; Write-Output "received:$value"'
         : "printf 'ready\n'; IFS= read -r value; printf 'received:%s\n' \"$value\"";
-    const startedTask = await processTool("run-task", "bash_run", {
+    const startedTaskRes = await statelessCall("run-task", "bash_run", {
         command: interactive, cwd: fixture.workspace, waitMs: 1000, pty: true,
     });
-    assert.equal(startedTask.exitCode, undefined, JSON.stringify(startedTask));
-    assert.equal(typeof startedTask.cursor, "string");
-    assert.equal(startedTask.detached, undefined);
-    const task = startedTask.task;
-    assert.equal(typeof task, "string");
-    const finished = await processTool("input-task", "task_input", {
-        task, input: "hello\r", cursor: startedTask.cursor, waitMs: 3000, untilExit: true,
+    assert.equal(startedTaskRes.error, undefined, JSON.stringify(startedTaskRes));
+    const startedTaskText = responseText(startedTaskRes);
+    assert.doesNotMatch(startedTaskText, /\bexitCode=/u, startedTaskText);
+    assert.doesNotMatch(startedTaskText, /\bdetached=true\b/u, startedTaskText);
+    const task = readField(startedTaskText, /^task=([^\s]+)$/mu, "task");
+    const startedCursor = JSON.parse(readField(startedTaskText, /^cursor=(".*")$/mu, "cursor"));
+    const finishedRes = await statelessCall("input-task", "task_input", {
+        task, input: "hello\r", cursor: startedCursor, waitMs: 3000, untilExit: true,
     });
-    assert.equal(finished.exitCode, 0, JSON.stringify(finished));
-    assert.equal(finished.task, undefined);
-    assert.match(finished.stdout, /received:hello/u);
-    await processTool("close-terminal", "task_manage", { command: "close", task: terminal });
-    const closed = await processTool("read-closed", "task_input", {
+    assert.equal(finishedRes.error, undefined, JSON.stringify(finishedRes));
+    const finishedText = responseText(finishedRes);
+    assert.match(finishedText, /\bexitCode=0\b/u, finishedText);
+    assert.doesNotMatch(finishedText, /^task=/mu, finishedText);
+    assert.match(finishedText, /received:hello/u, finishedText);
+    await processToolJson("close-terminal", "task_manage", {
+        command: "close", task: terminal,
+    });
+    const closedRes = await statelessCall("read-closed", "task_input", {
         task: terminal, untilExit: true, waitMs: 3000,
     });
-    assert.ok(typeof closed.exitCode === "number" || ["exited", "signaled", "timeout"].includes(closed.termination), JSON.stringify(closed));
+    assert.equal(closedRes.error, undefined, JSON.stringify(closedRes));
+    const closedText = responseText(closedRes);
+    assert.match(closedText, /(?:exitCode=-?\d+|termination=(?:exited|signaled|timeout))/u, closedText);
     assert.deepEqual(listContexts(), contextsBefore);
 
     const discover = await postJson(endpoint, {
@@ -201,13 +232,10 @@ try {
             },
         },
     );
-    const environment = environmentCall.body.result?.structuredContent;
-    const ctxId = environment?.ctxId;
-    assert.equal(typeof ctxId, "string");
-    assert.notEqual(ctxId, "");
-    assert.equal(environment?.ctxId, ctxId);
-    assert.ok(Array.isArray(environment?.comment));
-    assert.equal(environment?.platform, undefined);
+    assert.equal(environmentCall.body.result?.structuredContent, undefined);
+    const environmentText = responseText(environmentCall.body);
+    const ctxId = readField(environmentText, /^ctxId=([^\s]+)$/mu, "ctxId");
+    assert.equal(environmentText.includes("platform="), false);
 
     // A bound workspace and the stateless endpoint must not share terminal resources.
     const explicitTerminal = async (id, args) => {
@@ -216,7 +244,8 @@ try {
             params: { name: "task_manage", arguments: { ctxId, ...args } },
         });
         assert.equal(result.body.error, undefined, JSON.stringify(result.body));
-        return result.body.result.structuredContent;
+        assert.equal(result.body.result?.structuredContent, undefined);
+        return JSON.parse(responseText(result.body));
     };
     const ordinaryTerminal = (await explicitTerminal("create-workspace-terminal", {
         command: "create", name: "workspace-smoke", cwd: fixture.workspace,
@@ -224,7 +253,7 @@ try {
     const ordinaryList = await explicitTerminal("list-workspace-terminals", { command: "list" });
     assert.ok(ordinaryList.tasks.some((entry) => entry.id === ordinaryTerminal && entry.persistent === true && entry.pty === true));
     assert.ok(ordinaryList.tasks.every((entry) => !listed.tasks.some((stateless) => stateless.id === entry.id)));
-    const independentList = await processTool("list-independent", "task_manage", { command: "list" });
+    const independentList = await processToolJson("list-independent", "task_manage", { command: "list" });
     assert.ok(independentList.tasks.every((entry) => !ordinaryList.tasks.some((ordinary) => ordinary.id === entry.id)));
 
     const toolCall = await postJson(
@@ -239,12 +268,9 @@ try {
             },
         },
     );
-    assert.equal(JSON.parse(toolCall.body.result?.content?.[0]?.text ?? "{}").stdout,
-        toolCall.body.result?.structuredContent?.stdout);
-    const output = String(
-        toolCall.body.result?.structuredContent?.stdout ?? "",
-    );
-    assert.equal(output.includes(fixture.workspace), true);
+    assert.equal(toolCall.body.result?.structuredContent, undefined);
+    const output = responseText(toolCall.body);
+    assert.equal(output.includes(fixture.workspace), true, output);
 
     // A real Worker retains the complete output while the model sees only
     // the budgeted MCP projection. Recover the middle from the retained
@@ -258,13 +284,14 @@ try {
             arguments: { command: largeCommand, ctxId, waitMs: 30_000 },
         },
     });
-    const projected = large.body.result?.structuredContent;
-    assert.equal(projected?.exitCode, 0);
-    assert.equal(projected?.stdoutTruncated, true);
-    assert.equal(typeof projected?.stdoutPath, "string");
-    assert.equal(Buffer.byteLength(JSON.stringify(projected), "utf8") <= 12_000, true);
-    assert.match(projected?.stdout ?? "", /line-0001/u);
-    assert.match(projected?.stdout ?? "", /line-2400/u);
+    assert.equal(large.body.result?.structuredContent, undefined);
+    const projectedText = responseText(large.body);
+    assert.match(projectedText, /\bexitCode=0\b/u, projectedText);
+    assert.match(projectedText, /semantic preview clipped|worker-truncated/u, projectedText);
+    const stdoutPath = readField(projectedText, /^stdoutRecovery=(\/\.devshell\/tool-results\/[^\s]+)$/mu, "stdoutRecovery");
+    assert.equal(Buffer.byteLength(projectedText, "utf8") <= 12_000, true);
+    assert.match(projectedText, /line-0001/u);
+    assert.match(projectedText, /line-2400/u);
     const recovered = await postJson(endpoint, {
         jsonrpc: "2.0",
         id: "req-tools-recover-output",
@@ -274,15 +301,18 @@ try {
             arguments: {
                 ctxId,
                 files: [{
-                    path: projected.stdoutPath,
+                    path: stdoutPath,
                     view: "content",
                     selector: "1200-1202:raw",
                 }],
             },
         },
     });
-    assert.equal(recovered.body.result?.structuredContent?.files?.[0]?.content,
-        "1200:line-1200\n1201:line-1201\n1202:line-1202");
+    assert.match(
+        responseText(recovered.body),
+        /1200:line-1200\n1201:line-1201\n1202:line-1202/u,
+        JSON.stringify(recovered.body),
+    );
 
     // Replay the metadata shape from agy's model calls across the real Control/Worker boundary.
     const agyEndpoint = new URL("./agy-session", endpoint).href;
@@ -292,15 +322,16 @@ try {
         params: { name: "environ_info", arguments: { workspace: fixture.workspace }, _meta: session },
     });
     assert.equal(bootstrap.body.error, undefined, JSON.stringify(bootstrap.body));
-    assert.ok(bootstrap.body.result?.structuredContent);
-    assert.equal(bootstrap.body.result.structuredContent.ctxId, undefined);
+    assert.equal(bootstrap.body.result?.structuredContent, undefined);
+    assert.doesNotMatch(responseText(bootstrap.body), /^ctxId=/mu);
     const agyTool = await postJson(agyEndpoint, {
         jsonrpc: "2.0", id: "req-agy-tool", method: "tools/call",
         params: { name: "bash_run", arguments: { command: "pwd", waitMs: 30_000 }, _meta: session },
     });
     assert.equal(agyTool.body.error, undefined, JSON.stringify(agyTool.body));
-    assert.equal(agyTool.body.result?.structuredContent?.stdout?.trim(), fixture.workspace);
-    assert.equal(agyTool.body.result?.structuredContent?.ctxId, undefined);
+    const agyToolText = responseText(agyTool.body);
+    assert.equal(agyToolText.includes(fixture.workspace), true, agyToolText);
+    assert.doesNotMatch(agyToolText, /^ctxId=/mu);
 
     process.stdout.write(
         JSON.stringify(
@@ -389,4 +420,21 @@ async function post(url, body, headers = {}) {
         },
         body: JSON.stringify(request),
     });
+}
+
+function responseText(body) {
+    return (body?.result?.content ?? [])
+        .filter((entry) => entry.type === "text" && typeof entry.text === "string")
+        .map((entry) => entry.text)
+        .join("\n");
+}
+
+function readField(text, pattern, label) {
+    const match = pattern.exec(text);
+    assert.ok(match?.[1], `Expected ${label} in MCP text response:\n${text}`);
+    return match[1];
+}
+
+function escapeRegExp(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }

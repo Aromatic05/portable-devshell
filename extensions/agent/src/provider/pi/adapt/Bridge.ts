@@ -12,6 +12,9 @@ import type { JsonValue } from "@portable-devshell/shared";
 import type { TSchema } from "typebox";
 
 import {
+    AgentTaskHandleRegistry,
+    hasExplicitAgentTaskCursor,
+    modelToolsUseTaskHandles,
     prepareAgentModelToolInput,
     projectAgentModelToolResult,
 } from "../../../builtin/provider/AgentToolProjection.js";
@@ -166,6 +169,9 @@ export function createDevshellPiWorkspaceBridge(
     let closed = false;
     const catalog = [...session.modelTools];
     const toolNames = new Set(session.tools.map((tool) => tool.name));
+    const taskHandles = modelToolsUseTaskHandles(catalog)
+        ? new AgentTaskHandleRegistry()
+        : undefined;
     let resources: DevshellPiWorkspaceResources | undefined;
     let resourcesPromise: Promise<DevshellPiWorkspaceResources> | undefined;
     let resourceGeneration = 0;
@@ -207,6 +213,7 @@ export function createDevshellPiWorkspaceBridge(
         if (closed) return;
         closed = true;
         structuredToolErrors.clear();
+        taskHandles?.clear();
         await session.close();
     };
 
@@ -215,7 +222,12 @@ export function createDevshellPiWorkspaceBridge(
         extension: async (pi, attachOptions = {}) => {
             for (const definition of catalog) {
                 pi.registerTool(
-                    toPiTool(definition, session, structuredToolErrors),
+                    toPiTool(
+                        definition,
+                        session,
+                        structuredToolErrors,
+                        taskHandles,
+                    ),
                 );
             }
             pi.on("tool_result", (event) => {
@@ -229,6 +241,9 @@ export function createDevshellPiWorkspaceBridge(
                             text: projectAgentModelToolResult(
                                 event.toolName,
                                 details,
+                                taskHandles === undefined
+                                    ? undefined
+                                    : { taskHandles, updateCursor: false },
                             ),
                             type: "text",
                         },
@@ -246,6 +261,7 @@ export function createDevshellPiWorkspaceBridge(
                     (names) => {
                         activeSkillNames = names;
                     },
+                    catalog,
                 );
             }
             pi.on("input", (event) => {
@@ -273,12 +289,21 @@ function toPiTool(
     definition: DevshellPiToolDefinition,
     session: DevshellPiToolSession,
     structuredToolErrors: Map<string, PiToolErrorPayload>,
+    taskHandles?: AgentTaskHandleRegistry,
 ): PiToolLike {
     return {
         description: definition.description,
         async execute(toolCallId, params, signal, onUpdate) {
             signal?.throwIfAborted();
-            const input = prepareAgentModelToolInput(definition.name, params);
+            const updateCursor = !hasExplicitAgentTaskCursor(
+                definition.name,
+                params,
+            );
+            const input = prepareAgentModelToolInput(
+                definition.name,
+                params,
+                taskHandles === undefined ? undefined : { taskHandles },
+            );
             let result: JsonValue;
             try {
                 result = await session.callTool(
@@ -295,6 +320,12 @@ function toPiTool(
                                           text: projectAgentModelToolResult(
                                               definition.name,
                                               progress,
+                                              taskHandles === undefined
+                                                  ? undefined
+                                                  : {
+                                                        taskHandles,
+                                                        updateCursor: false,
+                                                    },
                                           ),
                                           type: "text",
                                       },
@@ -314,6 +345,9 @@ function toPiTool(
                             text: projectAgentModelToolResult(
                                 definition.name,
                                 details,
+                                taskHandles === undefined
+                                    ? undefined
+                                    : { taskHandles, updateCursor: true },
                             ),
                             type: "text",
                         },
@@ -328,6 +362,9 @@ function toPiTool(
                         text: projectAgentModelToolResult(
                             definition.name,
                             result,
+                            taskHandles === undefined
+                                ? undefined
+                                : { taskHandles, updateCursor },
                         ),
                         type: "text",
                     },

@@ -4,11 +4,15 @@ import test from "node:test";
 import type { JsonValue } from "@portable-devshell/shared";
 
 import {
+    buildDevshellPiSystemPrompt,
     createDevshellPiExtension,
     expandDevshellPiPromptTemplate,
     loadDevshellPiWorkspaceContext,
+    type DevshellPiToolDefinition,
     type PiToolLike,
 } from "../../src/provider/pi/adapt/index.ts";
+import { selectDefaultLocalInstanceName } from "../../src/provider/pi/adapt/StandaloneClient.ts";
+import { projectAgentModelTools } from "../../src/builtin/provider/AgentToolProjection.ts";
 
 type PiToolResult = Awaited<ReturnType<PiToolLike["execute"]>>;
 type PiTextContent = Extract<PiToolResult["content"][number], { type: "text" }>;
@@ -284,6 +288,31 @@ test("Pi devshell workspace context respects tool capability restrictions", asyn
     assert.equal(calls, 0);
 });
 
+test("Pi devshell workspace context bounds root file_glob lookup to maxDepth 1", async () => {
+    const globInputs: JsonValue[] = [];
+    const contextFiles = await loadDevshellPiWorkspaceContext(
+        { instance: "worker-a", workspace: "/repo" },
+        new Set(["file_glob", "file_read"]),
+        async (toolName, input): Promise<JsonValue> => {
+            if (toolName === "file_glob") {
+                globInputs.push(input);
+                return { entries: [] };
+            }
+            return {};
+        },
+    );
+    assert.deepEqual(contextFiles, []);
+    assert.deepEqual(globInputs, [
+        {
+            gitignore: false,
+            hidden: true,
+            maxDepth: 1,
+            patterns: ["./AGENTS*", "./CLAUDE*"],
+            type: "file",
+        },
+    ]);
+});
+
 test("Pi devshell remote prompt expansion matches Pi positional and aggregate argument semantics", () => {
     const prompt = {
         content:
@@ -303,4 +332,219 @@ test("Pi devshell remote prompt expansion matches Pi positional and aggregate ar
         expandDevshellPiPromptTemplate(prompt, "v1 'release candidate'"),
         "one=v1 all=v1 release candidate fallback=stable tail=release candidate pair=release candidate",
     );
+});
+
+test("Pi devshell bridge translates short task handles and manages default cursors end to end", async () => {
+    const registered = new Map<string, PiToolLike>();
+    const rawCalls: Array<{ input: JsonValue; name: string }> = [];
+    const rawTools: DevshellPiToolDefinition[] = [
+        {
+            description: "Run bash",
+            inputSchema: {
+                properties: { command: { type: "string" } },
+                required: ["command"],
+                type: "object",
+            },
+            name: "bash_run",
+        },
+        {
+            description: "Task input",
+            inputSchema: {
+                properties: {
+                    cursor: { type: ["string", "null"] },
+                    input: { type: ["string", "null"] },
+                    task: { type: "string" },
+                },
+                required: ["task"],
+                type: "object",
+            },
+            name: "task_input",
+        },
+        {
+            description: "Task manage",
+            inputSchema: {
+                properties: {
+                    command: { enum: ["list", "create", "close"], type: "string" },
+                    task: { type: ["string", "null"] },
+                },
+                required: ["command"],
+                type: "object",
+            },
+            name: "task_manage",
+        },
+    ];
+    const modelTools = projectAgentModelTools(rawTools, { taskHandles: true });
+    const extension = createDevshellPiExtension(
+        {
+            target: { instance: "worker-a", workspace: "/repo" },
+            modelTools,
+            tools: rawTools,
+            async callTool(
+                name,
+                input,
+                _operationId,
+                _signal,
+                onProgress,
+            ): Promise<JsonValue> {
+                rawCalls.push({ input, name });
+                if (name === "bash_run") {
+                    onProgress?.({
+                        cursor: "tc3_progress_ignore",
+                        stdout: "booting",
+                        stderr: "",
+                        task: { id: "process-uuid-1", status: "running" },
+                        termination: "running",
+                    });
+                    return {
+                        cursor: "tc3_after_boot",
+                        stdout: "ready\n",
+                        stderr: "",
+                        task: { id: "process-uuid-1", status: "running" },
+                        termination: "running",
+                    };
+                }
+                if (name === "task_input") {
+                    return {
+                        cursor: "tc3_after_poll",
+                        stdout: "done\n",
+                        stderr: "",
+                        task: { id: "process-uuid-1", status: "exited" },
+                        termination: "exited",
+                        exitCode: 0,
+                    };
+                }
+                if (name === "task_manage") {
+                    return {
+                        killRequested: true,
+                        state: "exited",
+                        taskId: "process-uuid-1",
+                    };
+                }
+                return {};
+            },
+            close() {},
+        },
+        { closeSessionOnShutdown: false },
+    );
+
+    await extension({
+        getCommands: () => [],
+        on() {},
+        registerCommand() {},
+        registerTool(tool) {
+            registered.set(tool.name, tool);
+        },
+        sendUserMessage() {},
+    });
+
+    const updates: string[] = [];
+    const bashResult = await executePiTool(
+        registered.get("bash_run")!,
+        "call-1",
+        { command: "npm run dev" },
+        (update) => {
+            updates.push(firstText(update as PiToolResult));
+        },
+    );
+    assert.match(updates[0] ?? "", /^task=1$/mu);
+    assert.match(firstText(bashResult), /^task=1$/mu);
+    assert.doesNotMatch(firstText(bashResult), /process-uuid-1|tc3_/u);
+
+    const pollResult = await executePiTool(
+        registered.get("task_input")!,
+        "call-2",
+        { task: 1 },
+    );
+    assert.deepEqual(rawCalls[1], {
+        input: { cursor: "tc3_after_boot", task: "process-uuid-1" },
+        name: "task_input",
+    });
+    assert.match(firstText(pollResult), /exitCode=0/u);
+
+    const closeResult = await executePiTool(
+        registered.get("task_manage")!,
+        "call-3",
+        { command: "close", task: 1 },
+    );
+    assert.deepEqual(rawCalls[2], {
+        input: { command: "close", task: "process-uuid-1" },
+        name: "task_manage",
+    });
+    assert.equal(JSON.parse(firstText(closeResult)).taskId, 1);
+});
+
+test("buildDevshellPiSystemPrompt preserves focused file guidance and adds code_eval guidance only when enabled", () => {
+    const emptyResources = { contextFiles: [], prompts: [], skills: [] };
+    const target = { instance: "local", workspace: "/repo" };
+    const baseOptions = {
+        appendSystemPrompt: "",
+        contextFiles: [],
+        cwd: "/repo",
+        hiddenTools: [] as string[],
+        promptGuidelines: [],
+        sections: {},
+        selectedTools: [] as string[],
+        skills: [],
+        toolGuidelines: {},
+        toolSnippets: {},
+    };
+
+    const corePrompt = buildDevshellPiSystemPrompt(
+        {
+            ...baseOptions,
+            selectedTools: [
+                "file_read",
+                "file_glob",
+                "file_grep",
+                "file_edit",
+                "bash_run",
+                "task_input",
+                "task_inspect",
+                "task_manage",
+            ],
+        },
+        target,
+        emptyResources,
+        "/tmp/pi-agent",
+    );
+    for (const toolName of ["file_read", "file_grep", "file_edit"]) {
+        assert.match(corePrompt, new RegExp(`^- ${toolName}:`, "mu"));
+    }
+    assert.doesNotMatch(corePrompt, /^- (bash_run|file_glob|task_input|task_inspect|task_manage|code_eval|agent_spawn):/mu);
+
+    const codeModePrompt = buildDevshellPiSystemPrompt(
+        {
+            ...baseOptions,
+            selectedTools: [
+                "file_read",
+                "file_grep",
+                "file_edit",
+                "bash_run",
+                "code_eval",
+                "agent_spawn",
+            ],
+        },
+        target,
+        emptyResources,
+        "/tmp/pi-agent",
+    );
+    assert.match(codeModePrompt, /^- code_eval:/mu);
+    assert.match(codeModePrompt, /devshell\.mcp\(name\)/u);
+    assert.doesNotMatch(codeModePrompt, /^- (bash_run|agent_spawn):/mu);
+});
+
+test("selectDefaultLocalInstanceName prefers the local-provider instance even when remote instances are also ready", () => {
+    const selected = selectDefaultLocalInstanceName(
+        [
+            { enabled: true, name: "aromatic-pc", snapshot: { ready: true } },
+            { enabled: true, name: "aromatic-server", snapshot: { ready: true } },
+            { enabled: true, name: "reverse-mac", snapshot: { ready: false } },
+        ],
+        [
+            { enabled: true, name: "aromatic-pc", provider: "local" },
+            { enabled: true, name: "aromatic-server", provider: "ssh" },
+            { enabled: true, name: "reverse-mac", provider: "reverse" },
+        ],
+    );
+    assert.equal(selected, "aromatic-pc");
 });

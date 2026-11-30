@@ -3,11 +3,15 @@ import test from "node:test";
 
 import {
     createToolCallRuntime,
+    createToolIngressHost,
+    Endpoint,
+    Stream,
     type JsonValue,
     type ToolDefinition,
 } from "@portable-devshell/shared";
 
 import type { CodeObjectProvider } from "../../../src/code/Api.js";
+import { ToolCallCodeObjectProvider } from "../../../src/code/registry/ToolCallProvider.js";
 import { CodeService } from "../../../src/code/Service.js";
 import { codeEvalToolName } from "../../../src/code/tool/Definition.js";
 import { installCodeTools } from "../../../src/code/tool/Installer.js";
@@ -164,6 +168,308 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
                 },
             ),
             /Unknown namespace on devshell: secret/u,
+        );
+    } finally {
+        uninstall();
+        unbind();
+    }
+});
+
+test("ToolCallCodeObjectProvider forwards caller ctxId through tool.callStream ingress", async () => {
+    const receivedContexts: Array<{ ctxId?: string; toolName: string; workspace?: string }> = [];
+    const ingressHost = createToolIngressHost({
+        call: async (_instance, toolName, _input, context) => {
+            receivedContexts.push({
+                ...(context.ctxId === undefined ? {} : { ctxId: context.ctxId }),
+                toolName,
+                ...(context.workspace === undefined ? {} : { workspace: context.workspace }),
+            });
+            return { files: [{ content: "ok", path: "a.txt" }] };
+        },
+    });
+    const callStreamHandler = ingressHost.ports[0]!.streams!.find(
+        (entry) => entry.name === "callStream",
+    )!;
+    const endpoint = new Endpoint({ host: "control-code" });
+    endpoint.connect = async (host, port) =>
+        endpoint.bind(`client-${port}`).connect(host, port);
+    const callPort = endpoint.bind("tool", "local");
+    const streams = new Stream(callPort);
+    streams.onOpen(async (stream, name, payload) => {
+        assert.equal(name, "callStream");
+        await callStreamHandler.handle(
+            stream,
+            { id: "req-stream-1", name, payload: payload as JsonValue },
+            {
+                afterReply: () => undefined,
+                connectionId: "conn-1",
+                host: "local",
+                peer: "cli",
+                requestId: "req-stream-1",
+                signal: new AbortController().signal,
+                sourceHost: "control-code",
+            },
+        );
+    });
+    try {
+        const provider = new ToolCallCodeObjectProvider({
+            endpoint,
+            instances: new InstanceRegistry([]),
+            toolRegistry: createToolCallRegistry(),
+        });
+        const code = new CodeService({ providers: [provider] });
+        const evaluated = await code.eval(
+            {
+                source: 'await devshell.file.read({ files: [{ path: "a.txt", view: "raw" }] })',
+            },
+            {
+                principal: {
+                    audience: "model",
+                    ctxId: "ctx-shared-42",
+                    instance: "local",
+                    localOwner: false,
+                    requestId: "req-1",
+                    workspace: "/repo",
+                },
+            },
+        );
+        assert.equal(evaluated.hasValue, true);
+        assert.deepEqual(receivedContexts, [
+            {
+                ctxId: "ctx-shared-42",
+                toolName: "file_read",
+                workspace: "/repo",
+            },
+        ]);
+    } finally {
+        streams.close();
+        endpoint.close();
+    }
+});
+
+test("installCodeTools forwards toolCtxId for cli callers without passing synthetic peer host as Control ctxId", async () => {
+    const receivedContexts: Array<{
+        ctxId?: string;
+        toolCtxId?: string;
+        toolName?: string;
+    }> = [];
+    const ingressHost = createToolIngressHost({
+        call: async (_instance, toolName, _input, context) => {
+            receivedContexts.push({
+                ...(context.ctxId === undefined ? {} : { ctxId: context.ctxId }),
+                toolName,
+            });
+            return { files: [{ content: "ok", path: "a.txt" }] };
+        },
+    });
+    const callStreamHandler = ingressHost.ports[0]!.streams!.find(
+        (entry) => entry.name === "callStream",
+    )!;
+    const endpoint = new Endpoint({ host: "control-code" });
+    endpoint.connect = async (host, port) =>
+        endpoint.bind(`client-${port}`).connect(host, port);
+    const callPort = endpoint.bind("tool", "local");
+    const streams = new Stream(callPort);
+    streams.onOpen(async (stream, name, payload) => {
+        await callStreamHandler.handle(
+            stream,
+            { id: "req-stream-cli-1", name, payload: payload as JsonValue },
+            {
+                afterReply: () => undefined,
+                connectionId: "conn-cli-1",
+                host: "local",
+                peer: "cli",
+                requestId: "req-stream-cli-1",
+                signal: new AbortController().signal,
+                sourceHost: "control-code",
+            },
+        );
+    });
+
+    const spyProvider: CodeObjectProvider = {
+        describe: () => [
+            {
+                extensionId: "probe",
+                id: "probe",
+                methods: [
+                    {
+                        audiences: ["model"],
+                        inputSchema: { type: "object" },
+                        name: "check",
+                        summary: "Inspect invocation context.",
+                    },
+                ],
+                scopeLevel: "control",
+                summary: "Probe provider.",
+            },
+        ],
+        owns: (id) => id === "probe",
+        invoke: async (_objectId, _method, _input, context) => {
+            receivedContexts.push({
+                ...(context.ctxId === undefined ? {} : { ctxId: context.ctxId }),
+                ...(context.toolCtxId === undefined ? {} : { toolCtxId: context.toolCtxId }),
+            });
+            return { ok: true };
+        },
+    };
+
+    const enabled = fakeInstance("local", true, ["probe"]);
+    const instances = new InstanceRegistry([enabled as never]);
+    const changes = new InstanceChangeHub();
+    const toolRegistry = createToolCallRegistry();
+    const unbind = toolRegistry.bind({
+        changes,
+        instances: {
+            list: () => instances.list() as never,
+            onAdding: (install) => instances.onAdding(install as never),
+        },
+    });
+    const workerProvider = new ToolCallCodeObjectProvider({
+        endpoint,
+        instances,
+        toolRegistry,
+    });
+    const code = new CodeService({ providers: [spyProvider, workerProvider] });
+    const uninstall = installCodeTools(code, instances, changes, toolRegistry);
+    try {
+        const evaluated = (await enabled.toolRuntime.api.call(
+            "local",
+            codeEvalToolName,
+            {
+                source: [
+                    "await devshell.probe.check();",
+                    'await devshell.file.read({ files: [{ path: "a.txt", view: "raw" }] });',
+                ].join("\n"),
+            },
+            {
+                ctxId: "peer-standalone-pi",
+                source: "cli",
+                workspace: "/repo",
+            },
+        )) as { mode: string };
+        assert.equal(evaluated.mode, "eval");
+        assert.deepEqual(receivedContexts, [
+            { toolCtxId: "peer-standalone-pi" },
+            { ctxId: "peer-standalone-pi", toolName: "file_read" },
+        ]);
+    } finally {
+        uninstall();
+        unbind();
+        streams.close();
+        endpoint.close();
+    }
+});
+
+test("code_eval accepts strict-mode nullable and empty-placeholder arguments", async () => {
+    const provider: CodeObjectProvider = {
+        describe: () => [
+            {
+                extensionId: "skill",
+                id: "skill",
+                methods: [
+                    {
+                        audiences: ["native", "model"],
+                        inputSchema: { type: "object" },
+                        name: "list",
+                        summary: "List skills.",
+                    },
+                ],
+                scopeLevel: "control",
+                summary: "Skill catalog.",
+            },
+        ],
+        owns: (id) => id === "skill",
+        invoke: async () => ({ ok: true }),
+    };
+    const code = new CodeService({ providers: [provider] });
+    const enabled = fakeInstance("mcp-on", true, ["skill"]);
+    const instances = new InstanceRegistry([enabled as never]);
+    const changes = new InstanceChangeHub();
+    const toolRegistry = createToolCallRegistry();
+    const unbind = toolRegistry.bind({
+        changes,
+        instances: {
+            list: () => instances.list() as never,
+            onAdding: (install) => instances.onAdding(install as never),
+        },
+    });
+    const uninstall = installCodeTools(code, instances, changes, toolRegistry);
+    const ctx = { ctxId: "ctx-strict", source: "cli" as const, workspace: "/repo" };
+    try {
+        const schema = toolRegistry.get("mcp-on", codeEvalToolName)?.definition.inputSchema as {
+            properties: Record<string, { type?: unknown }>;
+        };
+        assert.deepEqual(schema.properties.describe?.type, ["string", "null"]);
+        assert.deepEqual(schema.properties.filter?.type, ["string", "null"]);
+        assert.deepEqual(schema.properties.source?.type, ["string", "null"]);
+        assert.deepEqual(schema.properties.timeoutMs?.type, ["integer", "null"]);
+
+        // Strict-mode eval with null placeholders
+        const evalWithNulls = (await enabled.toolRuntime.api.call(
+            "mcp-on",
+            codeEvalToolName,
+            { describe: null, filter: null, source: "await devshell.skill.list()", timeoutMs: null },
+            ctx,
+        )) as { mode: string; value: JsonValue };
+        assert.equal(evalWithNulls.mode, "eval");
+        assert.deepEqual(evalWithNulls.value, { ok: true });
+
+        // Strict-mode eval with empty-string placeholders
+        const evalWithEmpties = (await enabled.toolRuntime.api.call(
+            "mcp-on",
+            codeEvalToolName,
+            { describe: "", filter: "", source: "await devshell.skill.list()", timeoutMs: 120_000 },
+            ctx,
+        )) as { mode: string; value: JsonValue };
+        assert.equal(evalWithEmpties.mode, "eval");
+        assert.deepEqual(evalWithEmpties.value, { ok: true });
+
+        // Strict-mode describe with empty-string or null source
+        const descWithEmptySource = (await enabled.toolRuntime.api.call(
+            "mcp-on",
+            codeEvalToolName,
+            { describe: "skill", filter: "", source: "", timeoutMs: 120_000 },
+            ctx,
+        )) as { dts: string; mode: string };
+        assert.equal(descWithEmptySource.mode, "describe");
+        assert.match(descWithEmptySource.dts, /list/u);
+
+        const descOverviewWithNulls = (await enabled.toolRuntime.api.call(
+            "mcp-on",
+            codeEvalToolName,
+            { describe: "", filter: null, source: null, timeoutMs: null },
+            ctx,
+        )) as { mode: string; namespaces: string[] };
+        assert.equal(descOverviewWithNulls.mode, "describe");
+        assert.deepEqual(descOverviewWithNulls.namespaces, ["skill"]);
+
+        // Still rejects genuine conflicts and missing/empty inputs
+        await assert.rejects(
+            enabled.toolRuntime.api.call(
+                "mcp-on",
+                codeEvalToolName,
+                { describe: "skill", source: "1 + 1" },
+                ctx,
+            ),
+            /requires exactly one of "source" or "describe"/u,
+        );
+        await assert.rejects(
+            enabled.toolRuntime.api.call(
+                "mcp-on",
+                codeEvalToolName,
+                { describe: null, source: null },
+                ctx,
+            ),
+            /requires exactly one of "source" or "describe"/u,
+        );
+        await assert.rejects(
+            enabled.toolRuntime.api.call(
+                "mcp-on",
+                codeEvalToolName,
+                { source: "   " },
+                ctx,
+            ),
+            /source must be a non-empty string/u,
         );
     } finally {
         uninstall();

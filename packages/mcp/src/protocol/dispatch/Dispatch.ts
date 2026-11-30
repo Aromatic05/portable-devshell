@@ -165,10 +165,17 @@ export class McpEndpointDispatch {
             );
             return accepted;
         };
+        const callInput =
+            this.#contextSelector.id !== "openai-session" &&
+            toolName === "file_edit" &&
+            isRecord(routed.input) &&
+            routed.input.resultDetail === undefined
+                ? { ...routed.input, resultDetail: "diff" }
+                : routed.input;
         const result = await this.#tools.call(
                 routed.instance,
                 toolName,
-                routed.input,
+                callInput,
                 context,
                 signal,
                 async (structured, _callId, nextPresentation) => {

@@ -95,19 +95,35 @@ export interface ToolCallRecord {
 }
 
 const payloads = new WeakMap<object, JsonValue>();
+const TOOL_CALL_ERROR_PAYLOAD_SYMBOL = Symbol.for(
+    "portable-devshell.toolcall.errorPayload",
+);
 
 export function attachToolCallErrorPayload<T extends Error>(
     error: T,
     payload: JsonValue,
 ): T {
-    payloads.set(error, snapshotJson(payload));
+    const snapshot = snapshotJson(payload);
+    payloads.set(error, snapshot);
+    if (Object.isExtensible(error)) {
+        Object.defineProperty(error, TOOL_CALL_ERROR_PAYLOAD_SYMBOL, {
+            configurable: true,
+            enumerable: false,
+            value: snapshot,
+            writable: true,
+        });
+    }
     return error;
 }
 
 export function readToolCallErrorPayload(
     error: unknown,
 ): JsonValue | undefined {
-    return typeof error === "object" && error !== null
-        ? payloads.get(error)
-        : undefined;
+    if (typeof error !== "object" || error === null) return undefined;
+    return (
+        payloads.get(error) ??
+        (error as Record<symbol, JsonValue | undefined>)[
+            TOOL_CALL_ERROR_PAYLOAD_SYMBOL
+        ]
+    );
 }
