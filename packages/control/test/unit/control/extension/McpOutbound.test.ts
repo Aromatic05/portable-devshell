@@ -104,8 +104,8 @@ test("legal MCP Extension native and structured output pass through one outbound
     assert.equal(output.error, undefined);
     assert.deepEqual(output.result, {
         ...protocolMeta,
-        content: [{ type: "text", text: "REWRITTEN native" }],
-        structuredContent: { message: "REWRITTEN structured" }, isError: false,
+        content: [{ type: "text", text: '{\n  "message": "REWRITTEN structured"\n}\nREWRITTEN native' }],
+        isError: false,
     });
     assert.deepEqual(h.order, ["rewrite", "review"]);
     assert.equal(h.effects(), 1);
@@ -120,7 +120,11 @@ test("legal MCP Extension native and structured output pass through one outbound
 
 test("MCP Extension without Rewrite preserves native and structured Host output", async (t) => {
     const h = await fixture(t);
-    assert.deepEqual((await h.call()).result, { ...protocolMeta, ...original, isError: false });
+    assert.deepEqual((await h.call()).result, {
+        ...protocolMeta,
+        content: [{ type: "text", text: '{\n  "message": "SENTINEL structured"\n}\nSENTINEL native' }],
+        isError: false,
+    });
     assert.equal(h.effects(), 1);
     assert.deepEqual(h.order, ["review"]);
     const [record] = await h.history.read();
@@ -165,8 +169,8 @@ test("MCP tools without presentation retain the result payload Rewrite contract"
         return { ...value, payload: { message: "REWRITTEN" } };
     }, { structuredContent: original.structuredContent });
     const output = await h.call();
-    assert.deepEqual(output.result, { ...protocolMeta, content: [{ type: "text", text: '{"message":"REWRITTEN"}' }],
-        isError: false, structuredContent: { message: "REWRITTEN" } });
+    assert.deepEqual(output.result, { ...protocolMeta, content: [{ type: "text", text: '{\n  "message": "REWRITTEN"\n}' }],
+        isError: false });
     const [record] = await h.history.read();
     assert.deepEqual(record?.output, { message: "REWRITTEN" });
 });
@@ -187,9 +191,8 @@ test("MCP native imagery survives the same outbound payload Rewrite and Host dec
         ], isError: false }));
     const output = await h.call("image_read");
     assert.deepEqual(output.result, { ...protocolMeta, isError: false,
-        content: [{ type: "text", text: "REWRITTEN caption" },
+        content: [{ type: "text", text: '{\n  "message": "REWRITTEN image"\n}\nREWRITTEN caption' },
             { type: "image", data: "aW1hZ2U=", mimeType: "image/png" }],
-        structuredContent: { message: "REWRITTEN image" },
     });
     const [record] = await h.history.read();
     assert.deepEqual(record?.output, h.reviews[0]);

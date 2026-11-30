@@ -305,19 +305,26 @@ function toLightweightCallToolResult(
             typeof structured.error === "object" &&
             structured.error !== null &&
             !Array.isArray(structured.error));
-    const nonTextContent = result instanceof McpNativeToolResult
-        ? result.content.filter((item) => item.type !== "text")
-        : [];
+    const nativeContent = result instanceof McpNativeToolResult ? result.content : [];
+    const nonTextContent = nativeContent.filter((item) => item.type !== "text");
     const configuredTokens =
         policy.byTool?.[toolName] ?? policy.defaultTokens ?? policy.maxTokens;
     const maxCharacters =
         configuredTokens === undefined
             ? undefined
             : Math.min(configuredTokens, policy.maxTokens ?? configuredTokens) * 3;
-    const text = projectAgentModelToolResult(
+    const options = maxCharacters === undefined ? undefined : { maxCharacters };
+    const projected = projectAgentModelToolResult(toolName, structured, options);
+    // Native presentation is authoritative after outbound Rewrite. Retain
+    // distinct text alongside the compact structured projection, without
+    // restoring structuredContent or duplicating an exact JSON mirror.
+    const nativeText = nativeContent.flatMap((item) =>
+        item.type === "text" && item.text !== projected &&
+        item.text !== JSON.stringify(structured) ? [item.text] : []);
+    const text = nativeText.length === 0 ? projected : projectAgentModelToolResult(
         toolName,
-        structured,
-        maxCharacters === undefined ? undefined : { maxCharacters },
+        [structured === null ? "" : projected, ...nativeText].filter(Boolean).join("\n"),
+        options,
     );
     return {
         content: [
