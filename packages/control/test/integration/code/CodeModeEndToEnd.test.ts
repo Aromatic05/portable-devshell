@@ -10,7 +10,7 @@ import { secretExtensionDirectory } from "@portable-devshell/secret-extension";
 import { skillExtensionDirectory } from "@portable-devshell/skill-extension";
 
 import { CodeService } from "../../../src/code/Service.js";
-import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/index.js";
+import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.js";
 import { createExtensionRuntime } from "../../../src/extension/index.js";
 import { InstanceRegistry } from "../../../src/instance/Registry.js";
 

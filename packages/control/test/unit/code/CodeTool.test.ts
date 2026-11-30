@@ -9,7 +9,8 @@ import {
 
 import type { CodeObjectProvider } from "../../../src/code/Api.js";
 import { CodeService } from "../../../src/code/Service.js";
-import { codeEvalToolName, installCodeTools } from "../../../src/code/tool/index.js";
+import { codeEvalToolName } from "../../../src/code/tool/Definition.js";
+import { installCodeTools } from "../../../src/code/tool/Installer.js";
 import { InstanceChangeHub } from "../../../src/instance/Change.js";
 import { InstanceRegistry } from "../../../src/instance/Registry.js";
 import { createToolCallRegistry } from "../../../src/toolcall/index.js";

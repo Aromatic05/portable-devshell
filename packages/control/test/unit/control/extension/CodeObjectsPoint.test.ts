@@ -9,7 +9,7 @@ import {
 } from "@portable-devshell/extension/code";
 
 import { CodeService } from "../../../../src/code/Service.js";
-import { CodeExtensionObjectService } from "../../../../src/extension/api/point/code/index.js";
+import { CodeExtensionObjectService } from "../../../../src/extension/api/point/code/Service.js";
 import {
     codeObjectsSandboxCodec,
     createCodeObjectSandboxBinding,

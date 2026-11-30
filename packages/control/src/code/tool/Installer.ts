@@ -12,8 +12,6 @@ import type {
 import type { CodeExecutionPrincipal, CodePort } from "../Api.js";
 import { codeEvalDefinition, codeEvalToolName } from "./Definition.js";
 
-export { codeEvalDefinition, codeEvalToolName };
-
 export function installCodeTools(
     code: CodePort,
     instances: InstanceRegistry,
