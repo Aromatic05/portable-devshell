@@ -31,6 +31,16 @@ try {
     }
     const statelessBash = statelessTools.find(({ name }) => name === "bash_run");
     assert.ok(statelessBash.inputSchema.required.includes("cwd"));
+    const statelessManage = statelessTools.find(({ name }) => name === "task_manage");
+    assert.equal(statelessManage.inputSchema.oneOf, undefined);
+    assert.equal(statelessManage.inputSchema.anyOf, undefined);
+    assert.deepEqual(statelessManage.inputSchema.required, ["command"]);
+    for (const field of ["command", "task", "name", "cwd"]) {
+        assert.equal(Object.hasOwn(statelessManage.inputSchema.properties, field), true, field);
+    }
+    for (const omitted of ["shell", "cols", "rows"]) {
+        assert.equal(Object.hasOwn(statelessManage.inputSchema.properties, omitted), false, omitted);
+    }
 
     const statelessCall = async (id, name, args) => (await postJson(statelessEndpoint, {
         jsonrpc: "2.0", id: `req-stateless-${id}`, method: "tools/call",
@@ -56,6 +66,20 @@ try {
     const edit = await statelessCall("edit", "file_edit", { changes: changes(statelessFile) });
     assert.equal(edit.error, undefined, JSON.stringify(edit));
     assert.equal(await readFile(statelessFile, "utf8"), "patched without a prior read\n", JSON.stringify(edit));
+
+    // Verify file_edit accepts both raw and +-prefixed bodies on Add/Rewrite in MCP.
+    const dualFormatFile = join(fixture.workspace, "dual-format.md");
+    const rawAdd = await statelessCall("raw-add", "file_edit", {
+        changes: `*** Begin Patch\n*** Add File: ${dualFormatFile}\n# Notes\nintro\n+ bullet\noutro\n*** End Patch`,
+    });
+    assert.equal(rawAdd.error, undefined, JSON.stringify(rawAdd));
+    assert.equal(await readFile(dualFormatFile, "utf8"), "# Notes\nintro\n+ bullet\noutro\n");
+    const prefixedRewrite = await statelessCall("prefixed-rewrite", "file_edit", {
+        changes: `*** Begin Patch\n*** Rewrite File: ${dualFormatFile}\n+# Updated\n+body\n*** End Patch`,
+    });
+    assert.equal(prefixedRewrite.error, undefined, JSON.stringify(prefixedRewrite));
+    assert.equal(await readFile(dualFormatFile, "utf8"), "# Updated\nbody\n");
+
     const relativeRead = await statelessCall("relative-read", "file_read", {
         files: [{ path: "./README.md", view: "content" }],
     });
@@ -140,6 +164,7 @@ try {
         ["bash_run", { command: "pwd", cwd: "./", pty: true }],
         ["task_manage", { command: "create", cwd: "./" }],
         ["task_manage", { command: "create" }],
+        ["task_manage", { command: "create", cwd: fixture.workspace, workdir: fixture.workspace }],
     ]) {
         const result = await statelessCall(`invalid-${tool}-${JSON.stringify(args)}`, tool, args);
         assert.ok(result.error, JSON.stringify(result));
@@ -151,11 +176,11 @@ try {
         assert.equal(result.result?.structuredContent, undefined);
         return JSON.parse(responseText(result));
     };
-    const noTask = await statelessCall("input-empty", "task_input", { task: "missing", input: "x" });
+    const noTask = await statelessCall("input-empty", "task_input", { task: "missing", input: ["x"] });
     assert.ok(noTask.error, JSON.stringify(noTask));
-    await processToolJson("list-before", "task_manage", { command: "list" });
+    await processToolJson("list-before", "task_manage", { command: "list", name: "ignored-extra" });
     const created = await processToolJson("create-terminal", "task_manage", {
-        command: "create", name: "stateless-smoke", cwd: fixture.workspace,
+        command: "create", name: "stateless-smoke", cwd: fixture.workspace, task: "ignored-extra",
     });
     const terminal = created.task?.id;
     assert.equal(typeof terminal, "string");
@@ -175,7 +200,7 @@ try {
     const task = readField(startedTaskText, /^task=([^\s]+)$/mu, "task");
     const startedCursor = JSON.parse(readField(startedTaskText, /^cursor=(".*")$/mu, "cursor"));
     const finishedRes = await statelessCall("input-task", "task_input", {
-        task, input: "hello\r", cursor: startedCursor, waitMs: 3000, untilExit: true,
+        task, input: ["hello", "Enter"], cursor: startedCursor, waitMs: 3000, untilExit: true,
     });
     assert.equal(finishedRes.error, undefined, JSON.stringify(finishedRes));
     const finishedText = responseText(finishedRes);
@@ -183,7 +208,7 @@ try {
     assert.doesNotMatch(finishedText, /^task=/mu, finishedText);
     assert.match(finishedText, /received:hello/u, finishedText);
     await processToolJson("close-terminal", "task_manage", {
-        command: "close", task: terminal,
+        command: "close", task: terminal, name: "ignored-extra", cwd: fixture.workspace,
     });
     const closedRes = await statelessCall("read-closed", "task_input", {
         task: terminal, untilExit: true, waitMs: 3000,

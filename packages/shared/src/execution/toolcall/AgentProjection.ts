@@ -60,6 +60,7 @@ const REMOTE_CONSUMER_ONLY_INPUT_PROPERTIES = new Set([
 
 const TOOL_INTERNAL_INPUT_PROPERTIES = new Map<string, ReadonlySet<string>>([
     ["file_edit", new Set(["resultDetail"])],
+    ["task_manage", new Set(["cols", "rows", "shell"])],
 ]);
 
 const TASK_HANDLE_TOOL_NAMES = new Set([
@@ -198,10 +199,10 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
         {
             compact: {
                 description:
-                    "Apply one ordered multi-file change set. Requires prior read/grep coverage on existing content; stops on first failure.",
+                    "Apply one ordered multi-file change set; stops on first failure. Update patches match exact context (3-way merge on concurrent edits if read); Rewrite/Delete require prior read.",
                 properties: {
                     changes:
-                        "*** Begin Patch / *** End Patch with *** Add/Update/Delete/Rewrite File: (+ lines for Add/Rewrite; optional *** Move to: and @@ [anchor] hunks with space/-/+ lines, optional *** Beginning/End of File).",
+                        "*** Begin Patch / *** End Patch with *** Add/Update/Delete/Rewrite File: (Add/Rewrite: + on every line or raw text; Update: optional *** Move to: and @@ or @@ <exact preceding line> hunks with space/-/+ lines strictly after the anchor, optional *** Beginning/End of File).",
                 },
             },
             projectResult: renderFileEditModelToolResult,
@@ -268,16 +269,18 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
         {
             compact: {
                 description:
-                    "Poll output from a pipe/PTY task (omit input), or send raw UTF-8 to a running PTY and wait. Pass cursor when polling to avoid replaying from byte 0.",
+                    "Poll output from a pipe/PTY task (omit input), or send tmux send-keys tokens to a running PTY and wait. Pass cursor when polling to avoid replaying from byte 0.",
                 taskHandleDescription:
-                    "Poll incremental output from a pipe/PTY task (omit input), or send raw UTF-8 to a running PTY and wait.",
+                    "Poll incremental output from a pipe/PTY task (omit input), or send tmux send-keys tokens to a running PTY and wait.",
                 properties: {
                     cursor:
                         "Opaque cursor from prior output; omit on write to anchor at tail.",
-                    input: "Raw UTF-8 for PTY (\\r Enter in TUI, \\n in line shell, \\u0003 Ctrl+C, \\u0004 Ctrl+D, \\u001b Esc). Omit to poll.",
+                    input: "tmux send-keys token array (no implicit spaces); exact keys (Enter, Tab, BTab, Space, BSpace, Escape, Up/Down/Left/Right, Home/End, PPage/NPage, Insert/Delete, F1-F12, C-c/M-x/S-Up) encode to bytes, others write verbatim UTF-8. Omit to poll.",
+                    literal:
+                        "Write tokens verbatim, no key lookup (tmux send-keys -l).",
                     task: "Task or terminal ID.",
                     untilExit: "Wait until non-persistent task exits.",
-                    waitMs: "Wait ms (default 5000; sync cap 120000; untilExit>=120000 detaches).",
+                    waitMs: "Max wait ms (default 5000; without untilExit returns early after 150ms quiet once non-echo output arrives; sync cap 120000; untilExit>=120000 detaches).",
                 },
                 taskHandleProperties: {
                     cursor:
@@ -309,14 +312,11 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
         {
             compact: {
                 description:
-                    "Manage tasks and persistent login shells (use bash_run for one-shot/services). Fields: list={}, create={name?,cwd?,shell?,cols?,rows?}, close={task} (async; re-check via list if still running).",
+                    "Manage tasks and persistent login shells (use bash_run for one-shot/services). Fields: list={}, create={name?,cwd?}, close={task} (async; re-check via list if still running).",
                 properties: {
-                    cols: "Width (default 120).",
                     command: "",
                     cwd: "Working dir for create.",
                     name: "Terminal name (alnum/._-).",
-                    rows: "Height (default 36).",
-                    shell: "Shell executable for create.",
                     task: "ID for close.",
                 },
                 taskHandleProperties: {

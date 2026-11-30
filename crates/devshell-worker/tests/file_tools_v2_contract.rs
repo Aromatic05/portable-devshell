@@ -28,7 +28,7 @@ fn file_edit_generated_coverage_does_not_expand_another_contexts_partial_read() 
     assert_eq!(first["message"]["operations"][0]["status"], "applied", "{first}");
 
     let denied = call(&env, instance, "4", "ctx-b", "file_edit", json!({
-        "changes": "*** Begin Edit\n*** Patch File: ./document.txt\n@@\n-three\n+third\n*** End Edit"
+        "changes": "*** Begin Patch\n*** Update File: ./document.txt\n@@\n+third\n*** End of File\n*** End Patch"
     }));
     assert_eq!(denied["type"], "reply", "{denied}");
     assert_eq!(denied["message"]["operations"][0]["status"], "failed", "{denied}");
@@ -349,7 +349,7 @@ fn file_edit_uses_context_scoped_implicit_snapshots() {
         "ctx-b",
         "file_edit",
         json!({
-            "changes": "*** Begin Edit\n*** Patch File: ./document.txt\n@@\n one\n-two\n+changed\n*** End Edit"
+            "changes": "*** Begin Edit\n*** Rewrite File: ./document.txt\none\nchanged\n*** End Edit"
         }),
     );
     assert_eq!(denied["type"], "error", "{denied}");
@@ -465,12 +465,12 @@ fn file_edit_failed_patch_neither_expands_nor_discards_coverage() {
             "file_edit",
             json!({
                 "changes": concat!(
-                    "*** Begin Edit\n",
-                    "*** Patch File: document.txt\n",
+                    "*** Begin Patch\n",
+                    "*** Update File: document.txt\n",
                     "@@\n",
-                    "-three\n",
-                    "+third\n",
-                    "*** End Edit"
+                    "+fourth\n",
+                    "*** End of File\n",
+                    "*** End Patch"
                 )
             }),
         );
@@ -658,7 +658,7 @@ fn file_edit_delete_clears_knowledge_for_a_recreated_path() {
         "ctx-a",
         "file_edit",
         json!({
-            "changes": "*** Begin Edit\n*** Patch File: document.txt\n@@\n-replacement\n+changed\n*** End Edit"
+            "changes": "*** Begin Edit\n*** Rewrite File: document.txt\nchanged\n*** End Edit"
         }),
     );
     assert_eq!(denied["type"], "error", "{denied}");
@@ -708,7 +708,7 @@ fn file_read_outline_establishes_only_rendered_signature_coverage() {
         "ctx-a",
         "file_edit",
         json!({
-            "changes": "*** Begin Edit\n*** Patch File: sample.rs\n@@\n-    println!(\"body\");\n+    println!(\"changed\");\n*** End Edit"
+            "changes": "*** Begin Patch\n*** Update File: sample.rs\n@@\n+// footer\n*** End of File\n*** End Patch"
         }),
     );
     assert_eq!(body["type"], "reply", "{body}");
@@ -1103,45 +1103,160 @@ fn file_edit_parent_creation_does_not_follow_workspace_symlinks() {
 }
 
 #[test]
-fn file_edit_rejects_patch_context_outside_read_coverage() {
+fn file_edit_allows_self_anchored_patch_without_prior_read_and_guards_conflicts() {
     let env = TestEnv::new();
-    let instance = "aromatic-file-unread-range";
-    fs::write(
-        env.workspace().join("document.txt"),
-        "one\ntwo\nthree\nfour\n",
-    )
-    .unwrap();
+    let instance = "aromatic-file-tiered-guard";
+    let path = env.workspace().join("document.txt");
+    fs::write(&path, "one\ntwo\nthree\nfour\n").unwrap();
     start(&env, instance);
 
+    // 1. Unread file: unanchored boundary insert, Rewrite, and Delete still require prior read.
+    for (id, changes) in [
+        (
+            "1a",
+            "*** Begin Patch\n*** Update File: ./document.txt\n@@\n+header\n*** Beginning of File\n*** End Patch",
+        ),
+        (
+            "1b",
+            "*** Begin Edit\n*** Rewrite File: ./document.txt\nrewritten\n*** End Edit",
+        ),
+        (
+            "1c",
+            "*** Begin Edit\n*** Delete File: ./document.txt\n*** End Edit",
+        ),
+    ] {
+        let denied = call(&env, instance, id, "ctx-unread", "file_edit", json!({ "changes": changes }));
+        assert_eq!(denied["type"], "error", "{denied}");
+        assert_eq!(denied["error"]["code"], "file.snapshotRequired", "{denied}");
+    }
+
+    // 2. Unread file: self-anchored context Patch succeeds directly and establishes a snapshot.
+    let applied = call(
+        &env,
+        instance,
+        "2",
+        "ctx-unread",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Patch\n*** Update File: ./document.txt\n@@\n two\n-three\n+third\n*** End Patch"
+        }),
+    );
+    assert_eq!(applied["type"], "reply", "{applied}");
+    assert_eq!(applied["message"]["operations"][0]["status"], "applied", "{applied}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\nthird\nfour\n");
+
+    // 3. Subsequent concurrent external edit on the same line is caught via the recorded snapshot.
+    fs::write(&path, "one\ntwo\nexternal\nfour\n").unwrap();
+    let conflict = call(
+        &env,
+        instance,
+        "3",
+        "ctx-unread",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Patch\n*** Update File: ./document.txt\n@@\n-third\n+stale\n*** End Patch"
+        }),
+    );
+    assert_eq!(conflict["type"], "reply", "{conflict}");
+    assert_eq!(conflict["message"]["operations"][0]["status"], "failed", "{conflict}");
+    assert_eq!(conflict["message"]["operations"][0]["error"]["code"], "file.revisionMismatch", "{conflict}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\nexternal\nfour\n");
+
+    // 4. Partial read: anchored patch on another line works, while unanchored EOF insert still requires coverage.
     let read = call(
         &env,
         instance,
-        "1",
-        "ctx-a",
+        "4",
+        "ctx-partial",
         "file_read",
         json!({ "files": [{ "path": "./document.txt", "view": "content", "selector": "1-1:raw" }] }),
     );
     assert_eq!(read["type"], "reply", "{read}");
 
-    let edited = call(
+    let unanchored = call(
+        &env,
+        instance,
+        "5",
+        "ctx-partial",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Patch\n*** Update File: ./document.txt\n@@\n+tail\n*** End of File\n*** End Patch"
+        }),
+    );
+    assert_eq!(unanchored["type"], "reply", "{unanchored}");
+    assert_eq!(unanchored["message"]["operations"][0]["status"], "failed", "{unanchored}");
+    assert_eq!(unanchored["message"]["operations"][0]["error"]["code"], "file.unreadRange", "{unanchored}");
+
+    let anchored = call(
+        &env,
+        instance,
+        "6",
+        "ctx-partial",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Patch\n*** Update File: ./document.txt\n@@\n-external\n+updated\n*** End Patch"
+        }),
+    );
+    assert_eq!(anchored["type"], "reply", "{anchored}");
+    assert_eq!(anchored["message"]["operations"][0]["status"], "applied", "{anchored}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\nupdated\nfour\n");
+
+    env.json_command(&["stop", "--instance", instance]);
+}
+
+#[test]
+fn file_edit_requires_prior_read_for_oversized_unread_patch() {
+    let env = TestEnv::new();
+    let instance = "aromatic-file-oversized-unread-patch";
+    let path = env.workspace().join("large.txt");
+    let content = format!("header-marker\n{}", "padding-line-content\n".repeat(220_000));
+    assert!(content.len() > 4 * 1024 * 1024);
+    fs::write(&path, &content).unwrap();
+    start(&env, instance);
+
+    let denied = call(
+        &env,
+        instance,
+        "1",
+        "ctx-oversized",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Patch\n*** Update File: ./large.txt\n@@\n-header-marker\n+updated-marker\n*** End Patch"
+        }),
+    );
+    assert_eq!(denied["type"], "error", "{denied}");
+    assert_eq!(denied["error"]["code"], "file.snapshotRequired", "{denied}");
+
+    // Reading the range establishes a Sparse snapshot and allows streaming patch.
+    let read = call(
         &env,
         instance,
         "2",
-        "ctx-a",
+        "ctx-oversized",
+        "file_read",
+        json!({ "files": [{ "path": "./large.txt", "selector": "1-2:raw" }] }),
+    );
+    assert_eq!(read["type"], "reply", "{read}");
+
+    let applied = call(
+        &env,
+        instance,
+        "3",
+        "ctx-oversized",
         "file_edit",
         json!({
-            "changes": "*** Begin Edit\n*** Patch File: ./document.txt\n@@\n-three\n+third\n*** End Edit"
+            "changes": "*** Begin Patch\n*** Update File: ./large.txt\n@@\n-header-marker\n+updated-marker\n*** End Patch"
         }),
     );
-    assert_eq!(edited["type"], "reply", "{edited}");
-    assert_eq!(edited["message"]["operations"][0]["status"], "failed");
+    assert_eq!(applied["type"], "reply", "{applied}");
     assert_eq!(
-        edited["message"]["operations"][0]["error"]["code"],
-        "file.unreadRange"
+        applied["message"]["operations"][0]["status"], "applied",
+        "{applied}"
     );
-    assert_eq!(
-        fs::read_to_string(env.workspace().join("document.txt")).unwrap(),
-        "one\ntwo\nthree\nfour\n"
+    assert!(
+        fs::read_to_string(&path)
+            .unwrap()
+            .starts_with("updated-marker\n")
     );
 
     env.json_command(&["stop", "--instance", instance]);
@@ -2448,16 +2563,16 @@ fn file_edit_canonical_anchors_and_multi_hunk_coverage_survive_move() {
     fs::write(&path, "head\nprivate\nanchor\nold\ntail\n").unwrap();
     start(&env, instance);
 
-    for (id, selector) in [("1", "1-1:raw"), ("2", "4-5:raw")] {
+    for (id, selector) in [("1", "1-1:raw"), ("2", "4-4:raw")] {
         let read = call(&env, instance, id, "ctx-a", "file_read", json!({
             "files": [{"path": "source.txt", "selector": selector}]
         }));
         assert_eq!(read["type"], "reply", "{read}");
     }
-    // A syntactically valid anchor must itself have been observed. In a
-    // patch+move section, failure leaves both source and destination unchanged.
+    // An unanchored boundary insert requires read coverage on the boundary line.
+    // In a patch+move section, failure leaves both source and destination unchanged.
     let denied = call(&env, instance, "3", "ctx-a", "file_edit", json!({
-        "changes": "*** Begin Patch\n*** Update File: source.txt\n*** Move to: renamed.txt\n@@ anchor\n-old\n+new\n*** End Patch"
+        "changes": "*** Begin Patch\n*** Update File: source.txt\n*** Move to: renamed.txt\n@@\n+last\n*** End of File\n*** End Patch"
     }));
     assert_eq!(denied["type"], "reply", "{denied}");
     assert_eq!(denied["message"]["operations"][0]["error"]["code"], "file.unreadRange", "{denied}");
@@ -2466,7 +2581,7 @@ fn file_edit_canonical_anchors_and_multi_hunk_coverage_survive_move() {
     assert!(!env.workspace().join("renamed.txt").exists());
 
     let read = call(&env, instance, "4", "ctx-a", "file_read", json!({
-        "files": [{"path": "source.txt", "selector": "3-3:raw"}]
+        "files": [{"path": "source.txt", "selector": "5-5:raw"}]
     }));
     assert_eq!(read["type"], "reply", "{read}");
     let edited = call(&env, instance, "5", "ctx-a", "file_edit", json!({
@@ -2482,11 +2597,6 @@ fn file_edit_canonical_anchors_and_multi_hunk_coverage_survive_move() {
     }));
     assert_eq!(followup["type"], "reply", "{followup}");
     assert_eq!(followup["message"]["operations"][0]["status"], "applied", "{followup}");
-    let unread = call(&env, instance, "7", "ctx-a", "file_edit", json!({
-        "changes": "*** Begin Patch\n*** Update File: renamed.txt\n@@\n-private\n+unexpected\n*** End Patch"
-    }));
-    assert_eq!(unread["type"], "reply", "{unread}");
-    assert_eq!(unread["message"]["operations"][0]["error"]["code"], "file.unreadRange", "{unread}");
     assert_eq!(fs::read_to_string(&renamed).unwrap(), "first\nhead\nprivate\nanchor\nnewer\ntail\nlater\n");
     assert!(!path.exists());
     env.json_command(&["stop", "--instance", instance]);
@@ -3350,6 +3460,94 @@ fn file_read_raw_view_returns_unnumbered_content_and_establishes_edit_coverage()
         sliced["message"]["files"][0]["content"],
         "  \"service\": \"auth\",\n  \"replicas\": 4"
     );
+
+    env.json_command(&["stop", "--instance", instance]);
+}
+
+#[test]
+fn file_edit_noop_patch_and_rewrite_do_not_rewrite_file_on_disk() {
+    let env = TestEnv::new();
+    let instance = "aromatic-file-edit-noop-skip-publish";
+    let target = env.workspace().join("steady.txt");
+    fs::write(&target, "alpha\nbeta\n").unwrap();
+    start(&env, instance);
+
+    let read = call(
+        &env,
+        instance,
+        "1",
+        "ctx-a",
+        "file_read",
+        json!({ "files": [{ "path": "steady.txt", "selector": "1-2:raw" }] }),
+    );
+    assert_eq!(read["type"], "reply", "{read}");
+
+    let before_meta = fs::metadata(&target).unwrap();
+    #[cfg(unix)]
+    let before_ino = {
+        use std::os::unix::fs::MetadataExt;
+        before_meta.ino()
+    };
+
+    let noop_patch = call(
+        &env,
+        instance,
+        "2",
+        "ctx-a",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Patch\n*** Update File: steady.txt\n@@\n alpha\n beta\n*** End Patch"
+        }),
+    );
+    assert_eq!(noop_patch["type"], "reply", "{noop_patch}");
+    assert_eq!(
+        noop_patch["message"]["operations"][0]["status"],
+        "applied",
+        "{noop_patch}"
+    );
+    assert!(noop_patch["message"]["operations"][0].get("addedLines").is_none());
+    assert!(noop_patch["message"]["operations"][0].get("removedLines").is_none());
+
+    let after_patch_meta = fs::metadata(&target).unwrap();
+    assert_eq!(
+        after_patch_meta.modified().unwrap(),
+        before_meta.modified().unwrap()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(after_patch_meta.ino(), before_ino);
+    }
+
+    let noop_rewrite = call(
+        &env,
+        instance,
+        "3",
+        "ctx-a",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Patch\n*** Rewrite File: steady.txt\nalpha\nbeta\n*** End Patch"
+        }),
+    );
+    assert_eq!(noop_rewrite["type"], "reply", "{noop_rewrite}");
+    assert_eq!(
+        noop_rewrite["message"]["operations"][0]["status"],
+        "applied",
+        "{noop_rewrite}"
+    );
+    assert!(noop_rewrite["message"]["operations"][0].get("addedLines").is_none());
+    assert!(noop_rewrite["message"]["operations"][0].get("removedLines").is_none());
+
+    let after_rewrite_meta = fs::metadata(&target).unwrap();
+    assert_eq!(
+        after_rewrite_meta.modified().unwrap(),
+        before_meta.modified().unwrap()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(after_rewrite_meta.ino(), before_ino);
+    }
 
     env.json_command(&["stop", "--instance", instance]);
 }

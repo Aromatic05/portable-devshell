@@ -45,7 +45,7 @@ test("Agent model tools project compact descriptions while retaining essential g
         },
     ]);
     assert.match(tools[0]!.description, /ordered multi-file change set/u);
-    assert.match(tools[0]!.description, /coverage/u);
+    assert.match(tools[0]!.description, /Rewrite\/Delete require prior read/u);
     const input = tools[0]!.inputSchema as {
         $defs?: unknown;
         $schema?: unknown;
@@ -193,7 +193,7 @@ test("Agent model tool projection applies compact hints to core tools and _meta.
     assert.equal(taskInputSchema.properties?.ctxId, undefined);
     assert.deepEqual(taskInputSchema.required, ["task"]);
     assert.equal(taskInputSchema.properties?.task?.description, "Task or terminal ID.");
-    assert.match(taskInputSchema.properties?.input?.description ?? "", /Raw UTF-8/u);
+    assert.match(taskInputSchema.properties?.input?.description ?? "", /tmux send-keys/u);
     assert.match(taskInputSchema.properties?.cursor?.description ?? "", /cursor/u);
     assert.equal(
         taskInputSchema.properties?.customField?.description,
@@ -719,7 +719,12 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
                 additionalProperties: false,
                 properties: {
                     cursor: { default: null, type: ["string", "null"] },
-                    input: { default: null, type: ["string", "null"] },
+                    input: {
+                        default: null,
+                        items: { type: "string" },
+                        type: ["array", "null"],
+                    },
+                    literal: { default: false, type: "boolean" },
                     task: { minLength: 1, type: "string" },
                     untilExit: { default: false, type: "boolean" },
                     waitMs: {
@@ -917,6 +922,56 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
         const props = (tool.inputSchema as { properties: Record<string, { type: string }> }).properties;
         assert.equal(props.task?.type, "integer", name);
     }
+
+    const taskManage = projected.find((entry) => entry.name === "task_manage")!;
+    const taskManageSchema = taskManage.inputSchema as {
+        oneOf?: unknown;
+        anyOf?: unknown;
+        properties: Record<string, { description?: string; enum?: string[]; type?: string }>;
+        required?: string[];
+        type: string;
+    };
+    assert.equal(taskManageSchema.type, "object");
+    assert.equal(taskManageSchema.oneOf, undefined);
+    assert.equal(taskManageSchema.anyOf, undefined);
+    assert.deepEqual(taskManageSchema.required, ["command"]);
+    assert.deepEqual(taskManageSchema.properties.command?.enum, ["list", "create", "close"]);
+    assert.equal(taskManageSchema.properties.task?.type, "integer");
+    assert.equal(taskManageSchema.properties.task?.description, "Handle for close.");
+    assert.equal("shell" in taskManageSchema.properties, false);
+    assert.equal("cols" in taskManageSchema.properties, false);
+    assert.equal("rows" in taskManageSchema.properties, false);
+
+    // Remote management must preserve `instance` on task_manage while still hiding shell/cols/rows.
+    const remoteTaskManage = projectAgentModelTools(
+        [
+            {
+                ...rawCatalog.find((entry) => entry.name === "task_manage")!,
+                inputSchema: {
+                    ...(rawCatalog.find((entry) => entry.name === "task_manage")!.inputSchema as Record<string, unknown>),
+                    properties: {
+                        ...((rawCatalog.find((entry) => entry.name === "task_manage")!.inputSchema as { properties: Record<string, unknown> }).properties),
+                        instance: { type: "string" },
+                    },
+                },
+            },
+        ],
+        { remoteManagement: true, taskHandles: true },
+    )[0]!;
+    const remoteTaskManageProps = (remoteTaskManage.inputSchema as { properties: Record<string, { type?: string }> }).properties;
+    assert.equal(remoteTaskManageProps.instance?.type, "string");
+    assert.equal(remoteTaskManageProps.task?.type, "integer");
+    assert.equal("shell" in remoteTaskManageProps, false);
+    assert.equal("cols" in remoteTaskManageProps, false);
+    assert.equal("rows" in remoteTaskManageProps, false);
+
+    const taskInput = projected.find((entry) => entry.name === "task_input")!;
+    const taskInputProps = (taskInput.inputSchema as { properties: Record<string, { description?: string; items?: { type?: string }; type?: string }> }).properties;
+    assert.equal(taskInputProps.input?.type, "array");
+    assert.equal(taskInputProps.input?.items?.type, "string");
+    assert.match(taskInputProps.input?.description ?? "", /tmux send-keys/u);
+    assert.equal(taskInputProps.literal?.type, "boolean");
+    assert.match(taskInputProps.literal?.description ?? "", /tmux send-keys -l/u);
 
     const bash = projected.find((entry) => entry.name === "bash_run")!;
     const bashProps = (bash.inputSchema as { properties: Record<string, Record<string, unknown>> }).properties;

@@ -329,6 +329,9 @@ fn is_task_wait_observation(request: &RpcRequest) -> bool {
     let no_input = match request.params.get("input") {
         None | Some(serde_json::Value::Null) => true,
         Some(serde_json::Value::String(value)) => value.is_empty(),
+        Some(serde_json::Value::Array(items)) => items
+            .iter()
+            .all(|item| matches!(item, serde_json::Value::String(text) if text.is_empty())),
         Some(_) => false,
     };
     if !no_input {
@@ -420,7 +423,7 @@ mod tests {
         let registry = Arc::new(ActiveToolCallRegistry::new());
         let observations = (0..16)
             .map(|index| {
-                let params = match index % 4 {
+                let params = match index % 5 {
                     0 => serde_json::json!({
                         "untilExit": true,
                         "task": format!("task-{index}"),
@@ -434,6 +437,13 @@ mod tests {
                     }),
                     2 => serde_json::json!({
                         "untilExit": true,
+                        "input": [],
+                        "task": format!("task-{index}"),
+                        "waitMs": 60_000,
+                    }),
+                    3 => serde_json::json!({
+                        "untilExit": true,
+                        "input": [""],
                         "task": format!("task-{index}"),
                     }),
                     _ => serde_json::json!({
@@ -488,7 +498,7 @@ mod tests {
                 "task_input",
                 serde_json::json!({
                     "task": "task-write",
-                    "input": "hello\n",
+                    "input": ["hello", "Enter"],
                     "untilExit": true,
                     "waitMs": 60_000,
                 }),

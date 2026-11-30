@@ -24,7 +24,9 @@ pub(super) struct Patch(pub(super) Vec<Hunk>);
 #[derive(Debug)]
 pub struct PatchApplication {
     pub normalized: String,
+    #[allow(dead_code)]
     pub required_lines: BTreeSet<usize>,
+    pub unanchored_required_lines: BTreeSet<usize>,
     pub resulting_known_lines: BTreeSet<usize>,
     pub added_lines: usize,
     pub removed_lines: usize,
@@ -61,7 +63,7 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
             required_lines.insert(anchor + 1);
         }
         let candidates = candidate_positions(&lines, hunk, anchor);
-        let position = unique_position(&candidates, index, None)?;
+        let position = unique_position(&candidates, index, anchor, None)?;
         located.push((position, hunk));
     }
 
@@ -73,6 +75,7 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
     )?;
 
     let mut line_edits = Vec::new();
+    let mut unanchored_required_lines = BTreeSet::new();
     let mut added_lines = 0usize;
     let mut removed_lines = 0usize;
     for (position, hunk) in &located {
@@ -81,11 +84,13 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
             required_lines.insert(position + offset + 1);
         }
         if hunk.old_lines.is_empty() && !lines.is_empty() {
-            required_lines.insert(match hunk.boundary {
+            let boundary_line = match hunk.boundary {
                 Boundary::Beginning => 1,
                 Boundary::End => lines.len(),
                 Boundary::Anywhere => unreachable!(),
-            });
+            };
+            required_lines.insert(boundary_line);
+            unanchored_required_lines.insert(boundary_line);
         }
         line_edits.push((*position, hunk.old_lines.len(), hunk.new_lines.len()));
         added_lines += changed.1;
@@ -106,6 +111,7 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
     Ok(PatchApplication {
         normalized,
         required_lines,
+        unanchored_required_lines,
         resulting_known_lines,
         added_lines,
         removed_lines,
@@ -283,7 +289,7 @@ pub(super) fn locate_anchor(
         (Some(position), None) => Ok(Some(position)),
         (None, _) => Err(ToolError::new(
             "file.patchNotFound",
-            "patch anchor did not match the file snapshot",
+            "patch anchor did not match any full line in the file snapshot; use an exact line before the hunk or bare @@",
         )
         .with_details(serde_json::json!({"hunk": index + 1, "candidateLines": []}))),
         (Some(first), Some(second)) => Err(ToolError::new(
@@ -299,15 +305,32 @@ pub(super) fn locate_anchor(
 pub(super) fn unique_position(
     positions: &[usize],
     index: usize,
+    anchor: Option<usize>,
     limit: Option<usize>,
 ) -> Result<usize, ToolError> {
     match positions {
         [position] => Ok(*position),
-        [] => Err(ToolError::new(
-            "file.patchNotFound",
-            "patch context did not match the file snapshot",
-        )
-        .with_details(serde_json::json!({"hunk": index + 1, "candidateLines": []}))),
+        [] => match anchor {
+            Some(anchor) => {
+                let anchor_line = anchor + 1;
+                Err(ToolError::new(
+                    "file.patchNotFound",
+                    format!(
+                        "patch context did not match after anchor line {anchor_line}; hunk context must appear strictly after the @@ anchor line (do not repeat or edit the anchor line itself, or use bare @@)"
+                    ),
+                )
+                .with_details(serde_json::json!({
+                    "hunk": index + 1,
+                    "anchorLine": anchor_line,
+                    "candidateLines": [],
+                })))
+            }
+            None => Err(ToolError::new(
+                "file.patchNotFound",
+                "patch context did not match the file snapshot",
+            )
+            .with_details(serde_json::json!({"hunk": index + 1, "candidateLines": []}))),
+        },
         positions => {
             let mut details = serde_json::json!({
                 "hunk": index + 1,
@@ -729,5 +752,46 @@ mod tests {
             .unwrap();
 
         assert_eq!(output, b"\xef\xbb\xbfone\r\nsecond\r\n");
+    }
+
+    #[test]
+    fn anchor_mismatch_diagnostics_report_anchor_line_in_both_paths() {
+        let base = "alpha\nbeta\ngamma\n";
+        let source = "@@ beta\n-beta\n+BETA";
+        let patch = parse(&source.split('\n').collect::<Vec<_>>(), false).unwrap();
+        let directory = crate::testing::temp_dir();
+        let path = directory.path().join("document.txt");
+        fs::write(&path, base).unwrap();
+        let cancellation = ToolCancellation::default();
+
+        for error in [
+            super::apply(base, &patch).unwrap_err(),
+            super::stream::plan_streaming(fs::File::open(&path).unwrap(), &patch, &cancellation)
+                .unwrap_err(),
+        ] {
+            assert_eq!(error.code, "file.patchNotFound");
+            assert!(
+                error.message.contains("after anchor line 2"),
+                "{}",
+                error.message
+            );
+            assert!(
+                error.message.contains("strictly after"),
+                "{}",
+                error.message
+            );
+            let details = error.details.expect("details");
+            assert_eq!(details["anchorLine"], 2);
+            assert_eq!(details["candidateLines"], serde_json::json!([]));
+        }
+
+        let missing = parse(&["@@ missing", "-beta", "+BETA"], false).unwrap();
+        let missing_err = super::apply(base, &missing).unwrap_err();
+        assert_eq!(missing_err.code, "file.patchNotFound");
+        assert!(
+            missing_err.message.contains("full line"),
+            "{}",
+            missing_err.message
+        );
     }
 }

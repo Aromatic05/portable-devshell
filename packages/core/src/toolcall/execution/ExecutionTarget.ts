@@ -841,7 +841,9 @@ function isTaskWaitObservation(toolName: string, input: JsonValue): boolean {
     const noInput =
         textInput === undefined ||
         textInput === null ||
-        (typeof textInput === "string" && textInput.length === 0);
+        (typeof textInput === "string" && textInput.length === 0) ||
+        (Array.isArray(textInput) &&
+            textInput.every((item) => typeof item === "string" && item.length === 0));
     if (!noInput) return false;
 
     const untilExit = input.untilExit === true;

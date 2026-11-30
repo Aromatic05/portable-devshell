@@ -56,10 +56,11 @@ pub(crate) fn run(
         wait,
         false,
         0,
+        None,
         Some(&progress),
     );
     check_spawn_cancelled(&client, call, id, &descriptor)
-        .and(waited)
+        .and(waited.map(|_| ()))
         .map_err(|failure| confirmed_spawn_error(failure, id))?;
     let collected = collect(
         &client,

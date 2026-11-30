@@ -37,9 +37,10 @@ fn check_no_false_coverage(command: &str, text: &str, original: &str) {
         "adversarial",
         "file_edit",
         json!({
-            "changes": format!("*** Begin Edit\n*** Patch File: ./sample.txt\n@@\n-{original}\n+CHANGED\n*** End Edit")
+            "changes": "*** Begin Patch\n*** Update File: ./sample.txt\n@@\n+CHANGED\n*** Beginning of File\n*** End Patch"
         }),
     );
+    let _ = original;
     let error = if edit["type"] == "error" {
         &edit["error"]["code"]
     } else {

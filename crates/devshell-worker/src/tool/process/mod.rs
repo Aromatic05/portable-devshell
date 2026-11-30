@@ -1,4 +1,5 @@
 pub(crate) mod capture;
+mod keys;
 pub(crate) mod model;
 mod output;
 pub(crate) mod run;

@@ -48,6 +48,19 @@ fn patch(env: &TestEnv, instance: &str, id: &str, ctx: &str, old: &str, new: &st
     )
 }
 
+fn rewrite(env: &TestEnv, instance: &str, id: &str, ctx: &str, body: &str) -> Value {
+    call(
+        env,
+        instance,
+        id,
+        ctx,
+        "file_edit",
+        json!({
+            "changes": format!("*** Begin Edit\n*** Rewrite File: ./sample.txt\n{body}\n*** End Edit")
+        }),
+    )
+}
+
 #[test]
 fn bash_pipeline_credits_only_observed_source_lines_in_its_context() {
     let env = TestEnv::new();
@@ -73,13 +86,22 @@ fn bash_pipeline_credits_only_observed_source_lines_in_its_context() {
     assert_eq!(bash["type"], "reply", "{bash}");
     assert_eq!(bash["message"]["stdout"], "fn one\n", "{bash}");
 
-    let different_context = patch(&env, instance, "2", "ctx-b", "fn one", "other");
+    let different_context = rewrite(&env, instance, "2", "ctx-b", "other");
     assert_eq!(
         different_context["error"]["code"], "file.snapshotRequired",
         "{different_context}"
     );
 
-    let unseen = patch(&env, instance, "3", "ctx-a", "fn two", "unseen");
+    let unseen = call(
+        &env,
+        instance,
+        "3",
+        "ctx-a",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Patch\n*** Update File: ./sample.txt\n@@\n+unseen\n*** End of File\n*** End Patch"
+        }),
+    );
     assert_eq!(
         unseen["message"]["operations"][0]["error"]["code"], "file.unreadRange",
         "{unseen}"
@@ -164,7 +186,7 @@ fn bash_rejects_unknown_commands_and_redirection_as_read_provenance() {
         }),
     );
     assert_eq!(echo["message"]["stdout"], "secret\n");
-    let denied = patch(&env, instance, "2", "ctx-a", "secret", "changed");
+    let denied = rewrite(&env, instance, "2", "ctx-a", "changed");
     assert_eq!(denied["error"]["code"], "file.snapshotRequired", "{denied}");
     env.json_command(&["stop", "--instance", instance]);
 }
@@ -278,7 +300,7 @@ fn large_command_output_does_not_mark_unseen_text_as_read() {
         }),
     );
     assert_eq!(bash["type"], "reply", "{bash}");
-    let denied = patch(&env, instance, "2", "ctx-a", "secret", "changed");
+    let denied = rewrite(&env, instance, "2", "ctx-a", "changed");
     assert_eq!(denied["error"]["code"], "file.snapshotRequired", "{denied}");
     env.json_command(&["stop", "--instance", instance]);
 }

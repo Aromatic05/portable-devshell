@@ -1067,14 +1067,49 @@ fn task_input_opaque_cursor_and_manage_validation() {
 
     // task_manage validation checks.
     for invalid in [
-        json!({"command": "list", "task": id}),
         json!({"command": "close"}),
-        json!({"command": "create", "task": id}),
+        json!({"command": "close", "task": "   "}),
         json!({"command": "create", "name": "-invalid-start"}),
+        json!({"command": "create", "workdir": "./"}),
+        json!({"command": "unknown"}),
     ] {
         let response = fixture.tool_raw("task_manage", invalid.clone());
         assert_eq!(response["type"], "error", "{invalid}: {response}");
     }
+
+    // Known fields from another command do not invalidate an otherwise clear operation.
+    let listed_with_extra = fixture.tool(
+        "task_manage",
+        json!({"command": "list", "task": id, "name": "ignored", "cwd": "ignored"}),
+    );
+    assert!(listed_with_extra["tasks"].is_array(), "{listed_with_extra}");
+
+    let created_with_extra = fixture.tool(
+        "task_manage",
+        json!({
+            "command": "create",
+            "task": id,
+            "name": "lenient-create",
+            "cwd": "./",
+            "shell": "/bin/sh",
+            "cols": 80,
+            "rows": 24
+        }),
+    );
+    let terminal_id = created_with_extra["task"]["id"].as_str().unwrap();
+    let closed_with_extra = fixture.tool(
+        "task_manage",
+        json!({
+            "command": "close",
+            "task": terminal_id,
+            "name": "ignored",
+            "cwd": "ignored",
+            "shell": "/bin/sh",
+            "cols": 80,
+            "rows": 24
+        }),
+    );
+    assert_eq!(closed_with_extra["taskId"], terminal_id, "{closed_with_extra}");
 }
 
 #[test]
@@ -1241,6 +1276,180 @@ fn task_input_settle_cap_returns_promptly_under_continuous_output() {
         elapsed < Duration::from_millis(2000),
         "settle debounce cap should prevent waiting full waitMs (elapsed: {elapsed:?})"
     );
+}
+
+#[test]
+fn task_input_does_not_short_circuit_wait_ms_on_pty_echo_only() {
+    let fixture = WorkerFixture::start("process-pty-echo-wait");
+    let started = fixture.tool(
+        "bash_run",
+        json!({
+            "command": "printf 'READY\\n'; while IFS= read -r cmd; do sh -c \"$cmd\"; done",
+            "pty": true,
+            "waitMs": 500
+        }),
+    );
+    assert_eq!(started["termination"], "running", "{started}");
+    let id = started["task"]["id"].as_str().unwrap().to_owned();
+
+    // Delayed command: PTY echoes immediately, real output arrives at ~350ms (> 150ms settle).
+    let delayed = fixture.tool(
+        "task_input",
+        json!({
+            "task": id,
+            "input": "sleep 0.35; printf 'DELAYED-OUT\\n'\n",
+            "waitMs": 2500
+        }),
+    );
+    assert_eq!(delayed["termination"], "running", "{delayed}");
+    assert_eq!(delayed["waitReason"], "output", "{delayed}");
+    assert!(
+        delayed["stdout"].as_str().unwrap().contains("DELAYED-OUT"),
+        "PTY echo must not short-circuit before command output arrives: {delayed}"
+    );
+
+    // Silent command: PTY echoes immediately, no program output follows -> should wait full waitMs.
+    let begin = Instant::now();
+    let silent = fixture.tool(
+        "task_input",
+        json!({
+            "task": id,
+            "cursor": delayed["cursor"],
+            "input": "sleep 5\n",
+            "waitMs": 500
+        }),
+    );
+    let elapsed = begin.elapsed();
+    assert_eq!(silent["termination"], "running", "{silent}");
+    assert_eq!(silent["waitReason"], "timeout", "{silent}");
+    assert!(
+        elapsed >= Duration::from_millis(450),
+        "echo-only output should wait until waitMs expires (elapsed: {elapsed:?}, reply: {silent})"
+    );
+}
+
+#[test]
+fn task_input_supports_tmux_send_keys_literal_mode_and_empty_array_poll() {
+    let fixture = WorkerFixture::start("process-tmux-send-keys");
+
+    // 1. Raw-mode PTY verifies exact terminal bytes for named keys and modifiers.
+    let raw_pty = fixture.tool(
+        "bash_run",
+        json!({
+            "command": "stty raw -echo; printf 'RAW-READY\\n'; dd bs=1 count=17 2>/dev/null | od -An -tx1 -v",
+            "pty": true,
+            "waitMs": 500
+        }),
+    );
+    assert_eq!(raw_pty["termination"], "running", "{raw_pty}");
+    let raw_id = raw_pty["task"]["id"].as_str().unwrap().to_owned();
+    let encoded = fixture.tool(
+        "task_input",
+        json!({
+            "task": raw_id,
+            "input": ["A", "Enter", "C-c", "C-d", "Escape", "Up", "S-Tab", "C-Left"],
+            "untilExit": true,
+            "waitMs": 5000
+        }),
+    );
+    assert_eq!(encoded["termination"], "exited", "{encoded}");
+    let hex_bytes: Vec<&str> = encoded["stdout"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert_eq!(
+        hex_bytes,
+        vec![
+            "41", "0d", "03", "04", "1b", "1b", "5b", "41", "1b", "5b", "5a", "1b", "5b", "31",
+            "3b", "35", "44"
+        ],
+        "unexpected raw PTY bytes: {encoded}"
+    );
+
+    // 2. literal: true bypasses key-name lookup.
+    let literal_pty = fixture.tool(
+        "bash_run",
+        json!({
+            "command": "stty raw -echo; printf 'LIT-READY\\n'; dd bs=1 count=10 2>/dev/null | od -An -tx1 -v",
+            "pty": true,
+            "waitMs": 500
+        }),
+    );
+    assert_eq!(literal_pty["termination"], "running", "{literal_pty}");
+    let literal_id = literal_pty["task"]["id"].as_str().unwrap().to_owned();
+    let literal_out = fixture.tool(
+        "task_input",
+        json!({
+            "task": literal_id,
+            "input": ["Enter", "C-c", "Up"],
+            "literal": true,
+            "untilExit": true,
+            "waitMs": 5000
+        }),
+    );
+    assert_eq!(literal_out["termination"], "exited", "{literal_out}");
+    let literal_hex: Vec<&str> = literal_out["stdout"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert_eq!(
+        literal_hex,
+        vec!["45", "6e", "74", "65", "72", "43", "2d", "63", "55", "70"],
+        "literal mode should send raw ASCII bytes for key names: {literal_out}"
+    );
+
+    // 3. Echo-wait debounce works with ["...", "Enter"] token arrays too.
+    let shell_pty = fixture.tool(
+        "bash_run",
+        json!({
+            "command": "printf 'SH-READY\\n'; while IFS= read -r cmd; do sh -c \"$cmd\"; done",
+            "pty": true,
+            "waitMs": 500
+        }),
+    );
+    assert_eq!(shell_pty["termination"], "running", "{shell_pty}");
+    let shell_id = shell_pty["task"]["id"].as_str().unwrap().to_owned();
+    let delayed = fixture.tool(
+        "task_input",
+        json!({
+            "task": shell_id,
+            "input": ["sleep 0.35; printf 'TMUX-DELAYED\\n'", "Enter"],
+            "waitMs": 2500
+        }),
+    );
+    assert_eq!(delayed["waitReason"], "output", "{delayed}");
+    assert!(
+        delayed["stdout"].as_str().unwrap().contains("TMUX-DELAYED"),
+        "expected delayed output after Enter token: {delayed}"
+    );
+
+    // 4. Empty token array [] is treated as a read-only poll (allowed on pipe tasks).
+    let pipe = fixture.tool(
+        "bash_run",
+        json!({
+            "command": "printf 'PIPE-POLL\\n'; sleep 2",
+            "waitMs": 200
+        }),
+    );
+    assert_eq!(pipe["termination"], "running", "{pipe}");
+    let pipe_id = pipe["task"]["id"].as_str().unwrap().to_owned();
+    let polled = fixture.tool(
+        "task_input",
+        json!({
+            "task": pipe_id,
+            "input": [],
+            "waitMs": 0
+        }),
+    );
+    assert_eq!(polled["termination"], "running", "{polled}");
+    assert!(
+        polled["stdout"].as_str().unwrap().contains("PIPE-POLL"),
+        "empty input array should read pipe output without error: {polled}"
+    );
+    fixture.tool("task_manage", json!({"command": "close", "task": shell_id}));
+    fixture.tool("task_manage", json!({"command": "close", "task": pipe_id}));
 }
 
 #[test]

@@ -68,7 +68,7 @@ export function buildDevshellPiSystemPrompt(
             : []),
         ...(activeToolSet === undefined || activeToolSet.has("file_edit")
             ? [
-                  "- file_edit: Edit workspace files with devshell Write/Patch/Rewrite/Delete/Move edit blocks",
+                  "- file_edit: Edit workspace files with devshell Add/Update/Rewrite/Delete/Move patch blocks",
               ]
             : []),
         ...(activeToolSet?.has("code_eval") === true

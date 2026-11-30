@@ -52,9 +52,14 @@ export function createMemoryAutoHook(
         // merely defer the fallback to the next ordinary ToolCall.
         const payload = call.payload;
         if (payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
-            const text = call.toolName === "task_input" ? payload.input :
+            const rawText = call.toolName === "task_input" ? payload.input :
                 call.toolName === "bash_run" ? payload.command : undefined;
-            if (typeof text === "string" &&
+            const text = typeof rawText === "string"
+                ? rawText
+                : Array.isArray(rawText)
+                    ? rawText.filter((item): item is string => typeof item === "string").join("")
+                    : undefined;
+            if (text !== undefined &&
                 /\bdevshell\s+memory\s+(?:init|inherit)(?=\s|$)/u.test(text))
                 return call;
         }

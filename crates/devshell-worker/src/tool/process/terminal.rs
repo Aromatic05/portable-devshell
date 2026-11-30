@@ -65,7 +65,7 @@ enum TaskManageCommand {
 struct ManageParams {
     /// Management operation: list, create, or close.
     command: TaskManageCommand,
-    /// Task or terminal ID to close (required for close; invalid for list/create).
+    /// Task or terminal ID to close (required for close; ignored for list/create).
     #[serde(default)]
     #[schemars(length(min = 1))]
     task: Option<String>,
@@ -77,17 +77,17 @@ struct ManageParams {
     #[serde(default)]
     #[schemars(length(min = 1))]
     cwd: Option<String>,
-    /// Optional shell executable for create (defaults to user login shell).
+    /// Optional shell executable for lower-level create callers (omitted from model schema).
     #[serde(default)]
-    #[schemars(length(min = 1))]
+    #[schemars(skip)]
     shell: Option<String>,
-    /// Optional initial terminal columns for create (default 120).
+    /// Optional initial terminal columns for lower-level create callers (omitted from model schema).
     #[serde(default)]
-    #[schemars(range(min = 1, max = 1000))]
+    #[schemars(skip)]
     cols: Option<u16>,
-    /// Optional initial terminal rows for create (default 36).
+    /// Optional initial terminal rows for lower-level create callers (omitted from model schema).
     #[serde(default)]
-    #[schemars(range(min = 1, max = 1000))]
+    #[schemars(skip)]
     rows: Option<u16>,
 }
 
@@ -163,7 +163,7 @@ impl ToolHandler for TerminalTool {
             ),
             _ => catalog_entry_with_meta::<ManageParams, TaskManageOutput>(
                 &self.name,
-                "Manage tasks and persistent interactive terminals in the current execution scope. Allowed fields per command: list -> {}; create -> {name?, cwd?, shell?, cols?, rows?}; close -> {task}. Use create only when you need a persistent login shell or human terminal attach (it auto-respawns on shell exit and does not inject the model devshell CLI; prefer bash_run for one-shot commands or background services). A successful close request does not guarantee that the task has ended.",
+                "Manage tasks and persistent interactive terminals in the current execution scope. Allowed fields per command: list -> {}; create -> {name?, cwd?}; close -> {task}. Use create only when you need a persistent login shell or human terminal attach (it auto-respawns on shell exit and does not inject the model devshell CLI; prefer bash_run for one-shot commands or background services). A successful close request does not guarantee that the task has ended.",
                 [ToolCapability::Execute],
                 json!({
                     "devshell": { "mcp": {
@@ -174,13 +174,10 @@ impl ToolHandler for TerminalTool {
                             "readOnlyHint": false
                         },
                         "inputHints": {
-                            "command": "Operation: \"list\" (no extra fields), \"create\" (optional name/cwd/shell/cols/rows), or \"close\" (requires task). Close returns taskId, killRequested, and observed state. If state is still running, poll with task_manage(command=\"list\") until it leaves running.",
-                            "task": "Task or terminal ID to close (required for close; forbidden for list/create).",
+                            "command": "Operation: \"list\" (no fields), \"create\" (optional name/cwd), or \"close\" (requires task). Close returns taskId, killRequested, and observed state. If state is still running, poll with task_manage(command=\"list\") until it leaves running.",
+                            "task": "Task or terminal ID to close (required for close).",
                             "name": "Optional name for create only (1-64 ASCII alphanumeric or ._-; must start with alphanumeric).",
-                            "cwd": "Working directory for create only; workspace-relative or absolute (required absolute in stateless mode; forbidden for list/close).",
-                            "shell": "Optional shell executable for create only; defaults to user login shell (note: persistent terminals do not inject the model devshell CLI).",
-                            "cols": "Optional terminal width in columns for create only (default 120, range 1-1000).",
-                            "rows": "Optional terminal height in rows for create only (default 36, range 1-1000)."
+                            "cwd": "Working directory for create only; workspace-relative or absolute (required absolute in stateless mode)."
                         },
                         "title": "Manage tasks and interactive terminals"
                     }}
@@ -227,18 +224,6 @@ impl ToolHandler for TerminalTool {
                 let params: ManageParams = call.parse_params()?;
                 match params.command {
                     TaskManageCommand::List => {
-                        if params.task.is_some()
-                            || params.name.is_some()
-                            || params.cwd.is_some()
-                            || params.shell.is_some()
-                            || params.cols.is_some()
-                            || params.rows.is_some()
-                        {
-                            return Err(ToolError::new(
-                                "tool.invalidArguments",
-                                "list does not accept task, name, cwd, shell, cols, or rows",
-                            ));
-                        }
                         require_read(&call)?;
                         let paths = InstancePaths::resolve(&self.instance).map_err(error)?;
                         let endpoints = EndpointPaths::resolve(&self.instance).map_err(error)?;
@@ -292,16 +277,18 @@ impl ToolHandler for TerminalTool {
                         })
                     }
                     TaskManageCommand::Create => {
-                        if params.task.is_some() {
-                            return Err(ToolError::new(
-                                "tool.invalidArguments",
-                                "create does not accept task",
-                            ));
-                        }
-                        if let Some(name) = params.name.as_deref() {
+                        let ManageParams {
+                            name,
+                            cwd,
+                            shell,
+                            cols,
+                            rows,
+                            ..
+                        } = params;
+                        if let Some(name) = name.as_deref() {
                             validate_terminal_name(name)?;
                         }
-                        if let Some(cols) = params.cols
+                        if let Some(cols) = cols
                             && (cols == 0 || cols > 1000)
                         {
                             return Err(ToolError::new(
@@ -309,7 +296,7 @@ impl ToolHandler for TerminalTool {
                                 "cols must be between 1 and 1000",
                             ));
                         }
-                        if let Some(rows) = params.rows
+                        if let Some(rows) = rows
                             && (rows == 0 || rows > 1000)
                         {
                             return Err(ToolError::new(
@@ -317,7 +304,7 @@ impl ToolHandler for TerminalTool {
                                 "rows must be between 1 and 1000",
                             ));
                         }
-                        if let Some(cwd) = params.cwd.as_deref()
+                        if let Some(cwd) = cwd.as_deref()
                             && cwd.trim().is_empty()
                         {
                             return Err(ToolError::new(
@@ -327,7 +314,7 @@ impl ToolHandler for TerminalTool {
                         }
                         require_execute(&call)?;
                         if call.stateless {
-                            match params.cwd.as_deref() {
+                            match cwd.as_deref() {
                                 Some(cwd) if std::path::Path::new(cwd).is_absolute() => {}
                                 _ => {
                                     return Err(ToolError::new(
@@ -345,15 +332,15 @@ impl ToolHandler for TerminalTool {
                             &id,
                             json!({
                                 "id": id,
-                                "command": params.shell.unwrap_or_default(),
+                                "command": shell.unwrap_or_default(),
                                 "interactive": true,
                                 "persistent": true,
                                 "tty": true,
-                                "name": params.name,
-                                "cwd": params.cwd.unwrap_or_else(|| "./".into()),
+                                "name": name,
+                                "cwd": cwd.unwrap_or_else(|| "./".into()),
                                 "workspace": (!call.stateless).then_some(&call.workspace),
-                                "cols": params.cols.unwrap_or(DEFAULT_TERMINAL_COLS),
-                                "rows": params.rows.unwrap_or(DEFAULT_TERMINAL_ROWS),
+                                "cols": cols.unwrap_or(DEFAULT_TERMINAL_COLS),
+                                "rows": rows.unwrap_or(DEFAULT_TERMINAL_ROWS),
                             }),
                         )?;
                         let result = summarize(&created).and_then(|task| {
@@ -379,17 +366,6 @@ impl ToolHandler for TerminalTool {
                             .map_err(|failure| confirmed_spawn_error(failure, &id))
                     }
                     TaskManageCommand::Close => {
-                        if params.name.is_some()
-                            || params.cwd.is_some()
-                            || params.shell.is_some()
-                            || params.cols.is_some()
-                            || params.rows.is_some()
-                        {
-                            return Err(ToolError::new(
-                                "tool.invalidArguments",
-                                "close does not accept name, cwd, shell, cols, or rows",
-                            ));
-                        }
                         let id = params
                             .task
                             .filter(|value| !value.trim().is_empty())
@@ -498,6 +474,8 @@ mod tests {
         assert_eq!(schema.get("type"), Some(&json!("object")));
         assert_eq!(schema.get("additionalProperties"), Some(&json!(false)));
         assert_eq!(schema.get("required"), Some(&json!(["command"])));
+        assert!(schema.get("oneOf").is_none());
+        assert!(schema.get("anyOf").is_none());
 
         let command_prop = schema
             .get("properties")
@@ -517,5 +495,35 @@ mod tests {
             resolved_command.get("enum"),
             Some(&json!(["list", "create", "close"]))
         );
+        let properties = schema.get("properties").unwrap();
+        assert!(properties.get("name").is_some());
+        assert!(properties.get("cwd").is_some());
+        assert!(properties.get("task").is_some());
+        assert!(properties.get("shell").is_none());
+        assert!(properties.get("cols").is_none());
+        assert!(properties.get("rows").is_none());
+    }
+
+    #[test]
+    fn task_manage_params_reject_unknown_fields_but_allow_known_cross_command_fields() {
+        let parsed: ManageParams = serde_json::from_value(json!({
+            "command": "create",
+            "task": "t-1",
+            "name": "shell-a",
+            "cwd": "./",
+            "shell": "/bin/sh",
+            "cols": 80,
+            "rows": 24
+        }))
+        .expect("known cross-command fields should deserialize");
+        assert_eq!(parsed.command, super::TaskManageCommand::Create);
+
+        let err = serde_json::from_value::<ManageParams>(json!({
+            "command": "create",
+            "workdir": "./"
+        }))
+        .err()
+        .expect("unknown misspelled fields must fail deserialization");
+        assert!(err.to_string().contains("unknown field"), "{err}");
     }
 }

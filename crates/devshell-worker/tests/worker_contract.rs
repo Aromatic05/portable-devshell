@@ -404,9 +404,13 @@ fn handshake_tools_and_bash_run_flow_work_over_framed_rpc() {
     assert!(catalog.iter().all(|tool| tool["name"] != "task_read"));
     let task_input = catalog.iter().find(|tool| tool["name"] == "task_input").unwrap();
     assert_eq!(task_input["inputSchema"]["required"], serde_json::json!(["task"]));
-    for field in ["task", "input", "cursor", "waitMs", "untilExit"] {
+    for field in ["task", "input", "literal", "cursor", "waitMs", "untilExit"] {
         assert!(task_input["inputSchema"]["properties"].get(field).is_some(), "task_input missing {field}");
     }
+    assert_eq!(
+        task_input["inputSchema"]["properties"]["input"]["items"]["type"],
+        "string"
+    );
     assert!(task_input["inputSchema"]["properties"].get("eof").is_none());
     for field in ["task", "cursor", "waitReason", "stdout", "stderr", "untilExit"] {
         assert!(task_input["outputSchema"]["properties"].get(field).is_some(), "task_input output missing {field}");
@@ -422,8 +426,11 @@ fn handshake_tools_and_bash_run_flow_work_over_framed_rpc() {
     }
     let task_manage = catalog.iter().find(|tool| tool["name"] == "task_manage").unwrap();
     assert_eq!(task_manage["inputSchema"]["required"], serde_json::json!(["command"]));
-    for field in ["command", "task", "name", "cwd", "shell", "cols", "rows"] {
+    for field in ["command", "task", "name", "cwd"] {
         assert!(task_manage["inputSchema"]["properties"].get(field).is_some(), "task_manage missing {field}");
+    }
+    for omitted in ["shell", "cols", "rows"] {
+        assert!(task_manage["inputSchema"]["properties"].get(omitted).is_none(), "task_manage should omit {omitted}");
     }
     let file_edit_schema = catalog
         .iter()

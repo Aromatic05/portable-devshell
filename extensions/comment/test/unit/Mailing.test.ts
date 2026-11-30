@@ -273,6 +273,11 @@ test("Auto Memory binds only on the first regular ToolCall and remains stable un
         payload: { task: "persistent-terminal", input: "devshell memory init explicit-pane\n" },
     } } as never, invocation);
     assert.deepEqual(await mailing.status(target), {});
+    await hook({ ...call("task_input"), value: {
+        ...call("task_input").value,
+        payload: { task: "persistent-terminal", input: ["devshell memory init explicit-pane", "Enter"] },
+    } } as never, invocation);
+    assert.deepEqual(await mailing.status(target), {});
     await Promise.all(Array.from({ length: 8 }, () => hook(call("file_read") as never, invocation)));
     const selected = await mailing.status(target);
     assert.ok("name" in selected);

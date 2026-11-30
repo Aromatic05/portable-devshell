@@ -67,7 +67,11 @@ pub(super) fn parse_change_set(input: &str) -> Result<Vec<ParsedOperation>, Tool
             let path = parse_path(raw)?;
             let (body, next) = collect_body(&lines, index + 1, last, dialect);
             let content = if line.starts_with("*** Add File:") {
-                prefixed_body(body)?
+                if legacy {
+                    prefixed_body(body)?
+                } else {
+                    patch_or_literal_body(body)?
+                }
             } else {
                 let content = literal_body(body.to_vec());
                 reject_literal_diff(&content)?;
@@ -83,7 +87,7 @@ pub(super) fn parse_change_set(input: &str) -> Result<Vec<ParsedOperation>, Tool
                 reject_literal_diff(&content)?;
                 content
             } else {
-                prefixed_body(body)?
+                patch_or_literal_body(body)?
             };
             operations.push(ParsedOperation::Rewrite { path, content });
             index = next;
@@ -205,6 +209,46 @@ fn prefixed_body(mut lines: &[&str]) -> Result<String, ToolError> {
         content.push('\n');
     }
     Ok(content)
+}
+
+fn patch_or_literal_body(lines: &[&str]) -> Result<String, ToolError> {
+    let mut trimmed = lines;
+    while trimmed.last() == Some(&"") {
+        trimmed = &trimmed[..trimmed.len() - 1];
+    }
+    if !trimmed.is_empty() && trimmed.iter().all(|line| line.starts_with('+')) {
+        return prefixed_body(lines);
+    }
+    let content = literal_body(lines.to_vec());
+    reject_mixed_patch_body(&content)?;
+    Ok(content)
+}
+
+fn reject_mixed_patch_body(content: &str) -> Result<(), ToolError> {
+    let mut total = 0usize;
+    let mut plus_prefixed = 0usize;
+    let mut minus_prefixed = 0usize;
+    for line in content.split('\n') {
+        if line.trim().is_empty() {
+            continue;
+        }
+        total += 1;
+        if line.starts_with('+') {
+            plus_prefixed += 1;
+        } else if line.starts_with('-') {
+            minus_prefixed += 1;
+        }
+    }
+    let mixed_plus = plus_prefixed > 0 && plus_prefixed * 2 >= total;
+    let mixed_diff = plus_prefixed > 0
+        && minus_prefixed > 0
+        && (plus_prefixed + minus_prefixed) * 2 >= total;
+    if mixed_plus || mixed_diff {
+        return Err(invalid_edit(
+            "Add File and Rewrite File body mixes `+`/`-` patch markers with raw text; either prefix every line with `+` or provide plain literal text",
+        ));
+    }
+    Ok(())
 }
 
 // Legacy Begin Edit literal bodies remain accepted for existing callers.
