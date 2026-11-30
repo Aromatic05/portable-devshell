@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { requireTcpPort } from "../../../../../../test/TestHttpSupport.ts";
 import { parseMcpHttpResponse } from "../../../TestMcpHttpResponse.ts";
 
-import { attachToolCallErrorPayload, createRemoteError } from "@portable-devshell/shared";
+import { attachToolCallErrorPayload, createRemoteError, processModelOutputHint } from "@portable-devshell/shared";
 
 import {
     McpEndpointBinding,
@@ -159,7 +159,6 @@ test("a real SDK v2 client negotiates the modern wire and drives tools/list and 
         assert.equal(called.isError, false);
         assert.deepEqual(called.structuredContent, {
             exitCode: 0,
-            stderr: "",
             stdout: "/workspace\n",
         });
         assert.equal(harness.calls.length, 1);
@@ -655,7 +654,7 @@ test("stateless tools/list preserves bash lifecycle guidance without advertising
             inputSchema: { required: string[]; properties: Record<string, { description?: string }> };
         }>;
         assert.equal(bash?.name, "bash_run");
-        assert.equal(bash.description, description);
+        assert.equal(bash.description, `${description} ${processModelOutputHint}`);
         assert.equal(bash.inputSchema.properties.command?.description, commandHint);
         assert.deepEqual(bash.inputSchema.required, ["command", "cwd"]);
         assert.equal(bash.inputSchema.properties.cwd?.description, "Required absolute working directory on the Worker.");
@@ -802,11 +801,10 @@ test("tools/call delegates through the host ToolCall API", async () => {
         assert.equal(response.body.result?.isError, false);
         assert.deepEqual(response.body.result?.content, [{
             type: "text",
-            text: '{"exitCode":0,"stderr":"","stdout":"/workspace\\n"}',
+            text: '{"exitCode":0,"stdout":"/workspace\\n"}',
         }]);
         assert.deepEqual(response.body.result?.structuredContent, {
             exitCode: 0,
-            stderr: "",
             stdout: "/workspace\n",
         });
     } finally {

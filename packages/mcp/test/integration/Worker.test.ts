@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { requireTcpPort } from "../../../../test/TestHttpSupport.ts";
 import {
     asInstanceName,
+    processModelOutputHint,
     type ToolCallRecord,
 } from "@portable-devshell/shared";
 import {
@@ -190,7 +191,7 @@ import { tmpdir } from "node:os";
                 );
                 const workerBash = instance.listTools().find((tool) => tool.name === "bash_run");
                 const workerBashSchema = workerBash?.inputSchema as Record<string, unknown>;
-                assert.equal(bash?.description, workerBash?.description);
+                assert.equal(bash?.description, `${workerBash?.description} ${processModelOutputHint}`);
                 assert.match(bash?.description ?? "", /task_input/u);
                 assert.deepEqual(
                     Object.fromEntries(Object.entries(bash?.inputSchema ?? {}).filter(([key]) =>
@@ -213,7 +214,9 @@ import { tmpdir } from "node:os";
                     assert.notEqual(tool?.inputSchema.properties, undefined, name);
                     assert.equal((tool?.inputSchema.required as string[]).includes("ctxId"), true, name);
                     const worker = instance.listTools().find((entry) => entry.name === name);
-                    assert.equal(tool?.description, worker?.description, name);
+                    assert.equal(tool?.description, name === "task_input"
+                        ? `${worker?.description} ${processModelOutputHint}`
+                        : worker?.description, name);
                 }
                 for (const retired of [
                     "file_find", "file_info", "file_search",
