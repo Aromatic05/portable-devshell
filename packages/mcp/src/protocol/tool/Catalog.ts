@@ -227,7 +227,7 @@ const statelessToolNames = new Set([
 ]);
 
 const statelessToolDescriptions: Readonly<Record<string, string>> = {
-    task_input: "Read/poll output from any stateless pipe or PTY task (omit or pass empty input), or send raw UTF-8 input to a stateless PTY task. Pass the returned cursor when polling to avoid replaying output from byte 0.",
+    task_input: "Read/poll output from any stateless pipe or PTY task (omit or pass empty input), or send tmux send-keys style input tokens to a stateless PTY task. Pass the returned cursor when polling to avoid replaying output from byte 0.",
     task_inspect: "PTY-only: inspect the visible terminal screen of a stateless PTY task or terminal without consuming its output. For non-PTY command output, use task_input without input.",
     file_read: "Read absolute Worker paths or retained bash_run output paths. Use nextSelector to continue a truncated read.",
     file_edit: "Apply one ordered change set using absolute Worker paths. No prior file_read is required; later operations do not execute after a failure.",

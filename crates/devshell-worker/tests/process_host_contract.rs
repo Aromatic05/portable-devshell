@@ -1329,6 +1329,130 @@ fn task_input_does_not_short_circuit_wait_ms_on_pty_echo_only() {
 }
 
 #[test]
+fn task_input_supports_tmux_send_keys_literal_mode_and_empty_array_poll() {
+    let fixture = WorkerFixture::start("process-tmux-send-keys");
+
+    // 1. Raw-mode PTY verifies exact terminal bytes for named keys and modifiers.
+    let raw_pty = fixture.tool(
+        "bash_run",
+        json!({
+            "command": "stty raw -echo; printf 'RAW-READY\\n'; dd bs=1 count=17 2>/dev/null | od -An -tx1 -v",
+            "pty": true,
+            "waitMs": 500
+        }),
+    );
+    assert_eq!(raw_pty["termination"], "running", "{raw_pty}");
+    let raw_id = raw_pty["task"]["id"].as_str().unwrap().to_owned();
+    let encoded = fixture.tool(
+        "task_input",
+        json!({
+            "task": raw_id,
+            "input": ["A", "Enter", "C-c", "C-d", "Escape", "Up", "S-Tab", "C-Left"],
+            "untilExit": true,
+            "waitMs": 5000
+        }),
+    );
+    assert_eq!(encoded["termination"], "exited", "{encoded}");
+    let hex_bytes: Vec<&str> = encoded["stdout"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert_eq!(
+        hex_bytes,
+        vec![
+            "41", "0d", "03", "04", "1b", "1b", "5b", "41", "1b", "5b", "5a", "1b", "5b", "31",
+            "3b", "35", "44"
+        ],
+        "unexpected raw PTY bytes: {encoded}"
+    );
+
+    // 2. literal: true bypasses key-name lookup.
+    let literal_pty = fixture.tool(
+        "bash_run",
+        json!({
+            "command": "stty raw -echo; printf 'LIT-READY\\n'; dd bs=1 count=10 2>/dev/null | od -An -tx1 -v",
+            "pty": true,
+            "waitMs": 500
+        }),
+    );
+    assert_eq!(literal_pty["termination"], "running", "{literal_pty}");
+    let literal_id = literal_pty["task"]["id"].as_str().unwrap().to_owned();
+    let literal_out = fixture.tool(
+        "task_input",
+        json!({
+            "task": literal_id,
+            "input": ["Enter", "C-c", "Up"],
+            "literal": true,
+            "untilExit": true,
+            "waitMs": 5000
+        }),
+    );
+    assert_eq!(literal_out["termination"], "exited", "{literal_out}");
+    let literal_hex: Vec<&str> = literal_out["stdout"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .collect();
+    assert_eq!(
+        literal_hex,
+        vec!["45", "6e", "74", "65", "72", "43", "2d", "63", "55", "70"],
+        "literal mode should send raw ASCII bytes for key names: {literal_out}"
+    );
+
+    // 3. Echo-wait debounce works with ["...", "Enter"] token arrays too.
+    let shell_pty = fixture.tool(
+        "bash_run",
+        json!({
+            "command": "printf 'SH-READY\\n'; while IFS= read -r cmd; do sh -c \"$cmd\"; done",
+            "pty": true,
+            "waitMs": 500
+        }),
+    );
+    assert_eq!(shell_pty["termination"], "running", "{shell_pty}");
+    let shell_id = shell_pty["task"]["id"].as_str().unwrap().to_owned();
+    let delayed = fixture.tool(
+        "task_input",
+        json!({
+            "task": shell_id,
+            "input": ["sleep 0.35; printf 'TMUX-DELAYED\\n'", "Enter"],
+            "waitMs": 2500
+        }),
+    );
+    assert_eq!(delayed["waitReason"], "output", "{delayed}");
+    assert!(
+        delayed["stdout"].as_str().unwrap().contains("TMUX-DELAYED"),
+        "expected delayed output after Enter token: {delayed}"
+    );
+
+    // 4. Empty token array [] is treated as a read-only poll (allowed on pipe tasks).
+    let pipe = fixture.tool(
+        "bash_run",
+        json!({
+            "command": "printf 'PIPE-POLL\\n'; sleep 2",
+            "waitMs": 200
+        }),
+    );
+    assert_eq!(pipe["termination"], "running", "{pipe}");
+    let pipe_id = pipe["task"]["id"].as_str().unwrap().to_owned();
+    let polled = fixture.tool(
+        "task_input",
+        json!({
+            "task": pipe_id,
+            "input": [],
+            "waitMs": 0
+        }),
+    );
+    assert_eq!(polled["termination"], "running", "{polled}");
+    assert!(
+        polled["stdout"].as_str().unwrap().contains("PIPE-POLL"),
+        "empty input array should read pipe output without error: {polled}"
+    );
+    fixture.tool("task_manage", json!({"command": "close", "task": shell_id}));
+    fixture.tool("task_manage", json!({"command": "close", "task": pipe_id}));
+}
+
+#[test]
 fn persistent_terminal_closes_promptly_during_respawn_backoff() {
     let fixture = WorkerFixture::start("process-close-during-backoff");
     let created = fixture.tool(

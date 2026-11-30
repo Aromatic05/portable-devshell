@@ -460,7 +460,16 @@ import { tmpdir } from "node:os";
                     assert.notEqual(taskInput.inputSchema.properties?.cursor, undefined);
                     assert.equal(taskInput.inputSchema.properties?.untilExit?.type, "boolean");
                     assert.equal(taskInput.inputSchema.required?.includes("task"), true);
-                    assert.ok((taskInput.inputSchema.properties?.input?.type as string[]).includes("string"));
+                    const inputType = taskInput.inputSchema.properties?.input?.type;
+                    assert.ok(
+                        inputType === "array" || (Array.isArray(inputType) && inputType.includes("array")),
+                        `expected array input type, got ${JSON.stringify(inputType)}`,
+                    );
+                    assert.equal(
+                        (taskInput.inputSchema.properties?.input as { items?: { type?: string } } | undefined)?.items?.type,
+                        "string",
+                    );
+                    assert.equal(taskInput.inputSchema.properties?.literal?.type, "boolean");
                     assert.match(terminalManage.inputSchema.properties?.command?.description ?? "",
                         /If state is still running, poll with task_manage\(command="list"\)/u);
                     const statelessManage = (await listTools("stateless")).find((tool) => tool.name === "task_manage");

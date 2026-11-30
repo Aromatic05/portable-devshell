@@ -1,4 +1,5 @@
 use super::capture::BashProgress;
+use super::keys::encode_tokens;
 use super::model::{BashRunOutput, BashTermination, TaskCursor};
 use super::output::{OutputBoundary, collect};
 use super::scope::*;
@@ -21,15 +22,35 @@ const MAX_WAIT_MS: u64 = 3_600_000;
 const MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 const INPUT_SETTLE_MS: u64 = 150;
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum TaskInputPayload {
+    Tokens(Vec<String>),
+    Raw(String),
+}
+
+impl TaskInputPayload {
+    fn encode(&self, literal: bool) -> Vec<u8> {
+        match self {
+            Self::Tokens(tokens) => encode_tokens(tokens, literal),
+            Self::Raw(raw) => raw.as_bytes().to_vec(),
+        }
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TaskInputParams {
     /// Task or persistent terminal ID returned by bash_run or task_manage.
     #[schemars(length(min = 1))]
     task: String,
-    /// Raw UTF-8 bytes written verbatim to a running PTY task/terminal (no escape decoding). Send real JSON control chars: "\r" (0x0d Enter in TUIs/ConPTY), "\n" (0x0a line shells), "\u0003" (Ctrl+C), "\u0004" (Ctrl+D), "\u001b" (Esc), "\u001b[A/B/C/D" (arrows) — never double-escaped "\\r" or "\\u000a" (writes literal backslashes). Omit or pass "" to read/poll any pipe or PTY task without writing.
+    /// tmux send-keys style token array written to a running PTY task/terminal with no implicit spaces between elements. Exact key names encode to terminal bytes (Enter, Tab, BTab, Space, BSpace, Escape, Up/Down/Left/Right, Home/End, PPage/NPage, Insert/Delete, F1-F12, and C-/M-/S- modifiers like C-c, C-d, M-b, C-Left); other strings write verbatim as UTF-8. Omit or pass [] to read/poll any pipe or PTY task without writing.
     #[serde(default)]
-    input: Option<String>,
+    #[schemars(with = "Option<Vec<String>>")]
+    input: Option<TaskInputPayload>,
+    /// Write all input tokens verbatim as UTF-8 without tmux key-name lookup (like `tmux send-keys -l`).
+    #[serde(default)]
+    literal: bool,
     /// Opaque cursor returned for this same task. Always pass cursor when polling; omitting it on a read-only poll replays from byte 0 (omitting it when writing input anchors at the current tail).
     #[serde(default)]
     cursor: Option<String>,
@@ -58,7 +79,7 @@ impl ToolHandler for TaskInputTool {
     fn catalog_entry(&self) -> ToolCatalogEntry {
         catalog_entry_with_meta::<TaskInputParams, BashRunOutput>(
             &self.name,
-            "Read/poll output from any pipe or PTY task (omit or pass empty input), or send raw UTF-8 input to a running PTY task/terminal and wait for output. Always pass the returned cursor when polling to avoid replaying output from byte 0.",
+            "Read/poll output from any pipe or PTY task (omit or pass empty input), or send tmux send-keys style input tokens to a running PTY task/terminal and wait for output. Always pass the returned cursor when polling to avoid replaying output from byte 0.",
             [ToolCapability::Execute],
             json!({
                 "devshell": { "mcp": {
@@ -70,7 +91,8 @@ impl ToolHandler for TaskInputTool {
                     },
                     "inputHints": {
                         "task": "Task or persistent terminal ID returned by bash_run or task_manage.",
-                        "input": "Raw UTF-8 bytes written verbatim to a running PTY task/terminal (no escape decoding). Send real JSON control chars: \"\\r\" (0x0d Enter in TUIs/ConPTY), \"\\n\" (0x0a line shells), \"\\u0003\" (Ctrl+C), \"\\u0004\" (Ctrl+D), \"\\u001b\" (Esc), \"\\u001b[A/B/C/D\" (arrows) — never double-escaped \"\\\\r\" or \"\\\\u000a\" (writes literal backslashes). Omit or pass \"\" to read/poll without writing. Writing without cursor returns only output after this input.",
+                        "input": "tmux send-keys style token array written to a running PTY task/terminal with no implicit spaces between elements. Exact key names encode to terminal bytes (Enter, Tab, BTab, Space, BSpace, Escape, Up/Down/Left/Right, Home/End, PPage/NPage, Insert/Delete, F1-F12, and C-/M-/S- modifiers like C-c, C-d, M-b, C-Left); other strings write verbatim as UTF-8. Omit or pass [] to read/poll without writing. Writing without cursor returns only output after this input.",
+                        "literal": "Set true to write all input tokens verbatim as UTF-8 without tmux key-name lookup (like `tmux send-keys -l`).",
                         "cursor": "Opaque cursor returned for this same task by bash_run, task_manage(create), or a previous task_input call. Always pass cursor when polling; omitting cursor on a read-only poll replays all retained output from byte 0.",
                         "waitMs": "Max milliseconds to wait for new output or exit (default 5000, max 3600000; without untilExit, returns early after 150ms of quiet once non-echo output arrives, capped at 600ms; context-bound waits cap at 120000ms synchronously, and untilExit waits >= 120000ms detach to durable Wait).",
                         "untilExit": "Set true to wait until a non-persistent task exits rather than returning on new output (invalid for running persistent terminals)."
@@ -103,11 +125,15 @@ impl ToolHandler for TaskInputTool {
             .transpose()?;
         check_observation_cancelled(&call, &params.task, explicit_cursor.unwrap_or_default())?;
 
-        let input_to_send = params.input.as_deref().filter(|text| !text.is_empty());
-        let wrote_input = input_to_send.is_some();
+        let encoded_input = params
+            .input
+            .as_ref()
+            .map(|payload| payload.encode(params.literal))
+            .filter(|bytes| !bytes.is_empty());
+        let wrote_input = encoded_input.is_some();
         let input_generation = explicit_cursor.and_then(|cursor| cursor.generation);
 
-        let (client, mut descriptor, cursor, _lease) = if let Some(input) = input_to_send {
+        let (client, mut descriptor, cursor, _lease) = if let Some(input) = encoded_input.as_deref() {
             require_execute(&call)?;
             if input.len() > MAX_INPUT_BYTES {
                 return Err(ToolError::new("tool.invalidArguments", "input too large"));
@@ -185,7 +211,9 @@ impl ToolHandler for TaskInputTool {
         } else {
             0
         };
-        let echo_input = input_to_send
+        let echo_input = encoded_input
+            .as_deref()
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .filter(|text| until_output && (text.ends_with('\n') || text.ends_with('\r')));
         let observation_generation = (!wrote_input)
             .then_some(cursor.generation)

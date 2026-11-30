@@ -350,12 +350,24 @@ test("classifyToolCall isolates long-running task_input reads as observations", 
         "observation",
     );
     assert.equal(
+        classifyToolCall("task_input", { task: "t-1", untilExit: true, input: [] }),
+        "observation",
+    );
+    assert.equal(
+        classifyToolCall("task_input", { task: "t-1", untilExit: true, input: [""] }),
+        "observation",
+    );
+    assert.equal(
         classifyToolCall("task_input", { task: "t-1", input: null, waitMs: 30_000 }),
         "observation",
     );
 
     assert.equal(
         classifyToolCall("task_input", { task: "t-1", input: "hello\n", untilExit: true, waitMs: 60_000 }),
+        "urgent",
+    );
+    assert.equal(
+        classifyToolCall("task_input", { task: "t-1", input: ["hello", "Enter"], untilExit: true, waitMs: 60_000 }),
         "urgent",
     );
     assert.equal(

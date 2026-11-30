@@ -269,13 +269,15 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
         {
             compact: {
                 description:
-                    "Poll output from a pipe/PTY task (omit input), or send raw UTF-8 to a running PTY and wait. Pass cursor when polling to avoid replaying from byte 0.",
+                    "Poll output from a pipe/PTY task (omit input), or send tmux send-keys tokens to a running PTY and wait. Pass cursor when polling to avoid replaying from byte 0.",
                 taskHandleDescription:
-                    "Poll incremental output from a pipe/PTY task (omit input), or send raw UTF-8 to a running PTY and wait.",
+                    "Poll incremental output from a pipe/PTY task (omit input), or send tmux send-keys tokens to a running PTY and wait.",
                 properties: {
                     cursor:
                         "Opaque cursor from prior output; omit on write to anchor at tail.",
-                    input: 'Raw UTF-8 written verbatim to PTY (no escape decoding); send JSON control chars ("\\r" Enter in TUI/ConPTY, "\\n" line shell, "\\u0003" Ctrl+C, "\\u0004" Ctrl+D, "\\u001b" Esc), never "\\\\r". Omit to poll.',
+                    input: "tmux send-keys token array (no implicit spaces); exact keys (Enter, Tab, BTab, Space, BSpace, Escape, Up/Down/Left/Right, Home/End, PPage/NPage, Insert/Delete, F1-F12, C-c/M-x/S-Up) encode to bytes, others write verbatim UTF-8. Omit to poll.",
+                    literal:
+                        "Write all input tokens verbatim without key-name lookup (like tmux send-keys -l).",
                     task: "Task or terminal ID.",
                     untilExit: "Wait until non-persistent task exits.",
                     waitMs: "Max wait ms (default 5000; without untilExit returns early after 150ms quiet once non-echo output arrives; sync cap 120000; untilExit>=120000 detaches).",

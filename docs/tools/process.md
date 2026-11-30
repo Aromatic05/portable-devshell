@@ -27,14 +27,19 @@ Worker 内部仍返回完整的 `BashRunOutput`；MCP 与 Agent 的模型结果�
 
 ## 交互与轮询：`task_input`
 
-`task_input` 合并了原先的 `task_read` 与 `task_input`，采用与 Codex `write_stdin` 一致的统一接口，输入为 `{ task, input?, cursor?, waitMs?, untilExit? }`：
+`task_input` 合并了原先的 `task_read` 与 `task_input`，输入为 `{ task, input?, literal?, cursor?, waitMs?, untilExit? }`：
 
 ```json
-{"task":"process-…","cursor":"tc2_…","waitMs":5000}
+{"task":"process-…","input":["echo hello","Enter"],"waitMs":5000}
 ```
 
-- 省略 `input` 或传入 `""` 时只轮询/等待新输出而不写入输入；此时可用于 Pipe 命令或 PTY 命令。
-- 传入非空 `input` 时按原始 UTF-8 字节**原样写入** PTY（传输层不做反斜杠转义解码）：控制字符必须以 JSON 控制字符传入（例如 JSON `"\r"` 对应 `0x0d` 作为 TUI/ConPTY 回车、`"\n"` 对应 `0x0a` 用于普通行 shell、`"\u0003"` 为 Ctrl+C、`"\u0004"` 为 Ctrl+D、`"\u001b"` 为 Esc），切勿双重转义为 `"\\r"` 或 `"\\u000a"`（否则会把字面反斜杠直接写进 PTY）。要求目标为 `pty: true` 启动的 PTY 任务或 `task_manage` 创建的持久终端，非 PTY 的 Pipe 命令会拒绝非空输入。
+- 省略 `input` 或传入 `[]`（或旧格式 `""`）时只轮询/等待新输出而不写入输入；此时可用于 Pipe 命令或 PTY 命令。
+- `input` 为 `tmux send-keys` 风格的 token 数组（元素间不自动插入空格）：
+  - 精确匹配为独立元素的按键名会被编码为对应终端字节序列，区分大小写：常用键 `Enter`（`0x0d`）、`Tab`、`BTab` / `S-Tab`、`Space`、`BSpace` / `Backspace`、`Escape` / `Esc`、`Up`/`Down`/`Left`/`Right`、`Home`/`End`、`PPage`/`PageUp`、`NPage`/`PageDown`、`Insert`/`IC`、`Delete`/`DC`、`F1`–`F12`，以及 `C-` / `M-` / `S-` 修饰组合（如 `C-c`、`C-d`、`C-u`、`C-Space`、`M-b`、`M-Enter`、`C-Left`、`S-Up`）；
+  - 其余字符串（包括普通命令、多行文本、以及未命中键名表的文本如 `"enter"` / `"end"` / `"echo End"` / `"C-style"`）按原始 UTF-8 字节原样写入；
+  - 设置 `literal: true`（等价于 `tmux send-keys -l`）可跳过所有键名解析，把数组全部元素原样按 UTF-8 写入；
+  - Worker 内部同时向后兼容直接传入旧格式 `input: string`（原样按 UTF-8 字节写入）。
+  - 要求目标为 `pty: true` 启动的 PTY 任务或 `task_manage` 创建的持久终端，非 PTY 的 Pipe 命令会拒绝非空输入。
 - `cursor` 为绑定到单个任务的不透明字符串，只能和返回它的任务 ID 一起使用（来自 `bash_run`、`task_manage(command="create")` 或上一次 `task_input`）。写入非空 `input` 但省略 `cursor` 时，默认从当前输出尾部开始采集，避免重放整个终端历史；纯读省略 `cursor` 时会从第 0 字节重放全部历史，因此轮询时应始终传回上次返回的 `cursor`。
 - `waitMs` 控制等待时长，默认 `5000`（5 秒）；未指定 `untilExit: true` 时在收到新输出后会短暂聚合（150ms，且总聚合延长不超过 600ms 防止持续日志流拖满 `waitMs`）以减少流式输出轮询风暴。
 - `untilExit: true` 等待非持久任务退出（不可用于持久交互终端，因为持久终端退出会自动重启）；否则在新输出可用或达到 `waitMs` 时返回。

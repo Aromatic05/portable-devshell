@@ -193,7 +193,7 @@ test("Agent model tool projection applies compact hints to core tools and _meta.
     assert.equal(taskInputSchema.properties?.ctxId, undefined);
     assert.deepEqual(taskInputSchema.required, ["task"]);
     assert.equal(taskInputSchema.properties?.task?.description, "Task or terminal ID.");
-    assert.match(taskInputSchema.properties?.input?.description ?? "", /Raw UTF-8/u);
+    assert.match(taskInputSchema.properties?.input?.description ?? "", /tmux send-keys/u);
     assert.match(taskInputSchema.properties?.cursor?.description ?? "", /cursor/u);
     assert.equal(
         taskInputSchema.properties?.customField?.description,
@@ -719,7 +719,12 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
                 additionalProperties: false,
                 properties: {
                     cursor: { default: null, type: ["string", "null"] },
-                    input: { default: null, type: ["string", "null"] },
+                    input: {
+                        default: null,
+                        items: { type: "string" },
+                        type: ["array", "null"],
+                    },
+                    literal: { default: false, type: "boolean" },
                     task: { minLength: 1, type: "string" },
                     untilExit: { default: false, type: "boolean" },
                     waitMs: {
@@ -961,9 +966,12 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
     assert.equal("rows" in remoteTaskManageProps, false);
 
     const taskInput = projected.find((entry) => entry.name === "task_input")!;
-    const taskInputProps = (taskInput.inputSchema as { properties: Record<string, { description?: string }> }).properties;
-    assert.match(taskInputProps.input?.description ?? "", /verbatim.*no escape decoding/u);
-    assert.match(taskInputProps.input?.description ?? "", /never "\\\\r"/u);
+    const taskInputProps = (taskInput.inputSchema as { properties: Record<string, { description?: string; items?: { type?: string }; type?: string }> }).properties;
+    assert.equal(taskInputProps.input?.type, "array");
+    assert.equal(taskInputProps.input?.items?.type, "string");
+    assert.match(taskInputProps.input?.description ?? "", /tmux send-keys/u);
+    assert.equal(taskInputProps.literal?.type, "boolean");
+    assert.match(taskInputProps.literal?.description ?? "", /tmux send-keys -l/u);
 
     const bash = projected.find((entry) => entry.name === "bash_run")!;
     const bashProps = (bash.inputSchema as { properties: Record<string, Record<string, unknown>> }).properties;
