@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { createRequire, registerHooks, type ModuleHooks } from "node:module";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { satisfiesExtensionVersionRange } from "@portable-devshell/extension";
@@ -131,7 +131,8 @@ export class ExtensionHostModuleResolver {
                 );
             }
         }
-        const root = resolve(codeDirectory);
+        // Node canonicalizes file module URLs (including symlinked home/tmp paths).
+        const root = realpathSync(codeDirectory);
         const existing = this.#roots.get(root);
         if (existing === undefined) {
             this.#roots.set(root, {
