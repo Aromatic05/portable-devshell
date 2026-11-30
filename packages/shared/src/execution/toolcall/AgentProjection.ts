@@ -277,7 +277,7 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
                         "Opaque cursor from prior output; omit on write to anchor at tail.",
                     input: "tmux send-keys token array (no implicit spaces); exact keys (Enter, Tab, BTab, Space, BSpace, Escape, Up/Down/Left/Right, Home/End, PPage/NPage, Insert/Delete, F1-F12, C-c/M-x/S-Up) encode to bytes, others write verbatim UTF-8. Omit to poll.",
                     literal:
-                        "Write all input tokens verbatim without key-name lookup (like tmux send-keys -l).",
+                        "Write tokens verbatim, no key lookup (tmux send-keys -l).",
                     task: "Task or terminal ID.",
                     untilExit: "Wait until non-persistent task exits.",
                     waitMs: "Max wait ms (default 5000; without untilExit returns early after 150ms quiet once non-echo output arrives; sync cap 120000; untilExit>=120000 detaches).",

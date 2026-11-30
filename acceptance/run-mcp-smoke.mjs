@@ -176,7 +176,7 @@ try {
         assert.equal(result.result?.structuredContent, undefined);
         return JSON.parse(responseText(result));
     };
-    const noTask = await statelessCall("input-empty", "task_input", { task: "missing", input: "x" });
+    const noTask = await statelessCall("input-empty", "task_input", { task: "missing", input: ["x"] });
     assert.ok(noTask.error, JSON.stringify(noTask));
     await processToolJson("list-before", "task_manage", { command: "list", name: "ignored-extra" });
     const created = await processToolJson("create-terminal", "task_manage", {
@@ -200,7 +200,7 @@ try {
     const task = readField(startedTaskText, /^task=([^\s]+)$/mu, "task");
     const startedCursor = JSON.parse(readField(startedTaskText, /^cursor=(".*")$/mu, "cursor"));
     const finishedRes = await statelessCall("input-task", "task_input", {
-        task, input: "hello\r", cursor: startedCursor, waitMs: 3000, untilExit: true,
+        task, input: ["hello", "Enter"], cursor: startedCursor, waitMs: 3000, untilExit: true,
     });
     assert.equal(finishedRes.error, undefined, JSON.stringify(finishedRes));
     const finishedText = responseText(finishedRes);
