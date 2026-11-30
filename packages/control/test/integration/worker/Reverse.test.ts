@@ -460,12 +460,13 @@ test(
         let terminalStream = attached;
         let terminalVersion = opened.version;
         let terminalClientSeq = 1;
-        // The Process Host answers device-status queries in observation mode
-        // before publishing the corresponding output. Do not send duplicate replies.
+        // The Process Host answers device-status queries in observation mode.
+        // Initial attach may restore a screen snapshot without replaying those
+        // queries. Wait for the default no-profile PowerShell prompt instead.
         if (process.platform === "win32") {
             await waitForTerminal(
                 attached,
-                (_event, output) => output.includes("\u001B[6n"),
+                (_event, output) => /PS [\s\S]*>/u.test(output),
                 () => `worker stdout:\n${workerStdout}\nworker stderr:\n${workerStderr}`,
             );
         }
