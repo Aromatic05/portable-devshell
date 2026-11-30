@@ -13,6 +13,7 @@ import type {
     CodeMethodInvocationContext,
     CodeObjectDescriptor,
     CodeObjectProvider,
+    ToolCallCodeObjectProviderOptions,
 } from "../Api.js";
 
 const RESERVED_TOOL_NAMESPACES = new Set(["environ", "mcpapp", "workspace"]);
@@ -132,12 +133,6 @@ const FALLBACK_WORKER_OBJECTS: readonly CodeObjectDescriptor[] = [
         summary: "Managed background process tasks and terminals.",
     },
 ];
-
-export interface ToolCallCodeObjectProviderOptions {
-    readonly endpoint: Endpoint;
-    readonly instances: InstanceRegistry;
-    readonly toolRegistry: ToolCallRegistry;
-}
 
 export class ToolCallCodeObjectProvider implements CodeObjectProvider {
     readonly #endpoint: Endpoint;

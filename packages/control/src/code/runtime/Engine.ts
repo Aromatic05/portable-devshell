@@ -19,19 +19,10 @@ import {
     type QuickJSWASMModule,
 } from "quickjs-emscripten";
 
+import type { QuickJsEngineLimits } from "../Api.js";
 import { buildBootstrapScript, type CodeBootstrapCatalog } from "../model/Bridge.js";
 
 const JS_EVAL_FLAG_ASYNC = 1 << 7; // QuickJS-NG native top-level await + completion value
-
-export interface QuickJsEngineLimits {
-    readonly maxConcurrentCalls: number;
-    readonly maxLogBytes: number;
-    readonly maxMemoryBytes: number;
-    readonly maxStackBytes: number;
-    readonly maxTimeoutMs: number;
-    readonly maxValueBytes: number;
-    readonly defaultTimeoutMs: number;
-}
 
 export const DEFAULT_QUICKJS_LIMITS: QuickJsEngineLimits = Object.freeze({
     defaultTimeoutMs: 120_000,

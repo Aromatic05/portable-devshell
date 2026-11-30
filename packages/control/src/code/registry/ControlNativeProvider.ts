@@ -1,34 +1,16 @@
 import {
     createProcessTransport,
     toConfigView,
-    type ControlConfig,
-    type Endpoint,
     type JsonValue,
 } from "@portable-devshell/shared";
 
-import type { ContextApi } from "../../context/Api.js";
-import type { ExtensionControlPort } from "../../extension/Api.js";
-import type {
-    InstanceCreatePort,
-    InstanceEditorPort,
-    InstanceRegistry,
-} from "../../instance/Api.js";
 import type {
     CodeExecutionPrincipal,
     CodeMethodInvocationContext,
     CodeObjectDescriptor,
     CodeObjectProvider,
+    ControlNativeCodeObjectProviderOptions,
 } from "../Api.js";
-
-export interface ControlNativeCodeObjectProviderOptions {
-    readonly config?: () => ControlConfig;
-    readonly contexts?: ContextApi;
-    readonly endpoint: Endpoint;
-    readonly extensionControl?: ExtensionControlPort;
-    readonly instanceCreate?: InstanceCreatePort;
-    readonly instanceEditor?: InstanceEditorPort;
-    readonly instances: InstanceRegistry;
-}
 
 const INSTANCE_OBJECT: CodeObjectDescriptor = {
     callable: true,

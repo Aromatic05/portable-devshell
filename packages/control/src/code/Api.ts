@@ -4,8 +4,15 @@ import type {
     CodeEvalRequest,
     CodeEvalResult,
     CodeLogEntry,
+    ControlConfig,
+    Endpoint,
     JsonValue,
 } from "@portable-devshell/shared";
+
+import type { ContextApi } from "../context/Api.js";
+import type { ExtensionControlPort } from "../extension/Api.js";
+import type { InstanceCreatePort, InstanceEditorPort, InstanceRegistry } from "../instance/Api.js";
+import type { ToolCallRegistry } from "../toolcall/Api.js";
 
 export type CodeAudience = "model" | "native";
 export type CodeObjectScopeLevel = "control" | "instance";
@@ -101,4 +108,38 @@ export interface CodePort {
 
 export interface CodeRuntime extends CodePort {
     registerProvider(provider: CodeObjectProvider): () => void;
+}
+
+export interface CodeServiceOptions {
+    readonly contexts?: ContextApi;
+    readonly endpoint?: Endpoint;
+    readonly instances?: InstanceRegistry;
+    readonly limits?: Partial<QuickJsEngineLimits>;
+    readonly providers?: readonly CodeObjectProvider[];
+}
+
+export interface ControlNativeCodeObjectProviderOptions {
+    readonly config?: () => ControlConfig;
+    readonly contexts?: ContextApi;
+    readonly endpoint: Endpoint;
+    readonly extensionControl?: ExtensionControlPort;
+    readonly instanceCreate?: InstanceCreatePort;
+    readonly instanceEditor?: InstanceEditorPort;
+    readonly instances: InstanceRegistry;
+}
+
+export interface ToolCallCodeObjectProviderOptions {
+    readonly endpoint: Endpoint;
+    readonly instances: InstanceRegistry;
+    readonly toolRegistry: ToolCallRegistry;
+}
+
+export interface QuickJsEngineLimits {
+    readonly maxConcurrentCalls: number;
+    readonly maxLogBytes: number;
+    readonly maxMemoryBytes: number;
+    readonly maxStackBytes: number;
+    readonly maxTimeoutMs: number;
+    readonly maxValueBytes: number;
+    readonly defaultTimeoutMs: number;
 }

@@ -7,7 +7,6 @@ import {
     type CodeEvalRequest,
     type CodeEvalResult,
     type Endpoint,
-    type JsonValue,
 } from "@portable-devshell/shared";
 
 import type { ContextApi } from "../context/Api.js";
@@ -19,23 +18,15 @@ import type {
     CodeObjectDescriptor,
     CodeObjectProvider,
     CodeRuntime,
+    CodeServiceOptions,
 } from "./Api.js";
 import { buildBootstrapCatalog } from "./model/Bridge.js";
 import {
     QuickJsEngine,
-    type QuickJsEngineLimits,
     type QuickJsHostBridge,
 } from "./runtime/Engine.js";
 import { emitObjectDts, emitOverviewDts } from "./schema/DtsEmitter.js";
 import { validateMethodInput } from "./schema/Validate.js";
-
-export interface CodeServiceOptions {
-    readonly contexts?: ContextApi;
-    readonly endpoint?: Endpoint;
-    readonly instances?: InstanceRegistry;
-    readonly limits?: Partial<QuickJsEngineLimits>;
-    readonly providers?: readonly CodeObjectProvider[];
-}
 
 export class CodeService implements CodeRuntime {
     readonly #contexts?: ContextApi;

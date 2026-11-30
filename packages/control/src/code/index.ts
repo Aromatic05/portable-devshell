@@ -8,10 +8,9 @@ import type {
     InstanceRegistry,
 } from "../instance/Api.js";
 import type { ToolCallRegistry } from "../toolcall/Api.js";
-import type { CodeObjectProvider, CodeRuntime } from "./Api.js";
+import type { CodeObjectProvider, CodeRuntime, QuickJsEngineLimits } from "./Api.js";
 import { ControlNativeCodeObjectProvider } from "./registry/ControlNativeProvider.js";
 import { ToolCallCodeObjectProvider } from "./registry/ToolCallProvider.js";
-import type { QuickJsEngineLimits } from "./runtime/Engine.js";
 import { CodeService } from "./Service.js";
 
 export interface CreateCodeRuntimeOptions {
