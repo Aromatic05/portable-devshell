@@ -3294,3 +3294,62 @@ fn file_edit_semantic_failure_at_operation_limit_leaves_all_prior_writes_unappli
 
     env.json_command(&["stop", "--instance", instance]);
 }
+
+
+#[test]
+fn file_read_raw_view_returns_unnumbered_content_and_establishes_edit_coverage() {
+    let env = TestEnv::new();
+    let instance = "aromatic-file-read-raw-v2";
+    let payload = "{\n  \"service\": \"auth\",\n  \"replicas\": 3\n}\n";
+    fs::write(env.workspace().join("config.json"), payload).unwrap();
+    start(&env, instance);
+
+    let read = call(
+        &env,
+        instance,
+        "1",
+        "ctx-a",
+        "file_read",
+        json!({ "files": [{ "path": "config.json", "view": "raw" }] }),
+    );
+    assert_eq!(read["type"], "reply", "{read}");
+    let entry = &read["message"]["files"][0];
+    assert_eq!(entry["view"], "raw", "{read}");
+    let content = entry["content"].as_str().expect("raw content string");
+    let parsed: serde_json::Value =
+        serde_json::from_str(content).expect("raw content should parse directly as JSON");
+    assert_eq!(parsed["service"], "auth");
+    assert_eq!(parsed["replicas"], 3);
+
+    // Raw read also establishes file_edit coverage
+    let edited = call(
+        &env,
+        instance,
+        "2",
+        "ctx-a",
+        "file_edit",
+        json!({
+            "changes": "*** Begin Edit\n*** Patch File: config.json\n@@\n   \"service\": \"auth\",\n-  \"replicas\": 3\n+  \"replicas\": 4\n }\n*** End Edit"
+        }),
+    );
+    assert_eq!(edited["type"], "reply", "{edited}");
+    assert_eq!(edited["message"]["operations"][0]["status"], "applied", "{edited}");
+
+    // Selector works with view=raw as well
+    let sliced = call(
+        &env,
+        instance,
+        "3",
+        "ctx-a",
+        "file_read",
+        json!({ "files": [{ "path": "config.json", "view": "raw", "selector": "2-3:raw" }] }),
+    );
+    assert_eq!(sliced["type"], "reply", "{sliced}");
+    assert_eq!(sliced["message"]["files"][0]["view"], "raw");
+    assert_eq!(
+        sliced["message"]["files"][0]["content"],
+        "  \"service\": \"auth\",\n  \"replicas\": 4"
+    );
+
+    env.json_command(&["stop", "--instance", instance]);
+}

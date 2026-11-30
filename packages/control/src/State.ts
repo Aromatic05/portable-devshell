@@ -7,6 +7,8 @@ import {
 
 import type { ArtifactRuntime } from "./artifact/Api.js";
 import { installArtifactTools } from "./artifact/tool/index.js";
+import type { CodePort } from "./code/Api.js";
+import { installCodeTools } from "./code/Public.js";
 import type { ContextEnvironmentRetiredEvent, ContextRuntime } from "./context/Api.js";
 import { installContextTools } from "./context/Public.js";
 import {
@@ -31,6 +33,7 @@ import { installInstanceToolDefinitions } from "./toolcall/index.js";
 export interface ControlStateOptions {
     artifact: ArtifactRuntime;
     builtinExtensionSources?: readonly BuiltinExtensionSource[];
+    code?: CodePort;
     config?: () => ControlConfig;
     contexts: ContextRuntime;
     extensions: ExtensionRuntime;
@@ -112,6 +115,16 @@ export class ControlState {
                 options.instanceChanges,
                 options.toolRegistry,
             ),
+            ...(options.code === undefined
+                ? []
+                : [
+                      installCodeTools(
+                          options.code,
+                          options.instances,
+                          options.instanceChanges,
+                          options.toolRegistry,
+                      ),
+                  ]),
             installInstanceToolDefinitions({
                 changes: options.instanceChanges,
                 hooks: options.toolRegistry,

@@ -14,6 +14,10 @@
             "types": "./dist/domain/cli.d.ts",
             "default": "./dist/domain/cli.js"
         },
+        "./code": {
+            "types": "./dist/domain/code.d.ts",
+            "default": "./dist/domain/code.js"
+        },
         "./artifact": {
             "types": "./dist/domain/artifact.d.ts",
             "default": "./dist/domain/artifact.js"

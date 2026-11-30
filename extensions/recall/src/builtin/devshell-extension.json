@@ -23,6 +23,47 @@
                 "summary": "Inspect retained history for the current model Workspace",
                 "usage": "recall [contexts|calls] [options]"
             }
+        ],
+        "code.objects": [
+            {
+                "id": "recall",
+                "scopeLevel": "control",
+                "summary": "Inspect retained workspace Contexts and ToolCall audit history.",
+                "methods": [
+                    {
+                        "name": "contexts",
+                        "summary": "List retained contexts for a workspace.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "workspace": { "type": "string" },
+                                "instance": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.recall.contexts({ workspace: '/repo' })"
+                    },
+                    {
+                        "name": "calls",
+                        "summary": "Query retained ToolCall history records for a workspace.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "workspace": { "type": "string" },
+                                "instance": { "type": "string" },
+                                "ctxId": { "type": "string" },
+                                "toolName": { "type": "string" },
+                                "status": { "type": "string" },
+                                "limit": { "type": "integer" },
+                                "full": { "type": "boolean" }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                ]
+            }
         ]
     }
 }

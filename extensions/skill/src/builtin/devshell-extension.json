@@ -23,6 +23,69 @@
                 "summary": "Discover and read Skills for the current model workspace",
                 "usage": "skill <list|search|load|inspect|read>"
             }
+        ],
+        "code.objects": [
+            {
+                "id": "skill",
+                "scopeLevel": "control",
+                "summary": "Discover, search, and read layered Agent Skills.",
+                "methods": [
+                    {
+                        "name": "list",
+                        "summary": "List available skills across project, managed, and global catalogs.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "workspace": { "type": "string" } },
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.skill.list()"
+                    },
+                    {
+                        "name": "search",
+                        "summary": "Search skills by name or description.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "query": { "type": "string" },
+                                "workspace": { "type": "string" }
+                            },
+                            "required": ["query"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "load",
+                        "summary": "Load full SKILL.md content and related file list for a skill.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "workspace": { "type": "string" }
+                            },
+                            "required": ["name"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "read",
+                        "summary": "Read an auxiliary file inside a skill directory.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "path": { "type": "string" },
+                                "workspace": { "type": "string" }
+                            },
+                            "required": ["name", "path"],
+                            "additionalProperties": false
+                        }
+                    }
+                ]
+            }
         ]
     }
 }

@@ -9,6 +9,8 @@ pub enum FileReadView {
     Content,
     Metadata,
     Outline,
+    /// Exact unnumbered text lines without `N:` prefixes (ideal for JSON/JSONL or programmatic parsing).
+    Raw,
 }
 
 #[derive(Clone, Copy, Debug, JsonSchema, PartialEq, Eq, Serialize)]
@@ -17,6 +19,7 @@ pub enum FileReadResolvedView {
     Content,
     Metadata,
     Outline,
+    Raw,
 }
 
 #[derive(Clone, Copy, Debug, JsonSchema, PartialEq, Eq, Serialize)]

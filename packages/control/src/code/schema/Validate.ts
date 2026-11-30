@@ -1,7 +1,7 @@
 import type { JsonValue } from "@portable-devshell/shared";
 
 import type { CodeMethodDescriptor } from "../Api.js";
-import { formatMethodSignature } from "./DtsEmitter.js";
+import { formatMethodSignature, resolveJsonPointer } from "./DtsEmitter.js";
 
 export function validateMethodInput(
     namespaceId: string,
@@ -10,7 +10,7 @@ export function validateMethodInput(
 ): JsonValue {
     const schema = method.inputSchema;
     const input = rawInput === undefined ? {} : rawInput;
-    const issues = checkSchema(schema, input, "$");
+    const issues = checkSchema(schema, input, "$", schema, new Set());
     if (issues.length === 0) return input;
     const signature = formatMethodSignature(method, `devshell.${namespaceId}`);
     throw new TypeError(
@@ -22,9 +22,30 @@ function checkSchema(
     schema: JsonValue | undefined,
     value: JsonValue,
     path: string,
+    rootSchema: JsonValue | undefined,
+    seenRefs: ReadonlySet<string>,
 ): string[] {
     if (schema === undefined || schema === null || typeof schema !== "object" || Array.isArray(schema))
         return [];
+
+    if (typeof schema.$ref === "string") {
+        const ref = schema.$ref;
+        if (seenRefs.has(ref)) return [];
+        const resolved = resolveJsonPointer(rootSchema, ref);
+        if (resolved === undefined) return [];
+        const nextSeen = new Set(seenRefs);
+        nextSeen.add(ref);
+        return checkSchema(resolved, value, path, rootSchema, nextSeen);
+    }
+
+    if (Array.isArray(schema.allOf) && schema.allOf.length > 0) {
+        const issues: string[] = [];
+        for (const branch of schema.allOf) {
+            issues.push(...checkSchema(branch, value, path, rootSchema, seenRefs));
+            if (issues.length >= 4) break;
+        }
+        return issues;
+    }
 
     if (Array.isArray(schema.enum) && schema.enum.length > 0) {
         const matched = schema.enum.some((candidate) => deepEqual(candidate, value));
@@ -39,12 +60,16 @@ function checkSchema(
     }
 
     if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-        const ok = schema.anyOf.some((branch) => checkSchema(branch, value, path).length === 0);
+        const ok = schema.anyOf.some(
+            (branch) => checkSchema(branch, value, path, rootSchema, seenRefs).length === 0,
+        );
         if (!ok) return [`${path} does not match any allowed schema variant`];
         return [];
     }
     if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
-        const ok = schema.oneOf.some((branch) => checkSchema(branch, value, path).length === 0);
+        const ok = schema.oneOf.some(
+            (branch) => checkSchema(branch, value, path, rootSchema, seenRefs).length === 0,
+        );
         if (!ok) return [`${path} does not match any allowed schema variant`];
         return [];
     }
@@ -67,7 +92,15 @@ function checkSchema(
     if (type === "array" && Array.isArray(value) && schema.items !== undefined) {
         const issues: string[] = [];
         for (let index = 0; index < value.length; index += 1) {
-            issues.push(...checkSchema(schema.items, value[index]!, `${path}[${index}]`));
+            issues.push(
+                ...checkSchema(
+                    schema.items,
+                    value[index]!,
+                    `${path}[${index}]`,
+                    rootSchema,
+                    seenRefs,
+                ),
+            );
             if (issues.length >= 4) break;
         }
         return issues;
@@ -97,7 +130,13 @@ function checkSchema(
         for (const [key, propSchema] of Object.entries(properties)) {
             if (!(key in value) || value[key] === undefined) continue;
             issues.push(
-                ...checkSchema(propSchema, value[key]!, path === "$" ? key : `${path}.${key}`),
+                ...checkSchema(
+                    propSchema,
+                    value[key]!,
+                    path === "$" ? key : `${path}.${key}`,
+                    rootSchema,
+                    seenRefs,
+                ),
             );
             if (issues.length >= 4) break;
         }
@@ -152,20 +191,19 @@ function describeRuntimeType(value: JsonValue): string {
     return typeof value;
 }
 
-function deepEqual(left: JsonValue, right: JsonValue): boolean {
-    if (left === right) return true;
-    if (typeof left !== typeof right || left === null || right === null) return false;
-    if (Array.isArray(left) && Array.isArray(right)) {
-        return (
-            left.length === right.length &&
-            left.every((item, index) => deepEqual(item, right[index]!))
-        );
+function deepEqual(a: JsonValue, b: JsonValue): boolean {
+    if (a === b) return true;
+    if (typeof a !== typeof b || a === null || b === null) return false;
+    if (Array.isArray(a) || Array.isArray(b)) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
+            return false;
+        return a.every((item, index) => deepEqual(item, b[index]!));
     }
-    if (isRecord(left) && isRecord(right)) {
-        const leftKeys = Object.keys(left);
-        const rightKeys = Object.keys(right);
-        if (leftKeys.length !== rightKeys.length) return false;
-        return leftKeys.every((key) => key in right && deepEqual(left[key]!, right[key]!));
+    if (typeof a === "object" && typeof b === "object") {
+        const aKeys = Object.keys(a);
+        const bKeys = Object.keys(b);
+        if (aKeys.length !== bKeys.length) return false;
+        return aKeys.every((key) => key in b && deepEqual(a[key]!, b[key]!));
     }
     return false;
 }

@@ -29,6 +29,7 @@ export const DEFAULT_QUICKJS_LIMITS: QuickJsEngineLimits = Object.freeze({
     maxConcurrentCalls: 16,
     maxLogBytes: 256 * 1024,
     maxMemoryBytes: 64 * 1024 * 1024,
+    maxQueuedCalls: 128,
     maxStackBytes: 512 * 1024,
     maxTimeoutMs: 600_000,
     maxValueBytes: 256 * 1024,
@@ -168,6 +169,19 @@ export class QuickJsEngine {
 
         const activeDeferreds = new Set<QuickJSDeferredPromise>();
         const activeTimers = new Set<ReturnType<typeof setTimeout>>();
+        const pendingQueue: Array<() => void> = [];
+
+        const pumpQueue = () => {
+            while (
+                !disposed &&
+                !executionController.signal.aborted &&
+                inFlight < limits.maxConcurrentCalls &&
+                pendingQueue.length > 0
+            ) {
+                const next = pendingQueue.shift()!;
+                next();
+            }
+        };
 
         let notifyWaiter: (() => void) | undefined;
         const wake = () => {
@@ -201,57 +215,74 @@ export class QuickJsEngine {
             operation: () => Promise<JsonValue | undefined>,
             countAsCall: boolean,
         ): QuickJSHandle => {
-            if (inFlight >= limits.maxConcurrentCalls) {
+            const maxPending = limits.maxConcurrentCalls + limits.maxQueuedCalls;
+            if (inFlight + pendingQueue.length >= maxPending) {
                 throw new Error(
-                    `Maximum concurrent calls (${limits.maxConcurrentCalls}) exceeded.`,
+                    `Maximum pending host calls (${maxPending}) exceeded.`,
                 );
             }
             const deferred = vm.newPromise();
             activeDeferreds.add(deferred);
-            inFlight += 1;
             if (countAsCall) toolCalls += 1;
 
-            void Promise.resolve()
-                .then(operation)
-                .then(
-                    (result) => {
-                        inFlight = Math.max(0, inFlight - 1);
-                        activeDeferreds.delete(deferred);
-                        if (disposed || executionController.signal.aborted) {
-                            deferred.dispose();
-                            wake();
-                            return;
-                        }
-                        try {
-                            const handle = toQuickJsHandle(vm, result);
-                            deferred.resolve(handle);
-                            handle.dispose();
-                        } catch (error) {
+            const startOperation = () => {
+                if (disposed || executionController.signal.aborted) {
+                    activeDeferreds.delete(deferred);
+                    if (deferred.alive) deferred.dispose();
+                    wake();
+                    return;
+                }
+                inFlight += 1;
+                void Promise.resolve()
+                    .then(operation)
+                    .then(
+                        (result) => {
+                            inFlight = Math.max(0, inFlight - 1);
+                            activeDeferreds.delete(deferred);
+                            if (disposed || executionController.signal.aborted) {
+                                if (deferred.alive) deferred.dispose();
+                                wake();
+                                return;
+                            }
+                            try {
+                                const handle = toQuickJsHandle(vm, result);
+                                deferred.resolve(handle);
+                                handle.dispose();
+                            } catch (error) {
+                                const errHandle = vm.newError(toErrorMessage(error));
+                                deferred.reject(errHandle);
+                                errHandle.dispose();
+                            } finally {
+                                if (deferred.alive) deferred.dispose();
+                                drainPendingJobs(runtime);
+                                pumpQueue();
+                                wake();
+                            }
+                        },
+                        (error: unknown) => {
+                            inFlight = Math.max(0, inFlight - 1);
+                            activeDeferreds.delete(deferred);
+                            if (disposed || executionController.signal.aborted) {
+                                if (deferred.alive) deferred.dispose();
+                                wake();
+                                return;
+                            }
                             const errHandle = vm.newError(toErrorMessage(error));
                             deferred.reject(errHandle);
                             errHandle.dispose();
-                        } finally {
-                            deferred.dispose();
+                            if (deferred.alive) deferred.dispose();
                             drainPendingJobs(runtime);
+                            pumpQueue();
                             wake();
-                        }
-                    },
-                    (error: unknown) => {
-                        inFlight = Math.max(0, inFlight - 1);
-                        activeDeferreds.delete(deferred);
-                        if (disposed || executionController.signal.aborted) {
-                            deferred.dispose();
-                            wake();
-                            return;
-                        }
-                        const errHandle = vm.newError(toErrorMessage(error));
-                        deferred.reject(errHandle);
-                        errHandle.dispose();
-                        deferred.dispose();
-                        drainPendingJobs(runtime);
-                        wake();
-                    },
-                );
+                        },
+                    );
+            };
+
+            if (inFlight < limits.maxConcurrentCalls) {
+                startOperation();
+            } else {
+                pendingQueue.push(startOperation);
+            }
             return deferred.handle;
         };
 
@@ -289,7 +320,8 @@ export class QuickJsEngine {
                 throw evalFailedError(message);
             }
 
-            const promiseHandle = evaluated.value;
+            let promiseHandle = evaluated.value;
+            let unwrapValueProp = evaluated.unwrapValueProp;
             try {
                 while (true) {
                     drainPendingJobs(runtime);
@@ -298,12 +330,44 @@ export class QuickJsEngine {
 
                     const state = vm.getPromiseState(promiseHandle);
                     if (state.type === "fulfilled") {
-                        const raw = extractCompletionValue(
-                            vm,
-                            state.value,
-                            evaluated.unwrapValueProp,
-                        );
-                        state.value.dispose();
+                        let nextPromise: QuickJSHandle | undefined;
+                        let raw: unknown;
+                        try {
+                            if (unwrapValueProp) {
+                                const prop = vm.getProp(state.value, "value");
+                                const inner = vm.getPromiseState(prop);
+                                if (
+                                    inner.type === "pending" ||
+                                    inner.type === "rejected" ||
+                                    !("notAPromise" in inner && inner.notAPromise === true)
+                                ) {
+                                    if (inner.type === "fulfilled" && inner.value.alive) {
+                                        inner.value.dispose();
+                                    } else if (inner.type === "rejected" && inner.error.alive) {
+                                        inner.error.dispose();
+                                    }
+                                    nextPromise = prop;
+                                } else {
+                                    try {
+                                        raw = vm.dump(prop);
+                                    } finally {
+                                        if (prop.alive) prop.dispose();
+                                    }
+                                }
+                            } else {
+                                raw = vm.dump(state.value);
+                            }
+                        } finally {
+                            if (state.value.alive) state.value.dispose();
+                        }
+
+                        if (nextPromise !== undefined) {
+                            if (promiseHandle.alive) promiseHandle.dispose();
+                            promiseHandle = nextPromise;
+                            unwrapValueProp = false;
+                            continue;
+                        }
+
                         const serialized = serializeFinalValue(
                             raw,
                             limits.maxValueBytes,
@@ -319,13 +383,17 @@ export class QuickJsEngine {
                         };
                     }
                     if (state.type === "rejected") {
-                        const message = formatQuickJsError(vm, state.error);
-                        state.error.dispose();
+                        let message: string;
+                        try {
+                            message = formatQuickJsError(vm, state.error);
+                        } finally {
+                            if (state.error.alive) state.error.dispose();
+                        }
                         if (timedOut) throw timeoutError(timeoutMs);
                         if (cancelled) throw cancelledError();
                         throw evalFailedError(message);
                     }
-                    if (inFlight === 0 && activeTimers.size === 0) {
+                    if (inFlight === 0 && pendingQueue.length === 0 && activeTimers.size === 0) {
                         throw evalFailedError(
                             "Script returned an unresolved Promise with no pending host operations.",
                         );
@@ -335,16 +403,22 @@ export class QuickJsEngine {
                     });
                 }
             } finally {
-                promiseHandle.dispose();
+                if (promiseHandle.alive) promiseHandle.dispose();
             }
         } finally {
             disposed = true;
             clearTimeout(timer);
             input.signal?.removeEventListener("abort", onOuterAbort);
             executionController.signal.removeEventListener("abort", onExecutionAbort);
+            if (!executionController.signal.aborted) {
+                executionController.abort(new Error("Code execution finished."));
+            }
+            pendingQueue.length = 0;
             for (const activeTimer of activeTimers) clearTimeout(activeTimer);
             activeTimers.clear();
-            for (const deferred of activeDeferreds) deferred.dispose();
+            for (const deferred of activeDeferreds) {
+                if (deferred.alive) deferred.dispose();
+            }
             activeDeferreds.clear();
             vm.dispose();
             runtime.dispose();
@@ -583,20 +657,6 @@ function evaluateUserSource(
     return evaluated.error !== undefined
         ? { error: evaluated.error }
         : { unwrapValueProp: false, value: evaluated.value };
-}
-
-function extractCompletionValue(
-    vm: QuickJSContext,
-    handle: QuickJSHandle,
-    unwrapValueProp: boolean,
-): unknown {
-    if (!unwrapValueProp) return vm.dump(handle);
-    const prop = vm.getProp(handle, "value");
-    try {
-        return vm.dump(prop);
-    } finally {
-        prop.dispose();
-    }
 }
 
 function serializeFinalValue(

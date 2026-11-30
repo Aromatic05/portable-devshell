@@ -4,6 +4,7 @@ import { CliRenderError } from "../app/Failure.js";
 import { negotiateCliControl } from "../transport/Client.js";
 import type { CliLifecycleManagerLike } from "./control/server/Lifecycle.js";
 import { executeControlLifecycle } from "./control/server/Lifecycle.js";
+import { executeCodeCommand } from "./code/Command.js";
 import { executeConfigCommand } from "./control/server/Config.js";
 import { executeOverviewCommand } from "./control/server/Overview.js";
 import { executeOAuthCommand } from "./control/OAuth.js";
@@ -98,6 +99,7 @@ export async function dispatchCliCommand(
         executeInit,
         executeControlLifecycle,
         executeOverviewCommand,
+        executeCodeCommand,
         executeConfigCommand,
         executeOAuthCommand,
         executeContextLifecycle,
@@ -118,6 +120,7 @@ export async function dispatchCliCommand(
 export function commandUsesControlClient(command: CliParsedCommand): boolean {
     if (
         command.kind === "overview" ||
+        command.kind.startsWith("code.") ||
         command.kind.startsWith("config.") ||
         command.kind.startsWith("approval.") ||
         command.kind.startsWith("oauth.") ||

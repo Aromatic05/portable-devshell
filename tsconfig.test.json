@@ -20,6 +20,9 @@
             "@portable-devshell/extension/cli": [
                 "./packages/extension/src/domain/cli.ts"
             ],
+            "@portable-devshell/extension/code": [
+                "./packages/extension/src/domain/code.ts"
+            ],
             "@portable-devshell/extension/artifact": [
                 "./packages/extension/src/domain/artifact.ts"
             ],

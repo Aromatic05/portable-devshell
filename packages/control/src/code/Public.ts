@@ -1,5 +1,7 @@
 export { createCodeRouteModule } from "./Route.js";
 export { CodeService } from "./Service.js";
+export { codeEvalDefinition, codeEvalToolName } from "./tool/Definition.js";
+export { installCodeTools } from "./tool/Installer.js";
 export {
     ControlNativeCodeObjectProvider,
 } from "./registry/ControlNativeProvider.js";

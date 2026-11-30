@@ -6,6 +6,16 @@ const workspacePackages = new Map([
         new URL("../../../packages/extension/src/index.ts", import.meta.url)
             .href,
     ],
+    [
+        "@portable-devshell/extension/cli",
+        new URL("../../../packages/extension/src/domain/cli.ts", import.meta.url)
+            .href,
+    ],
+    [
+        "@portable-devshell/extension/code",
+        new URL("../../../packages/extension/src/domain/code.ts", import.meta.url)
+            .href,
+    ],
 ]);
 
 registerHooks({

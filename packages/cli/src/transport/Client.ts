@@ -4,6 +4,7 @@ import {
     connectControlChannel,
     createApprovalTransport,
     createCliCommandTransport,
+    createCodeTransport,
     createConfigTransport,
     createInstanceTransport,
     createContextTransport,
@@ -18,6 +19,7 @@ import {
     createTerminalTransport,
     createToolTransport,
     type ApprovalTransport,
+    type CodeTransport,
     type ConfigTransport,
     type InstanceTransport,
     type ContextTransport,
@@ -51,6 +53,7 @@ export interface CliClientOptions extends ControlChannelOptions {}
 export interface CliClients {
     approval(instance: string): ApprovalTransport;
     cli: CliClientCommand;
+    code?: CodeTransport;
     config: ConfigTransport;
     context: ContextTransport;
     contextMessage: MessageTransport;
@@ -78,6 +81,7 @@ export function createCliClients(options: CliClientOptions = {}): CliClients {
             endpoint,
             createCliCommandTransport(endpoint),
         ),
+        code: createCodeTransport(endpoint),
         config: createConfigTransport(endpoint),
         context: createContextTransport(endpoint),
         contextMessage: createMessageTransport(endpoint),

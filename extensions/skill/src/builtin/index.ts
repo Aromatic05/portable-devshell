@@ -3,7 +3,9 @@ import {
     modelCommands,
     nativeCommands,
 } from "@portable-devshell/extension/cli";
+import { objects } from "@portable-devshell/extension/code";
 
+import { createSkillCodeObject } from "./SkillCodeObject.js";
 import { executeSkillCommand } from "./SkillCommand.js";
 import { executeSkillModelCommand } from "./SkillModelCommand.js";
 
@@ -27,4 +29,5 @@ export function activate(context: ExtensionContext): void {
         async (argv, invocation) =>
             await executeSkillModelCommand(context, argv, invocation),
     );
+    context.register(objects, "skill", createSkillCodeObject());
 }

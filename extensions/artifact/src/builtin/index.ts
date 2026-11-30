@@ -3,7 +3,9 @@ import {
     modelCommands,
     nativeCommands,
 } from "@portable-devshell/extension/cli";
+import { objects } from "@portable-devshell/extension/code";
 
+import { createArtifactCodeObject } from "./ArtifactCodeObject.js";
 import { executeArtifactCommand } from "./ArtifactCommand.js";
 import { executeArtifactModelCommand } from "./ArtifactModelCommand.js";
 
@@ -31,4 +33,5 @@ export function activate(context: ExtensionContext): void {
         async (argv, invocation) =>
             await executeArtifactModelCommand(artifacts, argv, invocation),
     );
+    context.register(objects, "artifact", createArtifactCodeObject(artifacts));
 }

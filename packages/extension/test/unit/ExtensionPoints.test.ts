@@ -4,6 +4,8 @@ import test from "node:test";
 import { defineExtensionPoint } from "../../src/index.ts";
 import * as cliApi from "../../src/domain/cli.ts";
 import { modelCommands, nativeCommands } from "../../src/domain/cli.ts";
+import * as codeApi from "../../src/domain/code.ts";
+import { objects as codeObjects, projectCodeObjectToCli } from "../../src/domain/code.ts";
 import * as toolcallApi from "../../src/domain/toolcall.ts";
 import { review, rewrite } from "../../src/domain/toolcall.ts";
 import * as tuiApi from "../../src/domain/tui.ts";
@@ -14,6 +16,7 @@ import { applications, pages as webPages } from "../../src/domain/web.ts";
 test("domain Extension Point descriptors use stable string identity", () => {
     assert.equal(nativeCommands.id, "cli.native-commands");
     assert.equal(modelCommands.id, "cli.model-commands");
+    assert.equal(codeObjects.id, "code.objects");
     assert.equal(applications.id, "web.applications");
     assert.equal(webPages.id, "web.pages");
     assert.equal(tuiPages.id, "tui.pages");
@@ -35,4 +38,6 @@ test("domain leaf runtime exports contain only author-facing point descriptors",
     assert.deepEqual(Object.keys(toolcallApi), ["review", "rewrite"]);
     assert.deepEqual(Object.keys(tuiApi), ["pages"]);
     assert.deepEqual(Object.keys(webApi), ["applications", "pages"]);
+    assert.deepEqual(Object.keys(codeApi).sort(), ["objects", "projectCodeObjectToCli"]);
+    assert.equal(typeof projectCodeObjectToCli, "function");
 });

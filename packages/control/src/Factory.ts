@@ -17,6 +17,7 @@ import {
 } from "@portable-devshell/shared";
 import { ReverseConnections } from "@portable-devshell/core";
 import { createExtensionRuntime } from "./extension/index.js";
+import { CodeExtensionObjectService } from "./extension/Public.js";
 import type { ExtensionRuntime } from "./extension/Api.js";
 import { ExtensionArtifactCapabilityControl } from "./extension/api/cap/artifact/index.js";
 import { ExtensionAssetCapabilityControl } from "./extension/api/cap/asset/index.js";
@@ -415,9 +416,21 @@ export class ControlFactory {
                     await artifact.service.retireInstance(instance.name);
                 },
             );
+            const code = createCodeRuntime({
+                config: () => options.config.require(),
+                contexts: contexts.api,
+                endpoint: internalEndpoint,
+                extensionControl: extensions.control,
+                instanceCreate,
+                instanceEditor,
+                instances: options.instances.registry,
+                providers: [new CodeExtensionObjectService(extensions)],
+                toolRegistry,
+            });
             const state = new ControlState({
                 artifact,
                 builtinExtensionSources: this.#builtinExtensionSources,
+                code,
                 config: () => options.config.require(),
                 contexts,
                 extensions,
@@ -432,16 +445,6 @@ export class ControlFactory {
                     await state.extensions.retireInstanceGeneration(instance.name);
                 },
             );
-            const code = createCodeRuntime({
-                config: () => options.config.require(),
-                contexts: state.contexts.api,
-                endpoint: internalEndpoint,
-                extensionControl: state.extensions.control,
-                instanceCreate,
-                instanceEditor,
-                instances: options.instances.registry,
-                toolRegistry,
-            });
             const composedServer = new ControlServer({
                 http,
                 artifact: state.artifact,

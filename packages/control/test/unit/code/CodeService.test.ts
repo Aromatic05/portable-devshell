@@ -361,15 +361,207 @@ test("CodeService produces self-healing Proxy/schema errors, .d.ts help, and clo
         {
             source: `
                 const s = devshell.session("github");
-                return await s.ping({ hello: "world" });
+                const keys = Object.getOwnPropertyNames(s);
+                const protoOk = Object.getPrototypeOf(s) !== null;
+                const pinged = await s.ping({ hello: "world" });
+                return { keys, pinged, protoOk };
             `,
         },
         { principal: createTestPrincipal() },
     );
     assert.deepEqual(handleResult.value, {
-        handleId: 'handle:"github"',
-        input: { hello: "world" },
-        method: "ping",
+        keys: ["help", "tools"],
+        pinged: {
+            handleId: 'handle:"github"',
+            input: { hello: "world" },
+            method: "ping",
+        },
+        protoOk: true,
     });
     assert.deepEqual(closedHandles, ['handle:"github"']);
+});
+
+test("DtsEmitter and Validate expand JSON Schema $ref/$defs and support method-level drill-down", async () => {
+    const provider: CodeObjectProvider = {
+        describe: () => [
+            {
+                id: "file",
+                methods: [
+                    {
+                        audiences: ["native", "model"],
+                        description:
+                            "Read one or more files from the workspace.\nContent lines include `N:` prefixes; use selector `1-10:raw` for exact ranges.",
+                        inputSchema: {
+                            $defs: {
+                                FileReadRequest: {
+                                    additionalProperties: false,
+                                    properties: {
+                                        path: {
+                                            description: "Workspace-relative file path.",
+                                            type: "string",
+                                        },
+                                        selector: {
+                                            description: "Optional line selector such as 1-20:raw.",
+                                            type: "string",
+                                        },
+                                        view: {
+                                            $ref: "#/$defs/FileReadView",
+                                        },
+                                    },
+                                    required: ["path"],
+                                    type: "object",
+                                },
+                                FileReadView: {
+                                    enum: ["auto", "content", "metadata", "outline"],
+                                    type: "string",
+                                },
+                            },
+                            additionalProperties: false,
+                            properties: {
+                                files: {
+                                    items: { $ref: "#/$defs/FileReadRequest" },
+                                    type: "array",
+                                },
+                            },
+                            required: ["files"],
+                            type: "object",
+                        },
+                        name: "read",
+                        summary: "Read one or more files from the workspace.",
+                    },
+                ],
+                scopeLevel: "instance",
+                summary: "File inspection.",
+            },
+        ],
+        invoke: async () => ({ files: [] }),
+        owns: (id) => id === "file",
+    };
+
+    const service = new CodeService({ providers: [provider] });
+    const principal = createTestPrincipal();
+
+    // Namespace .d.ts expands $ref into structured object fields instead of unknown[]
+    const nsDts = service.describe({ target: "file" }, principal).dts;
+    assert.match(nsDts, /files: \{ path: string; selector\?: string; view\?: "auto" \| "content" \| "metadata" \| "outline" \}\[\]/u);
+
+    // Exact method drill-down renders full untruncated description + field docs
+    const methodDts = service.describe({ target: "file.read" }, principal).dts;
+    assert.match(methodDts, /Content lines include `N:` prefixes/u);
+    assert.match(methodDts, /files\[\]\.selector: Optional line selector/u);
+    assert.match(methodDts, /declare function devshell\.file\.read\(/u);
+
+    // Nested validation resolves $ref and rejects string elements with full expanded signature
+    await assert.rejects(
+        service.eval(
+            {
+                instance: "alpha-local",
+                source: 'await devshell.file.read({ files: ["README.md"] })',
+                workspace: "/repo",
+            },
+            { principal },
+        ),
+        /files\[0\] must be an object \(got string\)[\s\S]*path: string/u,
+    );
+});
+
+test("QuickJsEngine auto-awaits unawaited completion promises and safely disposes abandoned pending calls", async () => {
+    const { closedHandles, provider } = createMockProviders();
+    const failingHandleProvider: CodeObjectProvider = {
+        ...provider,
+        invokeHandle: async (_obj, _handleId, method) => {
+            if (method === "fail") {
+                throw new Error("Remote tool failed cleanly");
+            }
+            return { ok: true, method };
+        },
+    };
+    const service = new CodeService({ providers: [failingHandleProvider] });
+    const principal = createTestPrincipal();
+
+    // Unawaited promise completion value auto-awaits cleanly
+    const resolved = await service.eval(
+        {
+            instance: "alpha-local",
+            source: 'devshell.bash.run({ command: "pwd", delayMs: 15 })',
+            workspace: "/repo",
+        },
+        { principal },
+    );
+    assert.deepEqual(resolved.value, { exitCode: 0, stdout: "alpha-local:/repo:pwd" });
+
+    // Unawaited rejecting handle call produces a clean JS error instead of JS_FreeRuntime abort
+    await assert.rejects(
+        service.eval(
+            { source: 'devshell.session("ops").fail({ x: 1 })' },
+            { principal },
+        ),
+        /Remote tool failed cleanly/u,
+    );
+
+    // Abandoned fire-and-forget pending host promise disposes cleanly without aborting runtime
+    const abandoned = await service.eval(
+        {
+            instance: "alpha-local",
+            source: 'devshell.bash.run({ command: "slow", delayMs: 200 }); 42',
+            workspace: "/repo",
+        },
+        { principal },
+    );
+    assert.equal(abandoned.value, 42);
+    assert.ok(closedHandles.length >= 1);
+});
+
+test("QuickJsEngine queues Promise.all bursts above maxConcurrentCalls instead of throwing", async () => {
+    let active = 0;
+    let peak = 0;
+    const provider: CodeObjectProvider = {
+        describe: () => [
+            {
+                id: "work",
+                methods: [
+                    {
+                        audiences: ["native", "model"],
+                        inputSchema: {
+                            additionalProperties: false,
+                            properties: { id: { type: "number" } },
+                            required: ["id"],
+                            type: "object",
+                        },
+                        name: "step",
+                        summary: "Async step.",
+                    },
+                ],
+                scopeLevel: "control",
+                summary: "Work.",
+            },
+        ],
+        invoke: async (_obj, _method, input) => {
+            active += 1;
+            peak = Math.max(peak, active);
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            active -= 1;
+            return { id: (input as { id: number }).id * 2 };
+        },
+        owns: (id) => id === "work",
+    };
+
+    const service = new CodeService({
+        limits: { maxConcurrentCalls: 4, maxQueuedCalls: 64 },
+        providers: [provider],
+    });
+    const res = await service.eval(
+        {
+            source: `
+                const ids = Array.from({ length: 24 }, (_, i) => i + 1);
+                const out = await Promise.all(ids.map((id) => devshell.work.step({ id })));
+                return out.map((x) => x.id);
+            `,
+        },
+        { principal: createTestPrincipal() },
+    );
+    assert.equal(Array.isArray(res.value) ? res.value.length : 0, 24);
+    assert.equal((res.value as number[])[23], 48);
+    assert.ok(peak <= 4, `expected peak concurrency <= 4, got ${peak}`);
+    assert.ok(peak >= 2, `expected real parallelism >= 2, got ${peak}`);
 });

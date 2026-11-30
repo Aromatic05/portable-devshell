@@ -23,6 +23,100 @@
                 "summary": "Share and inspect artifacts in the current model Context",
                 "usage": "artifact <command>"
             }
+        ],
+        "code.objects": [
+            {
+                "id": "artifact",
+                "scopeLevel": "control",
+                "summary": "Manage artifact shares and cross-instance transfers.",
+                "methods": [
+                    {
+                        "name": "shares",
+                        "summary": "List active artifact shares.",
+                        "audiences": ["native"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                        "example": "await devshell.artifact.shares()"
+                    },
+                    {
+                        "name": "share",
+                        "summary": "Create a temporary public share for an artifact handle or workspace path.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "instance": { "type": "string" },
+                                "workspace": { "type": "string" },
+                                "handle": { "type": "string" },
+                                "path": { "type": "string" },
+                                "expiresInSeconds": { "type": "integer" },
+                                "maxDownloads": { "type": "integer" },
+                                "authorityInstance": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "revoke",
+                        "summary": "Revoke an existing artifact share.",
+                        "audiences": ["native"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "shareId": { "type": "string" } },
+                            "required": ["shareId"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "transfers",
+                        "summary": "List artifact transfers.",
+                        "audiences": ["native"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                    },
+                    {
+                        "name": "transfer",
+                        "summary": "Start a cross-instance artifact transfer.",
+                        "audiences": ["native"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "sourceInstance": { "type": "string" },
+                                "sourceWorkspace": { "type": "string" },
+                                "sourceHandle": { "type": "string" },
+                                "sourcePath": { "type": "string" },
+                                "targetInstance": { "type": "string" },
+                                "targetWorkspace": { "type": "string" },
+                                "targetPath": { "type": "string" },
+                                "overwrite": { "type": "boolean" },
+                                "authorityInstance": { "type": "string" }
+                            },
+                            "required": ["targetInstance", "targetWorkspace", "targetPath"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "transferStatus",
+                        "summary": "Inspect status of an artifact transfer.",
+                        "audiences": ["native"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "transferId": { "type": "string" } },
+                            "required": ["transferId"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "cancelTransfer",
+                        "summary": "Cancel an in-progress artifact transfer.",
+                        "audiences": ["native"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "transferId": { "type": "string" } },
+                            "required": ["transferId"],
+                            "additionalProperties": false
+                        }
+                    }
+                ]
+            }
         ]
     }
 }

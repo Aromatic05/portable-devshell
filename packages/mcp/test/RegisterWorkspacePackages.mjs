@@ -103,6 +103,10 @@ const workspacePackages = new Map([
         new URL("../../extension/src/domain/cli.ts", import.meta.url).href,
     ],
     [
+        "@portable-devshell/extension/code",
+        new URL("../../extension/src/domain/code.ts", import.meta.url).href,
+    ],
+    [
         "@portable-devshell/extension/context",
         new URL("../../extension/src/domain/context.ts", import.meta.url).href,
     ],

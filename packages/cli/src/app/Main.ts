@@ -330,6 +330,7 @@ async function readCliStdin(stdin: NodeJS.ReadableStream): Promise<string> {
 
 const builtinCliCommands = [
     "approval",
+    "code",
     "config",
     "context",
     "debug",
