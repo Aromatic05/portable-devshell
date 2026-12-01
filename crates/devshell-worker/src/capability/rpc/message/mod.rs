@@ -2,7 +2,7 @@ pub mod codec;
 pub mod path;
 
 pub mod error {
-    #[derive(Debug)]
+    #[derive(Clone, Debug)]
     pub struct RpcError {
         pub code: String,
         pub message: String,

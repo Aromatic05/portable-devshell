@@ -61,28 +61,8 @@ impl ProcessHostClient {
     }
 
     pub fn discover() -> Result<Vec<Self>, String> {
-        let root = crate::host::home::devshell_home()?;
-        let entries = match std::fs::read_dir(root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.to_string()),
-        };
         let mut clients = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|error| error.to_string())?;
-            if !entry
-                .file_type()
-                .map_err(|error| error.to_string())?
-                .is_dir()
-            {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            let Ok(instance) = InstanceName::parse(&name) else {
-                continue;
-            };
+        for instance in discover_instance_names()? {
             let paths = InstancePaths::resolve(&instance)?;
             if !ownership_lock(&paths).exists() {
                 continue;
@@ -288,6 +268,34 @@ impl ProcessHostClient {
         params.insert("generation".to_string(), json!(self.handshake.generation));
         request_rpc_stream(&self.endpoint, method, Value::Object(params), timeout)
     }
+}
+
+pub(crate) fn discover_instance_names() -> Result<Vec<InstanceName>, String> {
+    let root = crate::host::home::devshell_home()?;
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut instances = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if let Ok(instance) = InstanceName::parse(&name) {
+            instances.push(instance);
+        }
+    }
+    instances.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    Ok(instances)
 }
 
 fn request(

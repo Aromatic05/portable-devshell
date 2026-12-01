@@ -16,7 +16,8 @@ use crate::capability::artifact::receive::ArtifactReceiveStore;
 use crate::capability::rpc::control::register_control_handlers;
 use crate::capability::rpc::error::RpcError;
 use crate::capability::rpc::notification::{
-    DEFAULT_MAX_NOTIFICATION_BYTES, WorkerNotificationQueue, tool_progress_emitter,
+    DEFAULT_MAX_NOTIFICATION_BYTES, NotificationWakeGuard, WorkerNotificationQueue,
+    tool_progress_emitter,
 };
 use crate::capability::rpc::request::RpcRequest;
 use crate::capability::rpc::response::RpcResponse;
@@ -150,6 +151,18 @@ impl RpcRouter {
     }
     pub fn try_pop_notification(&self) -> Result<Option<serde_json::Value>, String> {
         self.notifications.try_pop()
+    }
+
+    pub fn register_notification_waker(
+        &self,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> NotificationWakeGuard {
+        self.notifications.register_waker(wake)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_test_notification(&self, value: serde_json::Value) {
+        self.notifications.push_json(&value).unwrap();
     }
 
     pub fn cancel_request(&self, request_id: &str) -> Result<bool, RpcError> {

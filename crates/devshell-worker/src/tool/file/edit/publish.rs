@@ -16,8 +16,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FileRenameInfoEx, SetFileInformationByHandle,
 };
 
-use crate::instance::sandbox::path::ResolvedTarget;
-use crate::tool::ToolError;
+use crate::instance::sandbox::path::{ResolvedPath, ResolvedTarget};
+use crate::tool::file::state::{TextFile, TextMetadata};
+use crate::tool::{ToolCancellation, ToolError};
 
 pub enum PublishMode {
     Replace,
@@ -149,6 +150,9 @@ pub fn write_atomic_with(
         write.take().expect("atomic writer is available")(&mut temp)?;
         temp.flush()
             .map_err(|error| ToolError::new("file.writeFailed", error.to_string()))?;
+        temp.as_file()
+            .sync_all()
+            .map_err(|error| ToolError::new("file.writeFailed", error.to_string()))?;
         #[cfg(unix)]
         if let Some(mode) = permissions {
             use std::os::unix::fs::PermissionsExt;
@@ -205,6 +209,160 @@ pub fn write_atomic_with(
     result
 }
 
+pub(super) fn publish_text(
+    resolved: &ResolvedPath,
+    text: &TextFile,
+    expected_revision: Option<&str>,
+    cancellation: &ToolCancellation,
+) -> Result<(), ToolError> {
+    let target = resolved
+        .target()
+        .map_err(|error| ToolError::new("file.writeFailed", error.to_string()))?;
+    #[cfg(unix)]
+    let permissions = expected_revision
+        .map(|_| resolved.metadata())
+        .transpose()
+        .map_err(|error| ToolError::new("file.writeFailed", error.to_string()))?
+        .map(|metadata| metadata.mode());
+    #[cfg(not(unix))]
+    let permissions = None;
+    write_atomic(
+        &target,
+        &text.encoded(),
+        PublishMode::Replace,
+        permissions,
+        || {
+            if let Some(expected_revision) = expected_revision {
+                let current = TextMetadata::inspect_file(
+                    resolved
+                        .open_file()
+                        .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
+                    cancellation,
+                )?;
+                if current.revision != expected_revision {
+                    return Err(ToolError::retryable(
+                        "file.revisionMismatch",
+                        "file changed while preparing the write",
+                    ));
+                }
+            }
+            Ok(())
+        },
+    )
+}
+
+pub(super) fn atomic_move_no_replace_resolved(
+    source: &ResolvedTarget,
+    target: &ResolvedTarget,
+) -> Result<(), ToolError> {
+    if !source.is_anchored() || !target.is_anchored() {
+        return atomic_move_no_replace(source.path(), target.path());
+    }
+    source.hard_link_to(target).map_err(map_move_error)?;
+    if let Err(error) = source.remove() {
+        let _ = target.remove();
+        return Err(ToolError::new("file.writeFailed", error.to_string()));
+    }
+    target
+        .sync_parent()
+        .map_err(|error| ToolError::new("file.writeFailed", error.to_string()))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn atomic_move_no_replace(source: &Path, target: &Path) -> Result<(), ToolError> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let source = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| ToolError::new("file.invalidPath", "source path contains NUL"))?;
+    let target = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| ToolError::new("file.invalidPath", "target path contains NUL"))?;
+    // libc exposes renameat2 only for glibc targets. Invoke the Linux syscall
+    // directly so the same no-replace operation also works in static musl builds.
+    let result = unsafe {
+        nix::libc::syscall(
+            nix::libc::SYS_renameat2,
+            nix::libc::AT_FDCWD,
+            source.as_ptr(),
+            nix::libc::AT_FDCWD,
+            target.as_ptr(),
+            nix::libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    Err(map_move_error(io::Error::last_os_error()))
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn atomic_move_no_replace(source: &Path, target: &Path) -> Result<(), ToolError> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let source = CString::new(source.as_os_str().as_bytes())
+        .map_err(|_| ToolError::new("file.invalidPath", "source path contains NUL"))?;
+    let target = CString::new(target.as_os_str().as_bytes())
+        .map_err(|_| ToolError::new("file.invalidPath", "target path contains NUL"))?;
+    let result =
+        unsafe { nix::libc::renamex_np(source.as_ptr(), target.as_ptr(), nix::libc::RENAME_EXCL) };
+    if result == 0 {
+        return Ok(());
+    }
+    Err(map_move_error(io::Error::last_os_error()))
+}
+
+#[cfg(windows)]
+pub(super) fn atomic_move_no_replace(source: &Path, target: &Path) -> Result<(), ToolError> {
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let source = source
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let target = target
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let result = unsafe { MoveFileExW(source.as_ptr(), target.as_ptr(), 0) };
+    if result != 0 {
+        return Ok(());
+    }
+    Err(map_move_error(io::Error::last_os_error()))
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+pub(super) fn atomic_move_no_replace(_source: &Path, _target: &Path) -> Result<(), ToolError> {
+    Err(ToolError::new(
+        "file.atomicMoveUnsupported",
+        "atomic no-clobber move is unsupported on this operating system",
+    ))
+}
+
+fn map_move_error(error: io::Error) -> ToolError {
+    match error.raw_os_error() {
+        #[cfg(unix)]
+        Some(code) if code == nix::libc::EEXIST => {
+            ToolError::new("file.alreadyExists", "Move to target already exists")
+        }
+        #[cfg(unix)]
+        Some(code) if code == nix::libc::EXDEV => ToolError::new(
+            "file.crossDeviceMoveUnsupported",
+            "Move to requires source and target on the same filesystem",
+        ),
+        #[cfg(windows)]
+        Some(80 | 183) => ToolError::new("file.alreadyExists", "Move to target already exists"),
+        #[cfg(windows)]
+        Some(17) => ToolError::new(
+            "file.crossDeviceMoveUnsupported",
+            "Move to requires source and target on the same filesystem",
+        ),
+        _ => ToolError::new("file.writeFailed", error.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -212,7 +370,21 @@ mod tests {
     use std::io::Read;
     use std::io::Write;
 
-    use super::{PublishMode, new_temp, publish};
+    use super::{PublishMode, atomic_move_no_replace, new_temp, publish};
+
+    #[test]
+    fn atomic_move_never_replaces_an_existing_target() {
+        let directory = crate::testing::temp_dir();
+        let source = directory.path().join("source.txt");
+        let target = directory.path().join("target.txt");
+        fs::write(&source, "source").unwrap();
+        fs::write(&target, "target").unwrap();
+
+        let error = atomic_move_no_replace(&source, &target).unwrap_err();
+        assert_eq!(error.code, "file.alreadyExists");
+        assert_eq!(fs::read_to_string(&source).unwrap(), "source");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "target");
+    }
 
     #[test]
     fn no_clobber_publish_never_replaces_a_racing_target() {
