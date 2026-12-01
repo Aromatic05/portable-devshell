@@ -8,7 +8,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,6 +29,7 @@ pub fn endpoint_may_exist(_path: &Path) -> bool {
 
 pub struct LocalIpcListener {
     accepted: Mutex<Receiver<IoResult<File>>>,
+    nonblocking: AtomicBool,
 }
 
 impl LocalIpcListener {
@@ -49,10 +50,12 @@ impl LocalIpcListener {
             .spawn(move || accept_loop(path, first, sender, private))?;
         Ok(Self {
             accepted: Mutex::new(accepted),
+            nonblocking: AtomicBool::new(false),
         })
     }
 
-    pub fn set_nonblocking(&self, _nonblocking: bool) -> IoResult<()> {
+    pub fn set_nonblocking(&self, nonblocking: bool) -> IoResult<()> {
+        self.nonblocking.store(nonblocking, Ordering::Release);
         Ok(())
     }
 
@@ -61,17 +64,34 @@ impl LocalIpcListener {
             .accepted
             .lock()
             .map_err(|_| Error::other("named pipe listener lock poisoned"))?;
-        match accepted.try_recv() {
-            Ok(Ok(inner)) => Ok(LocalIpcStream { inner, read_timeout_ms: AtomicU64::new(0) }),
-            Ok(Err(error)) => Err(error),
-            Err(TryRecvError::Empty) => Err(Error::new(
-                ErrorKind::WouldBlock,
-                "no named pipe client is ready",
-            )),
-            Err(TryRecvError::Disconnected) => Err(Error::new(
-                ErrorKind::BrokenPipe,
-                "named pipe accept thread stopped",
-            )),
+        if self.nonblocking.load(Ordering::Acquire) {
+            match accepted.try_recv() {
+                Ok(Ok(inner)) => Ok(LocalIpcStream {
+                    inner,
+                    read_timeout_ms: AtomicU64::new(0),
+                }),
+                Ok(Err(error)) => Err(error),
+                Err(TryRecvError::Empty) => Err(Error::new(
+                    ErrorKind::WouldBlock,
+                    "no named pipe client is ready",
+                )),
+                Err(TryRecvError::Disconnected) => Err(Error::new(
+                    ErrorKind::BrokenPipe,
+                    "named pipe accept thread stopped",
+                )),
+            }
+        } else {
+            match accepted.recv() {
+                Ok(Ok(inner)) => Ok(LocalIpcStream {
+                    inner,
+                    read_timeout_ms: AtomicU64::new(0),
+                }),
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(Error::new(
+                    ErrorKind::BrokenPipe,
+                    "named pipe accept thread stopped",
+                )),
+            }
         }
     }
 }

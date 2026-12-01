@@ -33,9 +33,24 @@ pub struct WorkerNotificationQueue {
     max_bytes: usize,
 }
 
+type NotificationWaker = Arc<dyn Fn() + Send + Sync>;
+
 struct WorkerNotificationQueueState {
     bytes: usize,
     notifications: VecDeque<WorkerNotification>,
+    next_waker_id: u64,
+    wakers: Vec<(u64, NotificationWaker)>,
+}
+
+pub struct NotificationWakeGuard {
+    queue: Arc<WorkerNotificationQueue>,
+    id: u64,
+}
+
+impl Drop for NotificationWakeGuard {
+    fn drop(&mut self) {
+        self.queue.unregister_waker(self.id);
+    }
 }
 
 struct WorkerNotification {
@@ -50,8 +65,30 @@ impl WorkerNotificationQueue {
             inner: Mutex::new(WorkerNotificationQueueState {
                 bytes: 0,
                 notifications: VecDeque::new(),
+                next_waker_id: 1,
+                wakers: Vec::new(),
             }),
             max_bytes,
+        }
+    }
+
+    pub fn register_waker(
+        self: &Arc<Self>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> NotificationWakeGuard {
+        let mut inner = self.inner.lock().unwrap();
+        let id = inner.next_waker_id;
+        inner.next_waker_id += 1;
+        inner.wakers.push((id, Arc::new(wake)));
+        NotificationWakeGuard {
+            queue: Arc::clone(self),
+            id,
+        }
+    }
+
+    fn unregister_waker(&self, id: u64) {
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.wakers.retain(|(entry_id, _)| *entry_id != id);
         }
     }
 
@@ -67,30 +104,40 @@ impl WorkerNotificationQueue {
         let bytes = serde_json::to_vec(&value)
             .map_err(|error| error.to_string())?
             .len();
-        let mut inner = self
-            .inner
-            .lock()
-            .map_err(|_| "notification queue lock poisoned".to_string())?;
-        inner.bytes += bytes;
-        inner.notifications.push_back(WorkerNotification {
-            value,
-            bytes,
-            lossy,
-        });
-        while inner.bytes > self.max_bytes && inner.notifications.len() > 1 {
-            if let Some(index) = inner
-                .notifications
-                .iter()
-                .position(|notification| notification.lossy)
-            {
-                if let Some(notification) = inner.notifications.remove(index) {
+        let wakers = {
+            let mut inner = self
+                .inner
+                .lock()
+                .map_err(|_| "notification queue lock poisoned".to_string())?;
+            inner.bytes += bytes;
+            inner.notifications.push_back(WorkerNotification {
+                value,
+                bytes,
+                lossy,
+            });
+            while inner.bytes > self.max_bytes && inner.notifications.len() > 1 {
+                if let Some(index) = inner
+                    .notifications
+                    .iter()
+                    .position(|notification| notification.lossy)
+                {
+                    if let Some(notification) = inner.notifications.remove(index) {
+                        inner.bytes = inner.bytes.saturating_sub(notification.bytes);
+                    }
+                    continue;
+                }
+                if let Some(notification) = inner.notifications.pop_front() {
                     inner.bytes = inner.bytes.saturating_sub(notification.bytes);
                 }
-                continue;
             }
-            if let Some(notification) = inner.notifications.pop_front() {
-                inner.bytes = inner.bytes.saturating_sub(notification.bytes);
-            }
+            inner
+                .wakers
+                .iter()
+                .map(|(_, wake)| Arc::clone(wake))
+                .collect::<Vec<_>>()
+        };
+        for wake in wakers {
+            wake();
         }
         Ok(())
     }
@@ -175,5 +222,25 @@ mod tests {
             Some(Value::String("term-b".into()))
         );
         assert_eq!(queue.try_pop().unwrap(), None);
+    }
+
+    #[test]
+    fn registered_waker_fires_on_push_and_unregisters_on_drop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let queue = Arc::new(WorkerNotificationQueue::new(4096));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&wakes);
+        let guard = queue.register_waker(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        });
+
+        queue.push_json(&Value::String("a".into())).unwrap();
+        queue.push_lossy_json(&Value::String("b".into())).unwrap();
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
+
+        drop(guard);
+        queue.push_json(&Value::String("c".into())).unwrap();
+        assert_eq!(wakes.load(Ordering::SeqCst), 2);
     }
 }

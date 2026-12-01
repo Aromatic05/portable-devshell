@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::capability::artifact::payload::ArtifactPayloadStore;
 use crate::capability::artifact::receive::ArtifactReceiveStore;
 use crate::capability::artifact::store::ArtifactStore;
+use crate::capability::artifact::stream::ArtifactStreamFactory;
 use crate::capability::rpc::codec::{
     decode_request_frame, read_frame, write_frame, write_response,
 };
@@ -110,12 +111,9 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
         Arc::clone(&receives),
         resources,
     ));
-    let endpoint_context = crate::transport::endpoint::EndpointContext::new(
-        &config.instance,
-        Arc::clone(&router),
-        payloads,
-        receives,
-    );
+    let endpoint_context =
+        crate::transport::endpoint::EndpointContext::new(&config.instance, Arc::clone(&router))
+            .with_stream_factory(ArtifactStreamFactory::new(payloads, receives));
     payload_maintenance.schedule_maintenance();
     if config.reverse.is_some() {
         let _ = crate::transport::reverse::state::write(&instance_paths, "connecting", None, None);

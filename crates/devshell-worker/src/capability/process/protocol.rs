@@ -144,11 +144,39 @@ pub(super) struct ResizeInput {
 
 use crate::capability::rpc::{error::RpcError, request::RpcRequest};
 use serde_json::Value;
-pub(super) fn validate_dimensions(cols: u16, rows: u16) -> Result<(), RpcError> {
-    if cols == 0 || rows == 0 || cols > 1000 || rows > 1000 {
-        return Err(invalid("invalid terminal dimensions"));
+
+pub(crate) const MIN_TERMINAL_DIMENSION: u16 = 1;
+pub(crate) const MAX_TERMINAL_DIMENSION: u16 = 1000;
+pub(crate) const MAX_TERMINAL_NAME_LEN: usize = 64;
+
+pub(crate) fn validate_terminal_name(name: &str) -> Result<(), &'static str> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > MAX_TERMINAL_NAME_LEN
+        || !bytes[0].is_ascii_alphanumeric()
+        || !bytes[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(
+            "name must be 1-64 ASCII alphanumeric or ._- characters starting with alphanumeric",
+        );
     }
     Ok(())
+}
+
+pub(crate) fn validate_terminal_dimensions(cols: u16, rows: u16) -> Result<(), &'static str> {
+    if !(MIN_TERMINAL_DIMENSION..=MAX_TERMINAL_DIMENSION).contains(&cols) {
+        return Err("cols must be between 1 and 1000");
+    }
+    if !(MIN_TERMINAL_DIMENSION..=MAX_TERMINAL_DIMENSION).contains(&rows) {
+        return Err("rows must be between 1 and 1000");
+    }
+    Ok(())
+}
+
+pub(super) fn validate_dimensions(cols: u16, rows: u16) -> Result<(), RpcError> {
+    validate_terminal_dimensions(cols, rows).map_err(invalid)
 }
 
 pub(super) fn parse<T: serde::de::DeserializeOwned>(request: &RpcRequest) -> Result<T, RpcError> {
@@ -186,4 +214,36 @@ pub(super) struct ReleaseInput {
 #[serde(deny_unknown_fields)]
 pub(super) struct TerminalRequest<T> {
     pub terminal: T,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_terminal_dimensions_consistently() {
+        assert!(validate_terminal_dimensions(1, 1).is_ok());
+        assert!(validate_terminal_dimensions(2, 1).is_ok());
+        assert!(validate_terminal_dimensions(120, 36).is_ok());
+        assert!(validate_terminal_dimensions(1000, 1000).is_ok());
+
+        assert!(validate_terminal_dimensions(0, 24).is_err());
+        assert!(validate_terminal_dimensions(80, 0).is_err());
+        assert!(validate_terminal_dimensions(1001, 24).is_err());
+        assert!(validate_terminal_dimensions(80, 1001).is_err());
+    }
+
+    #[test]
+    fn validates_terminal_names_consistently() {
+        assert!(validate_terminal_name("a").is_ok());
+        assert!(validate_terminal_name("dev_shell-1.0").is_ok());
+        assert!(validate_terminal_name(&"a".repeat(64)).is_ok());
+
+        assert!(validate_terminal_name("").is_err());
+        assert!(validate_terminal_name("-bad").is_err());
+        assert!(validate_terminal_name("_bad").is_err());
+        assert!(validate_terminal_name(".bad").is_err());
+        assert!(validate_terminal_name("bad name").is_err());
+        assert!(validate_terminal_name(&"a".repeat(65)).is_err());
+    }
 }

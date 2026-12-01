@@ -24,8 +24,6 @@ pub(super) struct Patch(pub(super) Vec<Hunk>);
 #[derive(Debug)]
 pub struct PatchApplication {
     pub normalized: String,
-    #[allow(dead_code)]
-    pub required_lines: BTreeSet<usize>,
     pub unanchored_required_lines: BTreeSet<usize>,
     pub resulting_known_lines: BTreeSet<usize>,
     pub added_lines: usize,
@@ -50,7 +48,6 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
     };
 
     let mut located = Vec::with_capacity(hunks.len());
-    let mut required_lines = BTreeSet::new();
     for (index, hunk) in hunks.iter().enumerate() {
         let anchor = locate_anchor(
             hunk,
@@ -59,9 +56,6 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
             }),
             index,
         )?;
-        if let Some(anchor) = anchor {
-            required_lines.insert(anchor + 1);
-        }
         let candidates = candidate_positions(&lines, hunk, anchor);
         let position = unique_position(&candidates, index, anchor, None)?;
         located.push((position, hunk));
@@ -80,16 +74,12 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
     let mut removed_lines = 0usize;
     for (position, hunk) in &located {
         let changed = changed_span(hunk);
-        for offset in 0..hunk.old_lines.len() {
-            required_lines.insert(position + offset + 1);
-        }
         if hunk.old_lines.is_empty() && !lines.is_empty() {
             let boundary_line = match hunk.boundary {
                 Boundary::Beginning => 1,
                 Boundary::End => lines.len(),
                 Boundary::Anywhere => unreachable!(),
             };
-            required_lines.insert(boundary_line);
             unanchored_required_lines.insert(boundary_line);
         }
         line_edits.push((*position, hunk.old_lines.len(), hunk.new_lines.len()));
@@ -110,7 +100,6 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
     }
     Ok(PatchApplication {
         normalized,
-        required_lines,
         unanchored_required_lines,
         resulting_known_lines,
         added_lines,
@@ -480,13 +469,10 @@ mod tests {
             plan.write(fs::File::open(&path).unwrap(), &mut output, &cancellation)
                 .unwrap();
             assert_eq!(String::from_utf8(output).unwrap(), expected, "{source}");
-            assert_eq!(plan.required_lines, full.required_lines, "{source}");
-            if source.starts_with("@@ BOF") || source.starts_with("@@ EOF") {
-                assert!(
-                    full.required_lines.contains(&2),
-                    "anchor must require read coverage"
-                );
-            }
+            assert_eq!(
+                plan.unanchored_required_lines, full.unanchored_required_lines,
+                "{source}"
+            );
         }
     }
 
@@ -518,14 +504,13 @@ mod tests {
                 }
                 let input = [(p1, old1, new1, "x"), (p2, old2, new2, "y")];
                 let mut patch_lines = Vec::new();
-                let mut required = BTreeSet::new();
+                let mut unanchored_required = BTreeSet::new();
                 for (pos, old_len, new_len, label) in input {
                     patch_lines.push("@@".to_string());
                     if old_len == 1 {
                         patch_lines.push(format!("-{}", source[pos]));
-                        required.insert(pos + 1);
                     } else {
-                        required.insert(if pos == 0 { 1 } else { source.len() });
+                        unanchored_required.insert(if pos == 0 { 1 } else { source.len() });
                     }
                     for n in 0..new_len {
                         patch_lines.push(format!("+{label}{n}"));
@@ -582,8 +567,8 @@ mod tests {
                     expected,
                     "{patch_lines:?}"
                 );
-                assert_eq!(full.required_lines, required);
-                assert_eq!(plan.required_lines, required);
+                assert_eq!(full.unanchored_required_lines, unanchored_required);
+                assert_eq!(plan.unanchored_required_lines, unanchored_required);
                 let generated = rows
                     .iter()
                     .enumerate()
@@ -595,7 +580,7 @@ mod tests {
                     let seen = (1..=source.len())
                         .filter(|i| mask & (1 << (i - 1)) != 0)
                         .collect::<BTreeSet<_>>();
-                    if !required.is_subset(&seen) {
+                    if !unanchored_required.is_subset(&seen) {
                         continue;
                     }
                     let expected_seen = rows

@@ -115,7 +115,7 @@ impl ManagedProcess {
         &self,
         state: &State,
         input: &TerminalCommandInput,
-    ) -> Result<(), RpcError> {
+    ) -> Result<TerminalDescriptor, RpcError> {
         let descriptor = self.terminal_descriptor(state).ok_or_else(not_terminal)?;
         if input.generation != descriptor.generation || input.version != descriptor.version {
             return Err(conflict("Terminal generation or version changed."));
@@ -123,7 +123,8 @@ impl ManagedProcess {
         if state.completion.is_some() {
             return Err(conflict("Terminal has exited."));
         }
-        Self::authorize_controller(state, input.controller.as_deref())
+        Self::authorize_controller(state, input.controller.as_deref())?;
+        Ok(descriptor)
     }
 
     pub fn terminal_write(
@@ -151,34 +152,28 @@ impl ManagedProcess {
         }
         let mut state = self.state.lock().map_err(lock_error)?;
         self.validate_terminal(&state, &input)?;
-        let control = self.control.lock().map_err(lock_error)?.clone();
-        control
-            .resize(cols, rows)
-            .map_err(|error| RpcError::new("terminal.resizeFailed", error))?;
-        state
-            .screen
-            .as_mut()
-            .ok_or_else(not_terminal)?
-            .resize(cols, rows)?;
-        Self::mark_controller_resized(&mut state, input.controller.as_deref());
-        state.version += 1;
-        Ok(accepted(&input, state.version))
+        let version = self.resize_locked(
+            &mut state,
+            cols,
+            rows,
+            input.controller.as_deref(),
+            "terminal.resizeFailed",
+        )?;
+        Ok(accepted(&input, version))
     }
 
     pub fn terminal_kill(
         &self,
         input: TerminalCommandInput,
     ) -> Result<TerminalDescriptor, RpcError> {
-        let state = self.state.lock().map_err(lock_error)?;
-        self.validate_terminal(&state, &input)?;
-        self.closed
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.changed.notify_all();
-        let control = self.control.lock().map_err(lock_error)?.clone();
-        control
-            .kill()
-            .map_err(|error| RpcError::new("terminal.killFailed", error))?;
-        self.terminal_descriptor(&state).ok_or_else(not_terminal)
+        let descriptor = {
+            let state = self.state.lock().map_err(lock_error)?;
+            let descriptor = self.validate_terminal(&state, &input)?;
+            self.mark_closed_locked(&state);
+            descriptor
+        };
+        self.kill_control("terminal.killFailed")?;
+        Ok(descriptor)
     }
 }
 

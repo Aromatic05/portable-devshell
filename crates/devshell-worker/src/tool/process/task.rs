@@ -170,7 +170,8 @@ impl ToolHandler for TaskInputTool {
                     "dataBase64": STANDARD.encode(input),
                     "shellGeneration": input_generation,
                 }),
-            );
+            )
+            .map_err(|failure| format_input_error(failure, &descriptor));
             check_observation_cancelled(&call, &params.task, resume)?;
             written?;
             (client, descriptor, cursor, lease)
@@ -298,6 +299,16 @@ fn resume_cursor(cursor: TaskCursor, descriptor: &Value) -> TaskCursor {
         generation: cursor.generation.or_else(|| descriptor["shellGeneration"].as_u64()),
         ..cursor
     }
+}
+
+fn format_input_error(mut failure: ToolError, descriptor: &Value) -> ToolError {
+    let is_pty = descriptor["pty"]
+        .as_bool()
+        .unwrap_or_else(|| descriptor["tty"].as_bool().unwrap_or(false));
+    if failure.code == "process.stdinClosed" && !is_pty {
+        failure.message = "stdin is closed for non-PTY tasks; use task_manage(command=\"close\", task=...) to stop a running task, or rerun bash_run with pty=true for interactive input".into();
+    }
+    failure
 }
 
 fn check_observation_cancelled(call: &ToolCall, task: &str, cursor: TaskCursor) -> Result<(), ToolError> {

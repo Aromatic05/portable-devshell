@@ -9,8 +9,7 @@ use crate::instance::storage::{InstanceLock, InstancePaths, ensure_dir, ensure_f
 use crate::transport::endpoint::channel::{EndpointPaths, LocalIpcListener};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
 use uuid::Uuid;
 
 pub(crate) fn endpoint(paths: &EndpointPaths) -> PathBuf {
@@ -44,17 +43,16 @@ pub(crate) fn serve(instance: &InstanceName) -> Result<(), String> {
     let listener = LocalIpcListener::bind_private(&endpoint).map_err(|error| error.to_string())?;
     let _endpoint = EndpointGuard(endpoint.clone());
     ensure_file_mode(&endpoint, 0o600)?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| error.to_string())?;
 
     let security_mode = crate::daemon::process::read_security_mode_from_env();
     let host = Arc::new(Host {
         registry: Mutex::new(Registry::default()),
+        reserved_changed: Condvar::new(),
         shell: ShellRuntime::detect().map_err(|error| error.message)?,
         execution: ExecutionConfig::from_env()?,
         policy: build_security_policy(security_mode.clone()),
         instance_root: paths.instance_root,
+        endpoint,
         stopped: AtomicBool::new(false),
         capture_root: paths.state_dir.clone(),
         capture_budget: Arc::new(CaptureBudget::default()),
@@ -69,6 +67,9 @@ pub(crate) fn serve(instance: &InstanceName) -> Result<(), String> {
     while !host.stopped.load(Ordering::Acquire) {
         match listener.accept() {
             Ok(channel) => {
+                if host.stopped.load(Ordering::Acquire) {
+                    break;
+                }
                 channel.set_nonblocking(false).map_err(|error| {
                     format!("failed to set accepted Process Host stream blocking: {error}")
                 })?;
@@ -78,9 +79,6 @@ pub(crate) fn serve(instance: &InstanceName) -> Result<(), String> {
                         eprintln!("process host connection: {error}");
                     }
                 });
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(10));
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error.to_string()),

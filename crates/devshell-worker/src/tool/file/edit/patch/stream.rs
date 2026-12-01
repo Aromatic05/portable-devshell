@@ -20,8 +20,6 @@ struct LocatedHunk {
 #[derive(Debug)]
 pub struct StreamingPatchPlan {
     pub inspection: TextInspection,
-    #[allow(dead_code)]
-    pub required_lines: BTreeSet<usize>,
     pub unanchored_required_lines: BTreeSet<usize>,
     pub resulting_known_lines: BTreeSet<usize>,
     pub added_lines: usize,
@@ -138,13 +136,9 @@ pub(in crate::tool::file::edit) fn plan_streaming(
         Ok(())
     })?;
 
-    let mut required_lines = BTreeSet::new();
     let mut located = Vec::with_capacity(hunks.len());
     for (index, hunk) in hunks.iter().enumerate() {
         let anchor = locate_anchor(hunk, anchors[index].iter().copied(), index)?;
-        if let Some(anchor) = anchor {
-            required_lines.insert(anchor + 1);
-        }
         if hunk.old_lines.is_empty() {
             let position = match hunk.boundary {
                 Boundary::Beginning => 0,
@@ -187,16 +181,12 @@ pub(in crate::tool::file::edit) fn plan_streaming(
     let mut removed_lines = 0usize;
     for edit in &located {
         let changed = changed_span(&edit.hunk);
-        for offset in 0..edit.hunk.old_lines.len() {
-            required_lines.insert(edit.position + offset + 1);
-        }
         if edit.hunk.old_lines.is_empty() && inspection.metadata.total_lines > 0 {
             let boundary_line = match edit.hunk.boundary {
                 Boundary::Beginning => 1,
                 Boundary::End => inspection.metadata.total_lines,
                 Boundary::Anywhere => unreachable!(),
             };
-            required_lines.insert(boundary_line);
             unanchored_required_lines.insert(boundary_line);
         }
         line_edits.push((
@@ -211,7 +201,6 @@ pub(in crate::tool::file::edit) fn plan_streaming(
     let resulting_known_lines = generated_coverage(&line_edits);
     Ok(StreamingPatchPlan {
         inspection,
-        required_lines,
         unanchored_required_lines,
         resulting_known_lines,
         added_lines,

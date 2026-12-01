@@ -1,5 +1,6 @@
-use super::super::protocol::{MAX_INPUT_BYTES, SpawnInput};
-use super::super::protocol::{invalid, serialize, validate_dimensions};
+use super::super::protocol::{
+    MAX_INPUT_BYTES, SpawnInput, invalid, serialize, validate_dimensions, validate_terminal_name,
+};
 use super::super::resource::{ManagedProcess, SpawnSpec};
 use super::Host;
 use crate::capability::rpc::error::RpcError;
@@ -8,7 +9,7 @@ use crate::instance::sandbox::path::{
     resolve_existing_target,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,9 +21,36 @@ const MAX_RESOURCES: usize = 64;
 pub(super) struct Registry {
     pub(super) processes: BTreeMap<String, Arc<ManagedProcess>>,
     pub(super) order: VecDeque<String>,
+    reserved: BTreeSet<String>,
     retiring: bool,
     // Named references transfer from a creating ToolCall to a committed Wait.
     wait_pins: BTreeMap<String, String>,
+}
+
+struct SpawnReservation<'a> {
+    host: &'a Host,
+    id: Option<String>,
+}
+
+impl SpawnReservation<'_> {
+    fn disarm(&mut self) {
+        self.id = None;
+    }
+}
+
+impl Drop for SpawnReservation<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            let mut registry = self
+                .host
+                .registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if registry.reserved.remove(&id) {
+                self.host.reserved_changed.notify_all();
+            }
+        }
+    }
 }
 
 impl Host {
@@ -31,7 +59,7 @@ impl Host {
             return Err(invalid("command is required"));
         }
         if let Some(name) = input.name.as_deref() {
-            validate_name(name)?;
+            validate_terminal_name(name).map_err(invalid)?;
         }
         if input
             .stdin
@@ -100,40 +128,6 @@ impl Host {
             input.env = env;
         }
 
-        let mut registry = self.registry.lock().map_err(lock_error)?;
-        if registry.retiring {
-            return Err(RpcError::new(
-                "process.retiring",
-                "process host is retiring",
-            ));
-        }
-        while registry.processes.len() >= MAX_RESOURCES {
-            // Live persistent terminals stay in "running" state across shell
-            // respawns, so they are protected automatically. Once explicitly
-            // closed (or permanently failed), their slot becomes reclaimable.
-            let Some(index) = registry
-                .order
-                .iter()
-                .position(|id| {
-                    let process = &registry.processes[id];
-                    // A retained RPC owns an Arc until its caller finishes
-                    // observing the task, including across capture pages.
-                    Arc::strong_count(process) == 1
-                        && !registry.wait_pins.values().any(|task| task == id)
-                        && process.descriptor().state != "running"
-                })
-            else {
-                return Err(RpcError::new(
-                    "process.resourceLimit",
-                    "all process slots are active or retained",
-                ));
-            };
-            let id = registry
-                .order
-                .remove(index)
-                .expect("finished process index");
-            registry.processes.remove(&id);
-        }
         let id = input
             .id
             .unwrap_or_else(|| format!("process-{}", Uuid::new_v4()));
@@ -143,12 +137,57 @@ impl Host {
         {
             return Err(invalid("invalid process id"));
         }
-        if registry.processes.contains_key(&id) {
-            return Err(RpcError::new(
-                "process.duplicateId",
-                "process id already exists",
-            ));
-        }
+
+        // Reserve the process ID and slot under the registry lock, then release
+        // the lock before spawning OS processes, PTYs, and reader/writer threads.
+        let mut reservation = {
+            let mut registry = self.registry.lock().map_err(lock_error)?;
+            if registry.retiring {
+                return Err(RpcError::new(
+                    "process.retiring",
+                    "process host is retiring",
+                ));
+            }
+            if registry.processes.contains_key(&id) || registry.reserved.contains(&id) {
+                return Err(RpcError::new(
+                    "process.duplicateId",
+                    "process id already exists",
+                ));
+            }
+            while registry.processes.len() + registry.reserved.len() >= MAX_RESOURCES {
+                // Live persistent terminals stay in "running" state across shell
+                // respawns, so they are protected automatically. Once explicitly
+                // closed (or permanently failed), their slot becomes reclaimable.
+                let Some(index) = registry
+                    .order
+                    .iter()
+                    .position(|existing| {
+                        let process = &registry.processes[existing];
+                        // A retained RPC owns an Arc until its caller finishes
+                        // observing the task, including across capture pages.
+                        Arc::strong_count(process) == 1
+                            && !registry.wait_pins.values().any(|task| task == existing)
+                            && process.descriptor().state != "running"
+                    })
+                else {
+                    return Err(RpcError::new(
+                        "process.resourceLimit",
+                        "all process slots are active or retained",
+                    ));
+                };
+                let evicted = registry
+                    .order
+                    .remove(index)
+                    .expect("finished process index");
+                registry.processes.remove(&evicted);
+            }
+            registry.reserved.insert(id.clone());
+            SpawnReservation {
+                host: self,
+                id: Some(id.clone()),
+            }
+        };
+
         let process = ManagedProcess::spawn(
             id.clone(),
             SpawnSpec {
@@ -170,8 +209,35 @@ impl Host {
             },
         )?;
         let descriptor = process.descriptor();
-        registry.order.push_back(id.clone());
-        registry.processes.insert(id, Arc::clone(&process));
+
+        let retired = {
+            let mut registry = match self.registry.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => {
+                    let _ = process.kill();
+                    return Err(lock_error(poisoned));
+                }
+            };
+            if registry.retiring {
+                true
+            } else {
+                registry.reserved.remove(&id);
+                reservation.disarm();
+                registry.order.push_back(id.clone());
+                registry.processes.insert(id, Arc::clone(&process));
+                self.reserved_changed.notify_all();
+                false
+            }
+        };
+        if retired {
+            let _ = process.kill();
+            let _ = process.wait_done(Duration::from_secs(5));
+            drop(reservation);
+            return Err(RpcError::new(
+                "process.retiring",
+                "process host is retiring",
+            ));
+        }
         Ok((serialize(descriptor)?, process))
     }
 
@@ -229,6 +295,21 @@ impl Host {
                 ));
             }
         }
+        let registry = self.registry.lock().map_err(lock_error)?;
+        let (registry, _) = self
+            .reserved_changed
+            .wait_timeout_while(
+                registry,
+                deadline.saturating_duration_since(Instant::now()),
+                |registry| !registry.reserved.is_empty(),
+            )
+            .map_err(lock_error)?;
+        if !registry.reserved.is_empty() {
+            return Err(RpcError::new(
+                "process.retireTimeout",
+                "an in-flight process spawn has not finished draining",
+            ));
+        }
         Ok(())
     }
 }
@@ -239,21 +320,4 @@ pub(super) fn lock_error<T>(_: std::sync::PoisonError<T>) -> RpcError {
 
 pub(super) fn io_error(error: std::io::Error) -> RpcError {
     RpcError::new("process.ioFailed", error.to_string())
-}
-
-fn validate_name(name: &str) -> Result<(), RpcError> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > 64 {
-        return Err(invalid("invalid process name"));
-    }
-    if !bytes[0].is_ascii_alphanumeric() {
-        return Err(invalid("invalid process name"));
-    }
-    if !bytes[1..]
-        .iter()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err(invalid("invalid process name"));
-    }
-    Ok(())
 }

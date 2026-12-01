@@ -262,6 +262,7 @@ impl ManagedProcess {
                                         .lock()
                                         .expect("process control lock poisoned");
                                     if observed.closed.load(Ordering::Acquire) {
+                                        state.input.take();
                                         true
                                     } else {
                                         if let Some(screen) = state.screen.as_ref() {
@@ -286,7 +287,6 @@ impl ManagedProcess {
                                     }
                                 };
                                 if closed_during_spawn {
-                                    observed.state.lock().expect("process state lock poisoned").input.take();
                                     let _ = new_control.kill();
                                     let _ = new_control.wait();
                                     drop(terminal.writer);
@@ -316,11 +316,11 @@ impl ManagedProcess {
                                 continue;
                             }
                             Err(error) => {
-                                observed.state.lock().expect("process state lock poisoned").input.take();
                                 let mut state = observed
                                     .state
                                     .lock()
                                     .expect("process state lock poisoned");
+                                state.input.take();
                                 state.completion = Some(Err(ProcessFailure::io(error.message)));
                                 state.version += 1;
                                 observed.changed.notify_all();

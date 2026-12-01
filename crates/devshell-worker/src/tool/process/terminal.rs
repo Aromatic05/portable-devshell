@@ -1,6 +1,7 @@
 use super::model::TaskCursor;
 use super::scope::*;
 use crate::capability::process::client::ProcessHostClient;
+use crate::capability::process::{validate_terminal_dimensions, validate_terminal_name};
 use crate::instance::InstanceName;
 use crate::instance::storage::InstancePaths;
 use crate::tool::contract::{catalog_entry_with_meta, serialize};
@@ -286,24 +287,13 @@ impl ToolHandler for TerminalTool {
                             ..
                         } = params;
                         if let Some(name) = name.as_deref() {
-                            validate_terminal_name(name)?;
+                            validate_terminal_name(name)
+                                .map_err(|message| ToolError::new("tool.invalidArguments", message))?;
                         }
-                        if let Some(cols) = cols
-                            && (cols == 0 || cols > 1000)
-                        {
-                            return Err(ToolError::new(
-                                "tool.invalidArguments",
-                                "cols must be between 1 and 1000",
-                            ));
-                        }
-                        if let Some(rows) = rows
-                            && (rows == 0 || rows > 1000)
-                        {
-                            return Err(ToolError::new(
-                                "tool.invalidArguments",
-                                "rows must be between 1 and 1000",
-                            ));
-                        }
+                        let effective_cols = cols.unwrap_or(DEFAULT_TERMINAL_COLS);
+                        let effective_rows = rows.unwrap_or(DEFAULT_TERMINAL_ROWS);
+                        validate_terminal_dimensions(effective_cols, effective_rows)
+                            .map_err(|message| ToolError::new("tool.invalidArguments", message))?;
                         if let Some(cwd) = cwd.as_deref()
                             && cwd.trim().is_empty()
                         {
@@ -339,8 +329,8 @@ impl ToolHandler for TerminalTool {
                                 "name": name,
                                 "cwd": cwd.unwrap_or_else(|| "./".into()),
                                 "workspace": (!call.stateless).then_some(&call.workspace),
-                                "cols": cols.unwrap_or(DEFAULT_TERMINAL_COLS),
-                                "rows": rows.unwrap_or(DEFAULT_TERMINAL_ROWS),
+                                "cols": effective_cols,
+                                "rows": effective_rows,
                             }),
                         )?;
                         let result = summarize(&created).and_then(|task| {
@@ -381,23 +371,6 @@ impl ToolHandler for TerminalTool {
             }
         }
     }
-}
-
-fn validate_terminal_name(name: &str) -> Result<(), ToolError> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 64
-        || !bytes[0].is_ascii_alphanumeric()
-        || !bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err(ToolError::new(
-            "tool.invalidArguments",
-            "name must be 1-64 ASCII alphanumeric or ._- characters starting with alphanumeric",
-        ));
-    }
-    Ok(())
 }
 
 fn summarize(descriptor: &Value) -> Result<TaskSummary, ToolError> {
@@ -505,10 +478,10 @@ mod tests {
     }
 
     #[test]
-    fn task_manage_params_reject_unknown_fields_but_allow_known_cross_command_fields() {
+    fn task_manage_params_reject_unknown_fields_and_ignore_known_cross_command_fields() {
         let parsed: ManageParams = serde_json::from_value(json!({
             "command": "create",
-            "task": "t-1",
+            "task": "ignored-for-create",
             "name": "shell-a",
             "cwd": "./",
             "shell": "/bin/sh",

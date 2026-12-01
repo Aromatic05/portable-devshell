@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::capability::process::client::ProcessHostClient;
+use crate::capability::process::{validate_terminal_dimensions, validate_terminal_name};
 use crate::capability::rpc::{error::RpcError, notification::WorkerNotificationQueue};
 use crate::instance::{InstanceName, sandbox::SecurityPolicy, storage::InstancePaths};
 use crate::transport::endpoint::channel::EndpointPaths;
@@ -124,6 +125,8 @@ impl TerminalManager {
             "stdin": input.command.filter(|command| !command.is_empty()).map(|command| format!("{command}\r")),
         });
         if let Some(name) = input.name.filter(|name| !name.is_empty()) {
+            validate_terminal_name(&name)
+                .map_err(|message| RpcError::new("target.invalid", message))?;
             spawn_params["name"] = json!(name);
         }
         let created = client.call_rpc("process.v1.spawn", spawn_params, TIMEOUT)?;
@@ -273,11 +276,6 @@ fn host_error(error: impl std::fmt::Display) -> RpcError {
 }
 
 fn validate_dimensions(cols: u16, rows: u16) -> Result<(), RpcError> {
-    if cols < 2 || rows < 1 {
-        return Err(RpcError::new(
-            "target.invalid",
-            "Terminal dimensions are invalid.",
-        ));
-    }
-    Ok(())
+    validate_terminal_dimensions(cols, rows)
+        .map_err(|message| RpcError::new("target.invalid", message))
 }
