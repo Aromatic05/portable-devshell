@@ -1,4 +1,7 @@
-import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import type {
+    ExtensionContext,
+    ExtensionJsonValue,
+} from "@portable-devshell/extension";
 import type {
     CodeObjectBinding,
     CodeObjectInvocationContext,
@@ -11,8 +14,17 @@ import {
     searchSkills,
     type SkillCatalogOptions,
 } from "./SkillCatalog.js";
+import {
+    modelListSkills,
+    modelLoadSkill,
+    modelReadSkillFile,
+    modelSearchSkills,
+    type ModelSkillSessionTarget,
+} from "./SkillModelCommand.js";
 
-export function createSkillCodeObject(): CodeObjectBinding {
+export function createSkillCodeObject(
+    extension?: ExtensionContext,
+): CodeObjectBinding {
     return {
         invoke: async (
             method: string,
@@ -21,6 +33,63 @@ export function createSkillCodeObject(): CodeObjectBinding {
         ): Promise<ExtensionJsonValue> => {
             context.signal.throwIfAborted();
             const args = asRecord(input);
+
+            if (context.audience === "model") {
+                if (optionalString(args, "workspace") !== undefined) {
+                    throw new TypeError(
+                        'Model devshell.skill does not accept a custom "workspace" argument.',
+                    );
+                }
+                if (
+                    extension === undefined ||
+                    context.instance === undefined ||
+                    context.workspace === undefined
+                ) {
+                    throw new Error(
+                        "Model devshell.skill requires a bound instance and workspace.",
+                    );
+                }
+                const target: ModelSkillSessionTarget = {
+                    ...(context.allowedExtensions === undefined
+                        ? {}
+                        : { allowedExtensions: context.allowedExtensions }),
+                    instance: context.instance,
+                    ...(context.remoteAccess === undefined
+                        ? {}
+                        : { remoteAccess: context.remoteAccess }),
+                    signal: context.signal,
+                    workspace: context.workspace,
+                };
+                switch (method) {
+                    case "list":
+                        return (await modelListSkills(
+                            extension,
+                            target,
+                        )) as unknown as ExtensionJsonValue;
+                    case "search":
+                        return (await modelSearchSkills(
+                            extension,
+                            target,
+                            requireString(args, "query"),
+                        )) as unknown as ExtensionJsonValue;
+                    case "load":
+                        return await modelLoadSkill(
+                            extension,
+                            target,
+                            requireString(args, "name"),
+                        );
+                    case "read":
+                        return await modelReadSkillFile(
+                            extension,
+                            target,
+                            requireString(args, "name"),
+                            requireString(args, "path"),
+                        );
+                    default:
+                        throw new TypeError(`Unknown skill method: ${method}`);
+                }
+            }
+
             const workspace =
                 optionalString(args, "workspace") ??
                 context.workspace ??

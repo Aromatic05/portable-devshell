@@ -105,7 +105,13 @@ export type PiToolLike = ToolDefinition<
     Record<string, unknown>
 >;
 
+export interface DevshellPiSkillPolicy {
+    readonly allowedExtensions?: readonly string[];
+    readonly remoteAccess?: boolean;
+}
+
 export interface DevshellPiToolSession {
+    readonly skillPolicy?: DevshellPiSkillPolicy;
     readonly target: DevshellPiTarget;
     readonly modelTools: readonly AgentModelToolDefinition[];
     readonly tools: readonly DevshellPiToolDefinition[];
@@ -299,6 +305,14 @@ export function createDevshellPiWorkspaceBridge(
 
     const fetchResources = async () => {
         const generation = ++resourceGeneration;
+        const skillPolicy = {
+            ...(session.skillPolicy?.allowedExtensions === undefined
+                ? {}
+                : { allowedExtensions: session.skillPolicy.allowedExtensions }),
+            remoteAccess:
+                session.skillPolicy?.remoteAccess ??
+                hasRemoteToolRouting(catalog),
+        };
         const loaded = await loadDevshellPiWorkspaceResources(
             session.target,
             toolNames,
@@ -308,6 +322,7 @@ export function createDevshellPiWorkspaceBridge(
                     input,
                     `pi-resource-generation-${generation}-${operationId}`,
                 ),
+            skillPolicy,
         );
         if (resources === undefined) {
             resources = loaded;
@@ -622,6 +637,25 @@ function structuredPiToolErrorResult(error: PiToolErrorPayload): JsonValue {
 
 function isNamespacedToolErrorCode(code: string): boolean {
     return /^[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/u.test(code);
+}
+
+function hasRemoteToolRouting(
+    tools: readonly DevshellPiToolDefinition[],
+): boolean {
+    return tools.some((tool) => {
+        if (tool.name === "code_eval") return false;
+        const schema = tool.inputSchema;
+        if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+            return false;
+        }
+        const properties = schema.properties;
+        return (
+            typeof properties === "object" &&
+            properties !== null &&
+            !Array.isArray(properties) &&
+            Object.hasOwn(properties, "instance")
+        );
+    });
 }
 
 function resolveFileEditFreeformMode(

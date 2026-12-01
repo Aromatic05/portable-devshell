@@ -18,6 +18,7 @@ export interface DevshellPiContextFile {
 
 export interface DevshellPiWorkspaceSkill {
     content: string;
+    loadVia?: "control-catalog";
     resource: Skill;
 }
 
@@ -49,14 +50,22 @@ const PI_CONTEXT_FILE_NAMES = [
 ] as const;
 
 const PI_PROJECT_SKILLS = "./.pi/skills/";
+const AGENTS_PROJECT_SKILLS = "./.agents/skills/";
 const PI_PROJECT_PROMPTS = "./.pi/prompts/";
 const PI_PROJECT_SKILLS_DIRECTORY = "./.pi/skills";
+const AGENTS_PROJECT_SKILLS_DIRECTORY = "./.agents/skills";
 const PI_PROJECT_PROMPTS_DIRECTORY = "./.pi/prompts";
+
+export interface DevshellPiWorkspaceResourceOptions {
+    readonly allowedExtensions?: readonly string[];
+    readonly remoteAccess?: boolean;
+}
 
 export async function loadDevshellPiWorkspaceResources(
     target: DevshellPiTarget,
     toolNames: ReadonlySet<string>,
     callTool: DevshellPiToolCall,
+    options?: DevshellPiWorkspaceResourceOptions,
 ): Promise<DevshellPiWorkspaceResources> {
     if (!toolNames.has("file_glob") || !toolNames.has("file_read")) {
         const contextFiles = await loadDevshellPiWorkspaceContext(
@@ -66,54 +75,77 @@ export async function loadDevshellPiWorkspaceResources(
         );
         return { contextFiles, prompts: [], skills: [] };
     }
-    const [contextFiles, resourcePaths] = await Promise.all([
+    const [contextFiles, resourcePaths, managedSkills] = await Promise.all([
         loadDevshellPiWorkspaceContext(target, toolNames, callTool),
         projectResourcePaths(toolNames, callTool),
+        loadDevshellManagedSkills(target, callTool, options),
     ]);
-    if (resourcePaths.length === 0)
-        return { contextFiles, prompts: [], skills: [] };
-    const found = asRecord(
-        await callTool(
-            "file_glob",
-            {
-                gitignore: true,
-                hidden: true,
-                patterns: resourcePaths,
-                type: "file",
-            },
-            "pi-resources-glob",
-        ),
-    );
-    const paths = Array.isArray(found?.entries)
-        ? found.entries.flatMap((value) => {
-              const entry = asRecord(value);
-              return entry?.type === "file" && typeof entry.path === "string"
-                  ? [normalizeResourcePath(entry.path)]
-                  : [];
-          })
-        : [];
-    const skillPaths = selectProjectSkillPaths(paths);
-    const promptPaths = [...new Set(paths.filter(isProjectPromptPath))].sort();
     const skills: DevshellPiWorkspaceSkill[] = [];
+    const seenSkillNames = new Set<string>();
     const prompts: PromptTemplate[] = [];
-    let readIndex = 0;
-    for (const path of skillPaths) {
-        const content = await readCompleteTextFile(
-            path,
-            callTool,
-            `pi-resource-read-${++readIndex}`,
+    if (resourcePaths.length > 0) {
+        const found = asRecord(
+            await callTool(
+                "file_glob",
+                {
+                    gitignore: true,
+                    hidden: true,
+                    patterns: resourcePaths,
+                    type: "file",
+                },
+                "pi-resources-glob",
+            ),
         );
-        const skill = toProjectSkill(target, path, content);
-        if (skill !== undefined) skills.push(skill);
+        const paths = Array.isArray(found?.entries)
+            ? found.entries.flatMap((value) => {
+                  const entry = asRecord(value);
+                  return entry?.type === "file" && typeof entry.path === "string"
+                      ? [normalizeResourcePath(entry.path)]
+                      : [];
+              })
+            : [];
+        const agentSkillPaths = selectAgentProjectSkillPaths(paths);
+        const piSkillPaths = selectProjectSkillPaths(paths);
+        const skillPaths = [...agentSkillPaths, ...piSkillPaths];
+        const promptPaths = [...new Set(paths.filter(isProjectPromptPath))].sort();
+        let readIndex = 0;
+        for (const path of skillPaths) {
+            const content = await readCompleteTextFile(
+                path,
+                callTool,
+                `pi-resource-read-${++readIndex}`,
+            );
+            const skill = toProjectSkill(target, path, content, options);
+            if (skill !== undefined && !seenSkillNames.has(skill.resource.name)) {
+                seenSkillNames.add(skill.resource.name);
+                skills.push(skill);
+            }
+        }
+        for (const path of promptPaths) {
+            const content = await readCompleteTextFile(
+                path,
+                callTool,
+                `pi-resource-read-${++readIndex}`,
+            );
+            const prompt = toProjectPrompt(target, path, content);
+            if (prompt !== undefined) prompts.push(prompt);
+        }
     }
-    for (const path of promptPaths) {
-        const content = await readCompleteTextFile(
-            path,
-            callTool,
-            `pi-resource-read-${++readIndex}`,
-        );
-        const prompt = toProjectPrompt(target, path, content);
-        if (prompt !== undefined) prompts.push(prompt);
+    for (const skill of managedSkills) {
+        if (seenSkillNames.has(skill.resource.name)) continue;
+        seenSkillNames.add(skill.resource.name);
+        skills.push(skill);
+    }
+    const controlCatalogSkills = await loadControlCatalogSkills(
+        toolNames,
+        callTool,
+        seenSkillNames,
+        options,
+    );
+    for (const skill of controlCatalogSkills) {
+        if (seenSkillNames.has(skill.resource.name)) continue;
+        seenSkillNames.add(skill.resource.name);
+        skills.push(skill);
     }
     return { contextFiles, prompts, skills };
 }
@@ -122,15 +154,18 @@ async function projectResourcePaths(
     toolNames: ReadonlySet<string>,
     callTool: DevshellPiToolCall,
 ): Promise<string[]> {
+    const agentSkillPaths = ["./.agents/skills/*/SKILL.md"];
     const skillPaths = ["./.pi/skills/*.md", "./.pi/skills/**/SKILL.md"];
     const promptPaths = ["./.pi/prompts/*.md"];
-    if (!toolNames.has("file_read")) return [...skillPaths, ...promptPaths];
+    if (!toolNames.has("file_read"))
+        return [...agentSkillPaths, ...skillPaths, ...promptPaths];
 
     const info = asRecord(
         await callTool(
             "file_read",
             {
                 files: [
+                    AGENTS_PROJECT_SKILLS_DIRECTORY,
                     PI_PROJECT_SKILLS_DIRECTORY,
                     PI_PROJECT_PROMPTS_DIRECTORY,
                 ].map((path) => ({ path, view: "metadata" })),
@@ -151,9 +186,134 @@ async function projectResourcePaths(
         }),
     );
     return [
+        ...(directories.has(AGENTS_PROJECT_SKILLS_DIRECTORY)
+            ? agentSkillPaths
+            : []),
         ...(directories.has(PI_PROJECT_SKILLS_DIRECTORY) ? skillPaths : []),
         ...(directories.has(PI_PROJECT_PROMPTS_DIRECTORY) ? promptPaths : []),
     ];
+}
+
+async function loadDevshellManagedSkills(
+    target: DevshellPiTarget,
+    callTool: DevshellPiToolCall,
+    options?: DevshellPiWorkspaceResourceOptions,
+): Promise<DevshellPiWorkspaceSkill[]> {
+    const home = target.homeDirectory?.trim();
+    if (home === undefined || home.length === 0) return [];
+    const separator = remoteSeparator(home);
+    const trimmedHome = home.replace(/[\\/]+$/u, "");
+    const skillsDir = `${trimmedHome}${separator}.devshell${separator}skills`;
+    try {
+        const meta = asRecord(
+            await callTool(
+                "file_read",
+                { files: [{ path: skillsDir, view: "metadata" }] },
+                "pi-managed-skills-metadata",
+            ),
+        );
+        const first = Array.isArray(meta?.files)
+            ? asRecord(meta.files[0])
+            : undefined;
+        const metadata = asRecord(first?.metadata);
+        if (metadata?.exists !== true || metadata.type !== "directory") {
+            return [];
+        }
+        const globPattern = `${skillsDir.replaceAll("\\", "/")}/*/SKILL.md`;
+        const found = asRecord(
+            await callTool(
+                "file_glob",
+                {
+                    gitignore: false,
+                    hidden: true,
+                    patterns: [globPattern],
+                    type: "file",
+                },
+                "pi-managed-skills-glob",
+            ),
+        );
+        const entries = Array.isArray(found?.entries) ? found.entries : [];
+        const skillPaths = entries
+            .flatMap((value) => {
+                const entry = asRecord(value);
+                return entry?.type === "file" &&
+                    typeof entry.path === "string" &&
+                    /[\\/]SKILL\.md$/u.test(entry.path)
+                    ? [entry.path]
+                    : [];
+            })
+            .sort();
+        const skills: DevshellPiWorkspaceSkill[] = [];
+        let readIndex = 0;
+        for (const absolutePath of skillPaths) {
+            const content = await readCompleteTextFile(
+                absolutePath,
+                callTool,
+                `pi-managed-skill-read-${++readIndex}`,
+            );
+            const skill = toManagedSkill(absolutePath, content, options);
+            if (skill !== undefined) skills.push(skill);
+        }
+        return skills;
+    } catch {
+        // Managed skills under ~/.devshell/skills are optional when AbsoluteRead is restricted.
+        return [];
+    }
+}
+
+async function loadControlCatalogSkills(
+    toolNames: ReadonlySet<string>,
+    callTool: DevshellPiToolCall,
+    seenSkillNames: ReadonlySet<string>,
+    options?: DevshellPiWorkspaceResourceOptions,
+): Promise<DevshellPiWorkspaceSkill[]> {
+    if (!toolNames.has("code_eval")) return [];
+    if (
+        options?.allowedExtensions !== undefined &&
+        !options.allowedExtensions.includes("skill")
+    ) {
+        return [];
+    }
+    const source = [
+        `const existing = new Set(${JSON.stringify([...seenSkillNames])});`,
+        "const listed = await devshell.skill.list();",
+        'const missing = (listed?.skills ?? []).filter((s) => s && s.source !== "project" && !existing.has(s.name));',
+        "const loaded = await Promise.all(missing.map(async (s) => {",
+        "  try { return await devshell.skill.load({ name: s.name }); } catch { return null; }",
+        "}));",
+        "return loaded.filter(Boolean);",
+    ].join("\n");
+    try {
+        const raw = asRecord(
+            await callTool(
+                "code_eval",
+                { source },
+                "pi-control-skills-load",
+            ),
+        );
+        const value = raw?.value;
+        if (!Array.isArray(value)) return [];
+        const skills: DevshellPiWorkspaceSkill[] = [];
+        for (const item of value) {
+            const entry = asRecord(item);
+            if (
+                entry === undefined ||
+                typeof entry.name !== "string" ||
+                entry.name.length === 0 ||
+                typeof entry.content !== "string"
+            ) {
+                continue;
+            }
+            const skill = toControlCatalogSkill(entry.name, entry.content, options);
+            if (skill !== undefined) skills.push(skill);
+        }
+        return skills.sort((left, right) =>
+            left.resource.name.localeCompare(right.resource.name),
+        );
+    } catch {
+        // Control catalog fallback is best-effort when skill/code_eval is unavailable.
+        return [];
+    }
 }
 
 export function transformDevshellPiSkillInput(
@@ -176,7 +336,9 @@ export function transformDevshellPiSkillInput(
     const resource = skill.resource;
     const block = [
         `<skill name="${resource.name}" location="${resource.filePath}">`,
-        `References are relative to ${resource.baseDir}.`,
+        skill.loadVia === "control-catalog"
+            ? `Load related files with \`devshell skill read ${resource.name} <path>\` (or \`devshell.skill.read({ name: "${resource.name}", path })\`).`
+            : `References are relative to ${resource.baseDir}.`,
         "",
         body,
         "</skill>",
@@ -357,6 +519,29 @@ function normalizeResourcePath(path: string): string {
         : `./${normalized.replace(/^\/+/, "")}`;
 }
 
+function selectAgentProjectSkillPaths(paths: readonly string[]): string[] {
+    return [
+        ...new Set(
+            paths.filter((path) => {
+                if (
+                    !path.startsWith(AGENTS_PROJECT_SKILLS) ||
+                    !path.endsWith("/SKILL.md")
+                ) {
+                    return false;
+                }
+                const relative = path.slice(AGENTS_PROJECT_SKILLS.length);
+                const parts = relative.split("/");
+                return (
+                    parts.length === 2 &&
+                    parts[0]!.length > 0 &&
+                    !parts[0]!.startsWith(".") &&
+                    parts[1] === "SKILL.md"
+                );
+            }),
+        ),
+    ].sort();
+}
+
 function selectProjectSkillPaths(paths: readonly string[]): string[] {
     const candidates = [
         ...new Set(
@@ -422,16 +607,49 @@ function toProjectSkill(
     target: DevshellPiTarget,
     path: string,
     content: string,
+    options?: DevshellPiWorkspaceResourceOptions,
+): DevshellPiWorkspaceSkill | undefined {
+    const remoteFilePath = remoteProjectPath(target, path);
+    return toDevshellSkill(remoteFilePath, "project", content, options);
+}
+
+function toManagedSkill(
+    remoteFilePath: string,
+    content: string,
+    options?: DevshellPiWorkspaceResourceOptions,
+): DevshellPiWorkspaceSkill | undefined {
+    return toDevshellSkill(remoteFilePath, "user", content, options);
+}
+
+function toControlCatalogSkill(
+    fallbackName: string,
+    content: string,
+    options?: DevshellPiWorkspaceResourceOptions,
+): DevshellPiWorkspaceSkill | undefined {
+    const virtualPath = `devshell-skill://${fallbackName}/SKILL.md`;
+    const skill = toDevshellSkill(virtualPath, "user", content, options);
+    if (skill === undefined) return undefined;
+    return {
+        ...skill,
+        loadVia: "control-catalog",
+    };
+}
+
+function toDevshellSkill(
+    remoteFilePath: string,
+    scope: "project" | "user",
+    content: string,
+    options?: DevshellPiWorkspaceResourceOptions,
 ): DevshellPiWorkspaceSkill | undefined {
     try {
         const { frontmatter } =
             parseFrontmatter<Record<string, unknown>>(content);
+        if (!isSkillAllowedByPiPolicy(frontmatter, options)) return undefined;
         const description =
             typeof frontmatter.description === "string"
                 ? frontmatter.description
                 : "";
         if (description.trim().length === 0) return undefined;
-        const remoteFilePath = remoteProjectPath(target, path);
         const baseDir = remoteDirname(remoteFilePath);
         const name =
             typeof frontmatter.name === "string" && frontmatter.name.length > 0
@@ -446,7 +664,7 @@ function toProjectSkill(
             name,
             sourceInfo: createSyntheticSourceInfo(remoteFilePath, {
                 baseDir,
-                scope: "project",
+                scope,
                 source: "local",
             }),
         };
@@ -454,6 +672,33 @@ function toProjectSkill(
     } catch {
         return undefined;
     }
+}
+
+function isSkillAllowedByPiPolicy(
+    frontmatter: Record<string, unknown>,
+    options?: DevshellPiWorkspaceResourceOptions,
+): boolean {
+    if (options === undefined) return true;
+    const metadata = asRecord(frontmatter.metadata);
+    const requires =
+        typeof metadata?.["devshell-requires"] === "string"
+            ? metadata["devshell-requires"]
+            : undefined;
+    if (requires === "remote" && options.remoteAccess === false) {
+        return false;
+    }
+    const extensionId =
+        typeof metadata?.["devshell-extension"] === "string"
+            ? metadata["devshell-extension"]
+            : undefined;
+    if (
+        extensionId !== undefined &&
+        options.allowedExtensions !== undefined &&
+        !options.allowedExtensions.includes(extensionId)
+    ) {
+        return false;
+    }
+    return true;
 }
 
 function toProjectPrompt(

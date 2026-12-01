@@ -1,5 +1,6 @@
 import type { ExtensionContext } from "@portable-devshell/extension";
 import { modelCommands } from "@portable-devshell/extension/cli";
+import { entries as skillEntries } from "@portable-devshell/extension/skill";
 
 import { executeInstanceCommand } from "./InstanceCommand.js";
 
@@ -20,4 +21,7 @@ export function activate(context: ExtensionContext): void {
         async (argv, invocation) =>
             await executeInstanceCommand(instances, argv, invocation, manage),
     );
+    context.register(skillEntries, "devshell-remote", {
+        directory: "skills/devshell-remote",
+    });
 }

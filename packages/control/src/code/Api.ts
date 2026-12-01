@@ -59,12 +59,14 @@ export interface CodeInstanceTargetResolution {
 }
 
 export interface CodeMethodInvocationContext {
+    readonly allowedExtensions?: readonly string[];
     readonly audience: CodeAudience;
     readonly autoRemote?: boolean;
     readonly ctxId?: string;
     readonly instance?: string;
     readonly localOwner: boolean;
     readonly parentCallId: string;
+    readonly remoteAccess?: boolean;
     readonly requestId: string;
     readonly resolveInstanceTarget?: (
         target: string,

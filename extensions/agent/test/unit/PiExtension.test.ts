@@ -10,6 +10,8 @@ import {
     createDevshellPiExtension,
     expandDevshellPiPromptTemplate,
     loadDevshellPiWorkspaceContext,
+    loadDevshellPiWorkspaceResources,
+    transformDevshellPiSkillInput,
     type DevshellPiToolDefinition,
     type PiToolLike,
 } from "../../src/provider/pi/adapt/index.ts";
@@ -910,4 +912,235 @@ test("selectDefaultLocalInstanceName prefers the local-provider instance even wh
         ],
     );
     assert.equal(selected, "aromatic-pc");
+});
+
+test("loadDevshellPiWorkspaceResources discovers .agents/skills and ~/.devshell/skills with ACL/extension filtering", async () => {
+    const files: Record<string, string> = {
+        "./.agents/skills/review/SKILL.md":
+            "1:---\n2:name: review\n3:description: Project review skill\n4:---\n5:# Review",
+        "/home/dev/.devshell/skills/review/SKILL.md":
+            "1:---\n2:name: review\n3:description: Managed duplicate review\n4:---\n5:# Duplicate",
+        "/home/dev/.devshell/skills/devshell-remote/SKILL.md":
+            "1:---\n2:name: devshell-remote\n3:description: Remote workflow\n4:metadata:\n5:  devshell-extension: instance\n6:  devshell-requires: remote\n7:---\n8:# Remote",
+        "/home/dev/.devshell/skills/devshell-browser/SKILL.md":
+            "1:---\n2:name: devshell-browser\n3:description: Browser workflow\n4:metadata:\n5:  devshell-extension: browser\n6:---\n7:# Browser",
+    };
+    const callTool = async (
+        toolName: string,
+        input: JsonValue,
+    ): Promise<JsonValue> => {
+        const record = input as Record<string, unknown>;
+        if (toolName === "file_read") {
+            const reqFiles = (record.files as Array<Record<string, unknown>>) ?? [];
+            if (reqFiles[0]?.view === "metadata") {
+                return {
+                    files: reqFiles.map((entry) => ({
+                        metadata: {
+                            exists:
+                                entry.path === "./.agents/skills" ||
+                                entry.path === "/home/dev/.devshell/skills",
+                            type: "directory",
+                        },
+                        path: String(entry.path ?? ""),
+                    })),
+                };
+            }
+            const path = String(reqFiles[0]?.path ?? "");
+            return {
+                files: [{ content: files[path] ?? "", path }],
+            };
+        }
+        if (toolName === "file_glob") {
+            const patterns = (record.patterns as string[]) ?? [];
+            if (patterns.includes("./.agents/skills/*/SKILL.md")) {
+                return {
+                    entries: [
+                        {
+                            path: "./.agents/skills/review/SKILL.md",
+                            type: "file",
+                        },
+                    ],
+                };
+            }
+            if (patterns.includes("/home/dev/.devshell/skills/*/SKILL.md")) {
+                return {
+                    entries: [
+                        {
+                            path: "/home/dev/.devshell/skills/review/SKILL.md",
+                            type: "file",
+                        },
+                        {
+                            path: "/home/dev/.devshell/skills/devshell-remote/SKILL.md",
+                            type: "file",
+                        },
+                        {
+                            path: "/home/dev/.devshell/skills/devshell-browser/SKILL.md",
+                            type: "file",
+                        },
+                    ],
+                };
+            }
+            return { entries: [] };
+        }
+        throw new Error(`unexpected tool ${toolName}`);
+    };
+
+    const toolNames = new Set(["file_glob", "file_read"]);
+    const target = {
+        homeDirectory: "/home/dev",
+        instance: "local",
+        workspace: "/repo",
+    };
+
+    const restricted = await loadDevshellPiWorkspaceResources(
+        target,
+        toolNames,
+        callTool,
+        { allowedExtensions: ["instance", "skill"], remoteAccess: false },
+    );
+    assert.deepEqual(
+        restricted.skills.map((skill) => ({
+            description: skill.resource.description,
+            filePath: skill.resource.filePath,
+            name: skill.resource.name,
+        })),
+        [
+            {
+                description: "Project review skill",
+                filePath: "/repo/.agents/skills/review/SKILL.md",
+                name: "review",
+            },
+        ],
+    );
+
+    const allowed = await loadDevshellPiWorkspaceResources(
+        target,
+        toolNames,
+        callTool,
+        {
+            allowedExtensions: ["instance", "browser", "skill"],
+            remoteAccess: true,
+        },
+    );
+    assert.deepEqual(
+        allowed.skills.map((skill) => ({
+            filePath: skill.resource.filePath,
+            name: skill.resource.name,
+        })),
+        [
+            {
+                filePath: "/repo/.agents/skills/review/SKILL.md",
+                name: "review",
+            },
+            {
+                filePath: "/home/dev/.devshell/skills/devshell-browser/SKILL.md",
+                name: "devshell-browser",
+            },
+            {
+                filePath: "/home/dev/.devshell/skills/devshell-remote/SKILL.md",
+                name: "devshell-remote",
+            },
+        ],
+    );
+});
+
+test("loadDevshellPiWorkspaceResources falls back to Control skill catalog on remote instances without ~/.devshell/skills", async () => {
+    const codeEvalSources: string[] = [];
+    const callTool = async (
+        toolName: string,
+        input: JsonValue,
+    ): Promise<JsonValue> => {
+        const record = input as Record<string, unknown>;
+        if (toolName === "file_read") {
+            const reqFiles = (record.files as Array<Record<string, unknown>>) ?? [];
+            return {
+                files: reqFiles.map((entry) => ({
+                    metadata: { exists: false, type: "missing" },
+                    path: String(entry.path ?? ""),
+                })),
+            };
+        }
+        if (toolName === "file_glob") {
+            return { entries: [] };
+        }
+        if (toolName === "code_eval") {
+            codeEvalSources.push(String(record.source ?? ""));
+            return {
+                value: [
+                    {
+                        content:
+                            "---\nname: devshell-remote\ndescription: Remote multi-host workflow\nmetadata:\n  devshell-extension: instance\n  devshell-requires: remote\n---\n# Remote Guide\n",
+                        name: "devshell-remote",
+                    },
+                    {
+                        content:
+                            "---\nname: devshell-browser\ndescription: Browser automation\nmetadata:\n  devshell-extension: browser\n---\n# Browser Guide\n",
+                        name: "devshell-browser",
+                    },
+                ],
+            };
+        }
+        throw new Error(`unexpected tool ${toolName}`);
+    };
+
+    const toolNames = new Set(["file_glob", "file_read", "code_eval"]);
+    const target = {
+        homeDirectory: "/home/remote-user",
+        instance: "prod-ssh",
+        workspace: "/srv/app",
+    };
+
+    const resources = await loadDevshellPiWorkspaceResources(
+        target,
+        toolNames,
+        callTool,
+        {
+            allowedExtensions: ["instance", "skill"],
+            remoteAccess: true,
+        },
+    );
+    assert.equal(codeEvalSources.length, 1);
+    assert.deepEqual(
+        resources.skills.map((skill) => ({
+            filePath: skill.resource.filePath,
+            loadVia: skill.loadVia,
+            name: skill.resource.name,
+        })),
+        [
+            {
+                filePath: "devshell-skill://devshell-remote/SKILL.md",
+                loadVia: "control-catalog",
+                name: "devshell-remote",
+            },
+        ],
+    );
+
+    const prompt = buildDevshellPiSystemPrompt(
+        {} as Parameters<typeof buildDevshellPiSystemPrompt>[0],
+        target,
+        resources,
+    );
+    assert.match(prompt, /devshell-skill:\/\/devshell-remote\/SKILL\.md/u);
+    assert.match(prompt, /devshell skill load <name>/u);
+
+    const expanded = transformDevshellPiSkillInput(resources.skills, {
+        source: "interactive",
+        text: "/skill:devshell-remote check prod-a",
+        type: "input",
+    });
+    assert.equal(expanded?.action, "transform");
+    assert.match(expanded?.text ?? "", /devshell skill read devshell-remote <path>/u);
+    assert.match(expanded?.text ?? "", /# Remote Guide/u);
+
+    // When remoteAccess is false, Control catalog devshell-remote is filtered out too
+    const noRemote = await loadDevshellPiWorkspaceResources(
+        target,
+        toolNames,
+        callTool,
+        {
+            allowedExtensions: ["instance", "skill"],
+            remoteAccess: false,
+        },
+    );
+    assert.deepEqual(noRemote.skills, []);
 });

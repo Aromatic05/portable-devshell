@@ -51,6 +51,12 @@ function adaptWorkerSession(worker: ExtensionWorkerSession): AgentToolSession {
         isAgentRemoteEnabled() && worker.remoteAccess !== false;
     return {
         closed: worker.closed,
+        skillPolicy: {
+            ...(worker.modelExtensions === undefined
+                ? {}
+                : { allowedExtensions: [...worker.modelExtensions] }),
+            remoteAccess: remoteManagement,
+        },
         target: {
             ...parsedTarget,
             ...(typeof homeDirectory === "string" && homeDirectory.length > 0

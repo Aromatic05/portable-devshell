@@ -126,10 +126,6 @@ class ContextToolRuntime {
                                   },
                               }),
                         beforeCommit: async (facts) => {
-                            await environment.prepareExtensionResource({
-                                collection: "managed",
-                                extensionId: "skill",
-                            });
                             alertCleanupWorkspace = facts.workspace;
                             alerts = (await environment.readAlerts(facts.workspace))
                                 .advice;

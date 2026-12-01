@@ -179,6 +179,8 @@ export async function openStandaloneDevshellPiToolSession(
         const tool = control.tool(instance);
         if (!selected.snapshot.ready)
             await (await runtime.start()).snapshot;
+        const processEnvelope = await runtime.snapshot().catch(() => undefined);
+        const homeDirectory = processEnvelope?.worker?.homeDirectory;
         const opened = await tool.openSession(requested.workspace);
         const tools = opened.tools.map((tool) => ({
             ...(tool._meta === undefined ? {} : { _meta: tool._meta }),
@@ -225,7 +227,19 @@ export async function openStandaloneDevshellPiToolSession(
         await autoSession.ensureContext().catch(() => undefined);
         let closed = false;
         return {
-            target: { instance, workspace: opened.workspace },
+            skillPolicy: {
+                ...(entryConfig?.extensions.model === undefined
+                    ? {}
+                    : { allowedExtensions: [...entryConfig.extensions.model] }),
+                remoteAccess: remoteManagement,
+            },
+            target: {
+                ...(typeof homeDirectory === "string" && homeDirectory.length > 0
+                    ? { homeDirectory }
+                    : {}),
+                instance,
+                workspace: opened.workspace,
+            },
             modelTools: projectAgentModelTools(tools, {
                 codeMode,
                 remoteManagement,

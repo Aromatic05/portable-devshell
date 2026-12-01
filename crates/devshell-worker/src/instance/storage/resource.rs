@@ -8,12 +8,28 @@ pub enum ExtensionResourceError {
 }
 
 pub struct ExtensionResourceStore {
+    home_root: PathBuf,
     instance_root: PathBuf,
 }
 
 impl ExtensionResourceStore {
+    #[cfg(test)]
     pub fn new(instance_root: PathBuf) -> Self {
-        Self { instance_root }
+        let home_root = instance_root
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| instance_root.clone());
+        Self {
+            home_root,
+            instance_root,
+        }
+    }
+
+    pub fn with_home_root(instance_root: PathBuf, home_root: PathBuf) -> Self {
+        Self {
+            home_root,
+            instance_root,
+        }
     }
 
     pub fn prepare(
@@ -23,6 +39,13 @@ impl ExtensionResourceStore {
     ) -> Result<PathBuf, ExtensionResourceError> {
         validate_namespace(extension_id, "extensionId")?;
         validate_namespace(collection, "collection")?;
+
+        if extension_id == "skill" && collection == "skills" {
+            ensure_plain_directory(&self.home_root)?;
+            let path = self.home_root.join("skills");
+            ensure_plain_directory(&path)?;
+            return Ok(path);
+        }
 
         ensure_plain_directory(&self.instance_root)?;
         let mut path = self.instance_root.clone();
@@ -116,5 +139,35 @@ mod tests {
 
         assert!(matches!(error, ExtensionResourceError::Storage(_)));
         assert!(!outside.join("skill").exists());
+    }
+
+    #[test]
+    fn prepare_skill_skills_collection_uses_home_root() {
+        let root = tempdir().unwrap();
+        let home_root = root.path().join(".devshell");
+        let instance_root = home_root.join("demo-local");
+        fs::create_dir_all(&instance_root).unwrap();
+
+        let store = ExtensionResourceStore::with_home_root(instance_root, home_root.clone());
+        let prepared = store.prepare("skill", "skills").unwrap();
+
+        assert_eq!(prepared, home_root.join("skills"));
+        assert!(prepared.is_dir());
+    }
+
+    #[test]
+    fn prepare_skill_skills_collection_rejects_symlink() {
+        let root = tempdir().unwrap();
+        let home_root = root.path().join(".devshell");
+        let instance_root = home_root.join("demo-local");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&instance_root).unwrap();
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, home_root.join("skills")).unwrap();
+
+        let store = ExtensionResourceStore::with_home_root(instance_root, home_root);
+        let error = store.prepare("skill", "skills").unwrap_err();
+
+        assert!(matches!(error, ExtensionResourceError::Storage(_)));
     }
 }

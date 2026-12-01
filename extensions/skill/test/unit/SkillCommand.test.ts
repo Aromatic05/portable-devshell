@@ -45,7 +45,10 @@ function context(options: {
                     );
                     if (options.projectionFailure !== undefined)
                         throw options.projectionFailure;
-                    return { transferredBytes: 123 };
+                    return {
+                        directory: `/remote/.devshell/skills/${input.target.key}`,
+                        transferredBytes: 123,
+                    };
                 },
                 async removeBundle() {},
                 async resolveBundle() {
@@ -129,18 +132,21 @@ test("Skill get snapshots one selected Skill and projects it as an instance-scop
     assert.equal(result.kind, "json");
     assert.deepEqual(events, [
         `asset.install:${skillDirectory}`,
-        "asset.project:remote-one:managed:Review changes:true",
+        "asset.project:remote-one:skills:Review changes:true",
     ]);
     assert.deepEqual(result.kind === "json" ? result.value : undefined, {
         generation: `sha256-${"a".repeat(64)}`,
         name: "Review changes",
         source: "project",
         target: {
-            collection: "managed",
+            collection: "skills",
             instance: "remote-one",
             key: "Review changes",
         },
-        projection: { transferredBytes: 123 },
+        projection: {
+            directory: "/remote/.devshell/skills/Review changes",
+            transferredBytes: 123,
+        },
     });
 });
 
@@ -165,7 +171,7 @@ test("Skill get surfaces projection failure without opening a Worker tool sessio
     );
     assert.deepEqual(events, [
         `asset.install:${skillDirectory}`,
-        "asset.project:remote-one:managed:review:true",
+        "asset.project:remote-one:skills:review:true",
     ]);
 });
 
@@ -219,10 +225,42 @@ test("Skill get retries projection with a fresh snapshot of real related files",
     assert.equal(result.kind, "json");
     assert.deepEqual(snapshots, ["first revision\n", "corrected revision\n"]);
     assert.deepEqual(options.events, [
-        `asset.install:${directory}`, "asset.project:remote-one:managed:review:true",
-        `asset.install:${directory}`, "asset.project:remote-one:managed:review:true",
+        `asset.install:${directory}`, "asset.project:remote-one:skills:review:true",
+        `asset.install:${directory}`, "asset.project:remote-one:skills:review:true",
     ]);
     assert.equal(await readFile(related, "utf8"), "corrected revision\n");
     assert.ok(result.value !== null && typeof result.value === "object" && !Array.isArray(result.value));
-    assert.deepEqual(result.value.projection, { transferredBytes: 123 });
+    assert.deepEqual(result.value.projection, {
+        directory: "/remote/.devshell/skills/review",
+        transferredBytes: 123,
+    });
+});
+
+test("Skill push supports single-segment instance names and --all", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "skill-extension-push-"));
+    t.after(async () => await rm(root, { force: true, recursive: true }));
+    const reviewDir = join(root, ".agents", "skills", "review");
+    await mkdir(reviewDir, { recursive: true });
+    await writeFile(join(reviewDir, "SKILL.md"), "# Review\n", "utf8");
+    const events: string[] = [];
+
+    const single = await executeSkillCommand(
+        context({ events }),
+        ["push", "review", "local"],
+        invocation(root),
+    );
+    assert.equal(single.kind, "json");
+    assert.deepEqual(events, [
+        `asset.install:${reviewDir}`,
+        "asset.project:local:skills:review:true",
+    ]);
+
+    events.length = 0;
+    const allResult = await executeSkillCommand(
+        context({ events }),
+        ["push", "--all", "local"],
+        invocation(root),
+    );
+    assert.equal(allResult.kind, "json");
+    assert.ok(events.includes("asset.project:local:skills:review:true"));
 });

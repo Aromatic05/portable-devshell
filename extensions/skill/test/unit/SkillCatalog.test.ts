@@ -25,13 +25,13 @@ test("skill catalog layers project over managed over global without loading inst
         );
         await skill(
             home,
-            ".devshell/skill/review",
+            ".devshell/skills/review",
             "Managed review",
             "MANAGED BODY",
         );
         await skill(
             home,
-            ".devshell/skill/build",
+            ".devshell/skills/build",
             "Build packages",
             "BUILD BODY",
         );
@@ -121,10 +121,10 @@ test("skill read loads one bounded related file and rejects SKILL.md", async () 
         const workspace = join(root, "workspace");
         const home = join(root, "home");
         const configHome = join(root, "config");
-        const directory = join(home, ".devshell/skill/build");
+        const directory = join(home, ".devshell/skills/build");
         await skill(
             home,
-            ".devshell/skill/build",
+            ".devshell/skills/build",
             "Build helper",
             "Build instructions.",
         );
@@ -183,6 +183,89 @@ test("skill load and read reject symlink targets outside the Skill root", async 
             }),
             /outside the Skill directory/u,
         );
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
+test("skill catalog filters managed builtin skills by remote ACL, allowedExtensions, and disable-model-invocation", async () => {
+    const root = await mkdtemp(join(tmpdir(), "devshell-skill-policy-"));
+    try {
+        const workspace = join(root, "workspace");
+        const home = join(root, "home");
+        const configHome = join(root, "config");
+        await mkdir(join(home, ".devshell/skills/devshell-remote"), {
+            recursive: true,
+        });
+        await writeFile(
+            join(home, ".devshell/skills/devshell-remote/SKILL.md"),
+            "---\nname: devshell-remote\ndescription: Remote workflow\nmetadata:\n  devshell-extension: instance\n  devshell-requires: remote\n---\n# Remote\n",
+            "utf8",
+        );
+        await mkdir(join(home, ".devshell/skills/devshell-browser"), {
+            recursive: true,
+        });
+        await writeFile(
+            join(home, ".devshell/skills/devshell-browser/SKILL.md"),
+            "---\nname: devshell-browser\ndescription: Browser workflow\nmetadata:\n  devshell-extension: browser\n---\n# Browser\n",
+            "utf8",
+        );
+        await mkdir(join(home, ".devshell/skills/manual-only"), {
+            recursive: true,
+        });
+        await writeFile(
+            join(home, ".devshell/skills/manual-only/SKILL.md"),
+            "---\nname: manual-only\ndescription: Manual only skill\ndisable-model-invocation: true\n---\n# Manual\n",
+            "utf8",
+        );
+
+        const restricted = await listSkills({
+            configHome,
+            home,
+            policy: {
+                allowedExtensions: ["instance", "skill"],
+                remoteAccess: false,
+            },
+            workspace,
+        });
+        assert.deepEqual(restricted.skills, []);
+        await assert.rejects(
+            loadSkill("devshell-remote", {
+                configHome,
+                home,
+                policy: {
+                    allowedExtensions: ["instance", "skill"],
+                    remoteAccess: false,
+                },
+                workspace,
+            }),
+            /not available in this session/u,
+        );
+
+        const allowed = await listSkills({
+            configHome,
+            home,
+            policy: {
+                allowedExtensions: ["instance", "browser", "skill"],
+                remoteAccess: true,
+            },
+            workspace,
+        });
+        assert.deepEqual(
+            allowed.skills.map((entry) => entry.name),
+            ["devshell-browser", "devshell-remote"],
+        );
+        // disable-model-invocation hides from list, but explicit load still works.
+        const manualLoaded = await loadSkill("manual-only", {
+            configHome,
+            home,
+            policy: {
+                allowedExtensions: ["instance", "browser", "skill"],
+                remoteAccess: true,
+            },
+            workspace,
+        });
+        assert.equal(manualLoaded.name, "manual-only");
     } finally {
         await rm(root, { force: true, recursive: true });
     }

@@ -6,6 +6,7 @@ import {
     controlErrorCodes,
     createProcessTransport,
     createRemoteError,
+    hasRemoteInstanceAccess,
     isRemoteInstanceAllowed,
     type CodeDescribeRequest,
     type CodeDescribeResult,
@@ -92,6 +93,13 @@ export class CodeService implements CodeRuntime {
             provider: CodeObjectProvider;
             workspace?: string;
         }> = [];
+
+        const remoteAccess =
+            principal.audience === "model" && activeInstance !== undefined
+                ? hasRemoteInstanceAccess(
+                      this.#instances?.get(activeInstance)?.config.remoteAcl,
+                  )
+                : undefined;
 
         const assertRemoteAcl = (targetInstance: string): void => {
             if (principal.audience !== "model" || activeInstance === undefined) return;
@@ -486,6 +494,7 @@ export class CodeService implements CodeRuntime {
                     instance: resolvedInstance,
                     parentCallId: callId,
                     principal,
+                    remoteAccess,
                     ...(principal.audience === "model"
                         ? {
                               resolveInstanceTarget: resolveModelInstanceTarget(
@@ -526,6 +535,7 @@ export class CodeService implements CodeRuntime {
                     instance: resolvedInstance,
                     parentCallId: callId,
                     principal,
+                    remoteAccess,
                     ...(principal.audience === "model"
                         ? {
                               resolveInstanceTarget: resolveModelInstanceTarget(
@@ -571,6 +581,7 @@ export class CodeService implements CodeRuntime {
                     instance: entry.instance ?? activeInstance,
                     parentCallId: callId,
                     principal,
+                    remoteAccess,
                     ...(principal.audience === "model"
                         ? {
                               resolveInstanceTarget: resolveModelInstanceTarget(
@@ -747,12 +758,16 @@ function buildInvocationContext(options: {
     instance?: string;
     parentCallId: string;
     principal: CodeExecutionPrincipal;
+    remoteAccess?: boolean;
     resolveInstanceTarget?: CodeMethodInvocationContext["resolveInstanceTarget"];
     signal: AbortSignal;
     workingDirectory?: string;
     workspace?: string;
 }): CodeMethodInvocationContext {
     return Object.freeze({
+        ...(options.principal.allowedExtensions === undefined
+            ? {}
+            : { allowedExtensions: [...options.principal.allowedExtensions] }),
         audience: options.principal.audience,
         ...(options.principal.autoRemote === true ? { autoRemote: true } : {}),
         ...(options.principal.ctxId === undefined
@@ -761,6 +776,9 @@ function buildInvocationContext(options: {
         ...(options.instance === undefined ? {} : { instance: options.instance }),
         localOwner: options.principal.localOwner,
         parentCallId: options.parentCallId,
+        ...(options.remoteAccess === undefined
+            ? {}
+            : { remoteAccess: options.remoteAccess }),
         requestId: options.principal.requestId,
         ...(options.resolveInstanceTarget === undefined
             ? {}

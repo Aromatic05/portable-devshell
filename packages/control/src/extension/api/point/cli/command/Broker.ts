@@ -1,6 +1,7 @@
 import {
     canCreateRemoteInstance,
     createToolTransport,
+    hasRemoteInstanceAccess,
     isRemoteInstanceAllowed,
     statelessMcpContextId,
     type Endpoint,
@@ -229,6 +230,7 @@ export class ModelCommandBroker {
             writeStdout: async (text) => await output("stdout", text),
         };
         const invocation: CliModelCommandInvocationContext = {
+            allowedExtensions: [...instance.config.modelExtensions],
             ...(stateless ? {} : { ctxId: request.ctxId }),
             context: {
                 instanceReference: async (target) => {
@@ -354,6 +356,7 @@ export class ModelCommandBroker {
             },
             instance: name,
             io,
+            remoteAccess: hasRemoteInstanceAccess(entryRemoteAcl),
             requestId: request.sessionId,
             signal,
             workspace: request.workspace,
