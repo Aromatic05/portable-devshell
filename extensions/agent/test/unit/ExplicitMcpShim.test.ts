@@ -378,3 +378,60 @@ test("ExplicitMcpShim projects short task handles with remote auto-routing and s
         name: "file_edit",
     });
 });
+
+test("ExplicitMcpShim.createForClient preserves upstream _meta inputHints on projected tool schemas", async () => {
+    const client: ExplicitMcpClientLike = {
+        async initialize() {},
+        async listTools() {
+            return [
+                ...fakeUpstreamTools().filter((tool) => tool.name !== "file_read"),
+                {
+                    _meta: {
+                        devshell: {
+                            mcp: {
+                                inputHints: {
+                                    customFlag: "Hint propagated from upstream _meta.",
+                                },
+                            },
+                        },
+                    },
+                    description: "Read files",
+                    inputSchema: {
+                        properties: {
+                            ctxId: { type: "string" },
+                            customFlag: { type: "boolean" },
+                            files: { type: "array" },
+                            instance: { type: "string" },
+                        },
+                        required: ["ctxId", "files"],
+                        type: "object",
+                    },
+                    name: "file_read",
+                },
+            ];
+        },
+        async callTool(name) {
+            if (name === "environ_info") {
+                return { content: [{ text: "ctxId=ctx-meta", type: "text" }] };
+            }
+            return { content: [{ text: "ok", type: "text" }] };
+        },
+    };
+
+    const shim = await ExplicitMcpShim.createForClient(client, {
+        workspace: "/work/meta",
+    });
+    const fileRead = (await shim.listProjectedTools()).find(
+        (tool) => tool.name === "file_read",
+    );
+    assert.notEqual(fileRead, undefined);
+    const props = (
+        fileRead!.inputSchema as {
+            properties?: Record<string, { description?: string }>;
+        }
+    ).properties!;
+    assert.equal(
+        props.customFlag?.description,
+        "Hint propagated from upstream _meta.",
+    );
+});

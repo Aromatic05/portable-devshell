@@ -1,0 +1,273 @@
+import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+import {
+    hasExplicitAgentTaskCursor,
+    prepareAgentModelToolInput,
+    projectAgentModelToolResult,
+    type AgentModelToolDefinitionLike,
+    type AgentTaskHandleRegistry,
+    type JsonValue,
+} from "@portable-devshell/shared";
+import type { TSchema } from "typebox";
+
+import {
+    encodePiToolError,
+    type PiToolErrorPayload,
+} from "../protocol/Process.js";
+import {
+    renderPiToolCall,
+    renderPiToolResult,
+} from "../render/ToolRenderer.js";
+import {
+    PI_CODE_EVAL_DESCRIPTION,
+    PI_CODE_EVAL_PARAMETERS,
+    PI_CODE_EVAL_SAMPLING,
+    PI_FILE_EDIT_DESCRIPTION,
+    PI_FILE_EDIT_PARAMETERS,
+    PI_FILE_EDIT_REMOTE_DESCRIPTION,
+    PI_FILE_EDIT_REMOTE_SAMPLING,
+    PI_FILE_EDIT_SAMPLING,
+    extractFreeformFileEditInput,
+    resolveFileEditFreeformMode,
+} from "./FreeformTools.js";
+
+export type PiToolLike = ToolDefinition<
+    TSchema,
+    JsonValue,
+    Record<string, unknown>
+>;
+
+export interface ProjectedStructuredToolError {
+    readonly content: Array<{ text: string; type: "text" }>;
+    readonly details: JsonValue;
+}
+
+export interface PiToolInvocationSession {
+    readonly capabilities?: {
+        readonly codeMode?: boolean;
+        readonly remoteManagement?: boolean;
+        readonly taskHandles?: boolean;
+    };
+    readonly target: { readonly instance: string };
+    callTool(
+        toolName: string,
+        input: JsonValue,
+        operationId: string,
+        signal?: AbortSignal,
+        onProgress?: (progress: JsonValue) => void,
+    ): Promise<JsonValue>;
+}
+
+export function projectPiToolResultText(
+    toolName: string,
+    value: JsonValue,
+    options: {
+        readonly callInstance?: string;
+        readonly defaultInstance: string;
+        readonly taskHandles?: AgentTaskHandleRegistry;
+        readonly updateCursor: boolean;
+    },
+): string {
+    return projectAgentModelToolResult(
+        toolName,
+        value,
+        options.taskHandles === undefined
+            ? undefined
+            : {
+                  defaultInstance: options.defaultInstance,
+                  ...(options.callInstance === undefined
+                      ? {}
+                      : { instance: options.callInstance }),
+                  taskHandles: options.taskHandles,
+                  updateCursor: options.updateCursor,
+              },
+    );
+}
+
+export function createPiToolDefinition(
+    definition: AgentModelToolDefinitionLike,
+    session: PiToolInvocationSession,
+    structuredToolErrors: Map<string, ProjectedStructuredToolError>,
+    taskHandles?: AgentTaskHandleRegistry,
+): PiToolLike {
+    const codeEval = definition.name === "code_eval";
+    const fileEditMode = resolveFileEditFreeformMode(
+        definition,
+        session.capabilities?.remoteManagement,
+    );
+    const projectText = (
+        value: JsonValue,
+        callInstance: string | undefined,
+        updateCursor: boolean,
+    ): string =>
+        projectPiToolResultText(definition.name, value, {
+            ...(callInstance === undefined ? {} : { callInstance }),
+            defaultInstance: session.target.instance,
+            ...(taskHandles === undefined ? {} : { taskHandles }),
+            updateCursor,
+        });
+
+    return {
+        description: codeEval
+            ? PI_CODE_EVAL_DESCRIPTION
+            : fileEditMode === "remote"
+              ? PI_FILE_EDIT_REMOTE_DESCRIPTION
+              : fileEditMode === "local"
+                ? PI_FILE_EDIT_DESCRIPTION
+                : definition.description,
+        async execute(toolCallId, params, signal, onUpdate) {
+            signal?.throwIfAborted();
+            const updateCursor = !hasExplicitAgentTaskCursor(
+                definition.name,
+                params,
+            );
+            const prepared = prepareAgentModelToolInput(
+                definition.name,
+                params,
+                taskHandles === undefined
+                    ? undefined
+                    : {
+                          defaultInstance: session.target.instance,
+                          taskHandles,
+                      },
+            );
+            const input =
+                definition.name === "file_edit"
+                    ? extractFreeformFileEditInput(
+                          prepared,
+                          fileEditMode === "remote",
+                      )
+                    : prepared;
+            const callInstance = extractCallInstance(input);
+            let result: JsonValue;
+            try {
+                result = await session.callTool(
+                    definition.name,
+                    input,
+                    toolCallId,
+                    signal,
+                    onUpdate === undefined
+                        ? undefined
+                        : (progress) => {
+                              onUpdate({
+                                  content: [
+                                      {
+                                          text: projectText(
+                                              progress,
+                                              callInstance,
+                                              false,
+                                          ),
+                                          type: "text",
+                                      },
+                                  ],
+                                  details: progress,
+                              });
+                          },
+                );
+            } catch (error) {
+                const structured = structuredPiToolError(error);
+                if (structured === undefined) throw error;
+                const details = structuredPiToolErrorResult(structured);
+                const projected: ProjectedStructuredToolError = {
+                    content: [
+                        {
+                            text: projectText(details, callInstance, true),
+                            type: "text",
+                        },
+                    ],
+                    details,
+                };
+                structuredToolErrors.set(toolCallId, projected);
+                return {
+                    content: projected.content.map((block) => ({ ...block })),
+                    details: projected.details,
+                };
+            }
+            signal?.throwIfAborted();
+            return {
+                content: [
+                    {
+                        text: projectText(result, callInstance, updateCursor),
+                        type: "text",
+                    },
+                ],
+                details: result,
+            };
+        },
+        label: definition.name,
+        name: definition.name,
+        parameters: codeEval
+            ? PI_CODE_EVAL_PARAMETERS
+            : fileEditMode === "remote"
+              ? PI_FILE_EDIT_PARAMETERS
+              : (definition.inputSchema as TSchema),
+        ...(codeEval
+            ? { constrainedSampling: PI_CODE_EVAL_SAMPLING }
+            : fileEditMode === "remote"
+              ? { constrainedSampling: PI_FILE_EDIT_REMOTE_SAMPLING }
+              : fileEditMode === "local"
+                ? { constrainedSampling: PI_FILE_EDIT_SAMPLING }
+                : {}),
+        ...(definition.name === "file_edit"
+            ? { renderShell: "self" as const }
+            : {}),
+        renderCall(args, theme, context) {
+            return renderPiToolCall(definition.name, args, theme, context);
+        },
+        renderResult(result, options, theme, context) {
+            return renderPiToolResult(
+                definition.name,
+                result,
+                options,
+                theme,
+                context,
+            );
+        },
+    };
+}
+
+function extractCallInstance(input: JsonValue): string | undefined {
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+        return undefined;
+    }
+    const raw = input.instance;
+    if (typeof raw !== "string") return undefined;
+    const trimmed = raw.trim();
+    return trimmed.length === 0 ? undefined : trimmed;
+}
+
+function structuredPiToolError(error: unknown): PiToolErrorPayload | undefined {
+    const encoded = encodePiToolError(error);
+    return encoded.code !== undefined && isNamespacedToolErrorCode(encoded.code)
+        ? encoded
+        : undefined;
+}
+
+function structuredPiToolErrorResult(error: PiToolErrorPayload): JsonValue {
+    const structured: Record<string, JsonValue> = {
+        message: error.message,
+    };
+    if (error.code !== undefined) structured.code = error.code;
+    if (error.details !== undefined) structured.details = error.details;
+    if (error.retryable !== undefined) structured.retryable = error.retryable;
+    if (error.cause !== undefined) structured.cause = error.cause;
+    return {
+        error: structured,
+        ...(error.comment === undefined ? {} : { comment: error.comment }),
+        ...(error.commentPath === undefined
+            ? {}
+            : { commentPath: error.commentPath }),
+        ...(error.commentInstance === undefined
+            ? {}
+            : { commentInstance: error.commentInstance }),
+        ...(error.commentBytes === undefined
+            ? {}
+            : { commentBytes: error.commentBytes }),
+        ...(error.commentExpiresAtMs === undefined
+            ? {}
+            : { commentExpiresAtMs: error.commentExpiresAtMs }),
+    };
+}
+
+function isNamespacedToolErrorCode(code: string): boolean {
+    return /^[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/u.test(code);
+}

@@ -142,12 +142,28 @@ export function parseEditChangeSet(
         /^instance:[ \t]*[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(rawLines[0]!)
             ? rawLines.slice(1)
             : rawLines;
-    const canonical = lines.find((line) => line.trim().length > 0)?.trim() === "*** Begin Patch";
+    const canonical =
+        lines.find((line) => line.trim().length > 0)?.trim() ===
+        "*** Begin Patch";
     let end = lines.length;
     while (end > 0 && lines[end - 1]!.trim() === "") end -= 1;
-    if (["*** End Edit", "*** End Patch"].includes(lines[end - 1]?.trim() ?? "")) end -= 1;
+    if (canonical && lines[end - 1]?.trim() === "*** End Edit") {
+        let previous = end - 1;
+        while (previous > 0 && lines[previous - 1]!.trim() === "") {
+            previous -= 1;
+        }
+        if (lines[previous - 1]?.trim() === "*** End Patch") {
+            end = previous;
+        }
+    }
+    if (
+        ["*** End Edit", "*** End Patch"].includes(lines[end - 1]?.trim() ?? "")
+    ) {
+        end -= 1;
+    }
     const operations: ParsedEditOperation[] = [];
-    const header = /^\*\*\* (Add|Update|Write|Patch|Rewrite|Delete|Move) File:\s*(.+)$/u;
+    const header =
+        /^\*\*\* (Add|Update|Write|Patch|Rewrite|Delete|Move) File:\s*(.+)$/u;
     let index = 0;
     while (index < end) {
         const match = lines[index]!.match(header);
@@ -156,37 +172,77 @@ export function parseEditChangeSet(
             continue;
         }
         const directive = match[1]!;
-        const kind: EditOperationKind = directive === "Add" ? "write" :
-            directive === "Update" ? "patch" : directive.toLowerCase() as EditOperationKind;
+        const kind: EditOperationKind =
+            directive === "Add"
+                ? "write"
+                : directive === "Update"
+                  ? "patch"
+                  : (directive.toLowerCase() as EditOperationKind);
         const firstPath = match[2]!.trim();
         index += 1;
         let target: string | undefined;
-        if (kind === "move" || kind === "patch") {
-            const prefix = kind === "move" ? /^\*\*\* To:\s*(.+)$/u : /^\*\*\* Move to:\s*(.+)$/u;
-            target = lines[index]?.match(prefix)?.[1]?.trim();
+        if (kind === "move") {
+            while (index < end && lines[index]!.trim() === "") index += 1;
+            target = lines[index]?.match(/^\*\*\* To:\s*(.+)$/u)?.[1]?.trim();
+            if (target !== undefined) index += 1;
+        } else if (kind === "patch") {
+            target = lines[index]
+                ?.match(/^\*\*\* Move to:\s*(.+)$/u)?.[1]
+                ?.trim();
             if (target !== undefined) index += 1;
         }
         const body: string[] = [];
         while (index < end) {
             const line = lines[index]!;
-            if (header.test(line) || line === "*** End Edit" || line === "*** End Patch") break;
+            if (
+                header.test(line) ||
+                line === "*** End Edit" ||
+                line === "*** End Patch"
+            ) {
+                break;
+            }
             body.push(line);
             index += 1;
         }
-        const decode = directive === "Add" || (canonical && kind === "rewrite");
-        if (decode || (kind === "patch" && target !== undefined && body.every((line) => line === ""))) {
-            while (body.at(-1) === "") body.pop();
-        }
-        const content = (decode ? body.map((line) => line.startsWith("+") ? line.slice(1) : line) : body)
-            .join("\n").replace(/\n$/u, "");
+        const supportsPrefixedBody =
+            directive === "Add" || (canonical && kind === "rewrite");
+        const trimmedBody = trimTrailingEmptyLines(body);
+        const decodePrefixed =
+            supportsPrefixedBody &&
+            trimmedBody.length > 0 &&
+            trimmedBody.every((line) => line.startsWith("+"));
+        const decodedLines = decodePrefixed
+            ? trimmedBody.map((line) => line.slice(1))
+            : kind === "patch" &&
+                target !== undefined &&
+                body.every((line) => line === "")
+              ? []
+              : body;
+        const content = decodedLines.join("\n").replace(/\n$/u, "");
         // Worker lowers an Update with Move to into a Patch followed by Move.
         // Keep the same ordering so each result diff maps to its own operation.
-        if (kind !== "move" && (kind !== "patch" || target === undefined || content.length > 0))
+        if (
+            kind !== "move" &&
+            (kind !== "patch" || target === undefined || content.length > 0)
+        ) {
             operations.push({ body: content, kind, path: firstPath });
-        if (kind === "move" || target !== undefined)
-            operations.push({ body: "", kind: "move", path: target ?? firstPath, source: firstPath });
+        }
+        if (kind === "move" || target !== undefined) {
+            operations.push({
+                body: "",
+                kind: "move",
+                path: target ?? firstPath,
+                source: firstPath,
+            });
+        }
     }
     return operations;
+}
+
+function trimTrailingEmptyLines(lines: readonly string[]): string[] {
+    let end = lines.length;
+    while (end > 0 && lines[end - 1] === "") end -= 1;
+    return lines.slice(0, end);
 }
 
 export function renderWorkerUnifiedDiff(

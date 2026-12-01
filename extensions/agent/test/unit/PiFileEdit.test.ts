@@ -46,3 +46,59 @@ test("Pi parses canonical file_edit patches with an optional leading instance he
         { kind: "rewrite", path: "/tmp/demo.txt", body: "hello\nworld" },
     ]);
 });
+
+test("Pi preserves raw literal Add/Rewrite bodies without stripping isolated leading plus lines", () => {
+    const changes = [
+        "*** Begin Patch",
+        "*** Add File: math.txt",
+        "const base = 1;",
+        "+2",
+        "const total = 3;",
+        "*** Rewrite File: notes.md",
+        "Summary:",
+        "+item",
+        "Done",
+        "*** End Patch",
+    ].join("\n");
+
+    assert.deepEqual(parseEditChangeSet(changes), [
+        {
+            kind: "write",
+            path: "math.txt",
+            body: "const base = 1;\n+2\nconst total = 3;",
+        },
+        {
+            kind: "rewrite",
+            path: "notes.md",
+            body: "Summary:\n+item\nDone",
+        },
+    ]);
+});
+
+test("Pi strips double end trailer (*** End Patch + *** End Edit) and skips blank lines before *** To: on Move File", () => {
+    const doubleTrailer = [
+        "*** Begin Patch",
+        "*** Add File: a.txt",
+        "+line1",
+        "*** End Patch",
+        "",
+        "*** End Edit",
+    ].join("\n");
+
+    assert.deepEqual(parseEditChangeSet(doubleTrailer), [
+        { kind: "write", path: "a.txt", body: "line1" },
+    ]);
+
+    const legacyMove = [
+        "*** Begin Edit",
+        "*** Move File: old.txt",
+        "",
+        "   ",
+        "*** To: new.txt",
+        "*** End Edit",
+    ].join("\n");
+
+    assert.deepEqual(parseEditChangeSet(legacyMove), [
+        { kind: "move", path: "new.txt", source: "old.txt", body: "" },
+    ]);
+});
