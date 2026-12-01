@@ -8,7 +8,8 @@ import {
     rm,
     writeFile,
 } from "node:fs/promises";
-import { relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -34,9 +35,8 @@ const packageJson = JSON.parse(
     await readFile(resolve(repoRoot, "package.json"), "utf8"),
 );
 const version = requireString(packageJson.version, "package.json version");
-const stagingRoot = await mkdtemp(resolve(repoRoot, ".portable-devshell-app-"));
+const stagingRoot = await mkdtemp(join(tmpdir(), "portable-devshell-app-"));
 const appDirectory = resolve(stagingRoot, "app");
-const deployDirectory = relative(repoRoot, appDirectory);
 const assetName = `portable-devshell-app-${target}.tar.gz`;
 const assetPath = resolve(outputDirectory, assetName);
 
@@ -48,7 +48,7 @@ try {
         "--prod",
         "deploy",
         "--legacy",
-        deployDirectory,
+        appDirectory,
     ]);
     await writePortableApplicationManifest(appDirectory, {
         minimumNodeMajor: 24,

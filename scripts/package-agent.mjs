@@ -9,7 +9,8 @@ import {
     rm,
     writeFile,
 } from "node:fs/promises";
-import { basename, join, relative, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { resolvePnpmCommand } from "./PnpmCommand.mjs";
@@ -26,7 +27,7 @@ export async function packageAgentArtifacts(options = {}) {
         options.outputDirectory ?? "release-assets",
     );
     const stagingRoot = await mkdtemp(
-        resolve(repoRoot, ".portable-devshell-agent-"),
+        join(tmpdir(), "portable-devshell-agent-"),
     );
     const extensionDirectory = resolve(stagingRoot, "agent-extension");
     const extensionAsset = resolve(
@@ -220,7 +221,7 @@ function deployWorkspacePackage(name, targetDirectory) {
         "--prod",
         "deploy",
         "--legacy",
-        relative(repoRoot, targetDirectory),
+        targetDirectory,
     ]);
 }
 

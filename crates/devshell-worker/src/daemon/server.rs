@@ -189,6 +189,7 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
     append_log(&instance_paths, "daemon stopping")?;
     runtime_guard.disarm();
     process::clear_runtime_files(&instance_paths, &socket_paths)?;
+    remove_model_cli_dir(&socket_paths.instance_runtime_dir);
     remove_empty_runtime_dir(&socket_paths.instance_runtime_dir);
     Ok(())
 }
@@ -347,6 +348,14 @@ fn remove_empty_runtime_dir(path: &std::path::Path) {
     }
 }
 
+fn remove_model_cli_dir(runtime_dir: &std::path::Path) {
+    match fs::remove_dir_all(runtime_dir.join("model-cli")) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => {}
+    }
+}
+
 struct RuntimeFilesGuard {
     instance_paths: InstancePaths,
     socket_paths: EndpointPaths,
@@ -371,6 +380,7 @@ impl Drop for RuntimeFilesGuard {
     fn drop(&mut self) {
         if self.armed {
             let _ = process::clear_runtime_files(&self.instance_paths, &self.socket_paths);
+            remove_model_cli_dir(&self.socket_paths.instance_runtime_dir);
             remove_empty_runtime_dir(&self.socket_paths.instance_runtime_dir);
         }
     }
