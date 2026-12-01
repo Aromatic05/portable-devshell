@@ -13,10 +13,12 @@ const MAX_TOOL_CALL_READ_LIMIT = 1_000;
 const MAX_TOOL_CALL_RESPONSE_BYTES = 8 * 1024 * 1024;
 
 export function readToolCall(payload?: JsonValue): {
+    autoRemote?: boolean;
     ctxId?: string;
     input: JsonValue;
     operationId?: string;
     recording?: "caller" | "host";
+    source?: "mcp";
     toolName: string;
     workspace: string;
 } {
@@ -53,7 +55,17 @@ export function readToolCall(payload?: JsonValue): {
     ) {
         throw invalid("tool.call recording must be caller or host.");
     }
+    if (
+        payload.autoRemote !== undefined &&
+        typeof payload.autoRemote !== "boolean"
+    ) {
+        throw invalid("tool.call autoRemote must be a boolean.");
+    }
+    if (payload.source !== undefined && payload.source !== "mcp") {
+        throw invalid("tool.call source must be mcp.");
+    }
     return {
+        ...(payload.autoRemote === true ? { autoRemote: true } : {}),
         ...(payload.ctxId === undefined ? {} : { ctxId: payload.ctxId }),
         input: payload.input ?? null,
         ...(payload.operationId === undefined
@@ -62,6 +74,7 @@ export function readToolCall(payload?: JsonValue): {
         ...(payload.recording === undefined
             ? {}
             : { recording: payload.recording }),
+        ...(payload.source === undefined ? {} : { source: payload.source }),
         toolName: payload.toolName,
         workspace: payload.workspace,
     };

@@ -13,6 +13,7 @@ import type {
     ControlOAuth2Config,
     ControlProviderKind,
     ControlSecurityMode,
+    ControlSecurityRemoteInput,
     InstanceContainerConfig,
     InstanceContainerDraft,
     InstanceContainerMode,
@@ -38,6 +39,7 @@ export interface InstanceCreateSchema {
     defaultMcpEnabled: boolean;
     defaultModelExtensions: readonly string[];
     defaultSecurityMode: ControlSecurityMode;
+    defaultSecurityRemote?: readonly string[];
     sshHosts?: readonly string[];
 }
 export interface InstanceMcpDraft {
@@ -70,6 +72,7 @@ export interface InstanceCreateDraft {
     provider: ControlProviderKind;
     security?: {
         mode?: ControlSecurityMode;
+        remote?: ControlSecurityRemoteInput;
     };
     ssh?: {
         command?: string;
@@ -98,6 +101,7 @@ export interface InstanceCreateSummary extends Omit<
     provider: InstanceCreateProvider;
     security: {
         mode: ControlSecurityMode;
+        remote?: string[];
     };
     ssh?: {
         command?: string;

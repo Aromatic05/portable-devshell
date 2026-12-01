@@ -347,3 +347,57 @@ test("control tool route retains cancelled task observation's resume boundary", 
         details: { taskId, cursor },
     });
 });
+
+test("control tool callStream allows source mcp only for cli/mcp peers with ctxId", async () => {
+    const seenSources: Array<string | undefined> = [];
+    const module = createToolIngressRouteModule({
+        call: async (_instance, _toolName, _input, context) => {
+            seenSources.push(context.source);
+            return { ok: true };
+        },
+    });
+    const callStream = module.streams!.find((entry) => entry.name === "callStream")!;
+    const run = async (peer: "cli" | "web", payload: Record<string, JsonValue>) => {
+        let completed: JsonValue | undefined;
+        await callStream.handle(
+            {
+                async close(value?: JsonValue) {
+                    completed = value;
+                },
+                async send() {},
+            } as never,
+            { id: "req", name: "callStream", payload },
+            { ...routeContext("conn"), peer },
+        );
+        return completed;
+    };
+
+    const allowed = await run("cli", {
+        ctxId: "ctx-1",
+        input: {},
+        recording: "caller",
+        source: "mcp",
+        toolName: "bash_run",
+        workspace: "/workspace",
+    });
+    assert.deepEqual(allowed, { ok: true });
+    assert.deepEqual(seenSources, ["mcp"]);
+
+    const missingCtx = (await run("cli", {
+        input: {},
+        source: "mcp",
+        toolName: "bash_run",
+        workspace: "/workspace",
+    })) as { error?: { message?: string } };
+    assert.match(missingCtx.error?.message ?? "", /source mcp requires/u);
+
+    const forbiddenPeer = (await run("web", {
+        ctxId: "ctx-1",
+        input: {},
+        source: "mcp",
+        toolName: "bash_run",
+        workspace: "/workspace",
+    })) as { error?: { message?: string } };
+    assert.match(forbiddenPeer.error?.message ?? "", /source mcp requires/u);
+    assert.deepEqual(seenSources, ["mcp"]);
+});

@@ -114,12 +114,21 @@ impl ToolHandler for BashRunTool {
             Some(None) => Some(""),
             None => None,
         };
-        if !call.stateless
-            && let Some(environment) =
-                self.model_devshell
-                    .environment(&call, Some(&task_id), requested_path)
+        if let Some(environment) =
+            self.model_devshell
+                .environment(&call, Some(&task_id), requested_path)
         {
             environment.inject(&mut params.env);
+            if call.stateless
+                && params
+                    .env
+                    .contains_key(crate::capability::rpc::command::client::WORKSPACE_ENV)
+            {
+                params.env.insert(
+                    crate::capability::rpc::command::client::WORKSPACE_ENV.to_string(),
+                    Some(crate::capability::rpc::path::protocol_path(&cwd.canonical)),
+                );
+            }
         }
         let result = crate::tool::process::run::run(
             &self.instance,

@@ -50,6 +50,11 @@ export interface CodeObjectDeclaration extends ExtensionPointDeclaration {
     readonly summary: string;
 }
 
+export interface CodeInstanceTargetResolution {
+    readonly instance: string;
+    readonly workspace?: string;
+}
+
 export interface CodeObjectInvocationContext {
     readonly audience: CodeObjectAudience;
     readonly ctxId?: string;
@@ -57,6 +62,10 @@ export interface CodeObjectInvocationContext {
     readonly localOwner: boolean;
     readonly parentCallId: string;
     readonly requestId: string;
+    readonly resolveInstanceTarget?: (
+        target: string,
+        options?: { autoAttach?: boolean },
+    ) => Promise<CodeInstanceTargetResolution | undefined>;
     readonly signal: AbortSignal;
     readonly workingDirectory?: string;
     readonly workspace?: string;

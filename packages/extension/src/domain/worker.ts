@@ -50,6 +50,8 @@ export interface ExtensionWorkerSession {
     readonly closed: Promise<void>;
     readonly environment: ExtensionWorkerEnvironment;
     readonly instance: string;
+    readonly modelExtensions?: readonly string[];
+    readonly remoteAccess?: boolean;
     readonly workspace: string;
     callTool(
         toolName: string,

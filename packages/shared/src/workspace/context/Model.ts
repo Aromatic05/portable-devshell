@@ -21,6 +21,7 @@ export interface ContextEnvironment {
 }
 
 export interface ContextRecord {
+    autoRemote?: boolean;
     createdAt: string;
     ctxId: string;
     environments: ContextEnvironment[];
@@ -31,6 +32,7 @@ export interface ContextRecord {
 }
 
 export interface ContextBinding {
+    autoRemote?: boolean;
     principal: string;
     environments?: ContextEnvironment[];
 }

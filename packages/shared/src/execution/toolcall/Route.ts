@@ -81,17 +81,30 @@ export function createToolIngressRouteModule(
         "tool",
         {
             call: async (request, context) => {
-                const { ctxId, input, recording, toolName, workspace } =
-                    readToolCall(request.payload);
+                const {
+                    autoRemote,
+                    ctxId,
+                    input,
+                    recording,
+                    source,
+                    toolName,
+                    workspace,
+                } = readToolCall(request.payload);
                 try {
+                    const effectiveSource = resolveToolCallSource(
+                        context.peer,
+                        source,
+                        ctxId,
+                    );
                     return await ingress.call(
                         context.host,
                         toolName,
                         input,
                         {
                             requestId: context.requestId,
+                            ...(autoRemote === true ? { autoRemote: true } : {}),
                             ctxId: ctxId ?? context.sourceHost,
-                            source: context.peer,
+                            source: effectiveSource,
                             workspace,
                         },
                         context.signal,
@@ -108,10 +121,12 @@ export function createToolIngressRouteModule(
         {
             callStream: async (stream, request, context) => {
                 const {
+                    autoRemote,
                     ctxId,
                     input,
                     operationId,
                     recording,
+                    source,
                     toolName,
                     workspace,
                 } = readToolCall(request.payload);
@@ -123,17 +138,23 @@ export function createToolIngressRouteModule(
                 };
                 let result: JsonValue;
                 try {
+                    const effectiveSource = resolveToolCallSource(
+                        context.peer,
+                        source,
+                        ctxId,
+                    );
                     result = await ingress.call(
                         context.host,
                         toolName,
                         input,
                         {
                             requestId: context.requestId,
+                            ...(autoRemote === true ? { autoRemote: true } : {}),
                             ...(operationId === undefined
                                 ? {}
                                 : { operationId }),
                             ctxId: ctxId ?? context.sourceHost,
-                            source: context.peer,
+                            source: effectiveSource,
                             workspace,
                         },
                         context.signal,
@@ -159,6 +180,23 @@ export function createToolIngressHost(
         host: "*",
         ports: [createToolIngressRouteModule(ingress)],
     };
+}
+
+function resolveToolCallSource(
+    peer: ControlPortContext["peer"],
+    requested: "mcp" | undefined,
+    ctxId: string | undefined,
+): ControlPortContext["peer"] | "mcp" {
+    if (requested === undefined) return peer;
+    if (peer !== "cli" || ctxId === undefined) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            message:
+                "tool.call source mcp requires a cli peer with ctxId.",
+            retryable: false,
+        });
+    }
+    return "mcp";
 }
 
 export function createToolRouteModule(
