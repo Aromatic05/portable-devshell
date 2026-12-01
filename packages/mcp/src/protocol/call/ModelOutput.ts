@@ -1,8 +1,11 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
-import { compactProcessModelOutput, type JsonValue } from "@portable-devshell/shared";
+import {
+    compactProcessModelOutput,
+    summarizeFileEditOperations,
+    type JsonValue,
+} from "@portable-devshell/shared";
 
 import { McpNativeToolResult, type McpEndpointResult } from "./Boundary.js";
-import { mcpAppFileEditSummary } from "../../mcpapp/WidgetPayload.js";
 
 /**
  * Budgets apply only to the MCP model-facing projection, not the executed
@@ -22,6 +25,7 @@ const DEFAULT_MAX_TOKENS = 24_000;
 const DEFAULT_TOKENS = 8_000;
 const DEFAULT_TOOL_TOKENS: Readonly<Record<string, number>> = {
     bash_run: 4_000,
+    code_eval: 4_000,
     file_read: 6_000,
     file_grep: 4_000,
     file_glob: 2_000,
@@ -33,6 +37,28 @@ const DEFAULT_TOOL_TOKENS: Readonly<Record<string, number>> = {
     environ_info: 2_000,
     environ_remote: 2_000,
 };
+
+export interface ResolvedToolOutputBudget {
+    readonly tokens: number;
+    readonly maxBytes: number;
+}
+
+export function resolveToolOutputBudget(
+    toolName: string,
+    policy: McpModelOutputBudget = {},
+): ResolvedToolOutputBudget {
+    const maximum = policy.maxTokens ?? DEFAULT_MAX_TOKENS;
+    const configured =
+        policy.byTool?.[toolName] ??
+        policy.defaultTokens ??
+        DEFAULT_TOOL_TOKENS[toolName] ??
+        DEFAULT_TOKENS;
+    const tokens = Math.min(configured, maximum);
+    return {
+        tokens,
+        maxBytes: tokens * TOKEN_BYTES,
+    };
+}
 
 type RecordValue = Record<string, JsonValue>;
 
@@ -58,14 +84,12 @@ export function projectMcpModelOutput(
 ): McpEndpointResult {
     // App-only tools exchange UI state and capabilities, not model tool output.
     if (toolName.startsWith("mcpapp_")) return original;
-    const maximum = policy.maxTokens ?? DEFAULT_MAX_TOKENS;
-    const configured = policy.byTool?.[toolName] ??
-        policy.defaultTokens ?? DEFAULT_TOOL_TOKENS[toolName] ?? DEFAULT_TOKENS;
     // Text-oriented MCP routes mirror structuredContent when no
     // presentation text exists. Both copies share the same model budget.
     const mirrored = mirrorStructuredText &&
         (!(original instanceof McpNativeToolResult) || original.content.length === 0);
-    const budget = Math.floor(Math.min(configured, maximum) * TOKEN_BYTES / (mirrored ? 2 : 1));
+    const { maxBytes } = resolveToolOutputBudget(toolName, policy);
+    const budget = Math.floor(maxBytes / (mirrored ? 2 : 1));
     const native = original instanceof McpNativeToolResult;
     const originalValue = native ? original.structuredContent : original;
     const processOutput = (toolName === "bash_run" || toolName === "task_input") &&
@@ -88,12 +112,16 @@ export function projectMcpModelOutput(
             ));
         else if ((toolName === "bash_run" || toolName === "task_input") && isRecord(result))
             result = projectBash(result, budget, content);
+        else if (toolName === "code_eval" && isRecord(result))
+            result = projectCodeEval(result, budget, content);
         else if (toolName === "task_inspect" && isRecord(result))
             result = projectTaskInspect(result, budget, content);
         else if (toolName === "task_manage" && isRecord(result))
             result = projectTaskManage(result, budget, content);
         else if (toolName === "file_read" && isRecord(result))
             result = projectFileRead(result, budget, content);
+        else if (toolName === "file_glob" && isRecord(result))
+            result = projectFileGlob(result, budget, content);
         else if (toolName === "file_grep" && isRecord(result))
             result = projectFileGrep(result, budget, content);
         else if (toolName === "file_edit" && isRecord(result))
@@ -150,9 +178,18 @@ function modelRecoveryHint(toolName: string, output: RecordValue): string | unde
     if (toolName === "file_read" && Array.isArray(output.files) &&
         output.files.some((file) => isRecord(file) && typeof file.nextSelector === "string"))
         return "Continue file_read with the file path and its nextSelector as selector.";
+    if (toolName === "file_glob" && output.truncated === true && typeof output.omittedEntries === "number")
+        return "Result truncated: rerun file_glob with narrower patterns or maxDepth to inspect omitted entries.";
     if (toolName === "file_grep" && Array.isArray(output.files) &&
         output.files.some((file) => isRecord(file) && typeof file.nextLine === "number"))
         return "Continue file_grep for that exact file using its nextLine as startLine; use nextCursor alone for more files.";
+    if (toolName === "code_eval") {
+        if (output.mode === "describe" && output.truncated === true)
+            return "Output truncated: pass a narrower describe target or filter to code_eval.";
+        const meta = isRecord(output.meta) ? output.meta : undefined;
+        if (output.mode === "eval" && (meta?.truncatedValue === true || meta?.truncatedLogs === true))
+            return "Output truncated: filter or summarize the result inside code_eval before returning.";
+    }
     return undefined;
 }
 
@@ -294,6 +331,119 @@ function projectFileGrep(value: RecordValue, budget: number, content: CallToolRe
     })) };
 }
 
+function projectFileGlob(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
+    if (!Array.isArray(value.entries)) return value;
+    // Cursor-consuming pages advance past all returned entries; never drop
+    // entries silently when a nextCursor is present.
+    if (typeof value.nextCursor === "string") return value;
+    const originalCount = value.entries.length;
+    const entries = [...value.entries];
+    const project = (): RecordValue => {
+        const omitted = originalCount - entries.length;
+        return {
+            ...value,
+            entries,
+            ...(omitted > 0 ? { omittedEntries: omitted, truncated: true } : {}),
+        };
+    };
+    let projected = project();
+    while (resultBytes(projected, content) > budget && entries.length > 0) {
+        const step = Math.max(1, Math.floor(entries.length / 4));
+        entries.splice(Math.max(0, entries.length - step), step);
+        projected = project();
+    }
+    return projected;
+}
+
+function projectCodeEval(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
+    if (value.mode === "describe") {
+        const dts = typeof value.dts === "string" ? value.dts : "";
+        if (dts.length === 0) return value;
+        let capacity = Math.max(0, budget - resultBytes({ ...value, dts: "", truncated: true }, content) - 128);
+        for (let attempt = 0; attempt < 8; attempt++) {
+            const nextDts = shorten(dts, capacity, "head");
+            const result: RecordValue = {
+                ...value,
+                dts: nextDts,
+                ...(nextDts !== dts ? { truncated: true } : {}),
+            };
+            if (resultBytes(result, content) <= budget) return result;
+            capacity = Math.floor(capacity * 0.7);
+        }
+        return { ...value, dts: "", truncated: true };
+    }
+
+    if (value.mode !== "eval") return value;
+
+    const rawLogs = Array.isArray(value.logs) ? value.logs.filter(isRecord) : [];
+    const hasValue = value.hasValue === true && value.value !== undefined;
+    const baseMeta = isRecord(value.meta) ? value.meta : {};
+    const serializedValue = !hasValue
+        ? ""
+        : typeof value.value === "string"
+          ? value.value
+          : JSON.stringify(value.value);
+    const shellBytes = resultBytes(
+        {
+            ...value,
+            logs: [],
+            meta: { ...baseMeta, truncatedLogs: true, truncatedValue: true },
+            ...(hasValue ? { value: "" } : {}),
+        },
+        content,
+    );
+    let capacity = Math.max(0, budget - shellBytes - 192);
+    for (let attempt = 0; attempt < 8; attempt++) {
+        const logCapacity = hasValue ? Math.floor(capacity * 0.35) : capacity;
+        let usedLogBytes = 0;
+        let logsTruncated = baseMeta.truncatedLogs === true;
+        const keptLogs: JsonValue[] = [];
+        for (const entry of rawLogs) {
+            const text = typeof entry.text === "string" ? entry.text : "";
+            const entryOverhead = jsonBytes({ ...entry, text: "" }) + 4;
+            const remainingLogBytes = logCapacity - usedLogBytes - entryOverhead;
+            if (remainingLogBytes <= 0) {
+                logsTruncated = true;
+                break;
+            }
+            const nextText = shorten(text, remainingLogBytes, "head");
+            if (nextText !== text) logsTruncated = true;
+            const nextEntry = { ...entry, text: nextText };
+            usedLogBytes += jsonBytes(nextEntry) + 1;
+            keptLogs.push(nextEntry);
+        }
+        const valueCapacity = Math.max(0, capacity - usedLogBytes);
+        let nextValue: JsonValue | undefined = value.value;
+        let valueTruncated = baseMeta.truncatedValue === true;
+        if (hasValue && Buffer.byteLength(serializedValue, "utf8") > valueCapacity) {
+            nextValue = shorten(serializedValue, valueCapacity, "middle");
+            valueTruncated = true;
+        }
+        const projected: RecordValue = {
+            ...value,
+            logs: keptLogs,
+            meta: {
+                ...baseMeta,
+                truncatedLogs: logsTruncated,
+                truncatedValue: valueTruncated,
+            },
+            ...(hasValue ? { value: nextValue ?? "" } : {}),
+        };
+        if (resultBytes(projected, content) <= budget) return projected;
+        capacity = Math.floor(capacity * 0.7);
+    }
+    return {
+        ...value,
+        logs: [],
+        meta: {
+            ...baseMeta,
+            truncatedLogs: rawLogs.length > 0 || baseMeta.truncatedLogs === true,
+            truncatedValue: hasValue || baseMeta.truncatedValue === true,
+        },
+        ...(hasValue ? { value: "" } : {}),
+    };
+}
+
 function projectFileEdit(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
     if (!Array.isArray(value.operations)) return value;
     const originalCount = value.operations.length;
@@ -307,8 +457,8 @@ function projectFileEdit(value: RecordValue, budget: number, content: CallToolRe
     const originalOmitted = typeof value.omittedOperations === "number"
         ? value.omittedOperations : 0;
     // Compute outcomes from the entire batch before dropping any details.
-    const summary = mcpAppFileEditSummary(value)!;
-    const failures = (summary.failures as string[]).map((failure) =>
+    const summary = summarizeFileEditOperations(value.operations);
+    const failures = summary.failures.map((failure) =>
         shorten(failure, Math.min(600, Math.floor(budget / 12)), "middle"));
     const project = (): RecordValue => {
         const omitted = originalOmitted + originalCount - operations.length;
@@ -317,10 +467,10 @@ function projectFileEdit(value: RecordValue, budget: number, content: CallToolRe
             ...(omitted > 0 ? { omittedOperations: omitted } : {}),
             editSummary: {
                 ...summary, failures,
-                partial: (summary.failedOperations as number) > 0 &&
-                    (summary.failedOperations as number) < (summary.totalOperations as number),
+                partial: summary.failedOperations > 0 &&
+                    summary.failedOperations < summary.totalOperations,
                 omittedOperations: omitted,
-                omittedFailures: (summary.failedOperations as number) - failures.length,
+                omittedFailures: summary.failedOperations - failures.length,
             },
         };
     };
