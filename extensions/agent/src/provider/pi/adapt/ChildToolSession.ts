@@ -4,7 +4,9 @@ import type { DevshellPiToolSession } from "./index.js";
 import type { JsonValue } from "@portable-devshell/shared";
 import type {
     AgentModelToolDefinition,
+    AgentToolCapabilities,
     AgentToolDefinition,
+    AgentToolSkillPolicy,
 } from "../../../builtin/provider/AgentToolSession.js";
 import type { AgentWorkerTarget } from "../../../builtin/worker/AgentWorkerTarget.js";
 import type {
@@ -22,6 +24,8 @@ interface PendingToolRequest {
 }
 
 export class PiChildToolSession implements DevshellPiToolSession {
+    readonly capabilities?: AgentToolCapabilities;
+    readonly skillPolicy?: AgentToolSkillPolicy;
     readonly target: AgentWorkerTarget;
     readonly modelTools: readonly AgentModelToolDefinition[];
     readonly tools: readonly AgentToolDefinition[];
@@ -32,13 +36,32 @@ export class PiChildToolSession implements DevshellPiToolSession {
 
     constructor(options: {
         agentId: string;
+        capabilities?: AgentToolCapabilities;
         modelTools: readonly AgentModelToolDefinition[];
         send(message: PiChildMessage): Promise<void> | void;
+        skillPolicy?: AgentToolSkillPolicy;
         target: AgentWorkerTarget;
         tools: readonly AgentToolDefinition[];
     }) {
         this.#agentId = options.agentId;
         this.#send = options.send;
+        if (options.capabilities !== undefined) {
+            this.capabilities = { ...options.capabilities };
+        }
+        if (options.skillPolicy !== undefined) {
+            this.skillPolicy = {
+                ...(options.skillPolicy.allowedExtensions === undefined
+                    ? {}
+                    : {
+                          allowedExtensions: [
+                              ...options.skillPolicy.allowedExtensions,
+                          ],
+                      }),
+                ...(options.skillPolicy.remoteAccess === undefined
+                    ? {}
+                    : { remoteAccess: options.skillPolicy.remoteAccess }),
+            };
+        }
         this.target = { ...options.target };
         this.modelTools = options.modelTools.map((tool) => ({ ...tool }));
         this.tools = options.tools.map((tool) => ({ ...tool }));

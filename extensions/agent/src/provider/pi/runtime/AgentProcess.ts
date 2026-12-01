@@ -438,11 +438,37 @@ class PiSharedProcess {
         try {
             await this.#request({
                 agentId: options.agentId,
+                ...(options.tools.capabilities === undefined
+                    ? {}
+                    : { capabilities: { ...options.tools.capabilities } }),
                 id: randomUUID(),
                 localCwd: options.localCwd,
                 modelTools: options.tools.modelTools.map((tool) => ({
                     ...tool,
                 })),
+                ...(options.tools.skillPolicy === undefined
+                    ? {}
+                    : {
+                          skillPolicy: {
+                              ...(options.tools.skillPolicy
+                                  .allowedExtensions === undefined
+                                  ? {}
+                                  : {
+                                        allowedExtensions: [
+                                            ...options.tools.skillPolicy
+                                                .allowedExtensions,
+                                        ],
+                                    }),
+                              ...(options.tools.skillPolicy.remoteAccess ===
+                              undefined
+                                  ? {}
+                                  : {
+                                        remoteAccess:
+                                            options.tools.skillPolicy
+                                                .remoteAccess,
+                                    }),
+                          },
+                      }),
                 target: options.target,
                 tools: options.tools.tools.map((tool) => ({ ...tool })),
                 type: "agent.start",

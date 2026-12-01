@@ -47,9 +47,15 @@ function adaptWorkerSession(worker: ExtensionWorkerSession): AgentToolSession {
         `${worker.instance}:${worker.workspace}`,
     );
     const homeDirectory = worker.environment?.homeDirectory;
+    const codeMode = isAgentCodeModeEnabled();
     const remoteManagement =
         isAgentRemoteEnabled() && worker.remoteAccess !== false;
     return {
+        capabilities: {
+            codeMode,
+            remoteManagement,
+            taskHandles: true,
+        },
         closed: worker.closed,
         skillPolicy: {
             ...(worker.modelExtensions === undefined
@@ -64,7 +70,7 @@ function adaptWorkerSession(worker: ExtensionWorkerSession): AgentToolSession {
                 : {}),
         },
         modelTools: projectAgentModelTools(tools, {
-            codeMode: isAgentCodeModeEnabled(),
+            codeMode,
             remoteManagement,
             taskHandles: true,
         }),

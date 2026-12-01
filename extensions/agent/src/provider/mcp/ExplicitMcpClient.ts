@@ -1,6 +1,7 @@
 import type { JsonValue } from "@portable-devshell/shared";
 
 export interface UpstreamMcpTool {
+    readonly _meta?: JsonValue;
     readonly description?: string;
     readonly inputSchema: JsonValue;
     readonly name: string;

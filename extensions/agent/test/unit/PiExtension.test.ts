@@ -7,6 +7,7 @@ import type { JsonValue } from "@portable-devshell/shared";
 
 import {
     buildDevshellPiSystemPrompt,
+    buildFileEditLarkGrammar,
     createDevshellPiExtension,
     expandDevshellPiPromptTemplate,
     loadDevshellPiWorkspaceContext,
@@ -1143,4 +1144,173 @@ test("loadDevshellPiWorkspaceResources falls back to Control skill catalog on re
         },
     );
     assert.deepEqual(noRemote.skills, []);
+});
+
+test("buildFileEditLarkGrammar parameterizes optional instance header cleanly", () => {
+    const localGrammar = buildFileEditLarkGrammar(false);
+    const remoteGrammar = buildFileEditLarkGrammar(true);
+
+    assert.match(localGrammar, /^start: begin_patch operation\+ end_patch$/mu);
+    assert.doesNotMatch(localGrammar, /instance_header|INSTANCE/u);
+
+    assert.match(
+        remoteGrammar,
+        /^start: instance_header\? begin_patch operation\+ end_patch$/mu,
+    );
+    assert.match(
+        remoteGrammar,
+        /^instance_header: "instance: " INSTANCE LF$/mu,
+    );
+    assert.match(
+        remoteGrammar,
+        /^INSTANCE: \/\[A-Za-z0-9\]\[A-Za-z0-9\._-\]\*\/$/mu,
+    );
+    // Shared body rules remain identical between local and remote grammars.
+    assert.ok(remoteGrammar.includes('begin_patch: "*** Begin Patch" LF'));
+    assert.ok(localGrammar.includes('begin_patch: "*** Begin Patch" LF'));
+});
+
+test("loadDevshellPiWorkspaceContext prefers file_read view=raw and falls back to view=content", async () => {
+    const requestedViews: string[] = [];
+    const rawContext = await loadDevshellPiWorkspaceContext(
+        { instance: "worker-a", workspace: "/repo" },
+        new Set(["file_glob", "file_read"]),
+        async (toolName, input): Promise<JsonValue> => {
+            if (toolName === "file_glob") {
+                return { entries: [{ path: "./AGENTS.md", type: "file" }] };
+            }
+            const req = ((input as Record<string, unknown>).files as Array<Record<string, unknown>>)[0]!;
+            requestedViews.push(String(req.view));
+            return {
+                files: [
+                    {
+                        content: "\uFEFF# Project Rules\nKeep it concise.",
+                        path: "./AGENTS.md",
+                        view: "raw",
+                    },
+                ],
+            };
+        },
+    );
+    assert.deepEqual(requestedViews, ["raw"]);
+    assert.deepEqual(rawContext, [
+        {
+            content: "# Project Rules\nKeep it concise.",
+            path: "worker-a:/repo/AGENTS.md",
+        },
+    ]);
+
+    const fallbackViews: string[] = [];
+    const fallbackContext = await loadDevshellPiWorkspaceContext(
+        { instance: "worker-a", workspace: "/repo" },
+        new Set(["file_glob", "file_read"]),
+        async (toolName, input): Promise<JsonValue> => {
+            if (toolName === "file_glob") {
+                return { entries: [{ path: "./AGENTS.md", type: "file" }] };
+            }
+            const req = ((input as Record<string, unknown>).files as Array<Record<string, unknown>>)[0]!;
+            fallbackViews.push(String(req.view));
+            if (req.view === "raw") {
+                throw new Error("raw view unsupported by mock");
+            }
+            return {
+                files: [
+                    {
+                        content: "1:# Legacy\n2:Numbered",
+                        path: "./AGENTS.md",
+                        view: "content",
+                    },
+                ],
+            };
+        },
+    );
+    assert.deepEqual(fallbackViews, ["raw", "content"]);
+    assert.deepEqual(fallbackContext, [
+        {
+            content: "# Legacy\nNumbered",
+            path: "worker-a:/repo/AGENTS.md",
+        },
+    ]);
+});
+
+test("DevshellPiToolSession typed listControlSkills/loadControlSkill hooks discover Control skills without code_eval", async () => {
+    const toolCalls: string[] = [];
+    const extension = createDevshellPiExtension(
+        {
+            capabilities: {
+                codeMode: false,
+                remoteManagement: true,
+                taskHandles: true,
+            },
+            skillPolicy: {
+                allowedExtensions: ["instance", "skill"],
+                remoteAccess: true,
+            },
+            target: { instance: "local", workspace: "/repo" },
+            modelTools: [],
+            tools: [
+                {
+                    description: "Glob files",
+                    inputSchema: { type: "object" },
+                    name: "file_glob",
+                },
+                {
+                    description: "Read files",
+                    inputSchema: { type: "object" },
+                    name: "file_read",
+                },
+            ],
+            async listControlSkills() {
+                return [
+                    { name: "devshell-remote", source: "managed" },
+                    { name: "project-dup", source: "project" },
+                ];
+            },
+            async loadControlSkill(name) {
+                if (name !== "devshell-remote") return undefined;
+                return {
+                    content:
+                        "---\nname: devshell-remote\ndescription: Native Control remote skill\nmetadata:\n  devshell-extension: instance\n  devshell-requires: remote\n---\n# Native Remote\n",
+                    name,
+                };
+            },
+            async callTool(toolName, input): Promise<JsonValue> {
+                toolCalls.push(toolName);
+                if (toolName === "file_read") {
+                    const reqFiles =
+                        ((input as Record<string, unknown>).files as Array<
+                            Record<string, unknown>
+                        >) ?? [];
+                    return {
+                        files: reqFiles.map((entry) => ({
+                            metadata: { exists: false, type: "missing" },
+                            path: String(entry.path ?? ""),
+                        })),
+                    };
+                }
+                return { entries: [] };
+            },
+            close() {},
+        },
+        { closeSessionOnShutdown: false },
+    );
+
+    const registeredCommands: string[] = [];
+    let sessionStartHandler: ((event: { type: "session_start" }) => void) | undefined;
+    await extension({
+        getCommands: () => [],
+        on(event: string, handler: unknown) {
+            if (event === "session_start") {
+                sessionStartHandler = handler as typeof sessionStartHandler;
+            }
+        },
+        registerCommand(name) {
+            registeredCommands.push(name);
+        },
+        registerTool() {},
+        sendUserMessage() {},
+    });
+    sessionStartHandler?.({ type: "session_start" });
+    assert.ok(registeredCommands.includes("skill:devshell-remote"));
+    assert.ok(!toolCalls.includes("code_eval"));
 });

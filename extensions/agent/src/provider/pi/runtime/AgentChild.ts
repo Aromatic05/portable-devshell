@@ -113,8 +113,14 @@ async function startAgent(input: PiChildAgentStartMessage): Promise<void> {
     await mkdir(input.localCwd, { recursive: true });
     const tools = new PiChildToolSession({
         agentId: input.agentId,
+        ...(input.capabilities === undefined
+            ? {}
+            : { capabilities: input.capabilities }),
         modelTools: input.modelTools,
         send,
+        ...(input.skillPolicy === undefined
+            ? {}
+            : { skillPolicy: input.skillPolicy }),
         target: input.target,
         tools: input.tools,
     });

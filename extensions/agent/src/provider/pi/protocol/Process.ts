@@ -1,12 +1,14 @@
 import type { JsonValue } from "@portable-devshell/shared";
 import type {
     AgentModelToolDefinition,
+    AgentToolCapabilities,
     AgentToolDefinition,
+    AgentToolSkillPolicy,
 } from "../../../builtin/provider/AgentToolSession.js";
 import {
     encodeAgentToolError,
     type AgentToolErrorPayload,
-} from "../../../builtin/provider/AgentToolError.js";
+} from "../../shared/AgentToolError.js";
 import type { AgentWorkerTarget } from "../../../builtin/worker/AgentWorkerTarget.js";
 
 export type PiToolErrorPayload = AgentToolErrorPayload;
@@ -22,9 +24,11 @@ export interface PiChildInitMessage {
 
 export interface PiChildAgentStartMessage {
     agentId: string;
+    capabilities?: AgentToolCapabilities;
     id: string;
     localCwd: string;
     modelTools: readonly AgentModelToolDefinition[];
+    skillPolicy?: AgentToolSkillPolicy;
     target: AgentWorkerTarget;
     tools: readonly AgentToolDefinition[];
     type: "agent.start";

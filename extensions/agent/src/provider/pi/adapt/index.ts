@@ -5,12 +5,15 @@ export {
 export type {
     DevshellPiExtensionAttachOptions,
     DevshellPiExtensionOptions,
+    DevshellPiSkillPolicy,
+    DevshellPiToolCapabilities,
     DevshellPiToolDefinition,
     DevshellPiToolSession,
     DevshellPiWorkspaceBridge,
     PiExtensionApiLike,
     PiToolLike,
 } from "./Bridge.js";
+export { buildFileEditLarkGrammar } from "./FreeformTools.js";
 export type { DevshellPiTarget } from "./Target.js";
 
 export {
@@ -33,6 +36,9 @@ export {
 } from "./WorkspaceResources.js";
 export type {
     DevshellPiContextFile,
+    DevshellPiControlSkillEntry,
+    DevshellPiControlSkillProvider,
+    DevshellPiLoadedControlSkill,
     DevshellPiWorkspaceResources,
     DevshellPiWorkspaceSkill,
 } from "./WorkspaceResources.js";

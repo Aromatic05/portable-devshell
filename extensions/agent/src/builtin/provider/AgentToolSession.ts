@@ -27,7 +27,15 @@ export interface AgentToolSkillPolicy {
     readonly remoteAccess?: boolean;
 }
 
+export interface AgentToolCapabilities {
+    readonly codeMode?: boolean;
+    readonly remoteManagement?: boolean;
+    readonly taskHandles?: boolean;
+}
+
 export interface AgentToolSession {
+    /** Explicit projection capabilities known by the host session. */
+    readonly capabilities?: AgentToolCapabilities;
     /** Settles when the host-owned Worker session can no longer be used. */
     readonly closed: Promise<void>;
     readonly skillPolicy?: AgentToolSkillPolicy;
