@@ -90,6 +90,9 @@ export function createPiToolDefinition(
     taskHandles?: AgentTaskHandleRegistry,
 ): PiToolLike {
     const codeEval = definition.name === "code_eval";
+    const dynamicCodeGrammar = codeEval
+        ? readDynamicCodeLarkGrammar(definition._meta)
+        : undefined;
     const fileEditMode = resolveFileEditFreeformMode(
         definition,
         session.capabilities?.remoteManagement,
@@ -201,7 +204,15 @@ export function createPiToolDefinition(
               ? PI_FILE_EDIT_PARAMETERS
               : (definition.inputSchema as TSchema),
         ...(codeEval
-            ? { constrainedSampling: PI_CODE_EVAL_SAMPLING }
+            ? {
+                  constrainedSampling:
+                      dynamicCodeGrammar !== undefined
+                          ? {
+                                type: "grammar" as const,
+                                variants: { openai_lark: dynamicCodeGrammar },
+                            }
+                          : PI_CODE_EVAL_SAMPLING,
+              }
             : fileEditMode === "remote"
               ? { constrainedSampling: PI_FILE_EDIT_REMOTE_SAMPLING }
               : fileEditMode === "local"
@@ -223,6 +234,38 @@ export function createPiToolDefinition(
             );
         },
     };
+}
+
+function readDynamicCodeLarkGrammar(
+    meta: JsonValue | undefined,
+): string | undefined {
+    const root =
+        meta !== undefined &&
+        meta !== null &&
+        typeof meta === "object" &&
+        !Array.isArray(meta)
+            ? (meta as Record<string, JsonValue>)
+            : undefined;
+    const devshell =
+        root !== undefined &&
+        root.devshell !== undefined &&
+        root.devshell !== null &&
+        typeof root.devshell === "object" &&
+        !Array.isArray(root.devshell)
+            ? (root.devshell as Record<string, JsonValue>)
+            : undefined;
+    const code =
+        devshell !== undefined &&
+        devshell.code !== undefined &&
+        devshell.code !== null &&
+        typeof devshell.code === "object" &&
+        !Array.isArray(devshell.code)
+            ? (devshell.code as Record<string, JsonValue>)
+            : undefined;
+    return typeof code?.openaiLarkGrammar === "string" &&
+        code.openaiLarkGrammar.trim().length > 0
+        ? code.openaiLarkGrammar
+        : undefined;
 }
 
 function extractCallInstance(input: JsonValue): string | undefined {

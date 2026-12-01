@@ -24,6 +24,7 @@ import {
     QuickJsEngine,
     type QuickJsHostBridge,
 } from "./runtime/Engine.js";
+import { emitCodeModeLarkGrammar } from "./schema/LarkGrammarEmitter.js";
 import { validateMethodInput } from "./schema/Validate.js";
 import { TargetResolver } from "./TargetResolver.js";
 
@@ -59,6 +60,17 @@ export class CodeService implements CodeRuntime {
         principal: CodeExecutionPrincipal,
     ): CodeDescribeResult {
         return this.#catalog.describe(request, principal);
+    }
+
+    larkGrammar(
+        principal: CodeExecutionPrincipal,
+        instance?: string,
+    ): string {
+        const objects = this.#catalog.collect(
+            principal,
+            instance ?? principal.instance,
+        );
+        return emitCodeModeLarkGrammar(objects);
     }
 
     async eval(

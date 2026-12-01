@@ -126,6 +126,10 @@ export interface CodePort {
         request: CodeEvalRequest,
         options: CodeEvalOptions,
     ): Promise<CodeEvalResult>;
+    larkGrammar?(
+        principal: CodeExecutionPrincipal,
+        instance?: string,
+    ): string;
 }
 
 export interface CodeRuntime extends CodePort {

@@ -8,10 +8,23 @@ import {
 
 export const codeEvalToolName = "code_eval" as const;
 
-export function codeEvalDefinition(): ToolDefinition {
+export interface CodeEvalDefinitionOptions {
+    readonly openaiLarkGrammar?: string;
+}
+
+export function codeEvalDefinition(
+    options: CodeEvalDefinitionOptions = {},
+): ToolDefinition {
     return {
         _meta: {
             devshell: {
+                ...(options.openaiLarkGrammar === undefined
+                    ? {}
+                    : {
+                          code: {
+                              openaiLarkGrammar: options.openaiLarkGrammar,
+                          },
+                      }),
                 mcp: {
                     activity: "execution",
                     annotations: {
