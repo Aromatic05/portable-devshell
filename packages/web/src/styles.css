@@ -1696,3 +1696,174 @@ pre {
     font-size: 0.75rem;
     text-align: right;
 }
+.terminal-page {
+    display: grid;
+    gap: 1rem;
+}
+.terminal-heading {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+.terminal-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.65rem;
+}
+.terminal-instance-select {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 0.9rem;
+    color: #b7c5dc;
+}
+.terminal-instance-select select {
+    min-height: 40px;
+    border: 1px solid #34445c;
+    border-radius: 9px;
+    padding: 0.4rem 0.65rem;
+    color: #e8ecf4;
+    background: #172030;
+}
+.terminal-tabs {
+    display: inline-flex;
+    gap: 0.35rem;
+}
+.terminal-sessions-panel {
+    display: grid;
+    gap: 0.85rem;
+}
+.terminal-sessions-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+}
+.terminal-create-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    flex: 1 1 280px;
+}
+.terminal-create-form input {
+    min-height: 44px;
+    flex: 1 1 220px;
+    max-width: 340px;
+    border: 1px solid #34445c;
+    border-radius: 9px;
+    padding: 0.5rem 0.75rem;
+    color: #e8ecf4;
+    background: #101722;
+}
+.terminal-session-list {
+    display: grid;
+    gap: 0.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.terminal-session-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+}
+.terminal-session-meta {
+    display: grid;
+    gap: 0.25rem;
+    min-width: 0;
+}
+.terminal-session-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+}
+.terminal-session-detail {
+    margin: 0;
+    word-break: break-word;
+}
+.terminal-badge {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 6px;
+    padding: 0.12rem 0.45rem;
+    font-size: 0.74rem;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    background: #263247;
+    color: #dce7f7;
+}
+.terminal-badge.control {
+    background: #1f5c3e;
+    color: #c5f7dd;
+}
+.terminal-badge.observe {
+    background: #2b3f61;
+    color: #b8d3ff;
+}
+.terminal-badge.pipe {
+    background: #4e3b1f;
+    color: #f8dda4;
+}
+.terminal-badge.persistent {
+    background: #372d58;
+    color: #d6c5ff;
+}
+.terminal-viewport-card {
+    display: grid;
+    gap: 0.75rem;
+}
+.terminal-viewport-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.65rem;
+}
+.terminal-viewport-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+.terminal-mode-notice {
+    margin: 0;
+}
+.xterm-surface {
+    position: relative;
+    width: 100%;
+    height: min(68vh, 640px);
+    min-height: 320px;
+    border: 1px solid #34445c;
+    border-radius: 10px;
+    padding: 0.45rem;
+    background: #0b0f17;
+    overflow: hidden;
+}
+.xterm-surface.writable {
+    border-color: #3f6ec4;
+}
+.xterm-surface .xterm {
+    height: 100%;
+}
+.xterm-fallback {
+    margin: 0;
+    height: 100%;
+    overflow: auto;
+    color: #e8ecf4;
+    font:
+        13px/1.4 ui-monospace,
+        "JetBrains Mono",
+        Menlo,
+        Consolas,
+        monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+}

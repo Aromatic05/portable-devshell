@@ -1,5 +1,9 @@
 import { type ReactNode } from "react";
-import { createEmptyMessagePreferences, type ArtifactImageContent } from "@portable-devshell/shared";
+import {
+    createEmptyMessagePreferences,
+    type ArtifactImageContent,
+    type TerminalTransport,
+} from "@portable-devshell/shared";
 import { type ServerSessionStatus } from "@portable-devshell/shared/testing";
 
 import { WebDomainProvider } from "../../src/app/domain/Context.js";
@@ -255,6 +259,7 @@ export class WebTestDomains {
 
     readonly #runtimes = new Map<string, any>();
     readonly #approvals = new Map<string, any>();
+    readonly #terminals = new Map<string, TerminalTransport>();
 
     readonly domains: WebDomainSession;
 
@@ -277,6 +282,8 @@ export class WebTestDomains {
             reverse: this.reverse,
             runtime: (instance: string) => this.runtime(instance),
             approval: (instance: string) => this.approval(instance),
+            terminalTransport: (instance: string) =>
+                this.terminalTransport(instance),
             instanceSignal: (_instance: string, signal?: AbortSignal) => signal ?? new AbortController().signal,
             ownsInstanceModel: (instance: string, model: unknown) =>
                 this.#runtimes.get(instance) === model || this.#approvals.get(instance) === model,
@@ -328,6 +335,32 @@ export class WebTestDomains {
         );
         this.#approvals.set(instance, source);
         return source;
+    }
+
+    setTerminalTransport(instance: string, transport: TerminalTransport): void {
+        this.#terminals.set(instance, transport);
+    }
+
+    terminalTransport(instance: string): TerminalTransport {
+        let transport = this.#terminals.get(instance);
+        if (transport !== undefined) return transport;
+        transport = {
+            attach: async () => {
+                throw new Error("Terminal attach not configured in test.");
+            },
+            get: async () => {
+                throw new Error("Terminal get not configured in test.");
+            },
+            kill: async () => {
+                throw new Error("Terminal kill not configured in test.");
+            },
+            list: async () => [],
+            open: async () => {
+                throw new Error("Terminal open not configured in test.");
+            },
+        };
+        this.#terminals.set(instance, transport);
+        return transport;
     }
 
     setInstances(instances: readonly any[]): void {

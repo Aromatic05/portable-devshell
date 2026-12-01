@@ -17,6 +17,7 @@ import { Messages } from "../view/page/activity/messages/Page.js";
 import { Overview } from "../view/page/Overview.js";
 import { Goals } from "../view/page/Goals.js";
 import { ExtensionPage } from "../view/page/Extension.js";
+import { TerminalPage } from "../view/page/terminal/Page.js";
 
 export function Application({
     authMode,
@@ -204,6 +205,13 @@ function ApplicationBody({
                         store={store}
                     />
                 ) : null}
+                {route.page === "terminal" ? (
+                    <TerminalPage
+                        disabled={interactionDisabled}
+                        navigate={navigate}
+                        route={route}
+                    />
+                ) : null}
                 {route.page === "audit" ? (
                     <Audit
                         disabled={interactionDisabled}
@@ -241,6 +249,7 @@ const pageLabels: Record<WebRoute["page"], string> = {
     instances: "Instances",
     messages: "Messages",
     overview: "Overview",
+    terminal: "Terminal",
     goals: "Goals",
 };
 
@@ -252,7 +261,8 @@ function routeSubtitle(
         return route.instance;
     if (route.page === "extension")
         return webPages.find((page) => page.id === route.id)?.title;
-    if (route.page === "instances") return route.instance;
+    if (route.page === "instances" || route.page === "terminal")
+        return route.instance;
     return undefined;
 }
 

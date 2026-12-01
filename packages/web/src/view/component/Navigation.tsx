@@ -10,6 +10,7 @@ import { pageRoute, type WebPage, type WebRoute } from "../../app/Route.js";
 const pages: Array<{ page: WebPage; label: string }> = [
     { page: "overview", label: "Overview" },
     { page: "instances", label: "Instances" },
+    { page: "terminal", label: "Terminal" },
     { page: "messages", label: "Messages" },
     { page: "audit", label: "Audit" },
     { page: "goals", label: "Goals" },

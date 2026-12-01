@@ -3,12 +3,15 @@ import { useEffect, useState } from "react";
 export const webPages = [
     "overview",
     "instances",
+    "terminal",
     "messages",
     "audit",
     "goals",
 ] as const;
 
 export type WebPage = (typeof webPages)[number];
+
+export type WebTerminalTab = "instances" | "sessions";
 
 export type AuditScope =
     | { kind: "all" }
@@ -22,6 +25,12 @@ export type WebRoute =
           page: "instances";
           instance?: string;
           view?: "config" | "connections";
+      }
+    | {
+          page: "terminal";
+          instance?: string;
+          tab: WebTerminalTab;
+          terminalId?: string;
       }
     | { page: "messages"; view: "contexts" }
     | { page: "messages"; view: "thread"; instance: string; ctxId: string }
@@ -37,6 +46,8 @@ export type WebRoute =
 
 export function pageRoute(page: WebPage): WebRoute {
     switch (page) {
+        case "terminal":
+            return { page, tab: "sessions" };
         case "messages":
             return { page, view: "contexts" };
         case "audit":
@@ -50,7 +61,9 @@ export function readHashRoute(hash = window.location.hash): WebRoute {
     const [path, query = ""] = hash.replace(/^#\/?/, "").split("?", 2);
     const segments = path.split("/").filter(Boolean).map(decodeSegment);
     const [page, first, second, third, fourth] = segments;
-    const view = new URLSearchParams(query).get("view");
+    const searchParams = new URLSearchParams(query);
+    const view = searchParams.get("view");
+    const tabParam = searchParams.get("tab");
     if (page === "extensions" && first !== undefined) {
         return { page: "extension", id: first };
     }
@@ -59,6 +72,23 @@ export function readHashRoute(hash = window.location.hash): WebRoute {
             page,
             ...(first === undefined ? {} : { instance: first }),
             ...(view === "config" || view === "connections" ? { view } : {}),
+        };
+    }
+    if (page === "terminal") {
+        if (first !== undefined && second === "sessions" && third !== undefined) {
+            return {
+                page,
+                instance: first,
+                tab: "sessions",
+                terminalId: third,
+            };
+        }
+        const tab: WebTerminalTab =
+            tabParam === "instances" ? "instances" : "sessions";
+        return {
+            page,
+            ...(first === undefined ? {} : { instance: first }),
+            tab,
         };
     }
     if (page === "messages") {
@@ -100,9 +130,10 @@ export function readHashRoute(hash = window.location.hash): WebRoute {
         return pageRoute(page);
     }
     return webPages.includes(page as WebPage) &&
+        page !== "terminal" &&
         page !== "messages" &&
         page !== "audit"
-        ? pageRoute(page as Exclude<WebPage, "messages" | "audit">)
+        ? pageRoute(page as Exclude<WebPage, "terminal" | "messages" | "audit">)
         : pageRoute("overview");
 }
 
@@ -118,6 +149,20 @@ export function webRouteHref(route: WebRoute): string {
             return route.view === undefined
                 ? base
                 : `${base}?view=${route.view}`;
+        }
+        case "terminal": {
+            if (
+                route.tab === "sessions" &&
+                route.instance !== undefined &&
+                route.terminalId !== undefined
+            ) {
+                return `#/terminal/${encodeSegment(route.instance)}/sessions/${encodeSegment(route.terminalId)}`;
+            }
+            const base =
+                route.instance === undefined
+                    ? "#/terminal"
+                    : `#/terminal/${encodeSegment(route.instance)}`;
+            return route.tab === "instances" ? `${base}?tab=instances` : base;
         }
         case "messages":
             return route.view === "contexts"

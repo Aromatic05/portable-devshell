@@ -29,12 +29,14 @@ import {
     createConnectionTransport,
     createProcessTransport,
     createServerTransport,
+    createTerminalTransport,
     createToolTransport,
     createTuiPageTransport,
     createWebPageTransport,
     type Channel,
     type ConnectionTransport,
     type MessageTransport,
+    type TerminalTransport,
 } from "@portable-devshell/shared";
 
 export type WebChannelConnector = (signal?: AbortSignal) => Promise<Channel>;
@@ -156,6 +158,10 @@ export class WebDomainSession {
             this.#approvals.set(instance, viewModel);
         }
         return viewModel;
+    }
+
+    terminalTransport(instance: string): TerminalTransport {
+        return createTerminalTransport(this.#endpoint, instance);
     }
 
     instanceSignal(instance: string, signal?: AbortSignal): AbortSignal {
