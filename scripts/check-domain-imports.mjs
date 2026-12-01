@@ -38,6 +38,7 @@ const controlDomains = [
     "artifact",
     "auth",
     "code",
+    "context",
     "extension",
     "instance",
     "overview",
@@ -111,6 +112,7 @@ for (const owner of coreDomains) {
 const controlPublicDomains = [
     "artifact",
     "code",
+    "context",
     "debug",
     "extension",
     "instance",
@@ -196,6 +198,47 @@ rules.push(
         roots: [domain("packages/web/src/app/domain")],
         forbidden: pathTarget("packages/web/src/view"),
     },
+    {
+        name: "mcp-protocol-does-not-depend-on-mcpapp",
+        roots: [domain("packages/mcp/src/protocol")],
+        forbidden: pathTarget("packages/mcp/src/mcpapp"),
+    },
+    {
+        name: "mcp-oauth-does-not-depend-on-protocol-or-mcpapp",
+        roots: [domain("packages/mcp/src/oauth")],
+        forbidden: anyTarget(
+            pathTarget("packages/mcp/src/protocol"),
+            pathTarget("packages/mcp/src/mcpapp"),
+        ),
+    },
+);
+
+// Agent providers may import Builtin contract types, not Builtin runtime modules.
+// OpenCode's OpenCodeAgentProcess intentionally imports the vendored
+// builtin/provider/AgentToolProjection module (inlined by inline-shared-projection.mjs).
+rules.push(
+    {
+        name: "agent-provider-does-not-depend-on-builtin-runtime",
+        roots: [
+            domain("extensions/agent/src/provider/pi"),
+            domain("extensions/agent/src/provider/mcp"),
+            domain("extensions/agent/src/provider/shared"),
+        ],
+        forbidden: (candidate, entry) =>
+            !entry.typeOnly &&
+            under(candidate, domain("extensions/agent/src/builtin")),
+    },
+    {
+        name: "agent-opencode-provider-uses-vendored-projection-only",
+        roots: [domain("extensions/agent/src/provider/opencode")],
+        forbidden: (candidate, entry) =>
+            !entry.typeOnly &&
+            under(candidate, domain("extensions/agent/src/builtin")) &&
+            candidate !==
+                domain(
+                    "extensions/agent/src/builtin/provider/AgentToolProjection",
+                ),
+    },
 );
 
 const sourceExtensions = new Set([".ts", ".tsx", ".mts", ".cts"]);
@@ -272,7 +315,6 @@ for (const entryRoot of [
     ...coreDomains.map((name) => domain("packages/core/src/" + name)),
     ...controlPublicDomains.map((name) => domain("packages/control/src/" + name)),
     domain("packages/control/src/config"),
-    domain("packages/control/src/context"),
     domain("packages/control/src/server"),
 ]) {
     try {

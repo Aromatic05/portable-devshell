@@ -9,7 +9,7 @@ import type {
 } from "@portable-devshell/extension/process";
 
 import type { AgentProviderHandle } from "../../builtin/provider/AgentProvider.js";
-import { formatAgentToolError } from "../../builtin/provider/AgentToolError.js";
+import { formatAgentToolError } from "../shared/AgentToolError.js";
 import {
     AgentTaskHandleRegistry,
     hasExplicitAgentTaskCursor,

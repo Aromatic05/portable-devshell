@@ -8,7 +8,7 @@ import type {
 import {
     encodeAgentToolError,
     type AgentToolErrorPayload,
-} from "../../../builtin/provider/AgentToolError.js";
+} from "../../shared/AgentToolError.js";
 import type { AgentWorkerTarget } from "../../../builtin/worker/AgentWorkerTarget.js";
 
 export type PiToolErrorPayload = AgentToolErrorPayload;
