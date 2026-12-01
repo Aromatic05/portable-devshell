@@ -14,6 +14,7 @@
     },
     "scripts": {
         "build": "tsc -b && vite build --config web/vite.config.ts && node scripts/package.mjs",
+        "prepare-runtime": "node scripts/prepare-runtime.mjs",
         "typecheck": "tsc --noEmit -p ../../tsconfig.typecheck.json",
         "test": "node --import tsx --test test/*.test.ts"
     }

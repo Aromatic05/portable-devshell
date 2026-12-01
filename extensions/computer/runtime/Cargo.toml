@@ -1,0 +1,3 @@
+[workspace]
+members = ["helper", "vendor/computer-use-linux"]
+resolver = "2"
