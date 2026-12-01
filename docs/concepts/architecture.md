@@ -1,11 +1,11 @@
 # 系统架构
 
-这份文档以 `1.0.0-rc.1` 候选源码和运行时边界为基线，不保留已经被替换的早期方案；RC 发布状态以 GitHub Release 为准。
+这份文档以 1.1.0 源码和运行时边界为基线；正式发行状态以 GitHub Release 为准。
 
 ## 总体结构
 
 ```text
-CLI / TUI / Web / MCP Host
+CLI / TUI / Web / MCP Host / Code Mode / Agent Adapter
           │
           ▼
 TypeScript Control daemon
@@ -296,7 +296,7 @@ Windows      \\.\pipe\portable-devshell-control-<user>
 
 ## 设计原则
 
-1.0.0-rc.1 候选架构可以归纳为：
+1.1.0 架构可以归纳为：
 
 1. **Control owns lifecycle; Worker owns execution.**
 2. **Context owns Agent continuity; transport does not.**
@@ -304,3 +304,15 @@ Windows      \\.\pipe\portable-devshell-control-<user>
 4. **CLI/TUI/MCP share one authority path.**
 5. **Model-facing schema stays small; Control-plane management stays out of the model catalog.**
 6. **Compatibility is hidden at the wire boundary, not reintroduced into new product semantics.**
+7. **Agent adapters project tools; execution, lifecycle and authorization remain with Control/Worker.**
+8. **Code Mode composes existing authorities; it does not create a parallel execution boundary.**
+
+## 1.1.0 的程序化交互与模型投影
+
+Code Mode 是 Control 内的独立 Domain。CLI 的 `devshell code` 与 MCP 的 `code_eval` 共用 QuickJS-NG runtime、对象注册、自省及调用边界；模型执行仍携带其 Context 和权限。Extension 通过 `code.objects` 声明原生对象，普通 Worker 工具则由现有 ToolCall 投影提供。详见 [Code Mode](../tools/code.md)。
+
+Agent Extension 是可独立安装的 adapter，而不是新的 Worker。Pi 原生工具与 explicit MCP Shim 共享 `packages/shared` 中的模型 Schema、结果投影和任务 handle 逻辑。模型可见参数或返回值的精简不会改变 Worker RPC、原始 ToolCall 执行和 Audit 的权威数据。
+
+Process Host 独立持有 Pipe、PTY 与持久终端，Worker 重启和 Context 结束不等同于任务退出。CLI/TUI 通过现有 Terminal Stream 观察和接管终端。
+
+Browser Extension 使用标准 Extension 与 Worker process/asset 能力，不新增浏览器专属 Core Domain 或独立 HTTP API Server。详见 [Browser Use](../tools/browser.md)。

@@ -114,6 +114,12 @@ devshell agent provider default opencode
 
 Provider 显式更新使用 `devshell agent provider update <id>`。Pi 的 provider prefix 只负责首次引导；Pi 自己的 stable managed install 和后续更新仍独立于 Agent Extension/provider adapter 版本。若 `~/.local/bin/pi` 已经是非 portable-devshell 所有的命令，Agent Extension 不会覆盖它；旧版本由 portable-devshell 主程序创建的 Pi launcher 仍按兼容迁移处理。Core Release 不发布 `.dsprovider`；Provider runtime 仍在客户端按需安装。
 
+Agent 的工作区选择、Code Mode 开关、Freeform 和通用 MCP Shim 使用方式见 [Agent 接入](agent.md)。
+
+### 安装 Browser Extension
+
+Browser Use 不是 Core builtin，也不在当前核心 Release 的固定资产列表内。它使用独立产品目录（`extension/` 与目标平台 `runtime/`）分发；拥有匹配平台的产品目录后，按 [Browser Use](../tools/browser.md) 安装并启用。不要将 Core 的六平台支持范围直接视为 Browser runtime 的支持范围。
+
 ## 从源码安装
 
 源码安装需要：

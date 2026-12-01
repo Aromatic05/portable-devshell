@@ -218,6 +218,7 @@ enabled = false
 
 [security]
 mode = "workspace"
+remote = ["*"]
 
 [alerts]
 intervalMs = 30000
@@ -236,7 +237,7 @@ timeoutMs = 5000
 - `name`：必须包含连字符；
 - `provider`：`local`、`ssh`、`docker`、`podman`、`reverse`；
 - instance 配置不包含持久化默认 workspace path。worker 启动与实例生命周期不绑定项目目录；MCP Context 通过 `environ_info` 选择 primary instance 的绝对 workspace。其他 managed instance 由 model-facing `devshell instance list/status` 返回 Context-scoped opaque handle，再通过固定 MCP `environ_remote(command="attach", handle=..., workspace=...)` 附加；`mask` 会在当前 Context 中永久屏蔽该 remote instance，直到 Context 结束；
-- `[workspace].enabled`：是否启用该 instance 的 Workspace App、Goal/Todo/Approval/Wait 交互与自动 re-entry。fresh instance 默认 `false`；旧 version 2/3 instance 迁移时为保持历史行为写成 `true`。设为 `false` 会 retire 已存在的 Workspace presentation/recovery state，但不会关闭 MCP endpoint、停止 Worker 或移除 bash/file/task/terminal runtime primitive；
+- `[workspace].enabled`：是否启用该 instance 的 Workspace App、Goal/Approval/Wait 交互与自动 re-entry。fresh instance 默认 `false`；旧 version 2/3 instance 迁移时为保持历史行为写成 `true`。设为 `false` 会 retire 已存在的 Workspace presentation/recovery state，但不会关闭 MCP endpoint、停止 Worker 或移除 bash/file/task/terminal runtime primitive；
 - `[mcp].enabled`：是否注册该 instance 的 MCP endpoint；
 - `[mcp].auth`：该 instance 独立使用 `none`、`token` 或 `oauth2`；
 - MCP Context 模式由请求 URL 选择，不是实例配置开关。已有 version 4 TOML 中的 `contextMode` 在读取时移除，保存后不再输出；完整语义见 [Context](../concepts/context.md)；
@@ -244,6 +245,7 @@ timeoutMs = 5000
 - `[mcp].path`：固定为 `/<instance>/mcp`，不可自定义；它是模式路由的基路径，也是 OpenAI 会话别名；
 - `[extensions].model`：允许当前 instance 上的模型通过 `bash_run` 中 Context-bound `devshell` shim 调用的 Extension id allowlist（不是 command 名；例如 `comment` 授权它的 `memory`，`recall` 授权只读的 `recall`）。当前 bundled 默认是 `["artifact", "comment", "instance", "mcp", "recall", "secret", "skill"]`；独立安装的 Extension 需要显式加入；它不改变 MCP `tools/list`；
 - `[security].mode`：`disabled` 或 `workspace`；
+- `[security].remote`：跨 Instance 访问控制列表（ACL），配置可写 `"*"` 或字符串数组，归一化落盘为 `string[]`，默认 `["*"]`（允许访问所有受管 Instance）；可收窄为精确 Instance 白名单（例如 `["build-box", "gpu-node"]`）或 `[]`（禁止跨 Instance 访问）。ACL 非传递，始终按当前会话/请求入口 Instance 裁决，同时控制发现面（`devshell instance list/status/logs`、`devshell.instance.*`）与执行面（`environ_remote`、MCP/`stateless`/自动端点路由与 `code_eval`）；仅包含 `"*"` 时允许模型侧 `devshell instance create`；
 - `[alerts].intervalMs`：活跃 workspace 的后台 alert probe 周期，至少 `1000` ms；MCP Context 的有效工具调用会刷新该 workspace 的活跃租约，连续 24 小时无有效调用后停止 probe 并移除状态；
 - `[alerts].maxUncommittedChanges`：Git 未提交条目数量阈值，必须为非负整数；
 - `[alerts].workerMemoryBytes`：worker RSS 阈值，配置时必须为正整数；

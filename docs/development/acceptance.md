@@ -176,6 +176,18 @@ instance version 4 中：
 9. Unix 与 Windows 安装脚本及校验文件全部随 Release 发布；
 10. 安装器在开始替换运行态前拒绝从 DevShell 自己的 `bash_run` 环境发起自升级，并明确引导用户使用独立终端或 SSH 会话。
 
+## 正式 Release 的提交门禁
+
+`.github/workflows/ci.yml` 由 PR、手动 dispatch 或 `dev*` tag 触发。正式 `v*` tag 的 Release workflow 另行检查：
+
+1. 发行提交属于默认分支的历史；
+2. tag 与项目版本一致，兼容性注解没有过期；
+3. 同一 SHA 已有由 `dev*` tag 的 push 触发、完成且成功的开发 CI（`scripts/verify-release-ci.mjs`）；PR CI 和手动 dispatch 不替代该记录；
+4. 正式发行 tag 尚未发布，不重建已经发布的资产；
+5. 六个平台的 Worker / 应用包、Agent `.dsext`、Unix / Windows 安装脚本与相应 SHA-256 资产完整。
+
+Browser Use 当前独立分发 Extension + Worker runtime，专属 Runtime / Product / Attached 验收入口见 [Browser Extension README](../../extensions/browser/README.md)。这些专属验收不由当前 Core 标准 CI 自动调度；真实浏览器接入还要求独立的用户授权。不要以 Core CI 的成功记录代替 Browser runtime 的交付证据。
+
 ## 文档门禁
 
 发布前还应检查：

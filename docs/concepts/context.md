@@ -87,15 +87,12 @@ temporaryDirectory
 
 workspace 必须是 **worker 机器上的绝对路径**。
 
-跨 instance environment 使用 opaque handle bootstrap。Instance Extension 的 model `list/status`
-通过 audited Context projection 返回当前 Context 可见 remote instance 的 handle；随后
-`environ_remote(command="attach", handle=..., workspace=...)` 在 Control/MCP 侧直接建立 environment，
-不依赖当前入口 Worker 能否执行 shell。handle 只属于当前 Context，不暴露内部 `ctxId` 或 provider
-凭据。之后带 `instance` 路由的工具仍必须经过 Context attachment 校验。
+跨 instance environment 受入口 Instance 的 `[security].remote` ACL（默认 `["*"]`，支持精确白名单数组或 `[]`，非传递）统一裁决，并在不同端点分为两种模式：
 
-`environ_remote(command="mask", handle=...)` 是单调 self-confinement：mask 会撤销已有 remote
-environment，并永久拒绝该 Context 后续 discovery、attach 和 routed tool。该状态随 Context
-持久化且没有 unmask/clear/reset 操作。模型命令的 `current` 只表示本次调用所在的 instance，不是 Context 的永久身份。已关联的 remote instance 仍保留稳定 handle。
+- **手动管理端点**（`openai-session` / `agy-session` / `explicit`）：成对暴露 `environ_info` 与 `environ_remote`。Instance Extension 的 model `list/status` 按入口 ACL 过滤并通过 audited Context projection 返回可见 remote instance 的 opaque handle；随后 `environ_remote(command="attach", handle=..., workspace=...)` 在 Control/MCP 侧建立 environment，不依赖当前入口 Worker 能否执行 shell。handle 只属于当前 Context，不暴露内部 `ctxId` 或 provider 凭据。之后带 `instance` 路由的工具仍必须经过入口 ACL 与 Context attachment 校验。
+- **自动管理端点**（Pi 原生、嵌入式 Agent、`ExplicitMcpShim`）：成对隐藏 `environ_info` 与 `environ_remote`。首次将 ToolCall 路由到某个被入口 ACL 允许但尚未附着的远程 Instance 时，Control 按需 `acquireReference`，读取远程 Worker handshake 的 `homeDirectory` 并自动 prepare/attach 到当前 Context；Context 过期重建时按同一机制自动恢复。
+
+`environ_remote(command="mask", handle=...)` 是单调 self-confinement：mask 会撤销已有 remote environment，并永久拒绝该 Context 后续 discovery、attach 和 routed tool。该状态随 Context 持久化且没有 unmask/clear/reset 操作。模型命令的 `current` 只表示本次调用所在的 instance，不是 Context 的永久身份。已关联的 remote instance 仍保留稳定 handle。
 
 ### 切换 workspace
 

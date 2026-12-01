@@ -87,12 +87,12 @@ Testspace instance 故意启用较宽的开发策略：
 MCP auth          none
 MCP route         /explicit (generic tools), /openai-session (App smoke)
 approval          allow
-security.mode     workspace
+security.mode     disabled
 extensions.model  artifact,comment,instance,mcp,recall,secret,skill
 MCP tools         fixed runtime catalog
 ```
 
-这是隔离测试环境，不是生产配置模板。
+这是隔离测试环境，不是生产配置模板。1.1.0 的 local / reverse Testspace fixture 默认使用 `security.mode = "disabled"`；这一默认值只属于 Testspace，不改变普通 Instance 的安全默认值。
 Testspace 的模拟 MCP Client 没有 OpenAI 会话外部绑定，因此明确采用 `explicit` Context；正式 Instance 的默认 `openai-session` 规则不受影响。
 
 ## 隔离目录

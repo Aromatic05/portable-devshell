@@ -31,15 +31,18 @@
 ```text
 auto
 content
+raw
 metadata
 outline
 ```
 
 `metadata` 不跟随最后一级符号链接，并允许路径不存在。它返回稳定的 `exists` 布尔值，以及存在时的 `type`、`sizeBytes`、`modifiedAtMs`、`mode` 和可选 `targetType`。`type` / `targetType` 取值为 `file | directory | symlink | other`。metadata 不接受 `selector`。
 
-输出中的 `view` 始终是实际解析后的 `content`、`outline` 或 `metadata`，不会返回 `auto`。
+`view=raw` 返回不带 `N:` 行号前缀的文本，仍支持 selector、输出预算、分页及已观察源码的编辑 coverage。它不是任意二进制文件读取接口。`selector=raw` / `50-100:raw` 控制范围的上下文扩展，与 `view=raw` 去除行号前缀不是同一个参数。
 
-`bash_run` 还可能返回 `/.devshell/tool-results/<id>/stdout` 或 `/.devshell/tool-results/<id>/stderr`。这些是 Worker 内部 ResultStore 的只读虚拟路径，不是宿主绝对路径，也不要求 `AbsoluteRead` 权限。`file_read` 对它们支持 `auto` / `content` 和相同的 selector 分页，但不支持 `metadata` / `outline`，也不会建立 `file_edit` snapshot/coverage。引用受内部 ArtifactStore TTL 与配额约束；过期后按 `file.notFound` 处理。
+输出中的 `view` 为实际解析后的 `content`、`raw`、`outline` 或 `metadata`，不会返回 `auto`。
+
+`bash_run` 还可能返回 `/.devshell/tool-results/<id>/stdout` 或 `/.devshell/tool-results/<id>/stderr`。这些是 Worker 内部 ResultStore 的只读虚拟路径，不是宿主绝对路径，也不要求 `AbsoluteRead` 权限。`file_read` 对它们支持 `auto` / `content` / `raw` 和相同的 selector 分页，但不支持 `metadata` / `outline`，也不会建立 `file_edit` snapshot/coverage。引用受内部 ArtifactStore TTL 与配额约束；过期后按 `file.notFound` 处理。
 
 `content` selector 使用一基行号：
 
@@ -141,7 +144,7 @@ knowledge progression 的规则是：`file_read` / `file_grep` 建立 knowledge�
 
 Unix Worker 还会识别静态的 Bash 读取命令及由白名单过滤器组成的管道，包括 `cat`、`head`、`tail`、`sed -n`、`grep`、`rg` 等。执行方式、返回结构均不改变；仅在已返回的命令输出能够按文件路径、行号或原文内容精确验证时，把对应完整行并入现有 Context coverage。`rg -n` 的目录搜索结果可通过 `path:line:content` 对应多个文件；`task_input` 使用先前 `bash_run` 的任务来源映射。`grep -n`、`uniq -c` 等会改变文本形态的管道阶段暂不作为透明过滤器。单次映射最多处理 11 KiB 的输出、4 MiB 的源文件；bash_run 还要求完整序列化结果不超过默认 4,000-token 模型预算对应的 12,000 字节。目录搜索最多映射 64 个文件、扫描 32 MiB 源码。超出内部预算、动态路径或无法确认的输出不增加 coverage，但命令仍正常执行。此机制不监听文件系统写入，也不在 Windows 启用。当前 Worker 观察发生在 MCP 最终模型输出投影之前；自定义较小模型预算、额外的 MCP presentation 文本或出站 Hook 修改输出时，最终已读范围尚不能与协议可见内容严格同步。
 
-MCP/RPC transport session 关闭不会清理 Context 快照；重连后只要仍解析到同一个内部 `ctxId` 就可以继续使用。`file_grep` 只为本次实际返回在 `files` 数组中的结果建立或更新快照，分页之外或因输出预算未返回的匹配文件不会获得快照。`file_read view=metadata` 不建立快照。没有快照时，修改已有文件返回 `file.snapshotRequired`。Patch 使用未读取的源码行时返回 `file.unreadRange`。因此成功 edit 后不需要机械地重新 read；只有 coverage 缺失、因外部修改失效，或下一次 edit 需要尚未观察的既有源码行时才需要重新读取或搜索。
+MCP/RPC transport session 关闭不会清理 Context 快照；重连后只要仍解析到同一个内部 `ctxId` 就可以继续使用。`file_grep` 只为本次实际返回在 `files` 数组中的结果建立或更新快照，分页之外或因输出预算未返回的匹配文件不会获得快照。`file_read view=metadata` 不建立快照。没有有效快照时，Rewrite、Delete、仅 Move 等依赖已读状态的操作返回 `file.snapshotRequired`。符合下文自锚定条件的 Update 可从当前文件建立完整快照后应用；已有快照的编辑仍遵循 revision、coverage 与冲突检测，非自锚定的未读范围可能返回 `file.unreadRange`。因此成功 edit 后不需要机械地重新 read；只有 coverage 缺失、因外部修改失效，或下一次 edit 需要尚未观察的既有源码行时才需要重新读取或搜索。
 
 ## `file_edit`
 
@@ -166,7 +169,9 @@ Rewrite File 和 Beginning of File 是 DevShell 扩展。旧 Begin Edit / End Ed
 
 ### Add File
 
-只创建不存在的文件。每一行正文必须以 `+` 开头（包括空行）；解析器只移除这一层前缀，不重新解释正文中的控制标记。
+只创建不存在的文件。Worker 接受两种正文形式：每行使用 `+` 前缀（包括空行），或直接提供普通原文（raw body）。前者只移除一层 `+`；后者保留字面正文。不要混合两种格式，也不要把带 `-`/`+` 的 diff 作为完整文件正文。全体有效正文行均以 `+` 开头时会被识别为前缀格式。
+
+Pi 的 `file_edit` Freeform / Lark 入口仍要求 Add / Rewrite 的每行以 `+` 开头，因而带前缀格式是跨入口的通用写法。
 
 ```text
 *** Add File: ./src/new.rs
@@ -174,11 +179,20 @@ Rewrite File 和 Beginning of File 是 DevShell 扩展。旧 Begin Edit / End Ed
 +
 ```
 
+普通原文的 Add 示例（Worker / JSON ToolCall）：
+
+```text
+*** Begin Patch
+*** Add File: ./src/new.rs
+pub struct NewModule;
+*** End Patch
+```
+
 目标父目录不存在时会在真正执行该 Add 时自动递归创建；语义预演阶段不会提前创建目录。无正文的 Add 创建空文件。
 
 ### Rewrite File
 
-完整覆盖已存在且已读取的文件，同样逐行使用 `+` 前缀：
+完整覆盖已存在且已读取的文件；正文同 Add，支持每行 `+` 前缀或普通原文：
 
 ```text
 *** Rewrite File: ./src/generated.rs
@@ -190,7 +204,7 @@ revision 由 context 快照自动校验。Rewrite 不进行三方合并。
 
 ### Update File
 
-对已存在且已读取的文件应用精确 context patch：
+对已存在的文件应用精确 context patch：
 
 ```text
 *** Update File: ./src/lib.rs
@@ -201,7 +215,9 @@ revision 由 context 快照自动校验。Rewrite 不进行三方合并。
 
 Patch 行前缀：空格表示保留的 context，`-` 表示删除，`+` 表示新增。首个 `@@` 可以省略。GPT 风格的无前缀空行表示空白 context 行。
 
-可使用 `@@ 文本锚点`：锚点必须与原始快照中的完整一行精确且唯一地匹配，随后只在其后的内容中定位 hunk。锚点本身也需要已读 coverage；若正文 context 仍存在多个匹配，返回歧义错误。
+可使用 `@@ 文本锚点`：锚点必须与原始快照中的完整一行精确且唯一地匹配，随后只在其后的内容中定位 hunk；锚点行不属于该 hunk 的替换正文。若正文 context 仍存在多个匹配，返回歧义错误。
+
+自锚定 Update：每个 hunk 均包含至少一条旧行（context 或删除行）时，可以在未先读且文件不超过 4 MiB 的情况下，用当前文件的完整快照执行精确匹配和 revision CAS。只有 `@@` 文本锚点而没有旧行、或纯新增 hunk，不满足此条件；超过完整快照上限的文件仍需要先读。并发写入、歧义和不匹配不能被这一入口绕过。已有完整或稀疏快照时仍按其对应的并发与 coverage 规则处理。
 
 ```text
 *** Update File: ./src/lib.rs
@@ -234,7 +250,7 @@ Patch 行前缀：空格表示保留的 context，`-` 表示删除，`+` 表示�
 +fn new() {}
 ```
 
-省略 hunk 即为仅移动文件。源文件必须存在并已读取，目标必须不存在。目标父目录不存在时在真正执行 Move 时自动递归创建。Move 仅使用同一文件系统内的原子 no-clobber rename；不退化为复制后删除。
+省略 hunk 即为仅移动文件。源文件必须存在，目标必须不存在。仅移动文件需要有效的已读快照；带 hunk 的 Update + Move to 先按 Update 契约处理 patch，再使用调用内快照执行 Move。目标父目录不存在时在真正执行 Move 时自动递归创建。Move 仅使用同一文件系统内的原子 no-clobber rename；不退化为复制后删除。
 
 带 hunk 的 Update + Move to 在执行层展开为有序的 Patch、Move 两步，结果仍按现有内部操作类型分别报告。两步共同进行语义预演；不新增文件系统级事务保证。
 
@@ -271,4 +287,4 @@ Patch B
 
 ## 正文中的控制标记
 
-Canonical Add/Rewrite 与 Update 的新增行都使用 `+` 前缀；例如 `+*** Delete File: text.txt` 表示正文中的字面文本，不是文件操作。解析器识别控制行后再解码正文，因此文件可以包含任意控制标记或以 `+`、`-` 开头的普通文本。
+Add/Rewrite 的带前缀格式与 Update 的新增行使用 `+`；例如 `+*** Delete File: text.txt` 表示正文中的字面文本，不是文件操作。raw body 中的独立文件操作标记可能被解释为下一 section；若正文包含保留的控制行、密集的 `+`/`-` 行或容易与前缀格式混淆的内容，应使用逐行 `+` 前缀的格式。

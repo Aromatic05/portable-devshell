@@ -81,18 +81,16 @@ approval policy
 
 见 [OAuth](oauth.md)。
 
-## `security.mode`
+## `security.mode` 与 `security.remote`
 
-当前 instance security mode：
+当前 instance `[security]` 包含两项独立边界：
 
-```text
-disabled
-workspace
-```
-
-`workspace` 让支持该模式的 worker/path 操作受当前显式 workspace authority 限制。它与 Approval 不同：workspace security 是可执行范围，Approval 是是否允许当前调用继续。
-
-`disabled` 不代表“忽略所有安全检查”；工具自身的类型、路径、symlink、namespace、auth 等检查仍然存在。
+- `security.mode`（`disabled` / `workspace`）：控制当前 Worker 上的路径访问范围。`workspace` 让支持该模式的 worker/path 操作受当前显式 workspace authority 限制；`disabled` 不代表“忽略所有安全检查”，工具自身的类型、路径、symlink、namespace、auth 等检查仍然存在。
+- `security.remote`（默认 `["*"]`，可写 `"*"`、精确 Instance 白名单数组或 `[]`）：控制以该 Instance 为入口时的跨 Instance 多租户 ACL。
+  - **非传递性**：始终按入口 Instance 的 ACL 校验，不会因目标 Instance 自身允许其他节点而产生传递跳转；
+  - **发现与执行同源**：`bash_run` 中的 `devshell` shim（`devshell instance list/status/logs`）、`code_eval` 的 `devshell.instance.*`、`environ_remote`、MCP/`stateless` 与自动端点（Pi / Agent / Shim）的 `instance` 路由共用同一裁决点，未授权 Instance 彻底不可见；
+  - **实例创建门禁**：模型侧 `devshell instance create` 仅在入口 `security.remote` 包含 `"*"` 时允许，精确白名单或 `[]` 会在 Control 侧拒绝；
+  - **与目标策略叠加**：ACL 决定“能否到达目标”，到达后目标 Instance 自身的 `security.mode`、`approvalPolicy` 与 Worker 权限仍独立生效；在自动管理端点上，首次跨机调用自动附着目标 `homeDirectory`，若目标启用了 `security.mode = "workspace"`，访问范围仍被约束在远程 home 目录内。
 
 ## Secret 扫描
 
