@@ -168,6 +168,23 @@ test("instance TOML preserves Workspace feature enablement", () => {
     );
 });
 
+test("instance TOML preserves inventory description and tags without version migration", () => {
+    const instance = normalizeConfigInstanceDraft({
+        description: "Primary production worker",
+        name: "prod-web",
+        provider: "local",
+        tags: ["prod", "web", "prod"],
+    });
+    const encoded = toml.encode(instanceDocument.encode(instance));
+    assert.match(encoded, /description = "Primary production worker"/u);
+    assert.match(encoded, /tags = \[ "prod", "web" \]/u);
+    const restored = normalizeConfigInstanceDraft(
+        instanceDocument.decode(toml.decode(encoded)),
+    );
+    assert.equal(restored.description, "Primary production worker");
+    assert.deepEqual(restored.tags, ["prod", "web"]);
+});
+
 test("global MCP model output budgets round-trip through TOML without a version migration", () => {
     const modelOutput = {
         defaultTokens: 8_000,

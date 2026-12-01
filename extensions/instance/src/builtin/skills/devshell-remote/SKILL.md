@@ -16,7 +16,7 @@ Inspect your available tool list to determine which routing mode applies:
 
 ### A. Auto Endpoints (Pi / Agent / MCP Shim — `code_eval` present, no `environ_remote`)
 - Do **not** look for or call `environ_remote`; remote attachments are managed automatically.
-- Discover allowed instances via `bash_run`: `devshell instance list` (or `devshell instance status <name>`), or in `code_eval` via `await devshell.instance.list()`.
+- Discover allowed instances via `bash_run`: `devshell instance list` (optionally `--tag <tag>`, or `devshell instance status <name>`), or in `code_eval` via `await devshell.instance.list()` (optionally `{ tag: "<tag>" }`).
 - Pass the instance **name** in `instance: "<name>"` directly on supported JSON tools (`bash_run`, `file_read`, `file_glob`, `file_grep`, `task_*`, and JSON `file_edit` in OpenCode / MCP Shim).
 - Only when using **freeform** `file_edit` (Pi, where input is raw patch text with no JSON wrapper), prepend `instance: <name>` on the first line before `*** Begin Patch`.
 - The first remote call automatically attaches the remote Worker's `$HOME` as its default workspace.
@@ -44,7 +44,7 @@ Inspect your available tool list to determine which routing mode applies:
 - Prefer `devshell.artifact.transfer(...)` in `code_eval` (or `devshell artifact transfer <src-instance> <path:<path>|artifact:<handle>> <dst-instance> <dst-path> [--source-workspace <abs>] [--target-workspace <abs>] [--overwrite]` in `bash_run`) for moving files, archives, logs, or binaries between ACL-allowed instances instead of printing file contents with `cat` and rewriting them.
 - Model transfers are governed by the entry instance's `security.remote` ACL and cannot target the Control `"host"`.
 - Run `devshell artifact --help` (or `devshell.help("artifact")` in `code_eval`) for exact flags and signatures.
-- To copy a Skill with executable scripts to a remote instance's `~/.devshell/skills/<name>/`, use the local CLI `devshell skill push <name> <instance>` (or `--all`).
+- To copy a Skill with executable scripts to remote instances' `~/.devshell/skills/<name>/`, use the local CLI `devshell skill push <name|--all> <instance...>` or `devshell skill push <name|--all> --tag <tag>`.
 
 ## 4. Multi-Instance Orchestration with `code_eval`
 

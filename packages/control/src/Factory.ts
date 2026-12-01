@@ -318,10 +318,17 @@ export class ControlFactory {
                             options.config
                                 .require()
                                 .instances.map((instance) => ({
+                                    ...(instance.description === undefined
+                                        ? {}
+                                        : { description: instance.description }),
                                     enabled: instance.enabled,
                                     mcpEnabled: instance.mcp.enabled,
                                     name: instance.name,
                                     provider: instance.provider,
+                                    ...(instance.tags === undefined ||
+                                    instance.tags.length === 0
+                                        ? {}
+                                        : { tags: [...instance.tags] }),
                                 })),
                         process: (name) =>
                             createProcessTransport(internalEndpoint, name),

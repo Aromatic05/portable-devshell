@@ -23,11 +23,13 @@ export interface ExtensionInstanceSnapshot {
 }
 
 export interface ExtensionInstanceRecord {
+    description?: string;
     enabled: boolean;
     mcpEnabled: boolean;
     name: string;
     provider: ExtensionInstanceProvider;
     snapshot?: ExtensionInstanceSnapshot;
+    tags?: readonly string[];
 }
 
 /** The current host-owned runtime generation for an Instance is being retired. */

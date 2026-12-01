@@ -111,9 +111,14 @@ export function normalizeConfigInstanceDraft(
         );
     }
 
+    const normalizedTags =
+        draft.tags === undefined ? [] : deduplicate(draft.tags);
     const common = {
         approvalPolicy: cloneApprovalPolicy(draft.approvalPolicy),
         alerts: cloneAlerts(draft.alerts),
+        ...(draft.description === undefined || draft.description.length === 0
+            ? {}
+            : { description: draft.description }),
         enabled: draft.enabled ?? context.defaultEnabled,
         env: cloneNonEmptyRecord(draft.env),
         ...(draft.execution === undefined
@@ -138,6 +143,7 @@ export function normalizeConfigInstanceDraft(
                 context.defaultSecurityRemote ?? DEFAULT_REMOTE_INSTANCE_ACL,
             ),
         },
+        ...(normalizedTags.length === 0 ? {} : { tags: normalizedTags }),
         tools: cloneTools(draft.tools),
         workspace: {
             enabled: draft.workspace?.enabled ?? false,
@@ -250,6 +256,7 @@ export function applyConfigInstancePatch(
         container: providerChanged
             ? applyNullable(patch.container, undefined)
             : applyNullable(patch.container, base.container),
+        description: applyNullable(patch.description, base.description),
         dockerBinary: providerChanged
             ? applyNullable(patch.dockerBinary, undefined)
             : applyNullable(patch.dockerBinary, base.dockerBinary),
@@ -304,6 +311,7 @@ export function applyConfigInstancePatch(
         ssh: providerChanged
             ? applyNullable(patch.ssh, undefined)
             : applyNullable(patch.ssh, base.ssh),
+        tags: applyNullable(patch.tags, base.tags),
         tools: applyNullable(patch.tools, base.tools),
         workspace:
             patch.workspace === undefined
@@ -445,6 +453,9 @@ export function toConfigInstanceDraft(
             instance.container === undefined
                 ? undefined
                 : cloneContainer(instance.container),
+        ...(instance.description === undefined
+            ? {}
+            : { description: instance.description }),
         dockerBinary: instance.dockerBinary,
         enabled: instance.enabled,
         env: cloneOptionalRecord(instance.env),
@@ -468,6 +479,9 @@ export function toConfigInstanceDraft(
                 : { remote: [...instance.security.remote] }),
         },
         ssh: instance.ssh === undefined ? undefined : { ...instance.ssh },
+        ...(instance.tags === undefined || instance.tags.length === 0
+            ? {}
+            : { tags: [...instance.tags] }),
         tools: cloneTools(instance.tools),
         workspace: { ...instance.workspace },
     };

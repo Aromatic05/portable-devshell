@@ -13,7 +13,7 @@ import type {
 
 export const INSTANCE_USAGE = [
     "Usage:",
-    "  devshell instance list",
+    "  devshell instance list [--tag <tag>]",
     "  devshell instance status <instance>",
     "  devshell instance logs <instance> [-f]",
     "  devshell instance create '<draft-json>'",
@@ -34,8 +34,7 @@ export async function executeInstanceCommand(
             expect(args, 0, "instance help");
             return text(INSTANCE_USAGE);
         case "list":
-            expect(args, 0, "instance list");
-            return await list(instances, invocation);
+            return await list(instances, parseListTag(args), invocation);
         case "status":
             return await status(
                 instances,
@@ -72,11 +71,16 @@ export async function executeInstanceCommand(
 
 async function list(
     instances: ExtensionInstanceObserveCapability,
+    tagFilter: string | undefined,
     invocation: CliModelCommandInvocationContext,
 ): Promise<CliCommandResult> {
     const values = await instances.list();
+    const filtered =
+        tagFilter === undefined
+            ? values
+            : values.filter((value) => value.tags?.includes(tagFilter) === true);
     const projected = await Promise.all(
-        values.map(async (value) => {
+        filtered.map(async (value) => {
             const reference = await invocation.context.instanceReference(
                 value.name,
             );
@@ -151,7 +155,11 @@ function renderList(values: readonly InstanceProjection[]): string {
                 : reference.handle !== undefined
                   ? `\thandle=${reference.handle}`
                   : "";
-            return `${value.name}\t${status}\tready=${ready}${projection}`;
+            const tags =
+                value.tags !== undefined && value.tags.length > 0
+                    ? `\ttags=${value.tags.join(",")}`
+                    : "";
+            return `${value.name}\t${status}\tready=${ready}${projection}${tags}`;
         })
         .join("\n")}\n`;
 }
@@ -200,6 +208,19 @@ function renderLogs(
     return entries.length === 0
         ? ""
         : `${entries.map((entry) => `[${entry.seq}] ${entry.stream} ${entry.message.replace(/\n$/u, "")}`).join("\n")}\n`;
+}
+
+function parseListTag(args: readonly string[]): string | undefined {
+    if (args.length === 0) return undefined;
+    if (
+        args.length === 2 &&
+        args[0] === "--tag" &&
+        args[1] !== undefined &&
+        args[1].trim().length > 0
+    ) {
+        return args[1].trim();
+    }
+    throw usage("instance list [--tag <tag>]");
 }
 
 function parseFollow(args: readonly string[]): {

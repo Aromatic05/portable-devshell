@@ -6,7 +6,7 @@
     "name": "portable-devshell Skill",
     "version": "0.1.0",
     "entry": "index.ts",
-    "capabilities": ["assets", "worker.execute"],
+    "capabilities": ["assets", "instance.observe", "worker.execute"],
     "extensions": {
         "cli.native-commands": [
             {

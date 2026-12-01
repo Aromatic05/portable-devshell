@@ -78,7 +78,36 @@ function validateInstance(
     validateContainer(instance, base);
     validateModelExtensions(instance, base);
     validateSecurityRemote(instance, base);
+    validateInstanceMetadata(instance, base);
     validateMcpAuth(instance, base);
+}
+
+function validateInstanceMetadata(
+    instance: ControlInstanceConfig,
+    base: readonly (string | number)[],
+): void {
+    if (
+        instance.description !== undefined &&
+        instance.description.length > 256
+    ) {
+        throw configInputError(
+            "semantic",
+            [...base, "description"],
+            "config.instance.descriptionTooLong",
+            "must be at most 256 characters",
+        );
+    }
+    if (instance.tags === undefined) return;
+    for (const [index, tag] of instance.tags.entries()) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,63}$/u.test(tag)) {
+            throw configInputError(
+                "semantic",
+                [...base, "tags", index],
+                "config.instance.tagInvalid",
+                "must be 1-64 characters starting with an alphanumeric character and containing only letters, digits, '.', '_', ':', '/', or '-'",
+            );
+        }
+    }
 }
 
 function validateSecurityRemote(
