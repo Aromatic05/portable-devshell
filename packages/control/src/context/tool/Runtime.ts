@@ -245,6 +245,7 @@ class ContextToolRuntime {
                         parsed.handle!,
                         parsed.workspace,
                         signal,
+                        context.instance,
                     );
                 } catch (error) {
                     const body = toRemoteErrorBody(error);
@@ -481,8 +482,8 @@ function remoteEnvironmentCommandCatalog(): JsonValue[] {
         {
             command: "attach",
             summary:
-                "Attach a remote managed instance and optional absolute workspace to the current Context.",
-            usage: "attach handle [workspace]",
+                "Attach a remote managed instance to the current Context. Pass an absolute workspace path before invoking Worker tools on that remote instance.",
+            usage: "attach handle <absolute-workspace>",
         },
         {
             command: "mask",

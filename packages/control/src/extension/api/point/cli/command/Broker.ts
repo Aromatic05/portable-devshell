@@ -1,5 +1,8 @@
 import {
+    canCreateRemoteInstance,
     createToolTransport,
+    isRemoteInstanceAllowed,
+    statelessMcpContextId,
     type Endpoint,
     type JsonValue,
 } from "@portable-devshell/shared";
@@ -126,27 +129,61 @@ export class ModelCommandBroker {
         signal: AbortSignal,
     ): Promise<void> {
         const name = instance.config.name;
-        const context = await this.#contexts.registry.validateForInstance(request.ctxId, name);
-        if (!context.environments.some((environment) =>
-            environment.instance === name && environment.workspace === request.workspace))
-            throw new Error("Model command Workspace does not match the active Context.");
+        const stateless = request.ctxId === statelessMcpContextId;
+        const context = stateless
+            ? undefined
+            : await this.#contexts.registry.validateForInstance(
+                  request.ctxId,
+                  name,
+              );
         const calls = await createToolTransport(this.#endpoint, name).listCalls({
             callIds: [request.parentCallId], includeOutput: true,
         });
         const parent = calls.find((call) => call.callId === request.parentCallId);
-        if (parent?.source !== "mcp" || parent.ctxId !== request.ctxId ||
-            parent.workspace !== request.workspace ||
+        const parentAllowedSource = parent?.source === "mcp";
+        const parentWorkspaceMatches = stateless
+            ? parent?.workspace === undefined
+            : parent?.workspace === request.workspace;
+        if (
+            !parentAllowedSource ||
+            parent?.ctxId !== request.ctxId ||
+            !parentWorkspaceMatches ||
             (request.taskId === undefined
                 ? parent.toolName !== "bash_run" || parent.status !== "running"
                 : parent.toolName !== "bash_run" ||
                     (parent.status !== "running" &&
-                        (parent.status !== "completed" || taskIdFromResult(parent.output) !== request.taskId))))
-            throw new Error("Model command provenance does not match the owning ToolCall.");
+                        (parent.status !== "completed" ||
+                            taskIdFromResult(parent.output) !== request.taskId)))
+        ) {
+            throw new Error(
+                "Model command provenance does not match the owning ToolCall.",
+            );
+        }
+        if (
+            context !== undefined &&
+            !context.environments.some(
+                (environment) =>
+                    environment.instance === name &&
+                    (environment.workspace === request.workspace ||
+                        parent.workspace === request.workspace),
+            )
+        ) {
+            throw new Error(
+                "Model command Workspace does not match the active Context.",
+            );
+        }
 
         signal.throwIfAborted();
         const [commandId, ...argv] = request.argv;
-        const allowed = this.#commands.list().filter((command) =>
-            modelCommandAuthorized(instance.config.modelExtensions, command));
+        const allowed = this.#commands
+            .list()
+            .filter(
+                (command) =>
+                    modelCommandAuthorized(
+                        instance.config.modelExtensions,
+                        command,
+                    ) && !(stateless && command.id === "memory"),
+            );
         const sessions = instance.commandSessions;
         const output = async (stream: "stdout" | "stderr", data: string) => {
             for (const chunk of chunks(data)) {
@@ -165,6 +202,24 @@ export class ModelCommandBroker {
             await sessions.complete({ exitCode: 127, sessionId: request.sessionId });
             return;
         }
+        const entryInstance = context?.environments[0]?.instance ?? name;
+        const isAutoRemoteContext = context?.autoRemote === true;
+        const entryDescriptor =
+            this.#instances.list().find((item) => item.config.name === entryInstance) ??
+            instance;
+        const entryRemoteAcl = entryDescriptor.config.remoteAcl;
+        if (
+            commandId === "instance" &&
+            argv[0] === "create" &&
+            !canCreateRemoteInstance(entryRemoteAcl)
+        ) {
+            await output(
+                "stderr",
+                `Creating instances requires security.remote = ["*"] on ${entryInstance}.\n`,
+            );
+            await sessions.complete({ exitCode: 1, sessionId: request.sessionId });
+            return;
+        }
         const io: CliCommandIo = {
             readInput: async () => undefined,
             requestInput: async () => {
@@ -174,10 +229,128 @@ export class ModelCommandBroker {
             writeStdout: async (text) => await output("stdout", text),
         };
         const invocation: CliModelCommandInvocationContext = {
-            ctxId: request.ctxId,
+            ...(stateless ? {} : { ctxId: request.ctxId }),
             context: {
-                instanceReference: (target) =>
-                    this.#contexts.registry.referenceInstance(request.ctxId, target),
+                instanceReference: async (target) => {
+                    if (!isRemoteInstanceAllowed(entryInstance, target, entryRemoteAcl)) {
+                        return undefined;
+                    }
+                    if (stateless) {
+                        if (
+                            target !== name &&
+                            !this.#instances
+                                .list()
+                                .some((item) => item.config.name === target)
+                        ) {
+                            return undefined;
+                        }
+                        return { current: target === name };
+                    }
+                    const reference =
+                        await this.#contexts.registry.referenceInstance(
+                            request.ctxId,
+                            target,
+                        );
+                    if (reference === undefined) return undefined;
+                    return isAutoRemoteContext
+                        ? { current: reference.current }
+                        : reference;
+                },
+                resolveInstanceTarget: async (target, resolveOptions) => {
+                    if (target === "host") return undefined;
+                    if (target === "current" || target === name) {
+                        return { instance: name, workspace: request.workspace };
+                    }
+                    const autoAttach = resolveOptions?.autoAttach === true;
+                    if (stateless) {
+                        if (
+                            !isRemoteInstanceAllowed(
+                                entryInstance,
+                                target,
+                                entryRemoteAcl,
+                            )
+                        ) {
+                            return undefined;
+                        }
+                        if (
+                            !this.#instances
+                                .list()
+                                .some((item) => item.config.name === target)
+                        ) {
+                            return undefined;
+                        }
+                        return { instance: target };
+                    }
+                    let resolvedName: string | undefined;
+                    if (
+                        this.#instances
+                            .list()
+                            .some((item) => item.config.name === target)
+                    ) {
+                        resolvedName = target;
+                    } else {
+                        try {
+                            resolvedName =
+                                await this.#contexts.registry.resolveRemoteInstanceHandle(
+                                    request.ctxId,
+                                    target,
+                                );
+                        } catch {
+                            return undefined;
+                        }
+                    }
+                    if (resolvedName === "host") return undefined;
+                    if (
+                        !isRemoteInstanceAllowed(
+                            entryInstance,
+                            resolvedName,
+                            entryRemoteAcl,
+                        )
+                    ) {
+                        return undefined;
+                    }
+                    try {
+                        await this.#contexts.registry.assertInstanceAvailable(
+                            request.ctxId,
+                            resolvedName,
+                        );
+                    } catch {
+                        return undefined;
+                    }
+                    const existing =
+                        await this.#contexts.registry.resolveEnvironment(
+                            request.ctxId,
+                            resolvedName,
+                        );
+                    if (existing?.workspace !== undefined) {
+                        return {
+                            instance: resolvedName,
+                            workspace: existing.workspace,
+                        };
+                    }
+                    if (autoAttach && resolvedName !== entryInstance) {
+                        if (
+                            isAutoRemoteContext &&
+                            this.#contexts.environment.attachAutoRemote !== undefined
+                        ) {
+                            const attached =
+                                await this.#contexts.environment.attachAutoRemote(
+                                    request.ctxId,
+                                    entryInstance,
+                                    resolvedName,
+                                    signal,
+                                );
+                            return {
+                                instance: resolvedName,
+                                ...(attached.workspace === undefined
+                                    ? {}
+                                    : { workspace: attached.workspace }),
+                            };
+                        }
+                        return undefined;
+                    }
+                    return { instance: resolvedName };
+                },
             },
             instance: name,
             io,

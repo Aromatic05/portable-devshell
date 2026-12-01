@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { Instance } from "@portable-devshell/core";
-import { createToolCallRuntime, createToolCallIngressTransport, createToolCallTargetTransport, createPortClient, openToolSessionTransport, asInstanceName, ProcessSubscriptionManager, type JsonValue, type ToolCallContext, type OwnedToolSession, type ToolCallTarget, type ToolCallRuntime, type Endpoint } from "@portable-devshell/shared";
+import { createToolCallRuntime, createToolCallIngressTransport, createToolCallTargetTransport, createPortClient, openToolSessionTransport, asInstanceName, ProcessSubscriptionManager, contextErrorCodes, createRemoteError, type JsonValue, type ToolCallContext, type OwnedToolSession, type ToolCallTarget, type ToolCallRuntime, type Endpoint } from "@portable-devshell/shared";
 import { workerSessionTransport } from "../../../../support/WorkerSessionTransport.ts";
 
 import { ExtensionWorkerCapabilityControl } from "../../../../../src/extension/api/cap/worker/index.ts";
@@ -859,4 +859,47 @@ test("lost owner Channel preserves failed cleanup and settles the local handle a
     await session.closed;
     assert.deepEqual(worker.released, worker.opened);
     assert.equal(worker.instance.lifecycle.retired, true);
+});
+
+test("auto-managed Worker session renews expired Context and retries remote calls once", { timeout: 5_000 }, async (t) => {
+    const primary = workerInstance("primary");
+    const remote = workerInstance("remote-b");
+    const { endpoint } = await workerSessionTransport(t, [primary.instance, remote.instance]);
+    let ensuredSeq = 0;
+    const seenResolveCtxIds: string[] = [];
+    const capability = new ExtensionWorkerCapabilityControl({
+        endpoint,
+        allowed: true,
+        extensionId: "agent",
+        instances: new InstanceRegistry([primary.instance, remote.instance]),
+        recording: "caller",
+        ensureAutoContext: async () => {
+            ensuredSeq += 1;
+            return `ctx-auto-${ensuredSeq}`;
+        },
+        resolveAutoRemote: async (ctxId, _entry, target) => {
+            seenResolveCtxIds.push(ctxId);
+            if (ctxId === "ctx-auto-1") {
+                throw createRemoteError({
+                    code: contextErrorCodes.expired,
+                    message: "Context expired",
+                    retryable: false,
+                });
+            }
+            return `/home/${target}`;
+        },
+    });
+    const session = await capability.openSession({ instance: "primary", workspace: "/repo" });
+    const result = await session.callTool("file_read", {
+        instance: "remote-b",
+        path: "/etc/hostname",
+    });
+    assert.deepEqual(result, { input: { path: "/etc/hostname" } });
+    assert.equal(ensuredSeq, 2);
+    assert.deepEqual(seenResolveCtxIds, ["ctx-auto-1", "ctx-auto-2"]);
+    assert.equal(remote.calls.length, 1);
+    assert.equal(remote.calls[0]?.ctxId, "ctx-auto-2");
+    assert.equal(remote.calls[0]?.workspace, "/home/remote-b");
+    await capability.closeAll();
+    await session.closed;
 });

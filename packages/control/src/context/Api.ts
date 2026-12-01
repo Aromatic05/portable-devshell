@@ -1,4 +1,4 @@
-import type { ContextBinding, ContextEnvironment, ContextEnvironmentBinding, ContextEnvironmentCleanup, ContextExternalBinding, ContextInstanceReference, ContextMaskedInstance, ContextQuery, ContextRecord, ContextResolveInput, ContextSnapshot, ContextValidationBinding, EnvironmentTransport, InstanceRuntimeTransport, JsonValue, ProcessTransport, } from "@portable-devshell/shared";
+import type { ContextAutoSessionInput, ContextAutoSessionResult, ContextBinding, ContextEnvironment, ContextEnvironmentBinding, ContextEnvironmentCleanup, ContextExternalBinding, ContextInstanceReference, ContextMaskedInstance, ContextQuery, ContextRecord, ContextResolveInput, ContextSnapshot, ContextValidationBinding, EnvironmentTransport, InstanceRuntimeTransport, JsonValue, ProcessTransport, } from "@portable-devshell/shared";
 
 export interface ContextEnvironmentRetiredEvent {
     ctxId: string;
@@ -141,7 +141,15 @@ export interface ContextEnvironmentPort {
         handle: string,
         workspace?: string,
         signal?: AbortSignal,
+        entryInstance?: string,
     ): Promise<JsonValue>;
+    attachAutoRemote?(
+        ctxId: string,
+        entryInstance: string,
+        targetInstance: string,
+        signal?: AbortSignal,
+        options?: { skipReconcile?: boolean },
+    ): Promise<ContextEnvironment>;
     maskRemote(
         ctxId: string,
         handle: string,
@@ -191,6 +199,10 @@ export interface ContextApi {
     readonly environment: ContextEnvironmentPort;
     readonly registry: ContextRecordSourcePort;
     disable(ctxId: string): Promise<ContextRecord>;
+    ensureAutoSession?(
+        input: ContextAutoSessionInput,
+        signal?: AbortSignal,
+    ): Promise<ContextAutoSessionResult>;
     detachInstance(instance: string): Promise<ContextRecord[]>;
     reconcileInstance(instance: string): Promise<void>;
     renew(ctxId: string): Promise<ContextRecord>;
@@ -203,6 +215,7 @@ export interface ContextRuntimeOptions {
     environment(instance: string): EnvironmentTransport;
     leaseInstance(instance: string): { release(): void };
     process(instance: string): ProcessTransport;
+    remoteAcl?(entryInstance: string): readonly string[];
     runtime(instance: string): InstanceRuntimeTransport;
 }
 

@@ -25,6 +25,8 @@ export function createContextRuntime(
         cleanup,
         environment: options.environment,
         leaseInstance: options.leaseInstance,
+        process: options.process,
+        ...(options.remoteAcl === undefined ? {} : { remoteAcl: options.remoteAcl }),
         runtime: options.runtime,
     });
     const service = new ContextService({
@@ -34,6 +36,7 @@ export function createContextRuntime(
         leaseInstance: options.leaseInstance,
         process: options.process,
         registry,
+        ...(options.remoteAcl === undefined ? {} : { remoteAcl: options.remoteAcl }),
     });
     return {
         api: service,

@@ -7,6 +7,7 @@ import {
     formatConfigPath,
     normalizeConfigInstanceDraft,
     parseConfigInstanceDraft,
+    resolveRemoteInstanceAcl,
     type ControlInstanceConfig,
     type InstanceContainerPresetSchema,
     type InstanceCreateProvider,
@@ -67,6 +68,8 @@ export function resolveInstanceCreateSchema(options: {
         defaultProvider:
             options.hasLocal && providers.includes("ssh") ? "ssh" : "local",
         defaultSecurityMode: defaultConfigNormalizeContext.defaultSecurityMode,
+        defaultSecurityRemote:
+            defaultConfigNormalizeContext.defaultSecurityRemote,
         providers,
         sshHosts: options.sshHosts ?? [],
     };
@@ -154,7 +157,10 @@ export function summarizeInstanceCreate(
         },
         name: instance.name,
         provider: instance.provider,
-        security: { mode: instance.security.mode },
+        security: {
+            mode: instance.security.mode,
+            remote: [...resolveRemoteInstanceAcl(instance.security.remote)],
+        },
         ...(instance.ssh === undefined ? {} : { ssh: { ...instance.ssh } }),
         ...(instance.tools === undefined
             ? {}

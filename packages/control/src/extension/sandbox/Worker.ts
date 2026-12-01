@@ -841,6 +841,16 @@ function createWorkerCapability(
                     platform: Object.freeze({ ...opened.environment.platform }),
                 }),
                 instance: opened.instance,
+                ...(opened.modelExtensions === undefined
+                    ? {}
+                    : {
+                          modelExtensions: Object.freeze([
+                              ...opened.modelExtensions,
+                          ]),
+                      }),
+                ...(opened.remoteAccess === undefined
+                    ? {}
+                    : { remoteAccess: opened.remoteAccess }),
                 workspace: opened.workspace,
                 callTool: async (toolName, toolInput, options = {}) =>
                     (await requestCapability(

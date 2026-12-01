@@ -123,6 +123,7 @@ export class ControlState {
                           options.instances,
                           options.instanceChanges,
                           options.toolRegistry,
+                          this.contexts.api,
                       ),
                   ]),
             installInstanceToolDefinitions({

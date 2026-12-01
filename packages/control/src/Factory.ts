@@ -41,6 +41,7 @@ import { ControlHttpServer } from "./server/http/index.js";
 import { ControlState } from "./State.js";
 import type { ControlConfig } from "./config/index.js";
 import type { ControlInstances } from "./instance/index.js";
+import { readInstanceRemoteAcl } from "./instance/Public.js";
 import { createToolCallRegistry } from "./toolcall/index.js";
 import { createContextRuntime } from "./context/index.js";
 import { McpControlModule } from "./server/mcp/Module.js";
@@ -135,6 +136,8 @@ export class ControlFactory {
                 },
                 process: (name) =>
                     createProcessTransport(internalEndpoint, name),
+                remoteAcl: (name) =>
+                    readInstanceRemoteAcl(options.instances.registry, name),
                 runtime: (name) =>
                     createInstanceRuntimeTransport(internalEndpoint, name),
             });
@@ -344,6 +347,40 @@ export class ControlFactory {
                         extensionId,
                         instances: options.instances.registry,
                         recording: "caller",
+                        ensureAutoContext: async (instance, workspace) =>
+                            (
+                                await contexts.api.ensureAutoSession!({
+                                    instance,
+                                    principal: "local",
+                                    workspace,
+                                })
+                            ).ctxId,
+                        resolveAutoRemote: async (
+                            ctxId,
+                            entryInstance,
+                            targetInstance,
+                        ) => {
+                            const resolved = await contexts.api.resolve({
+                                autoAttachRemote: true,
+                                ctxId,
+                                entryInstance,
+                                instance: targetInstance,
+                                principal: "local",
+                                touch: true,
+                            });
+                            const env = resolved.environments.find(
+                                (item) => item.instance === targetInstance,
+                            );
+                            if (env?.workspace === undefined) {
+                                throw createRemoteError({
+                                    code: controlErrorCodes.invalidTarget,
+                                    details: { instance: targetInstance },
+                                    message: `No workspace is attached to ${targetInstance}.`,
+                                    retryable: false,
+                                });
+                            }
+                            return env.workspace;
+                        },
                         validateContext: validateWorkerContext,
                     }),
                 workerExecuteFactory: ({ allowed, extensionId }) =>

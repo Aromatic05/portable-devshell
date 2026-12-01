@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { Instance } from "@portable-devshell/core";
-import { Endpoint, Rpc } from "@portable-devshell/shared";
+import { Endpoint, Rpc, statelessMcpContextId } from "@portable-devshell/shared";
 import { ModelCommandBroker } from "../../../../src/extension/api/point/cli/command/Broker.ts";
 
 const request = {
@@ -73,4 +73,363 @@ test("Model command broker accepts completed process parent only for its returne
     const result = await exercise(record);
     assert.equal(result.executions, 1);
     assert.deepEqual(result.effects, ["output", "complete"]);
+});
+
+test("Model command broker filters instance references by entry ACL and restricts instance create to wildcard ACL", async () => {
+    async function runInstanceCommand(
+        remoteAcl: readonly string[],
+        argv: readonly string[],
+    ) {
+        const endpoint = new Endpoint({ host: "worker-a" });
+        const rpc = new Rpc(endpoint.bind("tool"), {
+            listCalls: async () => [record],
+        });
+        const opened: ((value: typeof request) => void)[] = [];
+        const outputs: Array<{ data: string; stream: string }> = [];
+        const completions: Array<{ exitCode?: number }> = [];
+        const sessions = {
+            onOpen(listener: (value: typeof request) => void) {
+                opened.push(listener);
+                return () => {};
+            },
+            onClose() {
+                return () => {};
+            },
+            async output(entry: { data: string; stream: string }) {
+                outputs.push(entry);
+            },
+            async complete(entry: { exitCode?: number }) {
+                completions.push(entry);
+            },
+        };
+        const instance = {
+            config: {
+                modelExtensions: ["instance"],
+                name: "worker-a",
+                remoteAcl,
+            },
+            commandSessions: sessions,
+        } as unknown as Instance;
+        let seenReferences: Record<string, unknown> = {};
+        let created = false;
+        const broker = new ModelCommandBroker({
+            changes: { onChange: () => () => {} },
+            commands: {
+                list: () => [{ id: "instance", extensionId: "instance" }],
+                async command(
+                    _id: string,
+                    cmdArgv: readonly string[],
+                    invocation: {
+                        context: {
+                            instanceReference(target: string): Promise<unknown>;
+                        };
+                    },
+                ) {
+                    if (cmdArgv[0] === "create") {
+                        created = true;
+                        return { kind: "text", text: "created" };
+                    }
+                    seenReferences = {
+                        "worker-a": await invocation.context.instanceReference("worker-a"),
+                        "worker-b": await invocation.context.instanceReference("worker-b"),
+                        "worker-c": await invocation.context.instanceReference("worker-c"),
+                    };
+                    return { kind: "text", text: "ok" };
+                },
+            } as never,
+            contexts: {
+                registry: {
+                    async validateForInstance() {
+                        return {
+                            environments: [{ instance: "worker-a", workspace: "/repo" }],
+                        };
+                    },
+                    async referenceInstance(_ctxId: string, target: string) {
+                        return target === "worker-a"
+                            ? { current: true }
+                            : { current: false, handle: `h-${target}` };
+                    },
+                },
+            } as never,
+            endpoint,
+            instances: { list: () => [instance] },
+        });
+        opened[0]!({ ...request, argv: [...argv] });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        broker.close();
+        rpc.close();
+        return { completions, created, outputs, seenReferences };
+    }
+
+    const filtered = await runInstanceCommand(["worker-b"], ["instance", "list"]);
+    assert.deepEqual(filtered.seenReferences, {
+        "worker-a": { current: true },
+        "worker-b": { current: false, handle: "h-worker-b" },
+        "worker-c": undefined,
+    });
+
+    const deniedCreate = await runInstanceCommand(
+        ["worker-b"],
+        ["instance", "create", "{}"],
+    );
+    assert.equal(deniedCreate.created, false);
+    assert.equal(deniedCreate.completions[0]?.exitCode, 1);
+    assert.match(
+        deniedCreate.outputs.map((entry) => entry.data).join(""),
+        /security\.remote = \["\*"\]/u,
+    );
+
+    const deniedEmptyCreate = await runInstanceCommand(
+        [],
+        ["instance", "create", "{}"],
+    );
+    assert.equal(deniedEmptyCreate.created, false);
+    assert.equal(deniedEmptyCreate.completions[0]?.exitCode, 1);
+
+    const allowedCreate = await runInstanceCommand(
+        ["*"],
+        ["instance", "create", "{}"],
+    );
+    assert.equal(allowedCreate.created, true);
+    assert.equal(allowedCreate.completions[0]?.exitCode, 0);
+});
+
+test("Model command broker supports stateless bash_run shim with ACL filtering and hides memory", async () => {
+    const endpoint = new Endpoint({ host: "worker-a" });
+    const statelessParent = {
+        callId: "parent-stateless",
+        ctxId: statelessMcpContextId,
+        source: "mcp",
+        status: "running",
+        toolName: "bash_run",
+    };
+    const rpc = new Rpc(endpoint.bind("tool"), {
+        listCalls: async () => [statelessParent],
+    });
+    type BrokerOpenRequest = Omit<typeof request, "taskId"> & { taskId?: string };
+    const opened: Array<(value: BrokerOpenRequest) => void> = [];
+    const outputs: Array<{ data: string; stream: string }> = [];
+    const completions: Array<{ exitCode?: number }> = [];
+    const sessions = {
+        onOpen(listener: (value: BrokerOpenRequest) => void) {
+            opened.push(listener);
+            return () => {};
+        },
+        onClose() {
+            return () => {};
+        },
+        async output(entry: { data: string; stream: string }) {
+            outputs.push(entry);
+        },
+        async complete(entry: { exitCode?: number }) {
+            completions.push(entry);
+        },
+    };
+    const workerA = {
+        commandSessions: sessions,
+        config: {
+            modelExtensions: ["comment", "instance"],
+            name: "worker-a",
+            remoteAcl: ["worker-b"],
+        },
+    } as unknown as Instance;
+    const workerB = {
+        commandSessions: { onOpen: () => () => {}, onClose: () => () => {} },
+        config: { modelExtensions: ["instance"], name: "worker-b", remoteAcl: ["*"] },
+    } as unknown as Instance;
+    const workerC = {
+        commandSessions: { onOpen: () => () => {}, onClose: () => () => {} },
+        config: { modelExtensions: ["instance"], name: "worker-c", remoteAcl: ["*"] },
+    } as unknown as Instance;
+
+    let seenRefs: Record<string, unknown> = {};
+    let seenResolved: Record<string, unknown> = {};
+    const broker = new ModelCommandBroker({
+        changes: { onChange: () => () => {} },
+        commands: {
+            list: () => [
+                { id: "instance", extensionId: "instance" },
+                { id: "memory", extensionId: "comment" },
+            ],
+            async command(
+                _id: string,
+                _argv: readonly string[],
+                invocation: {
+                    ctxId?: string;
+                    context: {
+                        instanceReference(target: string): Promise<unknown>;
+                        resolveInstanceTarget?(target: string): Promise<unknown>;
+                    };
+                },
+            ) {
+                assert.equal(invocation.ctxId, undefined);
+                seenRefs = {
+                    "worker-a": await invocation.context.instanceReference("worker-a"),
+                    "worker-b": await invocation.context.instanceReference("worker-b"),
+                    "worker-c": await invocation.context.instanceReference("worker-c"),
+                };
+                seenResolved = {
+                    host: await invocation.context.resolveInstanceTarget?.("host"),
+                    "worker-b": await invocation.context.resolveInstanceTarget?.("worker-b"),
+                    "worker-c": await invocation.context.resolveInstanceTarget?.("worker-c"),
+                };
+                return { kind: "text", text: "ok" };
+            },
+        } as never,
+        contexts: {
+            registry: {
+                async validateForInstance() {
+                    throw new Error("stateless must not query Context registry");
+                },
+            },
+        } as never,
+        endpoint,
+        instances: { list: () => [workerA, workerB, workerC] },
+    });
+
+    // memory is unavailable in stateless mode
+    opened[0]!({
+        argv: ["memory"],
+        ctxId: statelessMcpContextId,
+        parentCallId: "parent-stateless",
+        sessionId: "s-mem",
+        workspace: "/srv/app",
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(completions.at(-1)?.exitCode, 127);
+
+    // instance command succeeds with ACL-filtered references and no opaque handles
+    opened[0]!({
+        argv: ["instance", "list"],
+        ctxId: statelessMcpContextId,
+        parentCallId: "parent-stateless",
+        sessionId: "s-inst",
+        workspace: "/srv/app",
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(completions.at(-1)?.exitCode, 0);
+    assert.deepEqual(seenRefs, {
+        "worker-a": { current: true },
+        "worker-b": { current: false },
+        "worker-c": undefined,
+    });
+    assert.deepEqual(seenResolved, {
+        host: undefined,
+        "worker-b": { instance: "worker-b" },
+        "worker-c": undefined,
+    });
+
+    broker.close();
+    rpc.close();
+});
+
+test("Model command broker only auto-attaches remote targets in autoRemote Contexts", async () => {
+    async function runResolve(autoRemote: boolean) {
+        const endpoint = new Endpoint({ host: "worker-a" });
+        const rpc = new Rpc(endpoint.bind("tool"), {
+            listCalls: async () => [record],
+        });
+        const opened: ((value: typeof request) => void)[] = [];
+        const sessions = {
+            onOpen(listener: (value: typeof request) => void) {
+                opened.push(listener);
+                return () => {};
+            },
+            onClose() {
+                return () => {};
+            },
+            async output() {},
+            async complete() {},
+        };
+        const workerA = {
+            commandSessions: sessions,
+            config: {
+                modelExtensions: ["artifact"],
+                name: "worker-a",
+                remoteAcl: ["worker-b"],
+            },
+        } as unknown as Instance;
+        const workerB = {
+            commandSessions: { onOpen: () => () => {}, onClose: () => () => {} },
+            config: { modelExtensions: ["artifact"], name: "worker-b", remoteAcl: ["*"] },
+        } as unknown as Instance;
+        let autoAttachCalls = 0;
+        let resolved: unknown;
+        let seenRef: unknown;
+        const broker = new ModelCommandBroker({
+            changes: { onChange: () => () => {} },
+            commands: {
+                list: () => [{ id: "artifact", extensionId: "artifact" }],
+                async command(
+                    _id: string,
+                    _argv: readonly string[],
+                    invocation: {
+                        context: {
+                            instanceReference(target: string): Promise<unknown>;
+                            resolveInstanceTarget?(
+                                target: string,
+                                options?: { autoAttach?: boolean },
+                            ): Promise<unknown>;
+                        };
+                    },
+                ) {
+                    seenRef = await invocation.context.instanceReference("worker-b");
+                    resolved = await invocation.context.resolveInstanceTarget?.(
+                        "worker-b",
+                        { autoAttach: true },
+                    );
+                    return { kind: "text", text: "ok" };
+                },
+            } as never,
+            contexts: {
+                environment: {
+                    async attachAutoRemote(
+                        _ctxId: string,
+                        _entry: string,
+                        target: string,
+                    ) {
+                        autoAttachCalls += 1;
+                        return { instance: target, workspace: `/home/${target}` };
+                    },
+                },
+                registry: {
+                    async assertInstanceAvailable() {},
+                    async referenceInstance(_ctxId: string, target: string) {
+                        return target === "worker-a"
+                            ? { current: true }
+                            : { current: false, handle: `ih-${target}` };
+                    },
+                    async resolveEnvironment() {
+                        return undefined;
+                    },
+                    async validateForInstance() {
+                        return {
+                            ...(autoRemote ? { autoRemote: true } : {}),
+                            environments: [{ instance: "worker-a", workspace: "/repo" }],
+                        };
+                    },
+                },
+            } as never,
+            endpoint,
+            instances: { list: () => [workerA, workerB] },
+        });
+        opened[0]!({ ...request, argv: ["artifact", "transfers"] });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        broker.close();
+        rpc.close();
+        return { autoAttachCalls, resolved, seenRef };
+    }
+
+    const manual = await runResolve(false);
+    assert.equal(manual.autoAttachCalls, 0);
+    assert.equal(manual.resolved, undefined);
+    assert.deepEqual(manual.seenRef, { current: false, handle: "ih-worker-b" });
+
+    const auto = await runResolve(true);
+    assert.equal(auto.autoAttachCalls, 1);
+    assert.deepEqual(auto.resolved, {
+        instance: "worker-b",
+        workspace: "/home/worker-b",
+    });
+    assert.deepEqual(auto.seenRef, { current: false });
 });

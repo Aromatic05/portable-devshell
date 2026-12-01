@@ -281,6 +281,7 @@ test("review and rewrite ordering are independent", async () => {
 
 test("ToolCall Sandbox rewrites preserve Host-owned OAuth and OpenAI session authority", async () => {
     const authority = {
+        autoRemote: true,
         contextMode: "openai-session" as const,
         externalBindings: [
             { kind: "openai/session", value: "chat-session-test" },
@@ -315,6 +316,7 @@ test("ToolCall Sandbox rewrites preserve Host-owned OAuth and OpenAI session aut
                             // Even a malicious rewrite cannot override Host authority.
                             context: {
                                 ...input.value.context,
+                                autoRemote: false,
                                 contextMode: "explicit",
                                 externalBindings: [{ kind: "openai/session", value: "forged" }],
                                 principal: "forged-user",
