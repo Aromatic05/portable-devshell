@@ -26,6 +26,7 @@ import {
 import {
     buttonLine,
     choiceLine,
+    editableLine,
     editorErrorLine,
     fieldLine,
     secretRecordFieldLine,
@@ -62,22 +63,33 @@ export function buildConfigPageBoxes(
             detailLines: [
                 choiceLine("enabled", "enabled", readPath(draft, "enabled")),
                 choiceLine("provider", "provider", readPath(draft, "provider")),
+                fieldLine(
+                    "description",
+                    "description",
+                    readPath(draft, "description"),
+                ),
+                fieldLine("tags", "tags", readPath(draft, "tags") ?? []),
                 ...editorErrorLine(state, "config", "configuration", [
                     "enabled",
                     "provider",
+                    "description",
+                    "tags",
                 ]),
             ],
             id: "configuration",
             status: configStatus(
                 state,
-                ["enabled", "provider"],
+                ["enabled", "provider", "description", "tags"],
                 instance?.enabled === false ? "disabled" : "normal",
             ),
             summaryLines: [
-                compactSummary([
-                    "provider",
-                    stringValue(readPath(draft, "provider"), "unknown"),
-                ]),
+                compactSummary(
+                    [
+                        "provider",
+                        stringValue(readPath(draft, "provider"), "unknown"),
+                    ],
+                    ...tagSummaryEntries(readPath(draft, "tags")),
+                ),
             ],
             title: "General",
         }),
@@ -198,6 +210,8 @@ export function buildConfigPageBoxes(
                     "security.mode",
                     readPath(draft, "security.mode"),
                 ),
+                remoteFieldLine(readPath(draft, "security.remote")),
+                "Remote ACL: * (all), comma-separated instance names, or empty (disabled).",
                 choiceLine(
                     "approvalPolicy.mode",
                     "approvalPolicy.mode",
@@ -218,6 +232,10 @@ export function buildConfigPageBoxes(
                             readPath(draft, "security.mode"),
                             "disabled",
                         ),
+                    ],
+                    [
+                        "remote",
+                        formatRemoteSummary(readPath(draft, "security.remote")),
                     ],
                     [
                         "approval",
@@ -659,4 +677,62 @@ function comparableInstanceDraft(
 
 function stringValue(value: JsonValue | undefined, fallback: string): string {
     return value === undefined ? fallback : String(value);
+}
+
+function remoteFieldLine(value: JsonValue | undefined) {
+    if (value === undefined) {
+        return editableLine(
+            "security.remote",
+            "security.remote",
+            "",
+            "  (default: *)",
+        );
+    }
+    if (Array.isArray(value) && value.length === 0) {
+        return editableLine(
+            "security.remote",
+            "security.remote",
+            "",
+            "  (disabled; comma-separated list)",
+        );
+    }
+    return fieldLine("security.remote", "security.remote", value);
+}
+
+function formatRemoteSummary(value: JsonValue | undefined): string {
+    if (value === undefined || value === "*") return "*";
+    if (value === false) return "none";
+    if (Array.isArray(value)) {
+        if (value.length === 0) return "none";
+        if (value.includes("*")) return "*";
+        return value.map((entry) => String(entry)).join(",");
+    }
+    if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed.length === 0 || trimmed.toLowerCase() === "false") {
+            return "none";
+        }
+        return trimmed;
+    }
+    return String(value);
+}
+
+function tagSummaryEntries(
+    value: JsonValue | undefined,
+): Array<[string, string]> {
+    if (Array.isArray(value)) {
+        const items = value
+            .filter((entry): entry is string => typeof entry === "string")
+            .map((entry) => entry.trim())
+            .filter((entry) => entry.length > 0);
+        return items.length === 0 ? [] : [["tags", items.join(",")]];
+    }
+    if (typeof value === "string") {
+        const items = value
+            .split(",")
+            .map((entry) => entry.trim())
+            .filter((entry) => entry.length > 0);
+        return items.length === 0 ? [] : [["tags", items.join(",")]];
+    }
+    return [];
 }

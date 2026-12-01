@@ -7,7 +7,11 @@ import {
     within,
 } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { asInstanceName, type ConfigView } from "@portable-devshell/shared";
+import {
+    asInstanceName,
+    parseConfigMcpPatch,
+    type ConfigView,
+} from "@portable-devshell/shared";
 
 import { deferred } from "../../support/BetaMatrixHarness.js";
 import { Connections } from "../../../src/view/page/Connections.js";
@@ -302,6 +306,79 @@ describe("Web Connections", () => {
             ),
         );
         expect(updateConfig.mock.calls[0]?.[0]).toEqual({ mcp: { listenPort: 3200 } });
+    });
+
+    it("edits and clears mcp.modelOutput defaultTokens/maxTokens while preserving byTool", async () => {
+        const config = connectionView();
+        config.mcp.modelOutput = {
+            byTool: { bash_run: 3000 },
+            defaultTokens: 2000,
+            maxTokens: 8000,
+        };
+        const { domains, store } = setup({ config });
+        const validateConfig = vi.spyOn(store, "validateConfig");
+        const updateConfig = vi.spyOn(store, "updateConfig");
+        renderConnections(store, domains, "reverse-one");
+
+        const mcpCard = screen.getByRole("heading", {
+            name: "[Global] MCP listener",
+        }).parentElement!;
+        const defaultInput = within(mcpCard).getByLabelText(
+            "Model output default tokens",
+        );
+        const maxInput = within(mcpCard).getByLabelText(
+            "Model output max tokens",
+        );
+        expect(defaultInput).toHaveValue(2000);
+        expect(maxInput).toHaveValue(8000);
+
+        fireEvent.change(defaultInput, { target: { value: "4096" } });
+        fireEvent.change(maxInput, { target: { value: "16384" } });
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+        await waitFor(() => expect(updateConfig).toHaveBeenCalledOnce());
+        expect(validateConfig).toHaveBeenCalledOnce();
+        const mcpPatch = updateConfig.mock.calls[0]?.[0]?.mcp;
+        expect(mcpPatch).toEqual({
+            modelOutput: {
+                byTool: { bash_run: 3000 },
+                defaultTokens: 4096,
+                maxTokens: 16384,
+            },
+        });
+        expect(parseConfigMcpPatch(mcpPatch).modelOutput).toEqual({
+            byTool: { bash_run: 3000 },
+            defaultTokens: 4096,
+            maxTokens: 16384,
+        });
+    });
+
+    it("emits modelOutput: null when clearing all mcp.modelOutput fields", async () => {
+        const config = connectionView();
+        config.mcp.modelOutput = { defaultTokens: 2000, maxTokens: 8000 };
+        const { domains, store } = setup({ config });
+        const validateConfig = vi.spyOn(store, "validateConfig");
+        const updateConfig = vi.spyOn(store, "updateConfig");
+        renderConnections(store, domains, "reverse-one");
+
+        const mcpCard = screen.getByRole("heading", {
+            name: "[Global] MCP listener",
+        }).parentElement!;
+        fireEvent.change(
+            within(mcpCard).getByLabelText("Model output default tokens"),
+            { target: { value: "" } },
+        );
+        fireEvent.change(
+            within(mcpCard).getByLabelText("Model output max tokens"),
+            { target: { value: "" } },
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+        await waitFor(() => expect(updateConfig).toHaveBeenCalledOnce());
+        expect(validateConfig.mock.calls[0]?.[0].mcp?.modelOutput).toBeUndefined();
+        const mcpPatch = updateConfig.mock.calls[0]?.[0]?.mcp;
+        expect(mcpPatch).toEqual({ modelOutput: null });
+        expect(parseConfigMcpPatch(mcpPatch).modelOutput).toBeNull();
     });
 });
 

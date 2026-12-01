@@ -5,7 +5,6 @@ import {
 } from "@portable-devshell/shared";
 import type {
     ConfigDraft,
-    ConfigInstancePatch,
     ConfigView,
     JsonValue,
 } from "@portable-devshell/shared";
@@ -13,6 +12,14 @@ import type {
 import { ListInput } from "../component/ListInput.js";
 import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
 import type { WebStore } from "../../state/Store.js";
+import {
+    buildInstancePatch,
+    formatRemoteInstanceList,
+    parseRemoteInstanceList,
+    parseTagList,
+    remoteAccessMode,
+    stripViewOnlyInstanceFields,
+} from "./ConfigDraft.js";
 
 export function Config({
     disabled,
@@ -54,6 +61,7 @@ export function Config({
     }
     const [busy, setBusy] = useState(false);
     const [restartRecovery, setRestartRecovery] = useState(false);
+    const [remoteAllowlistOpen, setRemoteAllowlistOpen] = useState(false);
     const epoch = useRef(0);
     const working = useRef(false);
     const storeState = useSyncExternalStore(store.subscribe, () => store.state, () => store.state);
@@ -67,6 +75,7 @@ export function Config({
         working.current = false;
         setBusy(false);
         setRestartRecovery(false);
+        setRemoteAllowlistOpen(false);
         setEditor({ baselineText, text: baselineText });
         setFeedback(undefined);
         return () => { epoch.current += 1; };
@@ -177,7 +186,7 @@ export function Config({
             const succeeded = await store.updateConfig({
                 instance: {
                     instanceName: selectedName,
-                    patch: instancePatch(parsed.value),
+                    patch: buildInstancePatch(parsed.value, baseline),
                 },
             });
             if (!succeeded) {
@@ -243,6 +252,7 @@ export function Config({
             if (failure !== undefined) throw failure;
             const next = editableInstance(configInstances(domains.config.state.view).find((entry) => entry.name === selectedName));
             const text = stringify(next);
+            setRemoteAllowlistOpen(false);
             setEditor({ baselineText: text, text });
             setFeedback({ kind: "success", text: "Reloaded from Control." });
         } catch (error) {
@@ -281,6 +291,13 @@ export function Config({
             </section>
         );
     }
+
+    const rawRemote = readPath(parsed.value, "security.remote");
+    const derivedRemoteMode = remoteAccessMode(rawRemote);
+    const effectiveRemoteMode =
+        derivedRemoteMode === "none" && remoteAllowlistOpen
+            ? "allowlist"
+            : derivedRemoteMode;
 
     return (
         <section className="config-page instance-subview">
@@ -353,6 +370,42 @@ export function Config({
                                         </option>
                                     ))}
                                 </select>
+                            </Field>
+                            <Field label="Description" wide>
+                                <input
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    maxLength={256}
+                                    onChange={(event) =>
+                                        updateDraft(
+                                            "description",
+                                            optionalText(event.target.value),
+                                        )
+                                    }
+                                    placeholder="Optional instance description"
+                                    value={stringValue(
+                                        parsed.value,
+                                        "description",
+                                        "",
+                                    )}
+                                />
+                            </Field>
+                            <Field label="Tags" wide>
+                                <ListInput
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    onChange={(raw) =>
+                                        updateDraft("tags", parseTagList(raw))
+                                    }
+                                    value={stringListValue(
+                                        parsed.value,
+                                        "tags",
+                                    )}
+                                />
                             </Field>
                             {stringValue(parsed.value, "provider", "local") ===
                             "ssh" ? (
@@ -526,6 +579,69 @@ export function Config({
                                     <option value="workspace">workspace</option>
                                 </select>
                             </Field>
+                            <Field label="Remote instance access">
+                                <select
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    onChange={(event) => {
+                                        const nextMode = event.target.value;
+                                        if (nextMode === "all") {
+                                            setRemoteAllowlistOpen(false);
+                                            updateDraft("security.remote", [
+                                                "*",
+                                            ]);
+                                        } else if (nextMode === "none") {
+                                            setRemoteAllowlistOpen(false);
+                                            updateDraft("security.remote", []);
+                                        } else {
+                                            setRemoteAllowlistOpen(true);
+                                            if (derivedRemoteMode === "all") {
+                                                updateDraft(
+                                                    "security.remote",
+                                                    [],
+                                                );
+                                            }
+                                        }
+                                    }}
+                                    value={effectiveRemoteMode}
+                                >
+                                    <option value="all">
+                                        All instances (*)
+                                    </option>
+                                    <option value="allowlist">
+                                        Specific instances
+                                    </option>
+                                    <option value="none">
+                                        Disabled (none)
+                                    </option>
+                                </select>
+                            </Field>
+                            {effectiveRemoteMode === "allowlist" ? (
+                                <Field label="Allowed remote instances" wide>
+                                    <ListInput
+                                        disabled={
+                                            !interactive ||
+                                            parsed.value === undefined
+                                        }
+                                        onChange={(raw) => {
+                                            const next =
+                                                parseRemoteInstanceList(raw);
+                                            if (next.includes("*")) {
+                                                setRemoteAllowlistOpen(false);
+                                            }
+                                            updateDraft(
+                                                "security.remote",
+                                                next,
+                                            );
+                                        }}
+                                        value={formatRemoteInstanceList(
+                                            rawRemote,
+                                        )}
+                                    />
+                                </Field>
+                            ) : null}
                             <Field label="Approval mode">
                                 <select
                                     disabled={
@@ -729,6 +845,7 @@ export function Config({
                     <button
                         disabled={!interactive}
                         onClick={() => {
+                            setRemoteAllowlistOpen(false);
                             setEditor({ baselineText, text: baselineText });
                             setFeedback(undefined);
                         }}
@@ -799,14 +916,7 @@ function configInstances(
 function editableInstance(
     value: (Record<string, JsonValue> & { name: string }) | undefined,
 ): Record<string, JsonValue> | undefined {
-    if (value === undefined) return undefined;
-    const clone = structuredClone(value) as Record<string, JsonValue>;
-    const security = asRecord(clone.security);
-    if (security !== undefined) {
-        delete security.effectiveMode;
-        clone.security = security;
-    }
-    return clone;
+    return value === undefined ? undefined : stripViewOnlyInstanceFields(value);
 }
 
 function parseInstance(raw: string): {
@@ -833,6 +943,7 @@ function fullValidationDraft(
     selected: string,
     next: Record<string, JsonValue>,
 ): ConfigDraft {
+    const cleanNext = stripViewOnlyInstanceFields(next);
     const instances = Array.isArray(configView?.instances)
         ? configView.instances.flatMap((entry) => {
               const record = asRecord(entry);
@@ -840,31 +951,20 @@ function fullValidationDraft(
                   return [];
               return [
                   (record.name === selected
-                      ? next
+                      ? cleanNext
                       : editableInstance({
                             ...record,
                             name: record.name,
                         })!) as never,
               ];
           })
-        : [next as never];
+        : [cleanNext as never];
     return {
         control: asRecord(configView?.control) as ConfigDraft["control"],
         instances,
         mcp: asRecord(configView?.mcp) as ConfigDraft["mcp"],
         web: asRecord(configView?.web) as ConfigDraft["web"],
     };
-}
-
-function instancePatch(value: Record<string, JsonValue>): ConfigInstancePatch {
-    const clone = structuredClone(value) as Record<string, JsonValue>;
-    delete clone.name;
-    const security = asRecord(clone.security);
-    if (security !== undefined) {
-        delete security.effectiveMode;
-        clone.security = security;
-    }
-    return clone as ConfigInstancePatch;
 }
 
 function asRecord(value: unknown): Record<string, JsonValue> | undefined {

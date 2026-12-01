@@ -219,10 +219,21 @@ export function buildConnectorPageBoxes(
                     "publicBaseUrl",
                     readPath(mcpDraft, "publicBaseUrl"),
                 ),
+                fieldLine(
+                    "modelOutput.defaultTokens",
+                    "defaultTokens",
+                    readPath(mcpDraft, "modelOutput.defaultTokens"),
+                ),
+                fieldLine(
+                    "modelOutput.maxTokens",
+                    "maxTokens",
+                    readPath(mcpDraft, "modelOutput.maxTokens"),
+                ),
                 ...editorErrorLine(state, "connector", "public-base-url", [
                     "listenHost",
                     "listenPort",
                     "publicBaseUrl",
+                    "modelOutput",
                 ]),
             ],
             id: "public-base-url",

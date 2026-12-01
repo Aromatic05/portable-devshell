@@ -111,21 +111,59 @@ function semanticJson(value: JsonValue): string {
 
 function coerceRecord(
     value: Record<string, JsonValue>,
+    parentKey?: string,
 ): Record<string, JsonValue> {
-    return Object.fromEntries(
-        Object.entries(value).map(([key, entry]) => [
-            key,
-            coerceValue(key, entry),
-        ]),
-    ) as Record<string, JsonValue>;
+    if (parentKey === "env") {
+        return { ...value };
+    }
+    const result: Record<string, JsonValue> = {};
+    for (const [key, entry] of Object.entries(value)) {
+        if (
+            parentKey === undefined &&
+            key === "description" &&
+            typeof entry === "string"
+        ) {
+            const trimmed = entry.trim();
+            if (trimmed.length === 0) continue;
+            result[key] = trimmed;
+            continue;
+        }
+        if (parentKey === undefined && key === "tags") {
+            const tags = coerceTagList(entry);
+            if (tags === undefined) continue;
+            result[key] = tags;
+            continue;
+        }
+        if (parentKey === "security" && key === "remote") {
+            result[key] = coerceSecurityRemote(entry);
+            continue;
+        }
+        if (
+            (parentKey === undefined || parentKey === "mcp") &&
+            key === "modelOutput"
+        ) {
+            const budget = coerceModelOutput(entry);
+            if (budget === undefined) continue;
+            result[key] = budget;
+            continue;
+        }
+        result[key] = coerceValue(key, entry);
+    }
+    return result;
 }
 
 function coerceValue(key: string, value: JsonValue): JsonValue {
     if (Array.isArray(value)) {
+        if (key === "instances") {
+            return value.map((entry) => {
+                const record = asRecord(entry);
+                return record === undefined ? entry : coerceRecord(record);
+            });
+        }
         return value;
     }
     if (typeof value === "object" && value !== null) {
-        return coerceRecord(value as Record<string, JsonValue>);
+        return coerceRecord(value as Record<string, JsonValue>, key);
     }
     if (typeof value !== "string") {
         return value;
@@ -139,8 +177,8 @@ function coerceValue(key: string, value: JsonValue): JsonValue {
     if (booleanFields.has(key) && (value === "true" || value === "false")) {
         return value === "true";
     }
-    if (numericFields.has(key) && /^\d+$/u.test(value)) {
-        return Number(value);
+    if (numericFields.has(key) && /^\d+$/u.test(value.trim())) {
+        return Number(value.trim());
     }
     if (jsonFields.has(key) && value.trim().length > 0) {
         try {
@@ -158,6 +196,83 @@ function coerceValue(key: string, value: JsonValue): JsonValue {
     return value;
 }
 
+function coerceTagList(value: JsonValue): JsonValue | undefined {
+    if (value === null) return null;
+    if (typeof value === "string") {
+        const items = deduplicateStrings(
+            value
+                .split(",")
+                .map((item) => item.trim())
+                .filter((item) => item.length > 0),
+        );
+        return items.length === 0 ? undefined : items;
+    }
+    if (Array.isArray(value)) {
+        if (!value.every((item): item is string => typeof item === "string")) {
+            return value;
+        }
+        const items = deduplicateStrings(
+            value
+                .map((item) => item.trim())
+                .filter((item) => item.length > 0),
+        );
+        return items.length === 0 ? undefined : items;
+    }
+    return value;
+}
+
+function coerceSecurityRemote(value: JsonValue): JsonValue {
+    if (value === false) return [];
+    if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed.length === 0 || trimmed.toLowerCase() === "false") {
+            return [];
+        }
+        if (trimmed === "*") return ["*"];
+        const items = deduplicateStrings(
+            trimmed
+                .split(",")
+                .map((item) => item.trim())
+                .filter((item) => item.length > 0),
+        );
+        return items.includes("*") ? ["*"] : items;
+    }
+    if (Array.isArray(value)) {
+        if (!value.every((item): item is string => typeof item === "string")) {
+            return value;
+        }
+        const items = deduplicateStrings(
+            value
+                .map((item) => item.trim())
+                .filter((item) => item.length > 0),
+        );
+        return items.includes("*") ? ["*"] : items;
+    }
+    return value;
+}
+
+function coerceModelOutput(value: JsonValue): JsonValue | undefined {
+    if (value === null) return null;
+    const record = asRecord(value);
+    if (record === undefined) return value;
+    const result: Record<string, JsonValue> = {};
+    for (const [key, entry] of Object.entries(record)) {
+        if (
+            (key === "defaultTokens" || key === "maxTokens") &&
+            typeof entry === "string" &&
+            entry.trim().length === 0
+        ) {
+            continue;
+        }
+        result[key] = coerceValue(key, entry);
+    }
+    return Object.keys(result).length === 0 ? undefined : result;
+}
+
+function deduplicateStrings(values: readonly string[]): string[] {
+    return Array.from(new Set(values));
+}
+
 const booleanFields = new Set([
     "adoptLifecycle",
     "artifactDirectTransfer",
@@ -166,11 +281,13 @@ const booleanFields = new Set([
 ]);
 
 const numericFields = new Set([
+    "defaultTokens",
     "eventBufferSize",
     "listenPort",
     "maxBytes",
     "maxRunning",
     "maxRunningPerSession",
+    "maxTokens",
     "queueDepth",
     "queueDepthPerSession",
     "queueTimeoutMs",

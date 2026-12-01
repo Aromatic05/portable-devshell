@@ -1,8 +1,18 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { asInstanceName } from "@portable-devshell/shared";
+import {
+    applyConfigInstancePatch,
+    asInstanceName,
+    normalizeConfigInstanceDraft,
+    parseConfigInstancePatch,
+    type ConfigInstancePatch,
+} from "@portable-devshell/shared";
 
 import { Config } from "../../../src/view/page/Config.js";
+import {
+    buildInstancePatch,
+    stripViewOnlyInstanceFields,
+} from "../../../src/view/page/ConfigDraft.js";
 import { WebStore } from "../../../src/state/Store.js";
 import {
     WebTestDomains,
@@ -88,17 +98,171 @@ describe("Web Config", () => {
             ).value,
         ).toContain('"provider": "local"');
     });
+
+    it("edits description, tags, and security.remote and hot-saves a schema-valid patch", async () => {
+        const { store } = renderConfig({
+            instanceOverrides: {
+                security: {
+                    effectiveMode: "disabled",
+                    mode: "disabled",
+                    remote: ["*"],
+                },
+            },
+        });
+        const updateConfig = vi.spyOn(store, "updateConfig");
+        const validateConfig = vi.spyOn(store, "validateConfig");
+
+        fireEvent.change(screen.getByLabelText("Description"), {
+            target: { value: "Primary Linux build host" },
+        });
+        const tagsInput = screen.getByLabelText("Tags");
+        fireEvent.change(tagsInput, {
+            target: { value: "gpu, linux, gpu, arm64" },
+        });
+        fireEvent.blur(tagsInput);
+        expect(tagsInput).toHaveValue("gpu, linux, arm64");
+
+        fireEvent.change(screen.getByLabelText("Remote instance access"), {
+            target: { value: "allowlist" },
+        });
+        const remoteInput = screen.getByLabelText("Allowed remote instances");
+        fireEvent.change(remoteInput, {
+            target: { value: "beta-one, gamma-two, beta-one" },
+        });
+        fireEvent.blur(remoteInput);
+        expect(remoteInput).toHaveValue("beta-one, gamma-two");
+
+        const save = screen.getByRole("button", { name: "Save Only" });
+        expect(save).toBeEnabled();
+        fireEvent.click(save);
+
+        await waitFor(() => expect(updateConfig).toHaveBeenCalledTimes(1));
+        expect(validateConfig).toHaveBeenCalledTimes(1);
+        const validatedInstance = validateConfig.mock.calls[0]?.[0]
+            .instances?.[0] as Record<string, unknown>;
+        expect(
+            (validatedInstance.security as Record<string, unknown>)
+                .effectiveMode,
+        ).toBeUndefined();
+
+        const patch = updateConfig.mock.calls[0]?.[0].instance
+            ?.patch as ConfigInstancePatch;
+        expect(patch.description).toBe("Primary Linux build host");
+        expect(patch.tags).toEqual(["gpu", "linux", "arm64"]);
+        expect(patch.security).toEqual({
+            mode: "disabled",
+            remote: ["beta-one", "gamma-two"],
+        });
+        expect(
+            (patch.security as Record<string, unknown>).effectiveMode,
+        ).toBeUndefined();
+
+        const parsedPatch = parseConfigInstancePatch(patch);
+        const applied = normalizeConfigInstanceDraft(
+            applyConfigInstancePatch(
+                normalizeConfigInstanceDraft({
+                    name: "alpha",
+                    provider: "local",
+                }),
+                parsedPatch,
+            ),
+        );
+        expect(applied.description).toBe("Primary Linux build host");
+        expect(applied.tags).toEqual(["gpu", "linux", "arm64"]);
+        expect(applied.security.remote).toEqual(["beta-one", "gamma-two"]);
+    });
+
+    it("clears previously-set description and tags with explicit null and disables security.remote as []", async () => {
+        const { store } = renderConfig({
+            instanceOverrides: {
+                description: "Existing description",
+                security: {
+                    effectiveMode: "workspace",
+                    mode: "workspace",
+                    remote: ["beta-one"],
+                },
+                tags: ["gpu", "linux"],
+            },
+        });
+        const updateConfig = vi.spyOn(store, "updateConfig");
+
+        expect(screen.getByLabelText("Description")).toHaveValue(
+            "Existing description",
+        );
+        expect(screen.getByLabelText("Tags")).toHaveValue("gpu, linux");
+        expect(screen.getByLabelText("Remote instance access")).toHaveValue(
+            "allowlist",
+        );
+        expect(screen.getByLabelText("Allowed remote instances")).toHaveValue(
+            "beta-one",
+        );
+        expect(screen.getByText("Saved")).toBeInTheDocument();
+
+        fireEvent.change(screen.getByLabelText("Description"), {
+            target: { value: "   " },
+        });
+        const tagsInput = screen.getByLabelText("Tags");
+        fireEvent.change(tagsInput, { target: { value: "" } });
+        fireEvent.blur(tagsInput);
+        fireEvent.change(screen.getByLabelText("Remote instance access"), {
+            target: { value: "none" },
+        });
+
+        fireEvent.click(screen.getByRole("button", { name: "Save Only" }));
+        await waitFor(() => expect(updateConfig).toHaveBeenCalledTimes(1));
+
+        const patch = updateConfig.mock.calls[0]?.[0].instance
+            ?.patch as ConfigInstancePatch;
+        expect(patch.description).toBeNull();
+        expect(patch.tags).toBeNull();
+        expect(patch.security).toEqual({ mode: "workspace", remote: [] });
+
+        const current = normalizeConfigInstanceDraft({
+            description: "Existing description",
+            name: "alpha",
+            provider: "local",
+            security: { mode: "workspace", remote: ["beta-one"] },
+            tags: ["gpu", "linux"],
+        });
+        const applied = normalizeConfigInstanceDraft(
+            applyConfigInstancePatch(current, parseConfigInstancePatch(patch)),
+        );
+        expect(applied.description).toBeUndefined();
+        expect(applied.tags).toBeUndefined();
+        expect(applied.security.remote).toEqual([]);
+    });
+
+    it("strips view-only security.effectiveMode without mutating input", () => {
+        const source = {
+            name: "alpha-one",
+            provider: "local",
+            security: {
+                effectiveMode: "workspace",
+                mode: "workspace",
+                remote: ["*"],
+            },
+        };
+        const stripped = stripViewOnlyInstanceFields(source);
+        expect(stripped.security).toEqual({ mode: "workspace", remote: ["*"] });
+        expect(source.security.effectiveMode).toBe("workspace");
+
+        const patch = buildInstancePatch(source, source);
+        expect(patch).not.toHaveProperty("name");
+        expect(patch.security).toEqual({ mode: "workspace", remote: ["*"] });
+    });
 });
 
 function renderConfig({
     disabled = false,
     instance = "alpha",
+    instanceOverrides,
 }: {
     disabled?: boolean;
     instance?: string;
+    instanceOverrides?: Record<string, unknown>;
 } = {}) {
     const domains = new WebTestDomains();
-    domains.setConfig(configView());
+    domains.setConfig(configView(instanceOverrides));
     domains.setInstances([
         {
             mcpEnabled: true,
@@ -126,7 +290,7 @@ function renderConfig({
     };
 }
 
-function configView() {
+function configView(instanceOverrides?: Record<string, unknown>) {
     return {
         control: {
             artifactDirectTransfer: true,
@@ -150,6 +314,7 @@ function configView() {
                     mode: "disabled",
                 },
                 workspace: { enabled: true },
+                ...instanceOverrides,
             },
         ],
         mcp: {
