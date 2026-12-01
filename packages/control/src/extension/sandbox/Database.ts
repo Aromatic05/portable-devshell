@@ -6,16 +6,11 @@ import type {
     ExtensionSqlValue,
 } from "@portable-devshell/extension/database";
 
-import type { ExtensionSandboxCapabilityOperation } from "./bridge/Protocol.js";
-
-type Request = (
-    operation: ExtensionSandboxCapabilityOperation,
-    input: unknown,
-) => Promise<unknown>;
+import type { SandboxCapabilityRequester } from "./bridge/Protocol.js";
 
 /** A JSON-only projection of the Host's database connection lease. */
 export function createSandboxDatabaseCapability(
-    request: Request,
+    request: SandboxCapabilityRequester,
 ): ExtensionDatabaseCapability {
     return Object.freeze({
         open: async (name: string): Promise<ExtensionDatabaseConnection> => {

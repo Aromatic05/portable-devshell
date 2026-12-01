@@ -5,23 +5,49 @@ import {
     type ExtensionJsonValue,
     type ExtensionPaths,
 } from "@portable-devshell/extension";
-import type { ExtensionAssetProjectionInput } from "@portable-devshell/extension/asset";
+import type {
+    ExtensionArtifactCapability,
+    ExtensionArtifactShareInput,
+    ExtensionArtifactShareRecord,
+    ExtensionArtifactShareRevokeResult,
+    ExtensionArtifactTransferInput,
+    ExtensionArtifactTransferRecord,
+    ExtensionArtifactTransferResult,
+} from "@portable-devshell/extension/artifact";
+import type {
+    ExtensionAssetBundle,
+    ExtensionAssetProjectionInput,
+    ExtensionAssetProjectionResult,
+} from "@portable-devshell/extension/asset";
+import type {
+    ExtensionContextQuery,
+    ExtensionContextRecord,
+} from "@portable-devshell/extension/context";
+import type {
+    ExtensionSqlCommand,
+    ExtensionSqlRow,
+} from "@portable-devshell/extension/database";
+import type {
+    ExtensionInstanceCreateResult,
+    ExtensionInstanceLogEntry,
+    ExtensionInstanceLogQuery,
+    ExtensionInstanceRecord,
+    ExtensionInstanceSnapshot,
+} from "@portable-devshell/extension/instance";
 import type {
     ExtensionProcessExit,
     ExtensionProcessStartInput,
 } from "@portable-devshell/extension/process";
 import type {
+    ToolCallHistoryQuery,
+    ToolCallHistoryRecord,
+} from "@portable-devshell/extension/toolcall";
+import type {
     ExtensionWorkerEnvironment,
     ExtensionWorkerOpenInput,
+    ExtensionWorkerProcessStartInput,
     ExtensionWorkerToolDefinition,
 } from "@portable-devshell/extension/worker";
-import type {
-    ExtensionArtifactShareInput,
-    ExtensionArtifactTransferInput,
-} from "@portable-devshell/extension/artifact";
-import type { ExtensionContextQuery } from "@portable-devshell/extension/context";
-import type { ExtensionInstanceLogQuery } from "@portable-devshell/extension/instance";
-import type { ToolCallHistoryQuery } from "@portable-devshell/extension/toolcall";
 import {
     createRemoteError,
     toRemoteErrorBody,
@@ -31,6 +57,7 @@ export {
     EXTENSION_SANDBOX_MAX_MESSAGE_BYTES,
     assertExtensionSandboxMessage,
 } from "./MessageGuard.js";
+
 export interface ExtensionSandboxContextData {
     config?: boolean;
     generation: string;
@@ -73,63 +100,6 @@ export type ExtensionSandboxInvokeOperation =
       }
     | { instance: string; kind: "instanceGenerationRetired" };
 
-export type ExtensionSandboxCapabilityOperation =
-    | "artifacts.retainText"
-    | "artifacts.cancelTransfer"
-    | "artifacts.createShare"
-    | "artifacts.getTransfer"
-    | "artifacts.listShares"
-    | "artifacts.listTransfers"
-    | "artifacts.revokeShare"
-    | "artifacts.startTransfer"
-    | "artifacts.waitForTransfer"
-    | "assets.installBundle"
-    | "assets.installDirectory"
-    | "assets.listBundles"
-    | "assets.projectBundle"
-    | "assets.removeBundle"
-    | "assets.resolveBundle"
-    | "config.get"
-    | "config.update"
-    | "configCore.get"
-    | "configCore.update"
-    | "contextObserve.list"
-    | "database.open"
-    | "database.execute"
-    | "database.begin"
-    | "database.end"
-    | "database.close"
-    | "instanceEventPublish.appendEvent"
-    | "instanceManage.create"
-    | "instanceManage.createSchema"
-    | "instanceManage.delete"
-    | "instanceManage.disable"
-    | "instanceManage.enable"
-    | "instanceManage.start"
-    | "instanceManage.stop"
-    | "instanceManage.validateCreate"
-    | "instanceObserve.list"
-    | "instanceObserve.readLogs"
-    | "instanceObserve.refresh"
-    | "instanceObserve.snapshot"
-    | "instanceObserve.watchEvents"
-    | "toolCallHistory.listInstances"
-    | "toolCallHistory.read"
-    | "processes.send"
-    | "processes.start"
-    | "processes.terminate"
-    | "workerDelegate.callTool"
-    | "workerDelegate.closeSession"
-    | "workerDelegate.openSession"
-    | "workerExecute.callTool"
-    | "workerExecute.closeSession"
-    | "workerExecute.openSession"
-    | "workerProcesses.start"
-    | "workerProcesses.read"
-    | "workerProcesses.write"
-    | "workerProcesses.finish"
-    | "workerProcesses.close";
-
 export type ExtensionSandboxInterfaceOperation =
     | "secret.environment"
     | "cli.context.instanceReference"
@@ -160,6 +130,402 @@ export interface ExtensionSandboxError {
     name: string;
 }
 
+export interface SandboxArtifactRetainTextInput {
+    instance: string;
+    text: string;
+}
+
+export type SandboxArtifactRetainTextOutput = Awaited<
+    ReturnType<ExtensionArtifactCapability["retainText"]>
+>;
+
+export interface SandboxArtifactTransferIdInput {
+    transferId: string;
+}
+
+export interface SandboxArtifactShareIdInput {
+    shareId: string;
+}
+
+export type SandboxArtifactShareInput = ExtensionArtifactShareInput;
+export type SandboxArtifactTransferInput = ExtensionArtifactTransferInput;
+
+export interface SandboxAssetSourcePathInput {
+    sourcePath: string;
+}
+
+export interface SandboxAssetGenerationInput {
+    generation: string;
+}
+
+export type SandboxAssetProjectInput = Omit<
+    ExtensionAssetProjectionInput,
+    "signal"
+>;
+
+export interface SandboxConfigGetInput {
+    path: string;
+}
+
+export type SandboxConfigUpdateInput = Readonly<
+    Record<string, ExtensionJsonValue>
+>;
+
+export type SandboxContextObserveListInput = ExtensionContextQuery;
+
+export interface SandboxDatabaseOpenInput {
+    name: string;
+}
+
+export interface SandboxDatabaseHandleInput {
+    id: string;
+}
+
+export type SandboxDatabaseExecuteInput = ExtensionSqlCommand & {
+    id: string;
+    transaction?: string;
+};
+
+export type SandboxDatabaseExecuteOutput =
+    | ExtensionSqlRow
+    | ExtensionSqlRow[]
+    | { changes: number }
+    | null;
+
+export interface SandboxDatabaseEndInput {
+    commit: boolean;
+    id: string;
+    transaction: string;
+}
+
+export interface SandboxInstanceNameInput {
+    name: string;
+}
+
+export interface SandboxInstanceCreateInput {
+    draft: ExtensionJsonValue;
+}
+
+export interface SandboxInstanceReadLogsInput {
+    name: string;
+    query?: ExtensionInstanceLogQuery;
+}
+
+export interface SandboxInstanceWatchInput {
+    eventTypes?: readonly string[];
+    fromSeq: number;
+    name: string;
+    seed?: boolean;
+}
+
+export interface SandboxInstanceEventPublishInput {
+    data?: ExtensionJsonValue;
+    name: string;
+    type: string;
+}
+
+export interface SandboxToolCallHistoryReadInput {
+    instance: string;
+    query?: ToolCallHistoryQuery;
+}
+
+export type SandboxProcessStartInput = ExtensionProcessStartInput;
+
+export interface SandboxProcessSendInput {
+    message: ExtensionJsonValue;
+    processId: string;
+}
+
+export interface SandboxProcessTerminateInput {
+    processId: string;
+    signal?: string;
+}
+
+export type SandboxWorkerOpenInput = ExtensionWorkerOpenInput;
+
+export interface SandboxWorkerCallInput {
+    input: ExtensionJsonValue;
+    operationId?: string;
+    sessionId: string;
+    toolName: string;
+}
+
+export interface SandboxWorkerCloseInput {
+    sessionId: string;
+}
+
+export type SandboxWorkerProcessStartInput = ExtensionWorkerProcessStartInput;
+
+export interface SandboxWorkerProcessIdInput {
+    processId: string;
+}
+
+export interface SandboxWorkerProcessWriteInput {
+    data: string;
+    processId: string;
+}
+
+export interface SandboxCapabilityMap {
+    "artifacts.cancelTransfer": {
+        input: SandboxArtifactTransferIdInput;
+        output: ExtensionArtifactTransferResult;
+    };
+    "artifacts.createShare": {
+        input: SandboxArtifactShareInput;
+        output: ExtensionArtifactShareRecord;
+    };
+    "artifacts.getTransfer": {
+        input: SandboxArtifactTransferIdInput;
+        output: ExtensionArtifactTransferRecord;
+    };
+    "artifacts.listShares": {
+        input: undefined;
+        output: readonly ExtensionArtifactShareRecord[];
+    };
+    "artifacts.listTransfers": {
+        input: undefined;
+        output: readonly ExtensionArtifactTransferRecord[];
+    };
+    "artifacts.retainText": {
+        input: SandboxArtifactRetainTextInput;
+        output: SandboxArtifactRetainTextOutput;
+    };
+    "artifacts.revokeShare": {
+        input: SandboxArtifactShareIdInput;
+        output: ExtensionArtifactShareRevokeResult;
+    };
+    "artifacts.startTransfer": {
+        input: SandboxArtifactTransferInput;
+        output: ExtensionArtifactTransferResult;
+    };
+    "artifacts.waitForTransfer": {
+        input: SandboxArtifactTransferIdInput;
+        output: ExtensionArtifactTransferRecord;
+    };
+    "assets.installBundle": {
+        input: SandboxAssetSourcePathInput;
+        output: ExtensionAssetBundle;
+    };
+    "assets.installDirectory": {
+        input: SandboxAssetSourcePathInput;
+        output: ExtensionAssetBundle;
+    };
+    "assets.listBundles": {
+        input: undefined;
+        output: readonly ExtensionAssetBundle[];
+    };
+    "assets.projectBundle": {
+        input: SandboxAssetProjectInput;
+        output: ExtensionAssetProjectionResult;
+    };
+    "assets.removeBundle": {
+        input: SandboxAssetGenerationInput;
+        output: void;
+    };
+    "assets.resolveBundle": {
+        input: SandboxAssetGenerationInput;
+        output: ExtensionAssetBundle | undefined;
+    };
+    "config.get": {
+        input: SandboxConfigGetInput;
+        output: ExtensionJsonValue | undefined;
+    };
+    "config.update": {
+        input: SandboxConfigUpdateInput;
+        output: void;
+    };
+    "configCore.get": {
+        input: SandboxConfigGetInput;
+        output: ExtensionJsonValue | undefined;
+    };
+    "configCore.update": {
+        input: SandboxConfigUpdateInput;
+        output: void;
+    };
+    "contextObserve.list": {
+        input: SandboxContextObserveListInput | undefined;
+        output: readonly ExtensionContextRecord[];
+    };
+    "database.begin": {
+        input: SandboxDatabaseHandleInput;
+        output: string;
+    };
+    "database.close": {
+        input: SandboxDatabaseHandleInput;
+        output: void;
+    };
+    "database.end": {
+        input: SandboxDatabaseEndInput;
+        output: void;
+    };
+    "database.execute": {
+        input: SandboxDatabaseExecuteInput;
+        output: SandboxDatabaseExecuteOutput;
+    };
+    "database.open": {
+        input: SandboxDatabaseOpenInput;
+        output: string;
+    };
+    "instanceEventPublish.appendEvent": {
+        input: SandboxInstanceEventPublishInput;
+        output: void;
+    };
+    "instanceManage.create": {
+        input: SandboxInstanceCreateInput;
+        output: ExtensionInstanceCreateResult;
+    };
+    "instanceManage.createSchema": {
+        input: undefined;
+        output: ExtensionJsonValue;
+    };
+    "instanceManage.delete": {
+        input: SandboxInstanceNameInput;
+        output: void;
+    };
+    "instanceManage.disable": {
+        input: SandboxInstanceNameInput;
+        output: void;
+    };
+    "instanceManage.enable": {
+        input: SandboxInstanceNameInput;
+        output: void;
+    };
+    "instanceManage.start": {
+        input: SandboxInstanceNameInput;
+        output: ExtensionInstanceSnapshot;
+    };
+    "instanceManage.stop": {
+        input: SandboxInstanceNameInput;
+        output: ExtensionInstanceSnapshot;
+    };
+    "instanceManage.validateCreate": {
+        input: SandboxInstanceCreateInput;
+        output: ExtensionJsonValue;
+    };
+    "instanceObserve.list": {
+        input: undefined;
+        output: readonly ExtensionInstanceRecord[];
+    };
+    "instanceObserve.readLogs": {
+        input: SandboxInstanceReadLogsInput;
+        output: readonly ExtensionInstanceLogEntry[];
+    };
+    "instanceObserve.refresh": {
+        input: SandboxInstanceNameInput;
+        output: ExtensionInstanceSnapshot;
+    };
+    "instanceObserve.snapshot": {
+        input: SandboxInstanceNameInput;
+        output: ExtensionInstanceSnapshot;
+    };
+    "instanceObserve.watchEvents": {
+        input: SandboxInstanceWatchInput;
+        output: void;
+    };
+    "processes.send": {
+        input: SandboxProcessSendInput;
+        output: void;
+    };
+    "processes.start": {
+        input: SandboxProcessStartInput;
+        output: ExtensionSandboxProcessDescriptor;
+    };
+    "processes.terminate": {
+        input: SandboxProcessTerminateInput;
+        output: void;
+    };
+    "toolCallHistory.listInstances": {
+        input: undefined;
+        output: readonly string[];
+    };
+    "toolCallHistory.read": {
+        input: SandboxToolCallHistoryReadInput;
+        output: readonly ToolCallHistoryRecord[];
+    };
+    "workerDelegate.callTool": {
+        input: SandboxWorkerCallInput;
+        output: ExtensionJsonValue;
+    };
+    "workerDelegate.closeSession": {
+        input: SandboxWorkerCloseInput;
+        output: void;
+    };
+    "workerDelegate.openSession": {
+        input: SandboxWorkerOpenInput;
+        output: ExtensionSandboxWorkerSessionDescriptor;
+    };
+    "workerExecute.callTool": {
+        input: SandboxWorkerCallInput;
+        output: ExtensionJsonValue;
+    };
+    "workerExecute.closeSession": {
+        input: SandboxWorkerCloseInput;
+        output: void;
+    };
+    "workerExecute.openSession": {
+        input: SandboxWorkerOpenInput;
+        output: ExtensionSandboxWorkerSessionDescriptor;
+    };
+    "workerProcesses.close": {
+        input: SandboxWorkerProcessIdInput;
+        output: void;
+    };
+    "workerProcesses.finish": {
+        input: SandboxWorkerProcessIdInput;
+        output: void;
+    };
+    "workerProcesses.read": {
+        input: SandboxWorkerProcessIdInput;
+        output: string | undefined;
+    };
+    "workerProcesses.start": {
+        input: SandboxWorkerProcessStartInput;
+        output: string;
+    };
+    "workerProcesses.write": {
+        input: SandboxWorkerProcessWriteInput;
+        output: void;
+    };
+}
+
+export type SandboxCapabilityOp = keyof SandboxCapabilityMap;
+export type ExtensionSandboxCapabilityOperation = SandboxCapabilityOp;
+
+export type SandboxCapabilityInput<
+    Op extends SandboxCapabilityOp = SandboxCapabilityOp,
+> = SandboxCapabilityMap[Op]["input"];
+
+export type SandboxCapabilityOutput<
+    Op extends SandboxCapabilityOp = SandboxCapabilityOp,
+> = SandboxCapabilityMap[Op]["output"];
+
+export interface SandboxCapabilityRequestOptions {
+    onProgress?: (progress: ExtensionJsonValue) => void;
+    signal?: AbortSignal;
+}
+
+export type SandboxCapabilityRequester = <Op extends SandboxCapabilityOp>(
+    operation: Op,
+    ...args: undefined extends SandboxCapabilityInput<Op>
+        ? [
+              input?: SandboxCapabilityInput<Op>,
+              options?: SandboxCapabilityRequestOptions,
+          ]
+        : [
+              input: SandboxCapabilityInput<Op>,
+              options?: SandboxCapabilityRequestOptions,
+          ]
+) => Promise<SandboxCapabilityOutput<Op>>;
+
+export interface SandboxCapabilityRequestMessage<
+    Op extends SandboxCapabilityOp = SandboxCapabilityOp,
+> {
+    id: string;
+    input?: SandboxCapabilityInput<Op>;
+    operation: Op;
+    type: "capabilityRequest";
+}
+
 export type ExtensionSandboxToHostMessage =
     | {
           descriptor: ExtensionSandboxReadyDescriptor;
@@ -186,7 +552,7 @@ export type ExtensionSandboxToHostMessage =
     | {
           id: string;
           input?: unknown;
-          operation: ExtensionSandboxCapabilityOperation;
+          operation: SandboxCapabilityOp;
           type: "capabilityRequest";
       }
     | {
@@ -284,69 +650,6 @@ export type ExtensionHostToSandboxMessage =
           processId: string;
           type: "processClosed";
       };
-
-export interface SandboxWorkerCallInput {
-    input: ExtensionJsonValue;
-    operationId?: string;
-    sessionId: string;
-    toolName: string;
-}
-
-export interface SandboxWorkerCloseInput {
-    sessionId: string;
-}
-
-export type SandboxProcessStartInput = ExtensionProcessStartInput;
-
-export interface SandboxProcessSendInput {
-    message: ExtensionJsonValue;
-    processId: string;
-}
-
-export interface SandboxProcessTerminateInput {
-    processId: string;
-    signal?: string;
-}
-
-export type SandboxAssetProjectInput = Omit<
-    ExtensionAssetProjectionInput,
-    "signal"
->;
-export type SandboxArtifactShareInput = ExtensionArtifactShareInput;
-export type SandboxArtifactTransferInput = ExtensionArtifactTransferInput;
-export interface SandboxConfigGetInput {
-    path: string;
-}
-export type SandboxConfigUpdateInput = Readonly<
-    Record<string, ExtensionJsonValue>
->;
-export type SandboxContextObserveListInput = ExtensionContextQuery;
-export interface SandboxInstanceNameInput {
-    name: string;
-}
-export interface SandboxInstanceCreateInput {
-    draft: ExtensionJsonValue;
-}
-export interface SandboxInstanceReadLogsInput {
-    name: string;
-    query?: ExtensionInstanceLogQuery;
-}
-export interface SandboxInstanceWatchInput {
-    seed?: boolean;
-    eventTypes?: readonly string[];
-    fromSeq: number;
-    name: string;
-}
-export interface SandboxInstanceEventPublishInput {
-    data?: ExtensionJsonValue;
-    name: string;
-    type: string;
-}
-export interface SandboxToolCallHistoryReadInput {
-    instance: string;
-    query?: ToolCallHistoryQuery;
-}
-export type SandboxWorkerOpenInput = ExtensionWorkerOpenInput;
 
 export function serializeSandboxError(error: unknown): ExtensionSandboxError {
     const sourceBody =

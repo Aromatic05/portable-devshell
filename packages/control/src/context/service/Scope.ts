@@ -2,20 +2,10 @@ import { contextErrorCodes, controlErrorCodes, createRemoteError, isRemoteInstan
 import type {
     ContextCleanupLedgerPort, ContextEnvironmentPort, ContextRecordPort, PreparedEnvironmentFacts, } from "../Api.js";
 import { ContextCleanupService } from "./Cleanup.js";
+import { KeyedMutex, KeyedReadWriteLock } from "./KeyedLock.js";
 
 const DEFAULT_AUTO_REMOTE_TOUCH_TTL_MS = 30_000;
 const MAX_AUTO_REMOTE_TOUCH_CACHE_ENTRIES = 1_024;
-
-interface ContextLockWaiter {
-    readonly exclusive: boolean;
-    readonly grant: () => void;
-}
-
-interface ContextLockState {
-    activeShared: number;
-    exclusiveActive: boolean;
-    readonly queue: ContextLockWaiter[];
-}
 
 export class ContextEnvironmentService implements ContextEnvironmentPort {
     readonly #registry: ContextRecordPort & ContextCleanupLedgerPort;
@@ -27,8 +17,8 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
     readonly #runtime: (instance: string) => InstanceRuntimeTransport;
     readonly #autoRemoteTouchTtlMs: number;
     readonly #now: () => number;
-    readonly #contextLocks = new Map<string, ContextLockState>();
-    readonly #instanceTransactions = new Map<string, Promise<void>>();
+    readonly #contextLocks = new KeyedReadWriteLock();
+    readonly #instanceLocks = new KeyedMutex();
     readonly #autoRemoteTouched = new Map<
         string,
         { at: number; temporaryDirectory: string }
@@ -635,76 +625,11 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
     }
 
     async #run<T>(ctxId: string, operation: () => Promise<T>): Promise<T> {
-        await this.#acquireContextLock(ctxId, true);
-        try {
-            return await operation();
-        } finally {
-            this.#releaseContextLock(ctxId, true);
-        }
+        return await this.#contextLocks.runExclusive(ctxId, operation);
     }
 
     async #runShared<T>(ctxId: string, operation: () => Promise<T>): Promise<T> {
-        await this.#acquireContextLock(ctxId, false);
-        try {
-            return await operation();
-        } finally {
-            this.#releaseContextLock(ctxId, false);
-        }
-    }
-
-    #acquireContextLock(ctxId: string, exclusive: boolean): Promise<void> | void {
-        let state = this.#contextLocks.get(ctxId);
-        if (state === undefined) {
-            state = { activeShared: 0, exclusiveActive: false, queue: [] };
-            this.#contextLocks.set(ctxId, state);
-        }
-        if (exclusive) {
-            if (!state.exclusiveActive && state.activeShared === 0 && state.queue.length === 0) {
-                state.exclusiveActive = true;
-                return;
-            }
-        } else if (!state.exclusiveActive && state.queue.length === 0) {
-            state.activeShared += 1;
-            return;
-        }
-        return new Promise<void>((resolve) => {
-            state.queue.push({ exclusive, grant: resolve });
-        });
-    }
-
-    #releaseContextLock(ctxId: string, exclusive: boolean): void {
-        const state = this.#contextLocks.get(ctxId);
-        if (state === undefined) return;
-        if (exclusive) {
-            state.exclusiveActive = false;
-        } else {
-            state.activeShared = Math.max(0, state.activeShared - 1);
-        }
-        this.#drainContextLock(ctxId, state);
-    }
-
-    #drainContextLock(ctxId: string, state: ContextLockState): void {
-        if (state.exclusiveActive) return;
-        if (state.queue.length === 0) {
-            if (state.activeShared === 0) {
-                this.#contextLocks.delete(ctxId);
-            }
-            return;
-        }
-        const head = state.queue[0]!;
-        if (head.exclusive) {
-            if (state.activeShared === 0) {
-                state.queue.shift();
-                state.exclusiveActive = true;
-                head.grant();
-            }
-            return;
-        }
-        while (state.queue.length > 0 && !state.queue[0]!.exclusive) {
-            const waiter = state.queue.shift()!;
-            state.activeShared += 1;
-            waiter.grant();
-        }
+        return await this.#contextLocks.runShared(ctxId, operation);
     }
 
     #instanceKey(ctxId: string, instance: string): string {
@@ -716,20 +641,10 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         instance: string,
         operation: () => Promise<T>,
     ): Promise<T> {
-        const key = this.#instanceKey(ctxId, instance);
-        const previous = this.#instanceTransactions.get(key) ?? Promise.resolve();
-        const run = previous.then(operation, operation);
-        const completion = run.then(
-            () => undefined,
-            () => undefined,
+        return this.#instanceLocks.run(
+            this.#instanceKey(ctxId, instance),
+            operation,
         );
-        this.#instanceTransactions.set(key, completion);
-        void completion.then(() => {
-            if (this.#instanceTransactions.get(key) === completion) {
-                this.#instanceTransactions.delete(key);
-            }
-        });
-        return run;
     }
 
     #recordAutoRemoteTouched(key: string, temporaryDirectory: string): void {
