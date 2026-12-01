@@ -9,7 +9,6 @@ use crate::transport::endpoint::channel::LocalIpcStream;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::io::Read;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 impl Host {
@@ -248,7 +247,7 @@ impl Host {
         // Even if the requester disconnects after retirement, the host must
         // complete the lifecycle operation instead of remaining inaccessible.
         if retired {
-            self.stopped.store(true, Ordering::Release);
+            self.request_stop();
         }
         written
     }

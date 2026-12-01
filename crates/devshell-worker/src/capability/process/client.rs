@@ -162,8 +162,12 @@ impl ProcessHostClient {
         Ok(self)
     }
 
-    pub fn subscribe(&self, id: &str, takeover: bool) -> Result<LocalIpcStream, String> {
-        self.subscribe_from(id, takeover, None)
+    pub(crate) fn subscribe_rpc(
+        &self,
+        id: &str,
+        takeover: bool,
+    ) -> Result<(Value, LocalIpcStream), RpcError> {
+        self.subscribe_rpc_stream(id, takeover, None, false)
     }
 
     pub fn subscribe_from(
@@ -177,6 +181,39 @@ impl ProcessHostClient {
 
     pub(crate) fn subscribe_remote_control(&self, id: &str) -> Result<LocalIpcStream, String> {
         self.subscribe_stream(id, true, None, true)
+    }
+
+    fn subscribe_rpc_stream(
+        &self,
+        id: &str,
+        takeover: bool,
+        from_seq: Option<u64>,
+        remote: bool,
+    ) -> Result<(Value, LocalIpcStream), RpcError> {
+        fn transport(error: impl std::fmt::Display) -> RpcError {
+            RpcError::new("process.hostFailed", error.to_string())
+        }
+        let mut channel = self
+            .subscribe_stream(id, takeover, from_seq, remote)
+            .map_err(transport)?;
+        let first = codec::read_response(&mut channel)
+            .map_err(transport)?
+            .ok_or_else(|| transport("terminal subscription closed before handshake"))?;
+        if first.ok {
+            return first
+                .result
+                .map(|value| (value, channel))
+                .ok_or_else(|| transport("missing terminal subscription handshake"));
+        }
+        Err(match first.error {
+            Some(error) => RpcError {
+                code: error.code,
+                message: error.message,
+                retryable: error.retryable,
+                details: error.details,
+            },
+            None => transport("terminal subscription failed"),
+        })
     }
 
     fn subscribe_stream(

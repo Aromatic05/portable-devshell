@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::capability::process::client::ProcessHostClient;
+use crate::capability::process::{validate_terminal_dimensions, validate_terminal_name};
 use crate::capability::rpc::bridge::send_request_with_timeout;
 use crate::capability::rpc::request::{RpcRequest, RpcRequestContext};
 use crate::daemon::process::daemon_is_responsive;
@@ -207,17 +208,14 @@ struct CreateOptions {
 
 fn run_create(options: CreateOptions) -> Result<String, String> {
     if let Some(name) = options.name.as_deref() {
-        validate_name(name)?;
+        validate_terminal_name(name).map_err(str::to_string)?;
     }
-    if let Some(cols) = options.cols
-        && (cols == 0 || cols > 1000)
-    {
-        return Err("cols must be between 1 and 1000".into());
-    }
-    if let Some(rows) = options.rows
-        && (rows == 0 || rows > 1000)
-    {
-        return Err("rows must be between 1 and 1000".into());
+    if options.cols.is_some() || options.rows.is_some() {
+        validate_terminal_dimensions(
+            options.cols.unwrap_or(DEFAULT_COLS),
+            options.rows.unwrap_or(DEFAULT_ROWS),
+        )
+        .map_err(str::to_string)?;
     }
     if !options.detach && (!io::stdin().is_terminal() || !io::stdout().is_terminal()) {
         return Err(
@@ -950,23 +948,6 @@ fn truncate_middle(text: &str, max_chars: usize) -> String {
     let tail_len = max_chars.saturating_sub(2);
     let tail: String = text.chars().skip(count - tail_len).collect();
     format!("…{tail}")
-}
-
-fn validate_name(name: &str) -> Result<(), String> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty()
-        || bytes.len() > 64
-        || !bytes[0].is_ascii_alphanumeric()
-        || !bytes[1..]
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    {
-        return Err(
-            "name must be 1-64 ASCII alphanumeric or ._- characters starting with alphanumeric"
-                .into(),
-        );
-    }
-    Ok(())
 }
 
 fn list(client: &ProcessHostClient) -> Result<Vec<Value>, String> {
