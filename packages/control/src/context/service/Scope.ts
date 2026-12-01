@@ -2,6 +2,7 @@ import { contextErrorCodes, controlErrorCodes, createRemoteError, isRemoteInstan
 import type {
     ContextCleanupLedgerPort, ContextEnvironmentPort, ContextRecordPort, PreparedEnvironmentFacts, } from "../Api.js";
 import { ContextCleanupService } from "./Cleanup.js";
+import { KeyedMutex, KeyedReadWriteLock } from "./KeyedLock.js";
 
 const DEFAULT_AUTO_REMOTE_TOUCH_TTL_MS = 30_000;
 const MAX_AUTO_REMOTE_TOUCH_CACHE_ENTRIES = 1_024;
@@ -16,8 +17,8 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
     readonly #runtime: (instance: string) => InstanceRuntimeTransport;
     readonly #autoRemoteTouchTtlMs: number;
     readonly #now: () => number;
-    readonly #transactions = new Map<string, Promise<void>>();
-    readonly #instanceTransactions = new Map<string, Promise<void>>();
+    readonly #contextLocks = new KeyedReadWriteLock();
+    readonly #instanceLocks = new KeyedMutex();
     readonly #autoRemoteTouched = new Map<
         string,
         { at: number; temporaryDirectory: string }
@@ -334,179 +335,183 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
     ): Promise<ContextEnvironment> {
         signal?.throwIfAborted();
         this.#assertRemoteAllowed(entryInstance, targetInstance);
-        await this.#registry.assertInstanceAvailable(ctxId, targetInstance);
         const cacheKey = this.#instanceKey(ctxId, targetInstance);
-        const fastCached = this.#autoRemoteTouched.get(cacheKey);
-        if (
-            fastCached !== undefined &&
-            this.#now() - fastCached.at < this.#autoRemoteTouchTtlMs
-        ) {
-            const existing = await this.#environment(ctxId, targetInstance);
-            if (
-                existing?.workspace !== undefined &&
-                existing.temporaryDirectory !== undefined &&
-                existing.temporaryDirectory === fastCached.temporaryDirectory
-            ) {
-                const generation = this.#requireGeneration(targetInstance);
-                generation.release();
-                return existing;
-            }
-            this.#autoRemoteTouched.delete(cacheKey);
-        }
         const reconcile = async () => {
             if (options?.skipReconcile !== true) {
                 await this.#cleanup.reconcile(ctxId);
             }
         };
-        const operation = this.#runForInstance(ctxId, targetInstance, async () => {
-            const previous = await this.#environment(ctxId, targetInstance);
-            if (previous?.workspace !== undefined) {
-                const generation = this.#requireGeneration(targetInstance);
-                try {
-                    const environment = this.#workerEnvironment(targetInstance);
-                    if (previous.temporaryDirectory !== undefined) {
-                        const cached = this.#autoRemoteTouched.get(cacheKey);
-                        if (
-                            cached !== undefined &&
-                            cached.temporaryDirectory === previous.temporaryDirectory &&
-                            this.#now() - cached.at < this.#autoRemoteTouchTtlMs
-                        ) {
-                            return previous;
+        const operation = this.#runShared(ctxId, async () => {
+            signal?.throwIfAborted();
+            await this.#registry.assertInstanceAvailable(ctxId, targetInstance);
+            const fastCached = this.#autoRemoteTouched.get(cacheKey);
+            if (
+                fastCached !== undefined &&
+                this.#now() - fastCached.at < this.#autoRemoteTouchTtlMs
+            ) {
+                const existing = await this.#environment(ctxId, targetInstance);
+                if (
+                    existing?.workspace !== undefined &&
+                    existing.temporaryDirectory !== undefined &&
+                    existing.temporaryDirectory === fastCached.temporaryDirectory
+                ) {
+                    const generation = this.#requireGeneration(targetInstance);
+                    generation.release();
+                    return existing;
+                }
+                this.#autoRemoteTouched.delete(cacheKey);
+            }
+            return await this.#runForInstance(ctxId, targetInstance, async () => {
+                signal?.throwIfAborted();
+                const previous = await this.#environment(ctxId, targetInstance);
+                if (previous?.workspace !== undefined) {
+                    const generation = this.#requireGeneration(targetInstance);
+                    try {
+                        const environment = this.#workerEnvironment(targetInstance);
+                        if (previous.temporaryDirectory !== undefined) {
+                            const cached = this.#autoRemoteTouched.get(cacheKey);
+                            if (
+                                cached !== undefined &&
+                                cached.temporaryDirectory === previous.temporaryDirectory &&
+                                this.#now() - cached.at < this.#autoRemoteTouchTtlMs
+                            ) {
+                                return previous;
+                            }
+                            try {
+                                await environment.touchTemporaryDirectory(
+                                    previous.temporaryDirectory,
+                                );
+                                this.#recordAutoRemoteTouched(
+                                    cacheKey,
+                                    previous.temporaryDirectory,
+                                );
+                                return previous;
+                            } catch (error) {
+                                this.#autoRemoteTouched.delete(cacheKey);
+                                if (!isRecoverableTemporaryError(error)) throw error;
+                            }
                         }
-                        try {
-                            await environment.touchTemporaryDirectory(
-                                previous.temporaryDirectory,
-                            );
-                            this.#recordAutoRemoteTouched(
-                                cacheKey,
-                                previous.temporaryDirectory,
-                            );
-                            return previous;
-                        } catch (error) {
-                            this.#autoRemoteTouched.delete(cacheKey);
-                            if (!isRecoverableTemporaryError(error)) throw error;
-                        }
+                        const prepared = await environment.prepareWorkspace(
+                            previous.workspace,
+                        );
+                        const updated = await this.#registry.updateWorkerState(
+                            ctxId,
+                            targetInstance,
+                            {
+                                workspace: prepared.workspace,
+                                temporaryDirectory: prepared.temporaryDirectory,
+                            },
+                        );
+                        this.#recordAutoRemoteTouched(
+                            cacheKey,
+                            prepared.temporaryDirectory,
+                        );
+                        return updated.environments.find(
+                            (item) => item.instance === targetInstance,
+                        )!;
+                    } finally {
+                        generation.release();
                     }
-                    const prepared = await environment.prepareWorkspace(
-                        previous.workspace,
-                    );
-                    const updated = await this.#registry.updateWorkerState(
-                        ctxId,
-                        targetInstance,
-                        {
-                            workspace: prepared.workspace,
-                            temporaryDirectory: prepared.temporaryDirectory,
-                        },
-                    );
+                }
+
+                await reconcile();
+                const referenceDebt: ContextEnvironmentCleanup | undefined =
+                    previous === undefined
+                        ? { instance: targetInstance, kind: "instance_reference" }
+                        : undefined;
+                let attached = false;
+                let committed = false;
+                try {
+                    if (referenceDebt !== undefined) {
+                        await this.#registry.recordEnvironmentCleanup(
+                            ctxId,
+                            referenceDebt,
+                        );
+                    }
+                    try {
+                        await this.#runtime(targetInstance).acquireReference(ctxId);
+                    } catch (error) {
+                        const body = toRemoteErrorBody(error);
+                        if (body?.code !== runtimeErrorCodes.reverseSelfManagedOffline) {
+                            throw error;
+                        }
+                        throw createRemoteError({
+                            code: runtimeErrorCodes.reverseSelfManagedOffline,
+                            details: body.details,
+                            message:
+                                "Reverse instance is offline. Inform the user that the remote device is unavailable and ask them to restore it before continuing.",
+                            retryable: true,
+                        });
+                    }
+                    signal?.throwIfAborted();
+                    if (this.#process === undefined) {
+                        throw createRemoteError({
+                            code: runtimeErrorCodes.workerHandshakeFailed,
+                            details: { instance: targetInstance },
+                            message: `Worker process transport is unavailable for ${targetInstance}.`,
+                            retryable: true,
+                        });
+                    }
+                    const snapshot = await this.#process(targetInstance).snapshot(signal);
+                    const homeDirectory = snapshot.worker?.homeDirectory;
+                    if (
+                        typeof homeDirectory !== "string" ||
+                        homeDirectory.trim().length === 0
+                    ) {
+                        throw createRemoteError({
+                            code: runtimeErrorCodes.workerHandshakeFailed,
+                            details: { instance: targetInstance },
+                            message: `Worker handshake homeDirectory is unavailable for ${targetInstance}.`,
+                            retryable: true,
+                        });
+                    }
+                    const environment = this.#workerEnvironment(targetInstance);
+                    const prepared = await environment.prepareWorkspace(homeDirectory);
+                    await this.#registry.recordEnvironmentCleanup(ctxId, {
+                        instance: targetInstance,
+                        kind: "alerts",
+                        workspace: prepared.workspace,
+                    });
+                    signal?.throwIfAborted();
+                    await environment.readAlerts(prepared.workspace);
+                    signal?.throwIfAborted();
+                    const updated = await this.#registry.attachEnvironment(ctxId, {
+                        instance: targetInstance,
+                        workspace: prepared.workspace,
+                        temporaryDirectory: prepared.temporaryDirectory,
+                    });
+                    attached = true;
+                    signal?.throwIfAborted();
+                    committed = true;
                     this.#recordAutoRemoteTouched(
                         cacheKey,
                         prepared.temporaryDirectory,
                     );
+                    await reconcile();
                     return updated.environments.find(
                         (item) => item.instance === targetInstance,
                     )!;
-                } finally {
-                    generation.release();
-                }
-            }
-
-            await reconcile();
-            const referenceDebt: ContextEnvironmentCleanup | undefined =
-                previous === undefined
-                    ? { instance: targetInstance, kind: "instance_reference" }
-                    : undefined;
-            let attached = false;
-            let committed = false;
-            try {
-                if (referenceDebt !== undefined) {
-                    await this.#registry.recordEnvironmentCleanup(
-                        ctxId,
-                        referenceDebt,
-                    );
-                }
-                try {
-                    await this.#runtime(targetInstance).acquireReference(ctxId);
                 } catch (error) {
-                    const body = toRemoteErrorBody(error);
-                    if (body?.code !== runtimeErrorCodes.reverseSelfManagedOffline) {
-                        throw error;
+                    if (committed) throw error;
+                    this.#autoRemoteTouched.delete(cacheKey);
+                    const failures: unknown[] = [];
+                    if (attached) {
+                        await this.#restoreEnvironment(
+                            ctxId,
+                            targetInstance,
+                            previous,
+                        ).catch((failure) => failures.push(failure));
                     }
-                    throw createRemoteError({
-                        code: runtimeErrorCodes.reverseSelfManagedOffline,
-                        details: body.details,
-                        message:
-                            "Reverse instance is offline. Inform the user that the remote device is unavailable and ask them to restore it before continuing.",
-                        retryable: true,
-                    });
+                    await reconcile().catch((failure) => failures.push(failure));
+                    if (failures.length > 0) {
+                        throw new AggregateError(
+                            [error, ...failures],
+                            `Auto remote environment attach failed and cleanup was incomplete for ${targetInstance}.`,
+                        );
+                    }
+                    throw error;
                 }
-                signal?.throwIfAborted();
-                if (this.#process === undefined) {
-                    throw createRemoteError({
-                        code: runtimeErrorCodes.workerHandshakeFailed,
-                        details: { instance: targetInstance },
-                        message: `Worker process transport is unavailable for ${targetInstance}.`,
-                        retryable: true,
-                    });
-                }
-                const snapshot = await this.#process(targetInstance).snapshot(signal);
-                const homeDirectory = snapshot.worker?.homeDirectory;
-                if (
-                    typeof homeDirectory !== "string" ||
-                    homeDirectory.trim().length === 0
-                ) {
-                    throw createRemoteError({
-                        code: runtimeErrorCodes.workerHandshakeFailed,
-                        details: { instance: targetInstance },
-                        message: `Worker handshake homeDirectory is unavailable for ${targetInstance}.`,
-                        retryable: true,
-                    });
-                }
-                const environment = this.#workerEnvironment(targetInstance);
-                const prepared = await environment.prepareWorkspace(homeDirectory);
-                await this.#registry.recordEnvironmentCleanup(ctxId, {
-                    instance: targetInstance,
-                    kind: "alerts",
-                    workspace: prepared.workspace,
-                });
-                signal?.throwIfAborted();
-                await environment.readAlerts(prepared.workspace);
-                signal?.throwIfAborted();
-                const updated = await this.#registry.attachEnvironment(ctxId, {
-                    instance: targetInstance,
-                    workspace: prepared.workspace,
-                    temporaryDirectory: prepared.temporaryDirectory,
-                });
-                attached = true;
-                signal?.throwIfAborted();
-                committed = true;
-                this.#recordAutoRemoteTouched(
-                    cacheKey,
-                    prepared.temporaryDirectory,
-                );
-                await reconcile();
-                return updated.environments.find(
-                    (item) => item.instance === targetInstance,
-                )!;
-            } catch (error) {
-                if (committed) throw error;
-                this.#autoRemoteTouched.delete(cacheKey);
-                const failures: unknown[] = [];
-                if (attached) {
-                    await this.#restoreEnvironment(
-                        ctxId,
-                        targetInstance,
-                        previous,
-                    ).catch((failure) => failures.push(failure));
-                }
-                await reconcile().catch((failure) => failures.push(failure));
-                if (failures.length > 0) {
-                    throw new AggregateError(
-                        [error, ...failures],
-                        `Auto remote environment attach failed and cleanup was incomplete for ${targetInstance}.`,
-                    );
-                }
-                throw error;
-            }
+            });
         });
         return await waitAbortable(operation, signal);
     }
@@ -549,31 +554,33 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         instance: string,
         workspace?: string,
     ): Promise<void> {
-        this.#clearTouchCache(ctxId);
-        if (workspace === undefined) {
-            const pending = await this.#registry.listEnvironmentCleanup(ctxId);
-            if (pending.length === 0) {
-                await this.#registry.discard(ctxId);
+        await this.#run(ctxId, async () => {
+            this.#clearTouchCache(ctxId);
+            if (workspace === undefined) {
+                const pending = await this.#registry.listEnvironmentCleanup(ctxId);
+                if (pending.length === 0) {
+                    await this.#registry.discard(ctxId);
+                    return;
+                }
+                await this.#registry.disable(ctxId);
+                await this.#cleanup.reconcile(ctxId);
+                if (
+                    (await this.#registry.listEnvironmentCleanup(ctxId)).length ===
+                    0
+                )
+                    await this.#registry.discard(ctxId);
                 return;
             }
             await this.#registry.disable(ctxId);
+            await this.#registry.recordEnvironmentCleanup(ctxId, {
+                instance,
+                kind: "alerts",
+                workspace,
+            });
             await this.#cleanup.reconcile(ctxId);
-            if (
-                (await this.#registry.listEnvironmentCleanup(ctxId)).length ===
-                0
-            )
+            if ((await this.#registry.listEnvironmentCleanup(ctxId)).length === 0)
                 await this.#registry.discard(ctxId);
-            return;
-        }
-        await this.#registry.disable(ctxId);
-        await this.#registry.recordEnvironmentCleanup(ctxId, {
-            instance,
-            kind: "alerts",
-            workspace,
         });
-        await this.#cleanup.reconcile(ctxId);
-        if ((await this.#registry.listEnvironmentCleanup(ctxId)).length === 0)
-            await this.#registry.discard(ctxId);
     }
 
     #requireGeneration(instance: string): { release(): void } {
@@ -617,19 +624,12 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         });
     }
 
-    #run<T>(ctxId: string, operation: () => Promise<T>): Promise<T> {
-        const previous = this.#transactions.get(ctxId) ?? Promise.resolve();
-        const run = previous.then(operation, operation);
-        const completion = run.then(
-            () => undefined,
-            () => undefined,
-        );
-        this.#transactions.set(ctxId, completion);
-        void completion.then(() => {
-            if (this.#transactions.get(ctxId) === completion)
-                this.#transactions.delete(ctxId);
-        });
-        return run;
+    async #run<T>(ctxId: string, operation: () => Promise<T>): Promise<T> {
+        return await this.#contextLocks.runExclusive(ctxId, operation);
+    }
+
+    async #runShared<T>(ctxId: string, operation: () => Promise<T>): Promise<T> {
+        return await this.#contextLocks.runShared(ctxId, operation);
     }
 
     #instanceKey(ctxId: string, instance: string): string {
@@ -641,20 +641,10 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         instance: string,
         operation: () => Promise<T>,
     ): Promise<T> {
-        const key = this.#instanceKey(ctxId, instance);
-        const previous = this.#instanceTransactions.get(key) ?? Promise.resolve();
-        const run = previous.then(operation, operation);
-        const completion = run.then(
-            () => undefined,
-            () => undefined,
+        return this.#instanceLocks.run(
+            this.#instanceKey(ctxId, instance),
+            operation,
         );
-        this.#instanceTransactions.set(key, completion);
-        void completion.then(() => {
-            if (this.#instanceTransactions.get(key) === completion) {
-                this.#instanceTransactions.delete(key);
-            }
-        });
-        return run;
     }
 
     #recordAutoRemoteTouched(key: string, temporaryDirectory: string): void {

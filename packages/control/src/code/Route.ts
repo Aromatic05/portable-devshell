@@ -13,6 +13,7 @@ import {
 } from "@portable-devshell/shared";
 
 import type { CodeExecutionPrincipal, CodePort } from "./Api.js";
+import { parseCodeEvalTimeoutMs } from "./Timeout.js";
 
 export function createCodeRouteModule(port: CodePort): ControlPortDefinition {
     return routeModule(
@@ -162,17 +163,9 @@ function readEvalRequest(
             throw invalid("code.eval workingDirectory must be an absolute path.");
         }
     }
-    let timeoutMs: number | undefined;
-    if (record.timeoutMs !== undefined) {
-        if (
-            typeof record.timeoutMs !== "number" ||
-            !Number.isFinite(record.timeoutMs) ||
-            record.timeoutMs <= 0
-        ) {
-            throw invalid("code.eval timeoutMs must be a positive number.");
-        }
-        timeoutMs = record.timeoutMs;
-    }
+    const timeoutMs = parseCodeEvalTimeoutMs(record.timeoutMs, {
+        label: "code.eval",
+    });
     return {
         ...(filename === undefined ? {} : { filename }),
         ...(instance === undefined ? {} : { instance }),

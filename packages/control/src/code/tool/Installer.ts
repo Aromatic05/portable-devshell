@@ -11,6 +11,7 @@ import type {
     ToolCallRegistry,
 } from "../../toolcall/Api.js";
 import type { CodeExecutionPrincipal, CodePort } from "../Api.js";
+import { parseCodeEvalTimeoutMs } from "../Timeout.js";
 import { codeEvalDefinition, codeEvalToolName } from "./Definition.js";
 
 export function installCodeTools(
@@ -169,18 +170,10 @@ function readCodeEvalToolInput(input: JsonValue): {
         input.source === undefined || input.source === null
             ? undefined
             : expectString(input.source, "source");
-    let timeoutMs: number | undefined;
-    if (input.timeoutMs !== undefined && input.timeoutMs !== null) {
-        if (
-            typeof input.timeoutMs !== "number" ||
-            !Number.isSafeInteger(input.timeoutMs) ||
-            input.timeoutMs <= 0 ||
-            input.timeoutMs > 600_000
-        ) {
-            throw invalid("code_eval timeoutMs must be an integer between 1 and 600000.");
-        }
-        timeoutMs = input.timeoutMs;
-    }
+    const timeoutMs = parseCodeEvalTimeoutMs(input.timeoutMs, {
+        allowNull: true,
+        label: "code_eval",
+    });
 
     const hasNonEmptySource = rawSource !== undefined && rawSource.trim().length > 0;
     const hasNonEmptyDescribe = rawDescribe !== undefined && rawDescribe.trim().length > 0;

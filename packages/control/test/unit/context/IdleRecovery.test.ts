@@ -310,3 +310,66 @@ test("failed recovery release keeps retryable Worker cleanup debt", async (t) =>
     assert.equal((await registry.lookup(created.ctxId, { principal: "owner" })).status, "expired");
     assert.equal(releases, 3);
 });
+
+test("Archive preserves autoRemote across archive and renew, and read-only/no-op calls avoid warming", async (t) => {
+    const directory = await createTestTempDirectory("context-archive-auto-remote");
+    const filePath = join(directory, "contexts.json");
+    let now = 1_000;
+    const registry = new ContextRegistry({ filePath, now: () => now, ttlMs: 100 });
+    t.after(async () => {
+        registry.close();
+        await rm(directory, { recursive: true, force: true });
+    });
+    await registry.initialize();
+
+    const created = await registry.create({
+        autoRemote: true,
+        principal: "owner",
+        environments: [{ instance: "alpha", workspace: "/project", temporaryDirectory: "/tmp/alpha" }],
+    });
+    const external = { kind: "openai/session", value: "auto-remote-session" };
+    await registry.attachEnvironment(
+        created.ctxId,
+        { instance: "alpha", workspace: "/project", temporaryDirectory: "/tmp/alpha" },
+        { bindings: [external], principal: "owner" },
+    );
+    const maskedRef = await registry.referenceInstance(created.ctxId, "masked-host");
+    assert.ok(maskedRef?.handle);
+    await registry.maskRemoteInstance(created.ctxId, maskedRef.handle);
+
+    now = 1_101;
+    await registry.listCleanupPending();
+    await registry.settleCleanup(created.ctxId);
+    assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts.length, 0);
+
+    const revisionAfterArchive = registry.changes.revision;
+    const changes: number[] = [];
+    const unsubscribe = registry.changes.onChange((change) => changes.push(change.revision));
+    t.after(unsubscribe);
+
+    // Read-only calls should read autoRemote from archive without bumping revision or warming contexts.json.
+    assert.equal((await registry.lookup(created.ctxId, { principal: "owner" })).autoRemote, true);
+    assert.equal((await registry.lookupExternal(external, { principal: "owner" }))?.autoRemote, true);
+    assert.equal((await registry.list())[0]?.autoRemote, true);
+    assert.equal((await registry.resolveEnvironment(created.ctxId, "alpha"))?.workspace, "/project");
+    await registry.assertInstanceAvailable(created.ctxId, "alpha");
+    assert.equal(registry.changes.revision, revisionAfterArchive);
+    assert.deepEqual(changes, []);
+
+    // No-op mutating calls on archived records must not warm them back into live contexts.
+    await registry.detachEnvironment(created.ctxId, "non-existent");
+    await registry.maskRemoteInstance(created.ctxId, maskedRef.handle);
+    assert.equal(JSON.parse(await readFile(filePath, "utf8")).contexts.length, 0);
+    assert.equal(registry.changes.revision, revisionAfterArchive);
+
+    registry.close();
+
+    // Reopen and renew: autoRemote: true must survive archive + restart + renew.
+    const reopened = new ContextRegistry({ filePath, now: () => now, ttlMs: 100 });
+    t.after(() => reopened.close());
+    await reopened.initialize();
+    const renewed = await reopened.renewForPrincipal(created.ctxId, { principal: "owner" });
+    assert.equal(renewed.status, "active");
+    assert.equal(renewed.autoRemote, true);
+    assert.equal(renewed.environments[0]?.workspace, "/project");
+});

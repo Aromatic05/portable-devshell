@@ -57,10 +57,22 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
 (() => {
   const host = globalThis.__devshell_host__;
   delete globalThis.__devshell_host__;
+  const _ArrayFrom = Array.from;
+  const _Error = Error;
+  const _IsArray = Array.isArray;
+  const _Map = Map;
+  const _Number = Number;
+  const _ObjectFreeze = Object.freeze;
+  const _Proxy = Proxy;
+  const _ReflectGetOwnPropertyDescriptor = Reflect.getOwnPropertyDescriptor;
+  const _ReflectOwnKeys = Reflect.ownKeys;
+  const _Set = Set;
+  const _String = String;
+  const _TypeError = TypeError;
   const catalog = ${serializedCatalog};
 
-  const controlObjects = new Map();
-  const instanceObjects = new Map();
+  const controlObjects = new _Map();
+  const instanceObjects = new _Map();
   for (const obj of catalog.objects) {
     if (obj.scopeLevel === "instance") instanceObjects.set(obj.id, obj);
     else controlObjects.set(obj.id, obj);
@@ -72,10 +84,10 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   }
 
   function makeNamespaceProxy(obj, target, callableFn) {
-    const methodMap = new Map(obj.methods.map((m) => [m.name, m]));
+    const methodMap = new _Map(obj.methods.map((m) => [m.name, m]));
     const base = callableFn || {};
     const extraKeys = [...obj.methods.map((m) => m.name), "help"];
-    return new Proxy(base, {
+    return new _Proxy(base, {
       get(_t, prop) {
         if (prop === Symbol.toStringTag) return "DevShellNamespace(" + obj.id + ")";
         if (prop === "then") return undefined;
@@ -89,7 +101,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
               const hasTarget = target && (target.instance || target.handle);
               const needsWorkspace = !(catalog.autoRemote === true && hasTarget);
               if (!hasTarget || (needsWorkspace && !target.workspace)) {
-                throw new Error(
+                throw new _Error(
                   "No active instance/workspace is bound for devshell." + obj.id + "." + prop +
                   "(). Pass --instance and --workspace to \\"devshell code\\", or use devshell.instance({ name, workspace })."
                 );
@@ -104,16 +116,16 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
             });
           };
         }
-        throw new TypeError(
-          "Unknown method: devshell." + obj.id + "." + String(prop) +
+        throw new _TypeError(
+          "Unknown method: devshell." + obj.id + "." + _String(prop) +
           "\\nAvailable on devshell." + obj.id + ":\\n" + formatAvailableMethods(obj)
         );
       },
       ownKeys(t) {
-        return Array.from(new Set([...Reflect.ownKeys(t), ...extraKeys]));
+        return _ArrayFrom(new _Set([..._ReflectOwnKeys(t), ...extraKeys]));
       },
       getOwnPropertyDescriptor(t, prop) {
-        const own = Reflect.getOwnPropertyDescriptor(t, prop);
+        const own = _ReflectGetOwnPropertyDescriptor(t, prop);
         if (own !== undefined) return own;
         if (typeof prop === "string" && (methodMap.has(prop) || prop === "help")) {
           return { configurable: true, enumerable: true };
@@ -124,17 +136,17 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   }
 
   function createInstanceHandle(target) {
-    const bound = Object.freeze({
+    const bound = _ObjectFreeze({
       instance: target.instance,
       handle: target.handle,
       workspace: target.workspace,
     });
-    const namespaces = new Map();
+    const namespaces = new _Map();
     for (const [id, obj] of instanceObjects.entries()) {
       namespaces.set(id, makeNamespaceProxy(obj, bound));
     }
     const availableNames = [...instanceObjects.keys(), "name", "workspace", "withWorkspace", "ready"];
-    return new Proxy({}, {
+    return new _Proxy({}, {
       get(_t, prop) {
         if (prop === Symbol.toStringTag) return "DevShellInstanceHandle";
         if (prop === "then") return undefined;
@@ -144,7 +156,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         if (prop === "withWorkspace") {
           return (nextWorkspace) => {
             if (typeof nextWorkspace !== "string" || nextWorkspace.length === 0) {
-              throw new TypeError("withWorkspace(workspace) requires a non-empty path string.");
+              throw new _TypeError("withWorkspace(workspace) requires a non-empty path string.");
             }
             return createInstanceHandle({ ...bound, workspace: nextWorkspace });
           };
@@ -156,8 +168,8 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           });
         }
         if (namespaces.has(prop)) return namespaces.get(prop);
-        throw new TypeError(
-          "Unknown property on InstanceHandle: " + String(prop) +
+        throw new _TypeError(
+          "Unknown property on InstanceHandle: " + _String(prop) +
           "\\nAvailable: " + availableNames.join(", ")
         );
       },
@@ -178,7 +190,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     workspace: catalog.activeWorkspace,
   };
 
-  const rootNamespaces = new Map();
+  const rootNamespaces = new _Map();
   for (const [id, obj] of instanceObjects.entries()) {
     rootNamespaces.set(id, makeNamespaceProxy(obj, rootTarget));
   }
@@ -187,8 +199,8 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
       const instanceFactory = (spec) => {
         const targetSpec =
           typeof spec === "string" && spec.length > 0 ? { name: spec } : spec;
-        if (typeof targetSpec !== "object" || targetSpec === null || Array.isArray(targetSpec)) {
-          throw new TypeError(
+        if (typeof targetSpec !== "object" || targetSpec === null || _IsArray(targetSpec)) {
+          throw new _TypeError(
             "devshell.instance(target) requires an instance name or object: { name?: string, handle?: string, workspace?: string }"
           );
         }
@@ -210,12 +222,12 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
             ? undefined
             : catalog.activeWorkspace);
         if (!resolvedName && !handle) {
-          throw new TypeError(
+          throw new _TypeError(
             "devshell.instance(target) requires \\"name\\" (or \\"handle\\" in model mode) when no active instance is bound."
           );
         }
         if (!resolvedWorkspace && !(catalog.autoRemote === true && isRemoteTarget)) {
-          throw new TypeError(
+          throw new _TypeError(
             "devshell.instance(target) requires a non-empty \\"workspace\\" path."
           );
         }
@@ -241,7 +253,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           return openedPromise;
         };
         const handleKeys = ["help", "tools"];
-        return new Proxy({}, {
+        return new _Proxy({}, {
           get(_t, methodProp) {
             if (methodProp === Symbol.toStringTag) return "DevShellHandle(" + obj.id + ")";
             if (methodProp === "then") return undefined;
@@ -251,7 +263,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
               return await host.invokeHandle({
                 objectId: obj.id,
                 handleId,
-                method: String(methodProp),
+                method: _String(methodProp),
                 input: input === undefined ? {} : input,
               });
             };
@@ -274,7 +286,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   }
 
   const rootKeys = [...rootNamespaces.keys(), "name", "workspace", "withWorkspace", "ready", "help"];
-  const devshell = new Proxy({}, {
+  const devshell = new _Proxy({}, {
     get(_t, prop) {
       if (prop === Symbol.toStringTag) return "DevShellRoot";
       if (prop === "then") return undefined;
@@ -284,7 +296,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
       if (prop === "withWorkspace") {
         return (nextWorkspace) => {
           if (!rootTarget.instance) {
-            throw new Error("No active instance is bound; use devshell.instance({ name, workspace }).");
+            throw new _Error("No active instance is bound; use devshell.instance({ name, workspace }).");
           }
           return createInstanceHandle({ instance: rootTarget.instance, workspace: nextWorkspace });
         };
@@ -302,8 +314,8 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         };
       }
       if (rootNamespaces.has(prop)) return rootNamespaces.get(prop);
-      throw new TypeError(
-        "Unknown namespace on devshell: " + String(prop) +
+      throw new _TypeError(
+        "Unknown namespace on devshell: " + _String(prop) +
         "\\nAvailable: " + [...rootNamespaces.keys()].join(", ") +
         "\\nUse devshell.help() to inspect signatures."
       );
@@ -320,7 +332,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   });
 
   const makeLogger = (level) => (...args) => host.log(level, args);
-  const consoleObj = Object.freeze({
+  const consoleObj = _ObjectFreeze({
     log: makeLogger("log"),
     info: makeLogger("info"),
     warn: makeLogger("warn"),
@@ -340,7 +352,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     configurable: false,
   });
   Object.defineProperty(globalThis, "sleep", {
-    value: (ms) => host.sleep(Number(ms)),
+    value: (ms) => host.sleep(_Number(ms)),
     writable: false,
     enumerable: true,
     configurable: false,

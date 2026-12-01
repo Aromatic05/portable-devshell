@@ -2,6 +2,7 @@ import type { ContextEnvironmentCleanup, ContextRecord, EnvironmentTransport, In
 
 import type {
     ContextEnvironmentRetiredCallback, ContextCleanupLedgerPort, ContextInstanceCleanupPort, ContextLifecycleCleanupPort, ContextRecordPort, } from "../Api.js";
+import { KeyedMutex } from "./KeyedLock.js";
 
 export class ContextCleanupService implements ContextLifecycleCleanupPort {
     readonly #registry: ContextCleanupLedgerPort &
@@ -9,7 +10,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
     readonly #environment: (instance: string) => EnvironmentTransport;
     readonly #runtime: (instance: string) => InstanceRuntimeTransport;
     readonly #environmentRetired?: ContextEnvironmentRetiredCallback;
-    readonly #transactions = new Map<string, Promise<void>>();
+    readonly #locks = new KeyedMutex();
 
     constructor(options: {
         contextRegistry: ContextCleanupLedgerPort &
@@ -251,18 +252,6 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
     }
 
     async #run<Result>(ctxId: string, operation: () => Promise<Result>): Promise<Result> {
-        const previous = this.#transactions.get(ctxId) ?? Promise.resolve();
-        const current = previous.then(operation, operation);
-        const completion = current.then(
-            () => undefined,
-            () => undefined,
-        );
-        this.#transactions.set(ctxId, completion);
-        try {
-            return await current;
-        } finally {
-            if (this.#transactions.get(ctxId) === completion)
-                this.#transactions.delete(ctxId);
-        }
+        return await this.#locks.run(ctxId, operation);
     }
 }

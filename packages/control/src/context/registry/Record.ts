@@ -344,6 +344,7 @@ export interface ContextStatePort {
     readonly records: Map<string, ContextStoredRecord>;
     assertInitialized(): void;
     run<Result>(operation: () => Promise<Result>): Promise<Result>;
+    runRead?<Result>(operation: () => Promise<Result>): Promise<Result>;
     mutate(operation: () => void): Promise<void>;
 }
 

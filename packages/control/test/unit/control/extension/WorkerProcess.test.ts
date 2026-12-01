@@ -98,3 +98,57 @@ test("control stream sandbox preserves binary frame bytes", async () => {
     }, {}, { destination: "@control", peer: "web", requestId: "frame", signal: new AbortController().signal });
     assert.deepEqual(received, [frame]);
 });
+
+test("ExtensionSandboxWorkerProcessBridge enforces acceptanceError and closes all processes on closeAll", async () => {
+    let closedCount = 0;
+    const state: { faulted?: Error } = {};
+    let releaseStart!: () => void;
+    const startGate = new Promise<void>((resolve) => {
+        releaseStart = resolve;
+    });
+    let startCalls = 0;
+    const capability = {
+        async start() {
+            startCalls += 1;
+            if (startCalls === 3) {
+                await startGate;
+            }
+            return {
+                async read() { return undefined; },
+                async write() {},
+                async finish() {},
+                async close() { closedCount += 1; },
+            };
+        },
+    };
+    const bridge = new ExtensionSandboxWorkerProcessBridge({
+        acceptanceError: () => state.faulted,
+        capability,
+    });
+    const input = {
+        instance: "dev",
+        executable: { collection: "runtime", key: "bundle", path: "bin/node" },
+    };
+
+    const first = await bridge.start(input, new AbortController().signal);
+    const second = await bridge.start(input, new AbortController().signal);
+    assert.ok(first !== second);
+
+    // Start a third process that is in-flight when closeAll() runs; it must be closed and rejected.
+    const inFlight = bridge.start(input, new AbortController().signal);
+    await bridge.closeAll();
+    assert.equal(closedCount, 2);
+    assert.equal(bridge.closing, true);
+
+    releaseStart();
+    await assert.rejects(inFlight, /stopped accepting Worker processes/u);
+    assert.equal(closedCount, 3);
+
+    // Subsequent start attempts after closeAll or fault must fail before calling capability.start.
+    state.faulted = new Error("sandbox faulted");
+    await assert.rejects(
+        bridge.start(input, new AbortController().signal),
+        /sandbox faulted/u,
+    );
+    assert.equal(startCalls, 3);
+});

@@ -167,11 +167,7 @@ export function emitObjectDts(
     }
     lines.push(`/** ${descriptor.summary} (${descriptor.scopeLevel}-scoped) */`);
     if (descriptor.callable === true) {
-        const sig =
-            descriptor.callableSignature ??
-            (descriptor.id === "instance"
-                ? "(target: { name?: string; handle?: string; workspace: string }): InstanceHandle"
-                : "(target: unknown): unknown");
+        const sig = descriptor.callableSignature ?? "(target: unknown): unknown";
         lines.push(`// Callable: devshell.${descriptor.id}${sig}`);
         if (descriptor.callableExample !== undefined && descriptor.callableExample.length > 0) {
             lines.push(`// Example: ${descriptor.callableExample}`);
@@ -254,12 +250,7 @@ export function emitOverviewDts(
         const names = obj.methods.map((method) => method.name).join(", ");
         const callableNote =
             obj.callable === true
-                ? `${
-                      obj.callableSignature ??
-                      (obj.id === "instance"
-                          ? "(target: { name?: string; handle?: string; workspace: string }): InstanceHandle"
-                          : "(target: unknown): unknown")
-                  }; `
+                ? `${obj.callableSignature ?? "(target: unknown): unknown"}; `
                 : "";
         lines.push(`  /** ${sanitizeSingleLineComment(obj.summary)} */`);
         lines.push(`  readonly ${obj.id}: { ${callableNote}/* ${names} */ };`);
