@@ -7,7 +7,17 @@ metadata:
 
 # DevShell Browser Workflow
 
-Operate managed Playwright sessions on the current instance via `bash_run` using the `devshell browser` model command.
+Operate managed or attached Playwright browser sessions on the current DevShell instance.
+
+- **In Code Mode (`code_eval` / `devshell code`)**: use the injected `devshell.browser` object directly (or a scoped profile handle via `const b = devshell.browser("work")`) rather than shelling out to `devshell browser ...`.
+  ```js
+  const b = devshell.browser("default");
+  await b.open({ url: "https://example.com" });
+  const snap = await b.snapshot();
+  await b.click({ ref: "e12" });
+  const title = await b.eval({ expression: "document.title" });
+  ```
+- **Outside Code Mode (CLI via `bash_run`)**: use the `devshell browser` model command below (including Playwright's `eval` / `run-code` for multi-step page JS).
 
 ## Core Loop
 

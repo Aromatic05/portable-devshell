@@ -118,6 +118,24 @@ export class HandleSession {
         return handleId;
     }
 
+    getHandleTarget(
+        objectId: string,
+        handleId: string,
+    ): { readonly instance?: string; readonly workspace?: string } | undefined {
+        const entry = this.#openedHandles.find(
+            (candidate) =>
+                candidate.objectId === objectId &&
+                candidate.handleId === handleId,
+        );
+        if (entry === undefined) return undefined;
+        const instance = entry.instance ?? this.#options.activeInstance;
+        const workspace = entry.workspace ?? this.#options.activeWorkspace;
+        return {
+            ...(instance === undefined ? {} : { instance }),
+            ...(workspace === undefined ? {} : { workspace }),
+        };
+    }
+
     async invokeHandle(options: {
         readonly handleId: string;
         readonly input: JsonValue;

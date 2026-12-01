@@ -147,6 +147,53 @@ export function emitMethodDts(
     return lines.join("\n");
 }
 
+function handleInterfaceName(id: string): string {
+    return `${id.charAt(0).toUpperCase()}${id.slice(1)}Handle`;
+}
+
+function resolveCallableInterface(
+    descriptor: CodeObjectDescriptor,
+): string | undefined {
+    if (
+        descriptor.callableInterface !== undefined &&
+        descriptor.callableInterface.length > 0
+    ) {
+        return descriptor.callableInterface;
+    }
+    if (
+        descriptor.callable === true &&
+        descriptor.handleMethods !== undefined &&
+        descriptor.handleMethods.length > 0
+    ) {
+        const lines = [`interface ${handleInterfaceName(descriptor.id)} {`];
+        for (const method of descriptor.handleMethods) {
+            if (method.summary.length > 0) {
+                lines.push(`  /** ${sanitizeSingleLineComment(method.summary)} */`);
+            }
+            lines.push(`  ${formatMethodSignature(method)};`);
+        }
+        lines.push("}");
+        return lines.join("\n");
+    }
+    return undefined;
+}
+
+function resolveCallableSignature(descriptor: CodeObjectDescriptor): string {
+    if (
+        descriptor.callableSignature !== undefined &&
+        descriptor.callableSignature.length > 0
+    ) {
+        return descriptor.callableSignature;
+    }
+    if (
+        descriptor.handleMethods !== undefined &&
+        descriptor.handleMethods.length > 0
+    ) {
+        return `(target?: unknown): ${handleInterfaceName(descriptor.id)}`;
+    }
+    return "(target: unknown): unknown";
+}
+
 export function emitObjectDts(
     descriptor: CodeObjectDescriptor,
     filter?: string,
@@ -162,12 +209,13 @@ export function emitObjectDts(
                       (method.description?.toLowerCase().includes(query) ?? false),
               );
     const lines: string[] = [];
-    if (descriptor.callableInterface !== undefined && descriptor.callableInterface.length > 0) {
-        lines.push(descriptor.callableInterface, "");
+    const callableInterface = resolveCallableInterface(descriptor);
+    if (callableInterface !== undefined) {
+        lines.push(callableInterface, "");
     }
     lines.push(`/** ${descriptor.summary} (${descriptor.scopeLevel}-scoped) */`);
     if (descriptor.callable === true) {
-        const sig = descriptor.callableSignature ?? "(target: unknown): unknown";
+        const sig = resolveCallableSignature(descriptor);
         lines.push(`// Callable: devshell.${descriptor.id}${sig}`);
         if (descriptor.callableExample !== undefined && descriptor.callableExample.length > 0) {
             lines.push(`// Example: ${descriptor.callableExample}`);
@@ -208,7 +256,13 @@ export function emitOverviewDts(
                           (method) =>
                               method.name.toLowerCase().includes(query) ||
                               method.summary.toLowerCase().includes(query),
-                      ),
+                      ) ||
+                      (obj.handleMethods?.some(
+                          (method) =>
+                              method.name.toLowerCase().includes(query) ||
+                              method.summary.toLowerCase().includes(query),
+                      ) ??
+                          false),
               );
 
     const instanceObjects = matched.filter((obj) => obj.scopeLevel === "instance");
@@ -222,14 +276,14 @@ export function emitOverviewDts(
     ];
 
     const emittedInterfaces = new Set<string>();
-    for (const obj of controlObjects) {
+    for (const obj of [...instanceObjects, ...controlObjects]) {
+        const callableInterface = resolveCallableInterface(obj);
         if (
-            obj.callableInterface !== undefined &&
-            obj.callableInterface.length > 0 &&
-            !emittedInterfaces.has(obj.callableInterface)
+            callableInterface !== undefined &&
+            !emittedInterfaces.has(callableInterface)
         ) {
-            emittedInterfaces.add(obj.callableInterface);
-            lines.push(obj.callableInterface, "");
+            emittedInterfaces.add(callableInterface);
+            lines.push(callableInterface, "");
         }
     }
 
@@ -242,15 +296,19 @@ export function emitOverviewDts(
     );
     for (const obj of instanceObjects) {
         const names = obj.methods.map((method) => method.name).join(", ");
+        const callableNote =
+            obj.callable === true
+                ? `${resolveCallableSignature(obj)}; `
+                : "";
         lines.push(`  /** ${sanitizeSingleLineComment(obj.summary)} */`);
-        lines.push(`  readonly ${obj.id}: { /* ${names} */ };`);
+        lines.push(`  readonly ${obj.id}: { ${callableNote}/* ${names} */ };`);
     }
     lines.push("}", "", "interface DevShellRoot extends InstanceHandle {");
     for (const obj of controlObjects) {
         const names = obj.methods.map((method) => method.name).join(", ");
         const callableNote =
             obj.callable === true
-                ? `${obj.callableSignature ?? "(target: unknown): unknown"}; `
+                ? `${resolveCallableSignature(obj)}; `
                 : "";
         lines.push(`  /** ${sanitizeSingleLineComment(obj.summary)} */`);
         lines.push(`  readonly ${obj.id}: { ${callableNote}/* ${names} */ };`);

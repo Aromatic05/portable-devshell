@@ -44,8 +44,13 @@ export type CodeMethodDeclaration =
 
 export interface CodeObjectDeclaration extends ExtensionPointDeclaration {
     readonly callable?: boolean;
+    readonly callableExample?: string;
+    readonly callableInterface?: string;
+    readonly callableSignature?: string;
+    readonly handleMethods?: CodeMethodDeclaration[];
     readonly id: string;
     readonly methods: CodeMethodDeclaration[];
+    readonly requiresWorkspace?: boolean;
     readonly scopeLevel: CodeObjectScopeLevel;
     readonly summary: string;
 }

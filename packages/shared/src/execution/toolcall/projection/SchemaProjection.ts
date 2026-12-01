@@ -69,7 +69,16 @@ export function projectAgentModelTools(
                     : taskHandles && compact.taskHandleDescription !== undefined
                       ? compact.taskHandleDescription
                       : compact.description;
+            const codeMeta =
+                isRecord(tool._meta) &&
+                isRecord(tool._meta.devshell) &&
+                isRecord(tool._meta.devshell.code)
+                    ? tool._meta.devshell.code
+                    : undefined;
             return {
+                ...(codeMeta === undefined
+                    ? {}
+                    : { _meta: { devshell: { code: codeMeta } } }),
                 description,
                 inputSchema: projectAgentModelInputSchema(
                     tool.name,

@@ -32,6 +32,9 @@
                 "id": "mcp",
                 "scopeLevel": "control",
                 "callable": true,
+                "callableSignature": "(target: string | { name: string }): McpProfileHandle",
+                "callableExample": "const remote = devshell.mcp(\"ops\"); await remote.help(); const res = await remote.some_tool({ arg: 1 });",
+                "callableInterface": "interface McpToolResult {\n  content: Array<{ type: string; text?: string; [k: string]: unknown }>;\n  structuredContent?: unknown;\n  isError?: boolean;\n}\ninterface McpProfileHandle {\n  /** Render TypeScript signatures for remote MCP tools (optional substring filter). */\n  help(filter?: string | { filter?: string }): Promise<string>;\n  /** List raw MCP tool definitions from the connected server. */\n  tools(): Promise<{ tools: unknown[] }>;\n  /** Call any remote MCP tool directly by name as a method (reuses one MCP connection). */\n  [toolName: string]: (args?: Record<string, unknown>) => Promise<McpToolResult>;\n}",
                 "summary": "Manage MCP server profiles and invoke remote MCP tools; call devshell.mcp(name) to open a reusable scoped connection handle.",
                 "methods": [
                     {

@@ -14,6 +14,342 @@
         "cli.model-commands": [
             { "id": "browser", "title": "Browser", "summary": "Operate Playwright browser sessions", "usage": "browser [--profile <name>] <Playwright command>" }
         ],
+        "code.objects": [
+            {
+                "id": "browser",
+                "scopeLevel": "instance",
+                "requiresWorkspace": false,
+                "callable": true,
+                "callableSignature": "(profile?: string | { profile?: string }): BrowserHandle",
+                "callableExample": "const b = devshell.browser(\"work\"); await b.open({ url: \"https://example.com\" }); const snap = await b.snapshot(); await b.click({ ref: \"e12\" });",
+                "summary": "Operate Playwright browser sessions on the bound instance; call devshell.browser(profile) for a scoped profile handle.",
+                "methods": [
+                    {
+                        "name": "profiles",
+                        "summary": "List browser profiles configured on the instance.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                        "example": "await devshell.browser.profiles()"
+                    },
+                    {
+                        "name": "createProfile",
+                        "summary": "Create a named browser profile on the instance.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "name": { "type": "string", "description": "Alphanumeric profile name." } },
+                            "required": ["name"],
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.browser.createProfile({ name: 'work' })"
+                    },
+                    {
+                        "name": "open",
+                        "summary": "Open or reuse a browser session and optionally navigate to a URL.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "profile": { "type": "string" },
+                                "url": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.browser.open({ url: 'https://example.com' })"
+                    },
+                    {
+                        "name": "close",
+                        "summary": "Close or disconnect the browser session.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "profile": { "type": "string" } },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "state",
+                        "summary": "Return active tab index and open tab titles/URLs.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "profile": { "type": "string" } },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "snapshot",
+                        "summary": "Capture a structured accessibility/DOM snapshot with interactive refs.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "profile": { "type": "string" } },
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.browser.snapshot()"
+                    },
+                    {
+                        "name": "goto",
+                        "summary": "Navigate the active browser tab to a URL.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "profile": { "type": "string" },
+                                "url": { "type": "string" }
+                            },
+                            "required": ["url"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "click",
+                        "summary": "Click an interactive element by snapshot ref.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "profile": { "type": "string" },
+                                "ref": { "type": "string" }
+                            },
+                            "required": ["ref"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "fill",
+                        "summary": "Fill text or a stored credential name into an input ref.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "profile": { "type": "string" },
+                                "ref": { "type": "string" },
+                                "text": { "type": "string" }
+                            },
+                            "required": ["ref", "text"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "press",
+                        "summary": "Press a keyboard key in the active browser tab.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "profile": { "type": "string" },
+                                "key": { "type": "string" }
+                            },
+                            "required": ["key"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "screenshot",
+                        "summary": "Capture a screenshot into the profile output directory.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "profile": { "type": "string" },
+                                "filename": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "eval",
+                        "summary": "Evaluate a JavaScript expression inside the active browser page.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "profile": { "type": "string" },
+                                "expression": { "type": "string" }
+                            },
+                            "required": ["expression"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "files",
+                        "summary": "List output and downloaded files in the profile directory.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "profile": { "type": "string" } },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "exportFile",
+                        "summary": "Export a profile output file to a workspace-relative destination.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "profile": { "type": "string" },
+                                "file": { "type": "string" },
+                                "destination": { "type": "string" }
+                            },
+                            "required": ["file", "destination"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "source",
+                        "summary": "Inspect the browser profile source configuration.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "profile": { "type": "string" } },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "credentials",
+                        "summary": "List stored credential names available to the profile.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "profile": { "type": "string" } },
+                            "additionalProperties": false
+                        }
+                    }
+                ],
+                "handleMethods": [
+                    {
+                        "name": "open",
+                        "summary": "Open or reuse this profile's browser session and optionally navigate to a URL.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "url": { "type": "string" } },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "close",
+                        "summary": "Close or disconnect this profile's browser session.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                    },
+                    {
+                        "name": "state",
+                        "summary": "Return active tab index and open tab titles/URLs for this profile.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                    },
+                    {
+                        "name": "snapshot",
+                        "summary": "Capture a structured accessibility/DOM snapshot with interactive refs.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                    },
+                    {
+                        "name": "goto",
+                        "summary": "Navigate the active tab to a URL.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "url": { "type": "string" } },
+                            "required": ["url"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "click",
+                        "summary": "Click an interactive element by snapshot ref.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "ref": { "type": "string" } },
+                            "required": ["ref"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "fill",
+                        "summary": "Fill text or a stored credential name into an input ref.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "ref": { "type": "string" },
+                                "text": { "type": "string" }
+                            },
+                            "required": ["ref", "text"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "press",
+                        "summary": "Press a keyboard key in the active tab.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "key": { "type": "string" } },
+                            "required": ["key"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "screenshot",
+                        "summary": "Capture a screenshot into this profile's output directory.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "filename": { "type": "string" } },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "eval",
+                        "summary": "Evaluate a JavaScript expression inside the active browser page.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "expression": { "type": "string" } },
+                            "required": ["expression"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "files",
+                        "summary": "List output and downloaded files in this profile.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                    },
+                    {
+                        "name": "exportFile",
+                        "summary": "Export a profile output file to a workspace-relative destination.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "file": { "type": "string" },
+                                "destination": { "type": "string" }
+                            },
+                            "required": ["file", "destination"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "source",
+                        "summary": "Inspect this profile's source configuration.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                    },
+                    {
+                        "name": "credentials",
+                        "summary": "List stored credential names available to this profile.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                    }
+                ]
+            }
+        ],
         "web.applications": [
             { "id": "browser", "title": "Browser" }
         ],

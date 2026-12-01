@@ -12,6 +12,7 @@ import type {
     ExtensionPointDeclaration,
 } from "@portable-devshell/extension";
 import { modelCommands, nativeCommands } from "@portable-devshell/extension/cli";
+import { objects as codeObjects, type CodeObjectBinding } from "@portable-devshell/extension/code";
 import { routes, streams } from "@portable-devshell/extension/control";
 import type {
     ExtensionDatabaseConnection,
@@ -367,6 +368,60 @@ describe("Browser extension index.ts handlers", () => {
         await assert.rejects(
             routeHandler({ payload: { op: "bundles" } }, { peer: "web", signal }),
             /Browser extension requires the "assets" capability\./,
+        );
+    });
+
+    it("registers code.objects binding for devshell.browser with profile handles and workspace check", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "devshell-browser-code-"));
+        tempDirs.push(dir);
+        const { context, getBinding } = createMockContext(dir, {
+            database: {
+                async open() {
+                    return createSqliteConnection();
+                },
+            },
+        });
+        await activate(context);
+
+        const binding = getBinding<CodeObjectBinding>(codeObjects, "browser");
+        const signal = new AbortController().signal;
+        const baseCtx = {
+            audience: "model" as const,
+            instance: "dev",
+            localOwner: false,
+            parentCallId: "call-1",
+            requestId: "req-1",
+            signal,
+        };
+
+        const created = await binding.invoke("createProfile", { name: "work" }, baseCtx);
+        assert.equal(created, "work");
+
+        const profiles = await binding.invoke("profiles", {}, baseCtx);
+        assert.ok(Array.isArray(profiles) && profiles.includes("work"));
+
+        const handleId = await binding.openHandle?.("work", baseCtx);
+        assert.ok(typeof handleId === "string" && handleId.startsWith("browser_"));
+
+        const source = await binding.invokeHandle?.(handleId, "source", {}, baseCtx);
+        assert.deepEqual(source, { kind: "managed" });
+
+        await assert.rejects(
+            Promise.resolve(
+                binding.invokeHandle?.(
+                    handleId,
+                    "exportFile",
+                    { destination: "./out.png", file: "shot.png" },
+                    baseCtx,
+                ),
+            ),
+            /browser\.exportFile requires a bound workspace\./u,
+        );
+
+        await binding.closeHandle?.(handleId);
+        await assert.rejects(
+            Promise.resolve(binding.invokeHandle?.(handleId, "source", {}, baseCtx)),
+            /is not open\./u,
         );
     });
 });

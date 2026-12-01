@@ -175,3 +175,217 @@ test("code.objects point passes registry parity, declaration validation, and san
         value: { input: { text: "from-cli" }, method: "echo" },
     });
 });
+
+test("code.objects supports instance-scoped callable handles, typed handleMethods, and requiresWorkspace=false", async () => {
+    const registry = createControlExtensionPointRegistry();
+
+    assert.throws(
+        () =>
+            registry.parseDeclaration(
+                objects.id,
+                {
+                    id: "badScope",
+                    methods: [],
+                    requiresWorkspace: false,
+                    scopeLevel: "control",
+                    summary: "Invalid requiresWorkspace on control object.",
+                },
+                "ext-bad",
+            ),
+        /requiresWorkspace is only valid when scopeLevel is "instance"/u,
+    );
+
+    assert.throws(
+        () =>
+            registry.parseDeclaration(
+                objects.id,
+                {
+                    callableSignature: "(x: string): Handle",
+                    id: "badCallable",
+                    methods: [],
+                    scopeLevel: "instance",
+                    summary: "Callable metadata without callable: true.",
+                },
+                "ext-bad",
+            ),
+        /require callable: true/u,
+    );
+
+    const parsed = registry.parseDeclaration(
+        objects.id,
+        {
+            callable: true,
+            callableExample: 'const d = devshell.desktop("main"); await d.click({ ref: "e1" });',
+            callableSignature: "(target?: string): DesktopHandle",
+            handleMethods: [
+                {
+                    audiences: ["native", "model"],
+                    inputSchema: {
+                        additionalProperties: false,
+                        properties: { ref: { type: "string" } },
+                        required: ["ref"],
+                        type: "object",
+                    },
+                    name: "click",
+                    summary: "Click a UI element by ref.",
+                },
+            ],
+            id: "desktop",
+            methods: [
+                {
+                    audiences: ["native", "model"],
+                    inputSchema: { additionalProperties: false, properties: {}, type: "object" },
+                    name: "windows",
+                    summary: "List desktop windows.",
+                },
+            ],
+            requiresWorkspace: false,
+            scopeLevel: "instance",
+            summary: "Desktop automation namespace.",
+        },
+        "ext-desktop",
+    ) as CodeObjectDeclaration;
+
+    const events: unknown[] = [];
+    const binding: CodeObjectBinding = {
+        closeHandle: (handleId) => {
+            events.push({ closed: handleId });
+        },
+        invoke: async (method, input, ctx) => ({
+            input,
+            instance: ctx.instance ?? null,
+            method,
+            workspace: ctx.workspace ?? null,
+        }),
+        invokeHandle: async (handleId, method, input, ctx) => ({
+            handleId,
+            input,
+            instance: ctx.instance ?? null,
+            method,
+            workspace: ctx.workspace ?? null,
+        }),
+        openHandle: async (target, ctx) =>
+            `h:${ctx.instance ?? "none"}:${JSON.stringify(target)}`,
+    };
+
+    const serviceProvider = new CodeExtensionObjectService({
+        acquireRegistration: async () => ({
+            extensionId: "ext-desktop",
+            lease: {
+                generation: "g1",
+                manifest: {} as never,
+                registrations: {} as never,
+                release: () => undefined,
+                retirementSignal: new AbortController().signal,
+            },
+            registration: {
+                binding,
+                declaration: parsed,
+                extensionId: "ext-desktop",
+                id: "desktop",
+                pointId: objects.id,
+            },
+        }),
+        listDeclarations: (pointId) =>
+            pointId === objects.id
+                ? [
+                      {
+                          declaration: parsed,
+                          extensionId: "ext-desktop",
+                          generation: "g1",
+                          id: "desktop",
+                          pointId,
+                      },
+                  ]
+                : [],
+    });
+
+    const instanceProvider = {
+        describe: () => [
+            {
+                callable: true,
+                id: "instance",
+                methods: [],
+                scopeLevel: "control" as const,
+                summary: "Instance handle factory.",
+            },
+        ],
+        invoke: async () => undefined,
+        owns: (id: string) => id === "instance",
+    };
+
+    const code = new CodeService({ providers: [instanceProvider, serviceProvider] });
+    const principal = { audience: "native" as const, localOwner: true, requestId: "r-inst" };
+
+    // Overview and namespace .d.ts include auto-generated DesktopHandle and instance callable signature
+    const overview = code.describe({}, principal).dts;
+    assert.match(overview, /interface DesktopHandle/u);
+    assert.match(overview, /readonly desktop: \{ \(target\?: string\): DesktopHandle;/u);
+    const detail = code.describe({ target: "desktop" }, principal).dts;
+    assert.match(detail, /click\(input: \{ ref: string \}\): Promise<unknown>/u);
+
+    // Instance-bound execution WITHOUT workspace succeeds on both root and devshell.instance("remote")
+    const result = await code.eval(
+        {
+            instance: "local-niri",
+            source: `
+                const wins = await devshell.desktop.windows();
+                const d = devshell.desktop("main");
+                const keys = Object.getOwnPropertyNames(d);
+                const clicked = await d.click({ ref: "e1" });
+                const remoteClicked = await devshell.instance("remote-x11").desktop("sec").click({ ref: "e9" });
+                return { clicked, keys, remoteClicked, wins };
+            `,
+        },
+        { principal },
+    );
+    assert.deepEqual(result.value, {
+        clicked: {
+            handleId: 'h:local-niri:"main"',
+            input: { ref: "e1" },
+            instance: "local-niri",
+            method: "click",
+            workspace: null,
+        },
+        keys: ["click", "help"],
+        remoteClicked: {
+            handleId: 'h:remote-x11:"sec"',
+            input: { ref: "e9" },
+            instance: "remote-x11",
+            method: "click",
+            workspace: null,
+        },
+        wins: {
+            input: {},
+            instance: "local-niri",
+            method: "windows",
+            workspace: null,
+        },
+    });
+    assert.deepEqual(events, [
+        { closed: 'h:local-niri:"main"' },
+        { closed: 'h:remote-x11:"sec"' },
+    ]);
+
+    // Typed handleMethods reject unknown methods and invalid arguments with self-healing errors
+    await assert.rejects(
+        code.eval(
+            {
+                instance: "local-niri",
+                source: 'const d = devshell.desktop("main"); await d.nope();',
+            },
+            { principal },
+        ),
+        /Unknown method on devshell\.desktop\(\.\.\.\) handle: nope[\s\S]*click\(/u,
+    );
+    await assert.rejects(
+        code.eval(
+            {
+                instance: "local-niri",
+                source: 'const d = devshell.desktop("main"); await d.click({ wrong: 1 });',
+            },
+            { principal },
+        ),
+        /missing required "ref"[\s\S]*unexpected key "wrong"/u,
+    );
+});

@@ -9,6 +9,7 @@ export interface AgentToolDefinitionLike {
 }
 
 export interface AgentModelToolDefinitionLike {
+    readonly _meta?: JsonValue;
     readonly description: string;
     readonly inputSchema: JsonValue;
     readonly name: string;

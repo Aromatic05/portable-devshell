@@ -3,8 +3,13 @@ import { formatMethodSignature } from "../schema/DtsEmitter.js";
 
 export interface CodeBootstrapObjectInfo {
     readonly callable: boolean;
+    readonly handleMethods?: readonly {
+        readonly name: string;
+        readonly signature: string;
+    }[];
     readonly id: string;
     readonly methods: readonly { readonly name: string; readonly signature: string }[];
+    readonly requiresWorkspace: boolean;
     readonly scopeLevel: "control" | "instance";
     readonly summary: string;
 }
@@ -35,11 +40,20 @@ export function buildBootstrapCatalog(options: {
         ...(options.autoRemote === true ? { autoRemote: true } : {}),
         objects: options.objects.map((object) => ({
             callable: object.callable === true,
+            ...(object.handleMethods === undefined
+                ? {}
+                : {
+                      handleMethods: object.handleMethods.map((method) => ({
+                          name: method.name,
+                          signature: formatMethodSignature(method),
+                      })),
+                  }),
             id: object.id,
             methods: object.methods.map((method) => ({
                 name: method.name,
                 signature: formatMethodSignature(method, `devshell.${object.id}`),
             })),
+            requiresWorkspace: object.requiresWorkspace !== false,
             scopeLevel: object.scopeLevel,
             summary: object.summary,
         })),
@@ -83,6 +97,94 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     return obj.methods.map((m) => "  " + m.signature).join("\\n");
   }
 
+  function formatAvailableHandleMethods(obj) {
+    if (!obj || !obj.handleMethods || obj.handleMethods.length === 0) return "  (no methods)";
+    return obj.handleMethods.map((m) => "  " + m.signature).join("\\n");
+  }
+
+  function assertBoundTarget(obj, target, label) {
+    if (obj.scopeLevel !== "instance") return;
+    const hasTarget = target && (target.instance || target.handle);
+    const needsWorkspace = obj.requiresWorkspace !== false && !(catalog.autoRemote === true && hasTarget);
+    if (!hasTarget || (needsWorkspace && !target.workspace)) {
+      throw new _Error(
+        "No active instance/workspace is bound for " + label +
+        ". Pass --instance and --workspace to \\"devshell code\\", or use devshell.instance({ name, workspace })."
+      );
+    }
+  }
+
+  function makeHandleFactory(obj, boundTarget) {
+    const typedHandle = _IsArray(obj.handleMethods);
+    const handleMethodMap = typedHandle
+      ? new _Map(obj.handleMethods.map((m) => [m.name, m]))
+      : undefined;
+    const handleKeys = typedHandle
+      ? _ArrayFrom(new _Set([...obj.handleMethods.map((m) => m.name), "help"]))
+      : ["help", "tools"];
+
+    return (target) => {
+      let openedPromise;
+      const ensureOpen = () => {
+        if (openedPromise === undefined) {
+          assertBoundTarget(obj, boundTarget, "devshell." + obj.id + "()");
+          openedPromise = host.openHandle({
+            objectId: obj.id,
+            target: target === undefined ? {} : target,
+            instance: boundTarget && (boundTarget.handle || boundTarget.instance),
+            workspace: boundTarget && boundTarget.workspace,
+          });
+        }
+        return openedPromise;
+      };
+      return new _Proxy({}, {
+        get(_t, methodProp) {
+          if (methodProp === Symbol.toStringTag) return "DevShellHandle(" + obj.id + ")";
+          if (methodProp === "then") return undefined;
+          if (typeof methodProp === "symbol") return undefined;
+          if (typedHandle) {
+            if (handleMethodMap.has(methodProp)) {
+              return async (input) => {
+                const handleId = await ensureOpen();
+                return await host.invokeHandle({
+                  objectId: obj.id,
+                  handleId,
+                  method: _String(methodProp),
+                  input: input === undefined ? {} : input,
+                });
+              };
+            }
+            if (methodProp === "help") {
+              return (filter) => host.help(obj.id, filter);
+            }
+            throw new _TypeError(
+              "Unknown method on devshell." + obj.id + "(...) handle: " + _String(methodProp) +
+              "\\nAvailable handle methods:\\n" + formatAvailableHandleMethods(obj)
+            );
+          }
+          return async (input) => {
+            const handleId = await ensureOpen();
+            return await host.invokeHandle({
+              objectId: obj.id,
+              handleId,
+              method: _String(methodProp),
+              input: input === undefined ? {} : input,
+            });
+          };
+        },
+        ownKeys() {
+          return handleKeys;
+        },
+        getOwnPropertyDescriptor(_t, prop) {
+          if (typeof prop === "string" && handleKeys.includes(prop)) {
+            return { configurable: true, enumerable: true };
+          }
+          return undefined;
+        },
+      });
+    };
+  }
+
   function makeNamespaceProxy(obj, target, callableFn) {
     const methodMap = new _Map(obj.methods.map((m) => [m.name, m]));
     const base = callableFn || {};
@@ -97,16 +199,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         }
         if (methodMap.has(prop)) {
           return (input) => {
-            if (obj.scopeLevel === "instance") {
-              const hasTarget = target && (target.instance || target.handle);
-              const needsWorkspace = !(catalog.autoRemote === true && hasTarget);
-              if (!hasTarget || (needsWorkspace && !target.workspace)) {
-                throw new _Error(
-                  "No active instance/workspace is bound for devshell." + obj.id + "." + prop +
-                  "(). Pass --instance and --workspace to \\"devshell code\\", or use devshell.instance({ name, workspace })."
-                );
-              }
-            }
+            assertBoundTarget(obj, target, "devshell." + obj.id + "." + prop + "()");
             return host.invoke({
               objectId: obj.id,
               method: prop,
@@ -143,7 +236,8 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     });
     const namespaces = new _Map();
     for (const [id, obj] of instanceObjects.entries()) {
-      namespaces.set(id, makeNamespaceProxy(obj, bound));
+      const callableFn = obj.callable ? makeHandleFactory(obj, bound) : undefined;
+      namespaces.set(id, makeNamespaceProxy(obj, bound, callableFn));
     }
     const availableNames = [...instanceObjects.keys(), "name", "workspace", "withWorkspace", "ready"];
     return new _Proxy({}, {
@@ -190,9 +284,12 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     workspace: catalog.activeWorkspace,
   };
 
+  let hasWorkspaceOptionalObject = false;
   const rootNamespaces = new _Map();
   for (const [id, obj] of instanceObjects.entries()) {
-    rootNamespaces.set(id, makeNamespaceProxy(obj, rootTarget));
+    if (obj.requiresWorkspace === false) hasWorkspaceOptionalObject = true;
+    const callableFn = obj.callable ? makeHandleFactory(obj, rootTarget) : undefined;
+    rootNamespaces.set(id, makeNamespaceProxy(obj, rootTarget, callableFn));
   }
   for (const [id, obj] of controlObjects.entries()) {
     if (id === "instance") {
@@ -226,7 +323,11 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
             "devshell.instance(target) requires \\"name\\" (or \\"handle\\" in model mode) when no active instance is bound."
           );
         }
-        if (!resolvedWorkspace && !(catalog.autoRemote === true && isRemoteTarget)) {
+        if (
+          !resolvedWorkspace &&
+          !(catalog.autoRemote === true && isRemoteTarget) &&
+          !hasWorkspaceOptionalObject
+        ) {
           throw new _TypeError(
             "devshell.instance(target) requires a non-empty \\"workspace\\" path."
           );
@@ -239,47 +340,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
       };
       rootNamespaces.set(id, makeNamespaceProxy(obj, undefined, instanceFactory));
     } else if (obj.callable) {
-      const handleFactory = (target) => {
-        let openedPromise;
-        const ensureOpen = () => {
-          if (openedPromise === undefined) {
-            openedPromise = host.openHandle({
-              objectId: obj.id,
-              target: target === undefined ? {} : target,
-              instance: rootTarget.instance,
-              workspace: rootTarget.workspace,
-            });
-          }
-          return openedPromise;
-        };
-        const handleKeys = ["help", "tools"];
-        return new _Proxy({}, {
-          get(_t, methodProp) {
-            if (methodProp === Symbol.toStringTag) return "DevShellHandle(" + obj.id + ")";
-            if (methodProp === "then") return undefined;
-            if (typeof methodProp === "symbol") return undefined;
-            return async (input) => {
-              const handleId = await ensureOpen();
-              return await host.invokeHandle({
-                objectId: obj.id,
-                handleId,
-                method: _String(methodProp),
-                input: input === undefined ? {} : input,
-              });
-            };
-          },
-          ownKeys() {
-            return handleKeys;
-          },
-          getOwnPropertyDescriptor(_t, prop) {
-            if (typeof prop === "string" && handleKeys.includes(prop)) {
-              return { configurable: true, enumerable: true };
-            }
-            return undefined;
-          },
-        });
-      };
-      rootNamespaces.set(id, makeNamespaceProxy(obj, undefined, handleFactory));
+      rootNamespaces.set(id, makeNamespaceProxy(obj, undefined, makeHandleFactory(obj, rootTarget)));
     } else {
       rootNamespaces.set(id, makeNamespaceProxy(obj, undefined));
     }

@@ -21,24 +21,46 @@ export function installCodeTools(
     hooks: ToolCallRegistry,
     contexts?: Pick<ContextApi, "registry">,
 ): () => void {
-    const registrations = new Map<string, ToolCallDefinitionRegistration>();
-    const definition = codeEvalDefinition();
+    const registrations = new Map<
+        string,
+        { grammar?: string; registration: ToolCallDefinitionRegistration }
+    >();
 
     const sync = () => {
-        const exposed = new Set(
+        const exposed = new Map(
             instances
                 .list()
                 .filter((instance) => instance.config.mcpEnabled)
-                .map((instance) => instance.config.name),
+                .map((instance) => [instance.config.name, instance]),
         );
-        for (const [instance, registration] of registrations) {
+        for (const [instance, entry] of registrations) {
             if (exposed.has(instance)) continue;
-            registration.dispose();
+            entry.registration.dispose();
             registrations.delete(instance);
         }
-        for (const instance of exposed) {
-            if (registrations.has(instance)) continue;
-            registrations.set(instance, hooks.register(instance, [definition]));
+        for (const [instance, descriptor] of exposed) {
+            const grammar = code.larkGrammar?.(
+                Object.freeze({
+                    allowedExtensions: descriptor.config.modelExtensions,
+                    audience: "model",
+                    instance,
+                    localOwner: false,
+                    requestId: "code-tool-sync",
+                }),
+                instance,
+            );
+            const existing = registrations.get(instance);
+            if (existing !== undefined && existing.grammar === grammar) {
+                continue;
+            }
+            existing?.registration.dispose();
+            const definition = codeEvalDefinition(
+                grammar === undefined ? {} : { openaiLarkGrammar: grammar },
+            );
+            registrations.set(instance, {
+                ...(grammar === undefined ? {} : { grammar }),
+                registration: hooks.register(instance, [definition]),
+            });
         }
     };
 
@@ -136,7 +158,7 @@ export function installCodeTools(
     return () => {
         unregisterExecute();
         stopSync();
-        for (const registration of registrations.values()) registration.dispose();
+        for (const entry of registrations.values()) entry.registration.dispose();
         registrations.clear();
     };
 }

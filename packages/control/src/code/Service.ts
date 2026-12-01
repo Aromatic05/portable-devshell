@@ -24,6 +24,7 @@ import {
     QuickJsEngine,
     type QuickJsHostBridge,
 } from "./runtime/Engine.js";
+import { emitCodeModeLarkGrammar } from "./schema/LarkGrammarEmitter.js";
 import { validateMethodInput } from "./schema/Validate.js";
 import { TargetResolver } from "./TargetResolver.js";
 
@@ -59,6 +60,17 @@ export class CodeService implements CodeRuntime {
         principal: CodeExecutionPrincipal,
     ): CodeDescribeResult {
         return this.#catalog.describe(request, principal);
+    }
+
+    larkGrammar(
+        principal: CodeExecutionPrincipal,
+        instance?: string,
+    ): string {
+        const objects = this.#catalog.collect(
+            principal,
+            instance ?? principal.instance,
+        );
+        return emitCodeModeLarkGrammar(objects);
     }
 
     async eval(
@@ -200,6 +212,23 @@ export class CodeService implements CodeRuntime {
                     call.workspace,
                     call.signal,
                 );
+                const resolvedObjects = this.#catalog.collect(
+                    principal,
+                    instance,
+                );
+                const descriptor = resolvedObjects.find(
+                    (obj) => obj.id === call.objectId,
+                );
+                if (descriptor === undefined) {
+                    throw new TypeError(
+                        `Namespace devshell.${call.objectId} is not available in this session.`,
+                    );
+                }
+                if (descriptor.callable !== true) {
+                    throw new TypeError(
+                        `devshell.${call.objectId} is not callable.`,
+                    );
+                }
                 const provider = this.#catalog.findProvider(
                     call.objectId,
                     principal,
@@ -214,14 +243,42 @@ export class CodeService implements CodeRuntime {
                     ...(workspace === undefined ? {} : { workspace }),
                 });
             },
-            invokeHandle: async (call) =>
-                await session.invokeHandle({
+            invokeHandle: async (call) => {
+                const handleTarget = session.getHandleTarget(
+                    call.objectId,
+                    call.handleId,
+                );
+                const resolvedObjects = this.#catalog.collect(
+                    principal,
+                    handleTarget?.instance ?? activeInstance,
+                );
+                const descriptor = resolvedObjects.find(
+                    (obj) => obj.id === call.objectId,
+                );
+                let input = call.input;
+                if (descriptor?.handleMethods !== undefined) {
+                    const method = descriptor.handleMethods.find(
+                        (m) => m.name === call.method,
+                    );
+                    if (method === undefined) {
+                        throw new TypeError(
+                            `Unknown handle method devshell.${call.objectId}(...).${call.method}.`,
+                        );
+                    }
+                    input = validateMethodInput(
+                        call.objectId,
+                        method,
+                        call.input,
+                    );
+                }
+                return await session.invokeHandle({
                     handleId: call.handleId,
-                    input: call.input,
+                    input,
                     method: call.method,
                     objectId: call.objectId,
                     signal: call.signal,
-                }),
+                });
+            },
             ready: async (call) => {
                 const { instance, workspace } = await resolveTarget(
                     call.instance,
