@@ -290,6 +290,7 @@ export default [
         ignores: [
             "**/dist/**",
             "**/coverage/**",
+            "extensions/computer/runtime/**",
             "node_modules/**",
             "target/**",
             ".codegraph/**",

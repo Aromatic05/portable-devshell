@@ -1,0 +1,390 @@
+import { readFile } from "node:fs/promises";
+import { join, posix } from "node:path";
+import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
+import { ComputerSession } from "./Session.js";
+import { ComputerStore, type ComputerControlMode } from "./Store.js";
+
+const WRITE_OPERATIONS = new Set(["act", "click", "drag", "focus", "key", "scroll", "type"]);
+
+function requireCapability<T>(capability: T | undefined, name: string): T {
+    if (capability === undefined) {
+        throw new Error(`Computer extension requires the "${name}" capability.`);
+    }
+    return capability;
+}
+
+function asRecord(value: ExtensionJsonValue | undefined): Record<string, ExtensionJsonValue> {
+    if (value === undefined || value === null) return {};
+    if (typeof value !== "object" || Array.isArray(value)) {
+        throw new TypeError("Computer operation input must be an object.");
+    }
+    return value as Record<string, ExtensionJsonValue>;
+}
+
+function normalizeRelativeExportPath(destination: string): string {
+    const normalized = posix.normalize(destination.replaceAll("\\", "/"));
+    if (
+        normalized.length === 0 ||
+        normalized === "." ||
+        normalized.startsWith("/") ||
+        normalized.startsWith("../") ||
+        normalized === ".."
+    ) {
+        throw new Error("Screenshot export path must be a safe workspace-relative path.");
+    }
+    return normalized;
+}
+
+export class ComputerRuntime {
+    readonly #sessions = new Map<string, Promise<ComputerSession>>();
+    readonly #transitions = new Map<string, Promise<unknown>>();
+
+    constructor(
+        private readonly context: ExtensionContext,
+        readonly store: ComputerStore,
+    ) {}
+
+    async install(
+        instance: string,
+        directory: string,
+        signal: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
+        const assets = requireCapability(this.context.capabilities.assets, "assets");
+        const bundle = await assets.installDirectory(directory);
+        return this.useRuntime(instance, bundle.generation, signal);
+    }
+
+    async useRuntime(
+        instance: string,
+        generation: string,
+        signal: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
+        const assets = requireCapability(this.context.capabilities.assets, "assets");
+        const bundle = await assets.resolveBundle(generation);
+        if (!bundle) throw new Error("Computer runtime bundle is not installed.");
+        const manifest = JSON.parse(
+            await readFile(join(bundle.directory, "runtime.json"), "utf8"),
+        ) as { executable: string };
+        if (
+            ![
+                "bin/devshell-computer-helper",
+                "bin/devshell-computer-helper.exe",
+            ].includes(manifest.executable)
+        ) {
+            throw new Error("Invalid Computer runtime executable.");
+        }
+        let transferredBytes = 0;
+        try {
+            await this.#probe(instance, generation, manifest.executable, signal);
+        } catch {
+            signal.throwIfAborted();
+            const existing = await this.existing(instance);
+            if (existing !== undefined) {
+                throw new Error(
+                    "Close the instance's computer session before repairing its runtime.",
+                );
+            }
+            const projected = await assets.projectBundle({
+                generation: bundle.generation,
+                overwrite: true,
+                signal,
+                target: { collection: "runtime", instance, key: bundle.generation },
+            });
+            transferredBytes = projected.transferredBytes;
+            await this.#probe(instance, generation, manifest.executable, signal);
+        }
+        await this.store.setRuntime({
+            executable: manifest.executable,
+            generation: bundle.generation,
+            instance,
+        });
+        return { generation: bundle.generation, transferredBytes };
+    }
+
+    async #probe(
+        instance: string,
+        generation: string,
+        executable: string,
+        signal: AbortSignal,
+    ): Promise<void> {
+        const workerProcesses = requireCapability(
+            this.context.capabilities.workerProcesses,
+            "workerProcesses",
+        );
+        const process = await workerProcesses.start(
+            {
+                args: ["--probe"],
+                executable: { collection: "runtime", key: generation, path: executable },
+                instance,
+            },
+            signal,
+        );
+        const probe = new ComputerSession(process, () => {});
+        try {
+            await probe.request("probe", null, { signal });
+        } finally {
+            await probe.close();
+        }
+    }
+
+    async #transition<T>(instance: string, operation: () => Promise<T>): Promise<T> {
+        const previous = this.#transitions.get(instance) ?? Promise.resolve();
+        const pending = previous.catch(() => undefined).then(operation);
+        this.#transitions.set(instance, pending);
+        try {
+            return await pending;
+        } finally {
+            if (this.#transitions.get(instance) === pending) {
+                this.#transitions.delete(instance);
+            }
+        }
+    }
+
+    session(instance: string): Promise<ComputerSession> {
+        return this.#transition(instance, () => this.#session(instance));
+    }
+
+    async #session(instance: string): Promise<ComputerSession> {
+        let pending = this.#sessions.get(instance);
+        if (pending !== undefined) {
+            const existing = await pending;
+            if (!existing.closed) return existing;
+            if (this.#sessions.get(instance) === pending) this.#sessions.delete(instance);
+            return this.#session(instance);
+        }
+        pending = this.#start(instance);
+        this.#sessions.set(instance, pending);
+        try {
+            return await pending;
+        } catch (error) {
+            if (this.#sessions.get(instance) === pending) this.#sessions.delete(instance);
+            throw error;
+        }
+    }
+
+    async existing(instance: string): Promise<ComputerSession | undefined> {
+        const pending = this.#sessions.get(instance);
+        if (pending === undefined) return undefined;
+        const session = await pending.catch(() => undefined);
+        return session && !session.closed ? session : undefined;
+    }
+
+    async #start(instance: string): Promise<ComputerSession> {
+        const runtime = await this.store.runtime(instance);
+        if (runtime === undefined) {
+            throw new Error("Install a Computer runtime for this instance first.");
+        }
+        const mode = await this.store.controlMode(instance);
+        const workerProcesses = requireCapability(
+            this.context.capabilities.workerProcesses,
+            "workerProcesses",
+        );
+        const process = await workerProcesses.start({
+            args: ["--stdio-wire"],
+            executable: {
+                collection: "runtime",
+                key: runtime.generation,
+                path: runtime.executable,
+            },
+            instance,
+        });
+        return new ComputerSession(
+            process,
+            (error) => this.context.logger.error(`Computer process failed: ${String(error)}`),
+            { initialControlMode: mode },
+        );
+    }
+
+    async setControlMode(
+        instance: string,
+        mode: ComputerControlMode,
+        actor: "human" | "cli",
+    ): Promise<ExtensionJsonValue> {
+        await this.store.setControlMode(instance, mode);
+        const session = await this.existing(instance);
+        const revision = session ? session.setControlMode(mode) : 1;
+        await this.store.recordAction({
+            action: `control:${mode}`,
+            actor,
+            instance,
+            ok: true,
+            revision,
+        });
+        return session
+            ? session.status()
+            : { controlMode: mode, revision, viewers: 0 };
+    }
+
+    async status(instance: string): Promise<ExtensionJsonValue> {
+        const session = await this.existing(instance);
+        if (session !== undefined) return session.status();
+        const mode = await this.store.controlMode(instance);
+        return { controlMode: mode, revision: 0, viewers: 0 };
+    }
+
+    async invoke(
+        instance: string,
+        op: string,
+        rawArgs: ExtensionJsonValue | undefined,
+        options: {
+            actor: "model" | "human" | "cli";
+            signal?: AbortSignal;
+            workspace?: string;
+        },
+    ): Promise<ExtensionJsonValue> {
+        if (op === "status") {
+            return await this.status(instance);
+        }
+        const args = asRecord(rawArgs);
+        const session = await this.session(instance);
+        const isWrite = WRITE_OPERATIONS.has(op);
+        const expectedRevision =
+            typeof args.expectedRevision === "number" ? args.expectedRevision : undefined;
+
+        if (isWrite) {
+            session.assertWriteAllowed({
+                actor: options.actor,
+                ...(expectedRevision === undefined ? {} : { expectedRevision }),
+            });
+        }
+
+        try {
+            const result = await session.request(op, args, {
+                ...(options.signal === undefined ? {} : { signal: options.signal }),
+            });
+            const revision = isWrite ? session.bumpRevision() : session.revision;
+
+            // Attach authoritative Control revision to observe / screenshot / write responses.
+            const enriched: ExtensionJsonValue =
+                result !== null && typeof result === "object" && !Array.isArray(result)
+                    ? { ...result, revision }
+                    : result;
+
+            // Optional Artifact export for screenshot({ out })
+            if (
+                op === "screenshot" &&
+                typeof args.out === "string" &&
+                args.out.length > 0 &&
+                enriched !== null &&
+                typeof enriched === "object" &&
+                !Array.isArray(enriched)
+            ) {
+                const rec = enriched as Record<string, ExtensionJsonValue>;
+                if (
+                    typeof rec.artifactDir === "string" &&
+                    typeof rec.file === "string"
+                ) {
+                    if (typeof options.workspace !== "string" || options.workspace.length === 0) {
+                        throw new Error("computer.screenshot({ out }) requires a bound workspace.");
+                    }
+                    const relDest = normalizeRelativeExportPath(args.out);
+                    const artifacts = requireCapability(
+                        this.context.capabilities.artifacts,
+                        "artifacts",
+                    );
+                    const transfer = await artifacts.startTransfer({
+                        authorityInstance: instance,
+                        source: {
+                            instance,
+                            path: "./" + rec.file,
+                            workspace: rec.artifactDir,
+                        },
+                        target: {
+                            instance,
+                            path: "./" + relDest.replace(/^\.\//, ""),
+                            workspace: options.workspace,
+                        },
+                    });
+                    const completed = await artifacts.waitForTransfer(
+                        transfer.transfer.transferId,
+                    );
+                    if (completed.status !== "completed") {
+                        throw new Error(
+                            completed.failure?.message ?? "Computer screenshot export failed.",
+                        );
+                    }
+                    rec.path = relDest;
+                }
+            }
+
+            await this.store.recordAction({
+                action: op,
+                actor: options.actor,
+                instance,
+                ok: true,
+                revision,
+            });
+            return enriched;
+        } catch (error) {
+            await this.store.recordAction({
+                action: op,
+                actor: options.actor,
+                instance,
+                ok: false,
+                revision: session.revision,
+            });
+            throw error;
+        }
+    }
+
+    async input(
+        instance: string,
+        args: ExtensionJsonValue | undefined,
+        signal?: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
+        const record = asRecord(args);
+        if (typeof record.type !== "string" || record.type.length === 0) {
+            throw new Error("Invalid computer viewer input.");
+        }
+        const session = await this.session(instance);
+        const log = record.type !== "move";
+        try {
+            const result = await session.request("input", record, {
+                ...(signal === undefined ? {} : { signal }),
+            });
+            const revision = log ? session.bumpRevision() : session.revision;
+            if (log) {
+                await this.store.recordAction({
+                    action: `viewer:${record.type}`,
+                    actor: "human",
+                    instance,
+                    ok: true,
+                    revision,
+                });
+            }
+            return result;
+        } catch (error) {
+            if (log) {
+                await this.store.recordAction({
+                    action: `viewer:${record.type}`,
+                    actor: "human",
+                    instance,
+                    ok: false,
+                    revision: session.revision,
+                });
+            }
+            throw error;
+        }
+    }
+
+    close(instance: string): Promise<void> {
+        return this.#transition(instance, () => this.#close(instance));
+    }
+
+    async #close(instance: string): Promise<void> {
+        const pending = this.#sessions.get(instance);
+        if (pending === undefined) return;
+        try {
+            await (await pending).close();
+        } finally {
+            if (this.#sessions.get(instance) === pending) {
+                this.#sessions.delete(instance);
+            }
+        }
+    }
+
+    async retire(): Promise<void> {
+        const instances = [...new Set([...this.#sessions.keys(), ...this.#transitions.keys()])];
+        await Promise.allSettled(instances.map((instance) => this.close(instance)));
+    }
+}

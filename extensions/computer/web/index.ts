@@ -1,0 +1,117 @@
+import { FrameView } from "./FrameView.js";
+import { DesktopInput } from "./Input.js";
+import { RemoteComputer } from "./RemoteComputer.js";
+
+const remote = new RemoteComputer();
+const canvas = document.getElementById("desktop-canvas") as HTMLCanvasElement;
+const instanceSelect = document.getElementById("instance-select") as HTMLSelectElement;
+const modeSelect = document.getElementById("mode-select") as HTMLSelectElement;
+const connectBtn = document.getElementById("connect-btn") as HTMLButtonElement;
+const disconnectBtn = document.getElementById("disconnect-btn") as HTMLButtonElement;
+const statusText = document.getElementById("status-text") as HTMLSpanElement;
+const revBadge = document.getElementById("rev-badge") as HTMLSpanElement;
+
+let activeInstance = "";
+
+function report(message: string): void {
+    statusText.textContent = message;
+}
+
+const frameView = new FrameView(canvas, (error) => {
+    report(`Frame decode error: ${error instanceof Error ? error.message : String(error)}`);
+});
+
+new DesktopInput(
+    canvas,
+    () => frameView.dimensions,
+    async (payload) => {
+        if (!activeInstance) return;
+        try {
+            await remote.request("input", { args: payload, instance: activeInstance });
+        } catch (error) {
+            report(`Input error: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    },
+);
+
+async function refreshInstances(): Promise<void> {
+    try {
+        const list = await remote.request<
+            Array<{ instance: string; ready: boolean; installed: boolean }>
+        >("runtimes");
+        instanceSelect.innerHTML = "";
+        for (const item of list) {
+            const option = document.createElement("option");
+            option.value = item.instance;
+            option.textContent = `${item.instance}${item.installed ? "" : " (no runtime)"}`;
+            instanceSelect.appendChild(option);
+        }
+        if (list.length > 0 && !activeInstance) {
+            activeInstance = list[0]!.instance;
+        }
+    } catch (error) {
+        report(`Failed to list instances: ${error instanceof Error ? error.message : String(error)}`);
+    }
+}
+
+async function refreshStatus(): Promise<void> {
+    if (!activeInstance) return;
+    try {
+        const status = await remote.request<{
+            controlMode: string;
+            revision: number;
+            viewers: number;
+        }>("status", { instance: activeInstance });
+        modeSelect.value = status.controlMode;
+        revBadge.textContent = `rev ${status.revision}`;
+    } catch {
+        // Ignore transient status failures while disconnected.
+    }
+}
+
+connectBtn.addEventListener("click", () => {
+    const selected = instanceSelect.value;
+    if (!selected) return;
+    activeInstance = selected;
+    report(`Connecting screencast for ${selected}...`);
+    void refreshStatus();
+    void remote
+        .watch(selected, (frame) => {
+            frameView.push(frame);
+            report(`Streaming ${selected} (${frame.width}x${frame.height} @ ${frame.scale}x)`);
+        })
+        .catch((error) => {
+            report(`Stream ended: ${error instanceof Error ? error.message : String(error)}`);
+        });
+});
+
+disconnectBtn.addEventListener("click", () => {
+    remote.stop();
+    frameView.clear();
+    report("Detached viewer (desktop session unchanged).");
+});
+
+modeSelect.addEventListener("change", () => {
+    if (!activeInstance) return;
+    void remote
+        .request("mode", { instance: activeInstance, mode: modeSelect.value })
+        .then(() => refreshStatus())
+        .catch((error) => {
+            report(`Control mode error: ${error instanceof Error ? error.message : String(error)}`);
+        });
+});
+
+for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-combo]")) {
+    btn.addEventListener("click", () => {
+        if (!activeInstance) return;
+        const combo = btn.dataset.combo;
+        if (!combo) return;
+        void remote
+            .request("input", { args: { combo, type: "combo" }, instance: activeInstance })
+            .catch((error) => {
+                report(`Shortcut error: ${error instanceof Error ? error.message : String(error)}`);
+            });
+    });
+}
+
+void refreshInstances();

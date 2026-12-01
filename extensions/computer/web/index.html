@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>DevShell Computer</title>
+    <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+    <header class="toolbar">
+        <div class="group">
+            <span class="brand">Computer</span>
+            <select id="instance-select"></select>
+            <button id="connect-btn" type="button">Connect</button>
+            <button id="disconnect-btn" type="button">Detach</button>
+        </div>
+        <div class="group">
+            <label for="mode-select">Control:</label>
+            <select id="mode-select">
+                <option value="shared">Shared</option>
+                <option value="human">Human Takeover</option>
+                <option value="agent">Agent Focus</option>
+            </select>
+            <span id="rev-badge" class="badge">rev 0</span>
+        </div>
+        <div class="group shortcuts">
+            <button data-combo="Super" type="button">Super</button>
+            <button data-combo="Alt+Tab" type="button">Alt+Tab</button>
+            <button data-combo="Ctrl+c" type="button">Ctrl+C</button>
+            <button data-combo="Ctrl+v" type="button">Ctrl+V</button>
+            <button data-combo="Escape" type="button">Esc</button>
+        </div>
+    </header>
+    <main class="stage">
+        <canvas id="desktop-canvas"></canvas>
+    </main>
+    <footer class="statusbar">
+        <span id="status-text">Select an instance and click Connect.</span>
+    </footer>
+    <script type="module" src="./index.ts"></script>
+</body>
+</html>

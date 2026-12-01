@@ -1,0 +1,462 @@
+{
+    "schemaVersion": "1.1.0",
+    "apiVersion": "5.0.0",
+    "activation": "lazy",
+    "id": "computer",
+    "name": "portable-devshell Computer",
+    "version": "0.1.0",
+    "entry": "index.js",
+    "capabilities": ["assets", "database", "worker.process", "artifacts", "instance.observe"],
+    "hostDependencies": {
+        "@jitl/quickjs-ng-wasmfile-release-sync": "^0.32.0",
+        "quickjs-emscripten": "^0.32.0"
+    },
+    "extensions": {
+        "cli.native-commands": [
+            {
+                "id": "computer",
+                "title": "Computer",
+                "summary": "Manage and operate graphical desktops on a Worker",
+                "usage": "computer --instance <name> <command>"
+            }
+        ],
+        "cli.model-commands": [
+            {
+                "id": "computer",
+                "title": "Computer",
+                "summary": "Operate graphical desktops via structured actions or JS script",
+                "usage": "computer <run|windows|displays|observe|act|click|type|key|screenshot|status|doctor>"
+            }
+        ],
+        "code.objects": [
+            {
+                "id": "computer",
+                "scopeLevel": "instance",
+                "requiresWorkspace": false,
+                "callable": true,
+                "callableSignature": "(target?: { windowId?: string; display?: string }): ComputerHandle",
+                "callableExample": "const win = devshell.computer({ windowId: 'w_1' }); const snap = await win.observe(); await win.act({ ref: 'e12', action: 'click', expectedRevision: snap.revision });",
+                "summary": "Observe and operate the graphical desktop on the bound instance via Accessibility First and Screenshot Fallback.",
+                "methods": [
+                    {
+                        "name": "doctor",
+                        "summary": "Diagnose display server, compositor, AT-SPI, input, and capture readiness.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                        "example": "await devshell.computer.doctor()"
+                    },
+                    {
+                        "name": "displays",
+                        "summary": "List connected displays with logical dimensions and DPI scale.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                        "example": "await devshell.computer.displays()"
+                    },
+                    {
+                        "name": "windows",
+                        "summary": "Enumerate top-level desktop windows with optional appId/title filters.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "appId": { "type": "string" },
+                                "display": { "type": "string" },
+                                "title": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.computer.windows()"
+                    },
+                    {
+                        "name": "focus",
+                        "summary": "Focus and activate a desktop window by id.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "windowId": { "type": "string" }
+                            },
+                            "required": ["windowId"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "observe",
+                        "summary": "Read the semantic accessibility tree (AT-SPI) with element refs and observation revision.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "display": { "type": "string" },
+                                "focused": { "type": "boolean" },
+                                "includeBounds": { "type": "boolean" },
+                                "maxDepth": { "type": "integer" },
+                                "maxNodes": { "type": "integer" },
+                                "windowId": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.computer.observe({ focused: true })"
+                    },
+                    {
+                        "name": "act",
+                        "summary": "Perform a semantic accessibility action (click/press/setValue/focus/toggle) on a ref.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "action": { "type": "string" },
+                                "expectedRevision": { "type": "integer" },
+                                "ref": { "type": "string" },
+                                "value": { "type": "string" },
+                                "windowId": { "type": "string" }
+                            },
+                            "required": ["ref", "action"],
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.computer.act({ ref: 'e12', action: 'click', expectedRevision: 3 })"
+                    },
+                    {
+                        "name": "click",
+                        "summary": "Click an element by ref or logical coordinates.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "button": { "type": "string", "enum": ["left", "middle", "right"] },
+                                "count": { "type": "integer" },
+                                "display": { "type": "string" },
+                                "expectedRevision": { "type": "integer" },
+                                "ref": { "type": "string" },
+                                "windowId": { "type": "string" },
+                                "x": { "type": "number" },
+                                "y": { "type": "number" }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "drag",
+                        "summary": "Drag the pointer between two logical coordinates.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "button": { "type": "string", "enum": ["left", "middle", "right"] },
+                                "display": { "type": "string" },
+                                "expectedRevision": { "type": "integer" },
+                                "from": {
+                                    "type": "object",
+                                    "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+                                    "required": ["x", "y"],
+                                    "additionalProperties": false
+                                },
+                                "steps": { "type": "integer" },
+                                "to": {
+                                    "type": "object",
+                                    "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+                                    "required": ["x", "y"],
+                                    "additionalProperties": false
+                                },
+                                "windowId": { "type": "string" }
+                            },
+                            "required": ["from", "to"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "scroll",
+                        "summary": "Scroll at the current or specified logical coordinates.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "display": { "type": "string" },
+                                "dx": { "type": "number" },
+                                "dy": { "type": "number" },
+                                "expectedRevision": { "type": "integer" },
+                                "windowId": { "type": "string" },
+                                "x": { "type": "number" },
+                                "y": { "type": "number" }
+                            },
+                            "required": ["dy"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "type",
+                        "summary": "Enter Unicode text into the focused element or an explicit ref.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "expectedRevision": { "type": "integer" },
+                                "ref": { "type": "string" },
+                                "submit": { "type": "boolean" },
+                                "text": { "type": "string" },
+                                "windowId": { "type": "string" }
+                            },
+                            "required": ["text"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "key",
+                        "summary": "Send a key press or shortcut combination (e.g. Ctrl+Shift+P, Super+Return).",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "combo": { "type": "string" },
+                                "expectedRevision": { "type": "integer" },
+                                "windowId": { "type": "string" }
+                            },
+                            "required": ["combo"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "waitFor",
+                        "summary": "Poll semantic desktop state until a matching element appears or timeout elapses.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "role": { "type": "string" },
+                                "text": { "type": "string" },
+                                "timeoutMs": { "type": "integer" },
+                                "windowId": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "screenshot",
+                        "summary": "Capture a screenshot fallback image (optionally exporting to a workspace-relative path).",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "display": { "type": "string" },
+                                "out": { "type": "string" },
+                                "region": {
+                                    "type": "object",
+                                    "properties": {
+                                        "height": { "type": "number" },
+                                        "width": { "type": "number" },
+                                        "x": { "type": "number" },
+                                        "y": { "type": "number" }
+                                    },
+                                    "required": ["x", "y", "width", "height"],
+                                    "additionalProperties": false
+                                },
+                                "windowId": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "clipboard",
+                        "summary": "Read or write the desktop clipboard.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "op": { "type": "string", "enum": ["get", "set"] },
+                                "text": { "type": "string" }
+                            },
+                            "required": ["op"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "status",
+                        "summary": "Return current controlMode (shared/human/agent), viewer count, and observation revision.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                    }
+                ],
+                "handleMethods": [
+                    {
+                        "name": "focus",
+                        "summary": "Focus the bound window.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+                    },
+                    {
+                        "name": "observe",
+                        "summary": "Read the semantic accessibility tree for the bound window or display.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "includeBounds": { "type": "boolean" },
+                                "maxDepth": { "type": "integer" },
+                                "maxNodes": { "type": "integer" }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "act",
+                        "summary": "Perform a semantic action on a ref inside the bound scope.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "action": { "type": "string" },
+                                "expectedRevision": { "type": "integer" },
+                                "ref": { "type": "string" },
+                                "value": { "type": "string" }
+                            },
+                            "required": ["ref", "action"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "click",
+                        "summary": "Click by ref or logical coordinates inside the bound scope.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "button": { "type": "string", "enum": ["left", "middle", "right"] },
+                                "count": { "type": "integer" },
+                                "expectedRevision": { "type": "integer" },
+                                "ref": { "type": "string" },
+                                "x": { "type": "number" },
+                                "y": { "type": "number" }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "drag",
+                        "summary": "Drag between two logical coordinates inside the bound scope.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "button": { "type": "string", "enum": ["left", "middle", "right"] },
+                                "expectedRevision": { "type": "integer" },
+                                "from": {
+                                    "type": "object",
+                                    "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+                                    "required": ["x", "y"],
+                                    "additionalProperties": false
+                                },
+                                "steps": { "type": "integer" },
+                                "to": {
+                                    "type": "object",
+                                    "properties": { "x": { "type": "number" }, "y": { "type": "number" } },
+                                    "required": ["x", "y"],
+                                    "additionalProperties": false
+                                }
+                            },
+                            "required": ["from", "to"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "scroll",
+                        "summary": "Scroll inside the bound scope.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "dx": { "type": "number" },
+                                "dy": { "type": "number" },
+                                "expectedRevision": { "type": "integer" },
+                                "x": { "type": "number" },
+                                "y": { "type": "number" }
+                            },
+                            "required": ["dy"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "type",
+                        "summary": "Enter Unicode text inside the bound scope.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "expectedRevision": { "type": "integer" },
+                                "ref": { "type": "string" },
+                                "submit": { "type": "boolean" },
+                                "text": { "type": "string" }
+                            },
+                            "required": ["text"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "key",
+                        "summary": "Send a key press or shortcut combination inside the bound scope.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "combo": { "type": "string" },
+                                "expectedRevision": { "type": "integer" }
+                            },
+                            "required": ["combo"],
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "waitFor",
+                        "summary": "Poll semantic state inside the bound scope until matching element appears.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "role": { "type": "string" },
+                                "text": { "type": "string" },
+                                "timeoutMs": { "type": "integer" }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    {
+                        "name": "screenshot",
+                        "summary": "Capture a screenshot of the bound window or display.",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "out": { "type": "string" },
+                                "region": {
+                                    "type": "object",
+                                    "properties": {
+                                        "height": { "type": "number" },
+                                        "width": { "type": "number" },
+                                        "x": { "type": "number" },
+                                        "y": { "type": "number" }
+                                    },
+                                    "required": ["x", "y", "width", "height"],
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                ]
+            }
+        ],
+        "web.applications": [
+            { "id": "computer", "title": "Computer" }
+        ],
+        "control.routes": [
+            { "id": "computer-request", "module": "computer", "operation": "request", "scope": "control" }
+        ],
+        "control.streams": [
+            { "id": "computer-frames", "module": "computer", "operation": "frames", "scope": "control" }
+        ],
+        "skill.entries": [
+            { "id": "devshell-computer", "directory": "skills/devshell-computer" }
+        ]
+    }
+}

@@ -1,0 +1,24 @@
+[package]
+name = "devshell-computer-helper"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "DevShell Computer Use Worker Helper speaking length-prefixed binary wire protocol over stdio."
+
+[[bin]]
+name = "devshell-computer-helper"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.45", features = ["io-std", "io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+computer-use-linux = { path = "../vendor/computer-use-linux" }
+libc = "0.2"
+wayland-client = "0.31.11"
+wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
+x11rb = "0.14"
