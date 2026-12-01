@@ -199,7 +199,7 @@ async function runRealWorkerSmoke(): Promise<void> {
             target: { collection: string; instance: string; key: string };
         };
         assert.deepEqual(skillGet.target, {
-            collection: "managed",
+            collection: "skills",
             instance: "aromatic-pc",
             key: "review",
         });
@@ -207,11 +207,7 @@ async function runRealWorkerSmoke(): Promise<void> {
         const installedSkill = join(
             homeDirectory,
             ".devshell",
-            "aromatic-pc",
-            "extensions",
-            "skill",
-            "resources",
-            "managed",
+            "skills",
             "review",
             "SKILL.md",
         );

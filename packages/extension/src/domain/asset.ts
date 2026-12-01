@@ -11,6 +11,7 @@ export interface ExtensionAssetBundle {
 }
 
 export interface ExtensionAssetProjectionResult {
+    readonly directory?: string;
     readonly transferredBytes: number;
 }
 

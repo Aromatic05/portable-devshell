@@ -22,23 +22,31 @@ const INSTANCE_OBJECT: CodeObjectDescriptor = {
     methods: [
         {
             audiences: ["native", "model"],
-            example: "await devshell.instance.list()",
-            inputSchema: { additionalProperties: false, properties: {}, type: "object" },
+            example: 'await devshell.instance.list() // or { tag: "prod" }',
+            inputSchema: {
+                additionalProperties: false,
+                properties: {
+                    tag: { type: "string" },
+                },
+                type: "object",
+            },
             name: "list",
             outputSchema: {
                 items: {
                     properties: {
+                        description: { type: "string" },
                         enabled: { type: "boolean" },
                         mcpEnabled: { type: "boolean" },
                         name: { type: "string" },
                         provider: { type: "string" },
+                        tags: { items: { type: "string" }, type: "array" },
                     },
                     required: ["name", "provider", "enabled"],
                     type: "object",
                 },
                 type: "array",
             },
-            summary: "List configured and active DevShell instances.",
+            summary: "List configured and active DevShell instances (optionally filtered by tag).",
         },
         {
             audiences: ["native", "model"],
@@ -293,7 +301,28 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
     ): Promise<JsonValue> {
         switch (method) {
             case "list": {
-                const raw = this.#listRawInstances();
+                const tagFilter =
+                    typeof input.tag === "string" && input.tag.trim().length > 0
+                        ? input.tag.trim()
+                        : undefined;
+                const rawAll = this.#listRawInstances();
+                const raw =
+                    tagFilter === undefined
+                        ? rawAll
+                        : rawAll.filter(
+                              (item) => item.tags?.includes(tagFilter) === true,
+                          );
+                const metadataFields = (item: {
+                    description?: string;
+                    tags?: readonly string[];
+                }) => ({
+                    ...(item.description === undefined
+                        ? {}
+                        : { description: item.description }),
+                    ...(item.tags === undefined || item.tags.length === 0
+                        ? {}
+                        : { tags: [...item.tags] }),
+                });
                 if (context.audience === "model") {
                     const entryAcl = this.#entryRemoteAcl(context.instance);
                     const allowed =
@@ -310,6 +339,7 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                         if (context.autoRemote === true) {
                             return allowed.map((item) => ({
                                 current: item.name === context.instance,
+                                ...metadataFields(item),
                                 enabled: item.enabled,
                                 name: item.name,
                                 provider: item.provider,
@@ -319,6 +349,7 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                             .filter((item) => item.name === context.instance)
                             .map((item) => ({
                                 current: true,
+                                ...metadataFields(item),
                                 enabled: item.enabled,
                                 provider: item.provider,
                             }));
@@ -336,6 +367,7 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                             }
                             projected.push({
                                 current: true,
+                                ...metadataFields(item),
                                 enabled: item.enabled,
                                 ...(context.autoRemote === true ? { name: item.name } : {}),
                                 provider: item.provider,
@@ -350,6 +382,7 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                         if (reference === undefined) continue;
                         projected.push({
                             current: false,
+                            ...metadataFields(item),
                             enabled: item.enabled,
                             ...(context.autoRemote === true
                                 ? { name: item.name }
@@ -496,10 +529,12 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
 
     #listRawInstances(): Array<{
         active: boolean;
+        description?: string;
         enabled: boolean;
         mcpEnabled: boolean;
         name: string;
         provider: string;
+        tags?: string[];
     }> {
         const configured = this.#options.config?.().instances;
         if (configured !== undefined) {
@@ -507,19 +542,31 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                 const runtime = this.#options.instances.get(item.name);
                 return {
                     active: runtime !== undefined,
+                    ...(item.description === undefined
+                        ? {}
+                        : { description: item.description }),
                     enabled: item.enabled,
                     mcpEnabled: item.mcp.enabled,
                     name: item.name,
                     provider: item.provider,
+                    ...(item.tags === undefined || item.tags.length === 0
+                        ? {}
+                        : { tags: [...item.tags] }),
                 };
             });
         }
         return this.#options.instances.list().map((item) => ({
             active: true,
+            ...(item.config.description === undefined
+                ? {}
+                : { description: item.config.description }),
             enabled: true,
             mcpEnabled: item.config.mcpEnabled,
             name: item.config.name,
             provider: item.config.provider,
+            ...(item.config.tags === undefined || item.config.tags.length === 0
+                ? {}
+                : { tags: [...item.config.tags] }),
         }));
     }
 
@@ -659,9 +706,11 @@ function buildModelInstanceDescriptor(autoRemote = false): CodeObjectDescriptor 
                             items: {
                                 properties: {
                                     current: { type: "boolean" },
+                                    description: { type: "string" },
                                     enabled: { type: "boolean" },
                                     name: { type: "string" },
                                     provider: { type: "string" },
+                                    tags: { items: { type: "string" }, type: "array" },
                                 },
                                 required: ["current", "name", "provider", "enabled"],
                                 type: "object",
@@ -669,7 +718,7 @@ function buildModelInstanceDescriptor(autoRemote = false): CodeObjectDescriptor 
                             type: "array",
                         },
                         summary:
-                            "List ACL-allowed DevShell instances (current has current: true; peer instances can be targeted via devshell.instance({ name, workspace? })).",
+                            "List ACL-allowed DevShell instances (optionally filtered by tag; current has current: true; peer instances can be targeted via devshell.instance({ name, workspace? })).",
                     };
                 }
                 return method;

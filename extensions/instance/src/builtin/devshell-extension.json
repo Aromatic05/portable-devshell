@@ -15,6 +15,13 @@
                 "summary": "Inspect and create portable-devshell instances and obtain Context-scoped remote handles",
                 "usage": "instance <list|status|logs|create>"
             }
+        ],
+        "skill.entries": [
+            {
+                "id": "devshell-remote",
+                "directory": "skills/devshell-remote",
+                "requiresRemoteAcl": true
+            }
         ]
     }
 }

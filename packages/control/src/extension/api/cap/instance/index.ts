@@ -36,10 +36,12 @@ export interface ExtensionInstanceEditorPort {
 }
 
 export interface ExtensionConfiguredInstance {
+    description?: string;
     enabled: boolean;
     mcpEnabled: boolean;
     name: string;
     provider: ExtensionInstanceRecord["provider"];
+    tags?: readonly string[];
 }
 
 export interface ExtensionInstanceObserveCapabilityControlOptions {
@@ -91,11 +93,17 @@ export class ExtensionInstanceObserveCapabilityControl implements ExtensionInsta
                       .catch(() => undefined)
                 : undefined;
             return {
+                ...(configured.description === undefined
+                    ? {}
+                    : { description: configured.description }),
                 enabled: configured.enabled,
                 mcpEnabled: configured.mcpEnabled,
                 name: configured.name,
                 provider: configured.provider,
                 ...(snapshot === undefined ? {} : { snapshot }),
+                ...(configured.tags === undefined || configured.tags.length === 0
+                    ? {}
+                    : { tags: [...configured.tags] }),
             };
         }));
     }

@@ -312,6 +312,7 @@ mod tests {
         fs::create_dir_all(&state_dir).unwrap();
         fs::create_dir_all(&logs_dir).unwrap();
         let paths = InstancePaths {
+            home_root: root.path().to_path_buf(),
             instance_root: root.path().to_path_buf(),
             artifacts_dir: root.path().join("artifacts"),
             config_file: root.path().join("config.toml"),

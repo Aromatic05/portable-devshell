@@ -563,3 +563,88 @@ test("manual model Code Mode requires remote attachment and enforces security.mo
     assert.equal(calls.length, 2);
     endpoint.close();
 });
+
+test("devshell.instance.list exposes instance tags/description and filters by tag", async () => {
+    const config = createDefaultControlConfig();
+    config.instances.push(
+        normalizeConfigInstanceDraft({
+            description: "Local dev box",
+            name: "entry-local",
+            provider: "local",
+            security: { remote: ["*"] },
+            tags: ["dev"],
+        }),
+        normalizeConfigInstanceDraft({
+            description: "Tokyo web node",
+            name: "prod-web",
+            provider: "local",
+            tags: ["prod", "web"],
+        }),
+        normalizeConfigInstanceDraft({
+            name: "prod-db",
+            provider: "local",
+            tags: ["prod", "db"],
+        }),
+    );
+    const endpoint = new Endpoint({ host: "test-control" });
+    const registry = new InstanceRegistry([
+        { config: { name: "entry-local", remoteAcl: ["*"] } } as never,
+        { config: { name: "prod-web", remoteAcl: ["*"] } } as never,
+        { config: { name: "prod-db", remoteAcl: ["*"] } } as never,
+    ]);
+    const contexts = {
+        registry: {
+            assertInstanceAvailable: async () => undefined,
+            referenceInstance: async (_ctxId: string, instance: string) =>
+                instance === "entry-local"
+                    ? { current: true }
+                    : { current: false, handle: `ih-${instance}` },
+        },
+    } as unknown as ContextApi;
+    const nativeProvider = new ControlNativeCodeObjectProvider({
+        config: () => config,
+        contexts,
+        endpoint,
+        instances: registry,
+    });
+    const service = new CodeService({
+        contexts,
+        endpoint,
+        instances: registry,
+        providers: [nativeProvider],
+    });
+
+    const filtered = await service.eval(
+        { source: 'await devshell.instance.list({ tag: "prod" })' },
+        {
+            principal: {
+                allowedExtensions: ["instance"],
+                audience: "model",
+                autoRemote: true,
+                ctxId: "ctx-tags",
+                instance: "entry-local",
+                localOwner: false,
+                requestId: "req-tags",
+                workspace: "/repo",
+            },
+        },
+    );
+    assert.deepEqual(filtered.value, [
+        {
+            current: false,
+            description: "Tokyo web node",
+            enabled: true,
+            name: "prod-web",
+            provider: "local",
+            tags: ["prod", "web"],
+        },
+        {
+            current: false,
+            enabled: true,
+            name: "prod-db",
+            provider: "local",
+            tags: ["prod", "db"],
+        },
+    ]);
+    endpoint.close();
+});

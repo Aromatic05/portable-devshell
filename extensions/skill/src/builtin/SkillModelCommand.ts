@@ -11,9 +11,15 @@ import type {
 import {
     listSkills,
     loadSkill,
+    MAX_ENTRY_BYTES,
+    MAX_SKILLS,
+    parseSkillFrontmatter,
     readSkillFile,
+    validateRelatedPath,
+    validateSkillName,
     type LoadedSkill,
     type ReadSkillFileResult,
+    type SkillAccessPolicy,
     type SkillMetadata,
 } from "./SkillCatalog.js";
 
@@ -25,8 +31,17 @@ export const SKILL_MODEL_USAGE = [
     "  devshell skill inspect <name>",
     "  devshell skill read <name> <path>",
     "",
-    "Project Skills come from the current model Workspace; managed/global Skills come from the Control-host Skill catalog.",
+    "Project Skills come from the current model Workspace; managed/global Skills come from Control (~/.devshell/skills and $XDG_CONFIG_HOME/agents/skills).",
 ].join("\n");
+
+export interface ModelSkillSessionTarget {
+    readonly allowedExtensions?: readonly string[];
+    readonly home?: string;
+    readonly instance: string;
+    readonly remoteAccess?: boolean;
+    readonly signal: AbortSignal;
+    readonly workspace: string;
+}
 
 export async function executeSkillModelCommand(
     extension: ExtensionContext,
@@ -34,83 +49,69 @@ export async function executeSkillModelCommand(
     invocation: CliModelCommandInvocationContext,
 ): Promise<CliCommandResult> {
     invocation.signal.throwIfAborted();
-    const workers = extension.capabilities.workerExecute;
-    if (workers === undefined)
-        throw new Error(
-            "Skill Extension model commands require the workerExecute capability.",
-        );
     if (argv.length === 0 || ["help", "--help", "-h"].includes(argv[0] ?? "")) {
         if (argv.length > 1)
             throw usageError("skill help does not accept extra arguments");
         return { kind: "text", text: SKILL_MODEL_USAGE };
     }
 
-    const session = await workers.openSession({
+    const target: ModelSkillSessionTarget = {
+        ...(invocation.allowedExtensions === undefined
+            ? {}
+            : { allowedExtensions: invocation.allowedExtensions }),
         instance: invocation.instance,
+        ...(invocation.remoteAccess === undefined
+            ? {}
+            : { remoteAccess: invocation.remoteAccess }),
+        signal: invocation.signal,
         workspace: invocation.workspace,
-    });
-    try {
-        switch (argv[0]) {
-            case "list":
-                expect(argv, 1, "skill list");
-                return json(await modelList(session, invocation.signal));
-            case "search":
-                expect(argv, 2, "skill search <query>");
-                return json(
-                    await modelSearch(session, argv[1]!, invocation.signal),
-                );
-            case "load":
-            case "inspect":
-                expect(argv, 2, `skill ${argv[0]} <name>`);
-                return json(
-                    await modelLoad(session, argv[1]!, invocation.signal),
-                );
-            case "read":
-                expect(argv, 3, "skill read <name> <path>");
-                return json(
-                    await modelRead(
-                        session,
-                        argv[1]!,
-                        argv[2]!,
-                        invocation.signal,
-                    ),
-                );
-            default:
-                throw usageError(`Unknown skill command: ${argv[0]}`);
-        }
-    } finally {
-        await session.close();
+    };
+
+    switch (argv[0]) {
+        case "list":
+            expect(argv, 1, "skill list");
+            return json(await modelListSkills(extension, target));
+        case "search":
+            expect(argv, 2, "skill search <query>");
+            return json(await modelSearchSkills(extension, target, argv[1]!));
+        case "load":
+        case "inspect":
+            expect(argv, 2, `skill ${argv[0]} <name>`);
+            return json(await modelLoadSkill(extension, target, argv[1]!));
+        case "read":
+            expect(argv, 3, "skill read <name> <path>");
+            return json(
+                await modelReadSkillFile(extension, target, argv[1]!, argv[2]!),
+            );
+        default:
+            throw usageError(`Unknown skill command: ${argv[0]}`);
     }
 }
 
-async function modelList(
-    session: ExtensionWorkerSession,
-    signal: AbortSignal,
+export async function modelListSkills(
+    extension: ExtensionContext,
+    target: ModelSkillSessionTarget,
 ): Promise<{
     skills: SkillMetadata[];
     warnings: string[];
 }> {
-    const project = await projectSkills(session, signal);
-    const local = await listSkills({ project: false });
-    const accepted = new Set(project.map((skill) => skill.name));
-    return {
-        skills: [
-            ...project,
-            ...local.skills.filter((skill) => !accepted.has(skill.name)),
-        ].sort((left, right) => left.name.localeCompare(right.name)),
-        warnings: [...local.warnings],
-    };
+    return await withModelWorkerSession(extension, target, async (session) =>
+        await modelList(session, target),
+    );
 }
 
-async function modelSearch(
-    session: ExtensionWorkerSession,
+export async function modelSearchSkills(
+    extension: ExtensionContext,
+    target: ModelSkillSessionTarget,
     query: string,
-    signal: AbortSignal,
-) {
+): Promise<{
+    skills: SkillMetadata[];
+    warnings: string[];
+}> {
     const normalized = query.trim().toLowerCase();
     if (normalized.length === 0)
         throw usageError("skill search requires a non-empty query");
-    const result = await modelList(session, signal);
+    const result = await modelListSkills(extension, target);
     return {
         ...result,
         skills: result.skills.filter(
@@ -121,34 +122,119 @@ async function modelSearch(
     };
 }
 
+export async function modelLoadSkill(
+    extension: ExtensionContext,
+    target: ModelSkillSessionTarget,
+    name: string,
+): Promise<ExtensionJsonValue> {
+    validateSkillName(name);
+    return await withModelWorkerSession(extension, target, async (session) =>
+        await modelLoad(session, name, target),
+    );
+}
+
+export async function modelReadSkillFile(
+    extension: ExtensionContext,
+    target: ModelSkillSessionTarget,
+    name: string,
+    path: string,
+): Promise<ExtensionJsonValue> {
+    validateSkillName(name);
+    const relativePath = validateRelatedPath(path);
+    return await withModelWorkerSession(extension, target, async (session) =>
+        await modelRead(session, name, relativePath, target),
+    );
+}
+
+async function withModelWorkerSession<T>(
+    extension: ExtensionContext,
+    target: ModelSkillSessionTarget,
+    run: (session: ExtensionWorkerSession) => Promise<T>,
+): Promise<T> {
+    target.signal.throwIfAborted();
+    const workers = extension.capabilities.workerExecute;
+    if (workers === undefined) {
+        throw new Error(
+            "Skill Extension model commands require the workerExecute capability.",
+        );
+    }
+    const session = await workers.openSession({
+        instance: target.instance,
+        workspace: target.workspace,
+    });
+    try {
+        return await run(session);
+    } finally {
+        await session.close();
+    }
+}
+
+function modelPolicy(target: ModelSkillSessionTarget): SkillAccessPolicy {
+    return {
+        ...(target.allowedExtensions === undefined
+            ? {}
+            : { allowedExtensions: target.allowedExtensions }),
+        ...(target.remoteAccess === undefined
+            ? {}
+            : { remoteAccess: target.remoteAccess }),
+    };
+}
+
+async function modelList(
+    session: ExtensionWorkerSession,
+    target: ModelSkillSessionTarget,
+): Promise<{
+    skills: SkillMetadata[];
+    warnings: string[];
+}> {
+    const project = await projectSkills(session, target.signal);
+    const local = await listSkills({
+        ...(target.home === undefined ? {} : { home: target.home }),
+        policy: modelPolicy(target),
+        project: false,
+    });
+    const accepted = new Set(project.map((skill) => skill.name));
+    const visibleProject = project.filter(
+        (skill) => skill.disableModelInvocation !== true,
+    );
+    return {
+        skills: [
+            ...visibleProject,
+            ...local.skills.filter((skill) => !accepted.has(skill.name)),
+        ].sort((left, right) => left.name.localeCompare(right.name)),
+        warnings: [...local.warnings],
+    };
+}
+
 async function modelLoad(
     session: ExtensionWorkerSession,
     name: string,
-    signal: AbortSignal,
+    target: ModelSkillSessionTarget,
 ): Promise<ExtensionJsonValue> {
-    validateSkillName(name);
-    const project = await projectSkill(session, name, signal);
+    const project = await projectSkill(session, name, target.signal);
     if (project !== undefined) return project as unknown as ExtensionJsonValue;
-    const loaded = await loadSkill(name, { project: false });
+    const loaded = await loadSkill(name, {
+        ...(target.home === undefined ? {} : { home: target.home }),
+        policy: modelPolicy(target),
+        project: false,
+    });
     return sanitizeLoaded(loaded) as unknown as ExtensionJsonValue;
 }
 
 async function modelRead(
     session: ExtensionWorkerSession,
     name: string,
-    path: string,
-    signal: AbortSignal,
+    relativePath: string,
+    target: ModelSkillSessionTarget,
 ): Promise<ExtensionJsonValue> {
-    validateSkillName(name);
-    const relativePath = validateRelatedPath(path);
-    const project = await projectSkill(session, name, signal);
+    const project = await projectSkill(session, name, target.signal);
     if (project !== undefined) {
         if (relativePath === "SKILL.md")
             throw new Error("Use skill load to read SKILL.md");
-        const content = await workerRead(
+        const content = await workerReadComplete(
             session,
             `./.agents/skills/${name}/${relativePath}`,
-            signal,
+            target.signal,
         );
         return {
             bytes: Buffer.byteLength(content, "utf8"),
@@ -159,7 +245,11 @@ async function modelRead(
         };
     }
     return sanitizeRead(
-        await readSkillFile(name, relativePath, { project: false }),
+        await readSkillFile(name, relativePath, {
+            ...(target.home === undefined ? {} : { home: target.home }),
+            policy: modelPolicy(target),
+            project: false,
+        }),
     ) as unknown as ExtensionJsonValue;
 }
 
@@ -186,13 +276,13 @@ async function projectSkills(
                 ? [value.path]
                 : [];
         })
-        .slice(0, 256);
+        .slice(0, MAX_SKILLS);
     if (paths.length === 0) return [];
     const read = asRecord(
         await session.callTool(
             "file_read",
             {
-                files: paths.map((path) => ({ path })),
+                files: paths.map((path) => ({ path, view: "raw" })),
             },
             { signal },
         ),
@@ -206,9 +296,13 @@ async function projectSkills(
             value.path,
         );
         if (match === null) return [];
+        const parsed = parseSkillFrontmatter(normalizeContent(value.content));
         return [
             {
-                description: skillDescription(stripLineNumbers(value.content)),
+                description: parsed.description,
+                ...(parsed.disableModelInvocation
+                    ? { disableModelInvocation: true }
+                    : {}),
                 name: match[1]!,
                 source: "project" as const,
             },
@@ -224,7 +318,7 @@ async function projectSkill(
     const root = `./.agents/skills/${name}`;
     let content: string;
     try {
-        content = await workerRead(session, `${root}/SKILL.md`, signal);
+        content = await workerReadComplete(session, `${root}/SKILL.md`, signal);
     } catch (error) {
         if (isFileNotFound(error)) return undefined;
         throw error;
@@ -250,32 +344,76 @@ async function projectSkill(
             )
                 return [];
             const path = value.path.slice(prefix.length);
-            return path === "SKILL.md" ? [] : [path];
+            if (path === "SKILL.md" || path.startsWith(".git/")) return [];
+            return [path];
         })
         .sort();
+    const parsed = parseSkillFrontmatter(content);
     return {
         bytes: Buffer.byteLength(content, "utf8"),
         content,
-        description: skillDescription(content),
+        description: parsed.description,
+        ...(parsed.disableModelInvocation
+            ? { disableModelInvocation: true }
+            : {}),
         name,
         relatedFiles,
         source: "project",
     };
 }
 
-async function workerRead(
+async function workerReadComplete(
     session: ExtensionWorkerSession,
     path: string,
     signal: AbortSignal,
 ): Promise<string> {
-    const result = asRecord(
-        await session.callTool("file_read", { files: [{ path }] }, { signal }),
-    );
-    const files = Array.isArray(result.files) ? result.files : [];
-    const file = asRecord(files[0]);
-    if (typeof file.content === "string")
-        return stripLineNumbers(file.content);
-    throw workerReadError(path, file.error);
+    const chunks: string[] = [];
+    let totalBytes = 0;
+    let selector: string | undefined;
+    let pages = 0;
+    do {
+        signal.throwIfAborted();
+        pages += 1;
+        if (pages > 128) {
+            throw new Error(`Skill file ${path} exceeded pagination limit.`);
+        }
+        const result = asRecord(
+            await session.callTool(
+                "file_read",
+                {
+                    files: [
+                        {
+                            path,
+                            view: "raw",
+                            ...(selector === undefined ? {} : { selector }),
+                        },
+                    ],
+                },
+                { signal },
+            ),
+        );
+        const files = Array.isArray(result.files) ? result.files : [];
+        const file = asRecord(files[0]);
+        if (typeof file.content !== "string") {
+            throw workerReadError(path, file.error);
+        }
+        const chunk = normalizeContent(file.content);
+        totalBytes += Buffer.byteLength(chunk, "utf8");
+        if (totalBytes > MAX_ENTRY_BYTES) {
+            throw new Error(
+                `Skill file ${path} exceeds maximum of ${MAX_ENTRY_BYTES} bytes.`,
+            );
+        }
+        chunks.push(chunk);
+        const next =
+            typeof file.nextSelector === "string" &&
+            file.nextSelector.length > 0
+                ? file.nextSelector
+                : undefined;
+        selector =
+            next !== undefined && /^\d+$/u.test(next) ? `${next}:raw` : next;
+    } while (selector !== undefined);
+    return chunks.join("\n");
 }
 
 function workerReadError(path: string, error: unknown): Error {
@@ -310,51 +448,8 @@ function sanitizeRead(
     return safe;
 }
 
-function stripLineNumbers(content: string): string {
-    return content
-        .split("\n")
-        .map((line) => line.replace(/^\d+:/u, ""))
-        .join("\n");
-}
-
-function skillDescription(markdown: string): string {
-    const frontmatter = /^---\n[\s\S]*?^description\s*:\s*(.+)$[\s\S]*?^---$/imu
-        .exec(markdown)?.[1]
-        ?.trim();
-    if (frontmatter !== undefined && frontmatter.length > 0)
-        return frontmatter.replace(/^['"]|['"]$/gu, "");
-    const content = markdown
-        .split("\n")
-        .map((line) => line.trim())
-        .find((line) => line.length > 0 && !line.startsWith("#"));
-    return content ?? "Agent skill";
-}
-
-function validateSkillName(name: string): void {
-    if (
-        name.length === 0 ||
-        name !== name.trim() ||
-        name === "." ||
-        name === ".." ||
-        /[\\/]/u.test(name)
-    ) {
-        throw usageError("Skill name must be one non-empty directory name");
-    }
-}
-
-function validateRelatedPath(path: string): string {
-    if (path.length === 0 || path.includes("\\") || path.startsWith("/")) {
-        throw usageError("Skill file path must be a relative POSIX path");
-    }
-    const parts = path.split("/");
-    if (
-        parts.some((part) => part.length === 0 || part === "." || part === "..")
-    ) {
-        throw usageError(
-            "Skill file path must stay inside the Skill directory",
-        );
-    }
-    return parts.join("/");
+function normalizeContent(content: string): string {
+    return content.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

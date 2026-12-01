@@ -70,6 +70,7 @@ test("config parser trims values and preserves explicit patch removals", () => {
         alerts: undefined,
         approvalPolicy: undefined,
         container: null,
+        description: undefined,
         dockerBinary: undefined,
         enabled: undefined,
         env: null,
@@ -80,6 +81,7 @@ test("config parser trims values and preserves explicit patch removals", () => {
         provider: undefined,
         security: undefined,
         ssh: null,
+        tags: undefined,
         tools: null,
         workspace: undefined,
     });
@@ -627,6 +629,72 @@ test("security.remote parses wildcard or array, normalizes defaults, validates e
         "semantic",
         ["instances", 0, "security", "remote", 0],
         "config.security.remoteInvalid",
+    );
+});
+
+test("instance description and tags parse, normalize, clear via patch, and validate", () => {
+    const parsed = parseConfigDraft({
+        instances: [
+            {
+                description: "  Production web node  ",
+                name: "prod-web-1",
+                provider: "local",
+                tags: [" prod ", "web", "prod", "us-east/a"],
+            },
+        ],
+    });
+    const normalized = normalizeConfigDraft(parsed);
+    validateConfigSemantics(normalized);
+    assert.equal(normalized.instances[0]?.description, "Production web node");
+    assert.deepEqual(normalized.instances[0]?.tags, ["prod", "web", "us-east/a"]);
+
+    const cleared = normalizeConfigInstanceDraft(
+        applyConfigInstancePatch(
+            normalized.instances[0]!,
+            parseConfigInstancePatch({ description: null, tags: null }),
+        ),
+    );
+    assert.equal(cleared.description, undefined);
+    assert.equal(cleared.tags, undefined);
+
+    assertConfigIssue(
+        () =>
+            validateConfigSemantics(
+                normalizeConfigDraft(
+                    parseConfigDraft({
+                        instances: [
+                            {
+                                name: "bad-tag",
+                                provider: "local",
+                                tags: ["bad tag"],
+                            },
+                        ],
+                    }),
+                ),
+            ),
+        "semantic",
+        ["instances", 0, "tags", 0],
+        "config.instance.tagInvalid",
+    );
+
+    assertConfigIssue(
+        () =>
+            validateConfigSemantics(
+                normalizeConfigDraft(
+                    parseConfigDraft({
+                        instances: [
+                            {
+                                description: "x".repeat(257),
+                                name: "long-desc",
+                                provider: "local",
+                            },
+                        ],
+                    }),
+                ),
+            ),
+        "semantic",
+        ["instances", 0, "description"],
+        "config.instance.descriptionTooLong",
     );
 });
 

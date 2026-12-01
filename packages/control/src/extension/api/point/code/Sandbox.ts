@@ -217,7 +217,11 @@ function serializeContext(
     invocation: CodeObjectInvocationContext,
 ): Record<string, ExtensionJsonValue> {
     return {
+        ...(invocation.allowedExtensions === undefined
+            ? {}
+            : { allowedExtensions: [...invocation.allowedExtensions] }),
         audience: invocation.audience,
+        ...(invocation.autoRemote === true ? { autoRemote: true } : {}),
         ...(invocation.ctxId === undefined ? {} : { ctxId: invocation.ctxId }),
         ...(invocation.resolveInstanceTarget === undefined
             ? {}
@@ -227,6 +231,9 @@ function serializeContext(
             : { instance: invocation.instance }),
         localOwner: invocation.localOwner,
         parentCallId: invocation.parentCallId,
+        ...(invocation.remoteAccess === undefined
+            ? {}
+            : { remoteAccess: invocation.remoteAccess }),
         requestId: invocation.requestId,
         ...(invocation.workingDirectory === undefined
             ? {}
@@ -250,6 +257,11 @@ function readInvocationContext(
     if (typeof record.localOwner !== "boolean") {
         throw new TypeError("Code object invocation localOwner must be a boolean.");
     }
+    const allowedExtensions =
+        Array.isArray(record.allowedExtensions) &&
+        record.allowedExtensions.every((entry) => typeof entry === "string")
+            ? (record.allowedExtensions as string[])
+            : undefined;
     const resolveInstanceTarget =
         record.hasResolveInstanceTarget === true
             ? async (target: string, options?: { autoAttach?: boolean }) => {
@@ -279,11 +291,16 @@ function readInvocationContext(
               }
             : undefined;
     return Object.freeze({
+        ...(allowedExtensions === undefined ? {} : { allowedExtensions }),
         audience: audience as CodeObjectAudience,
+        ...(record.autoRemote === true ? { autoRemote: true } : {}),
         ...(typeof record.ctxId === "string" ? { ctxId: record.ctxId } : {}),
         ...(typeof record.instance === "string" ? { instance: record.instance } : {}),
         localOwner: record.localOwner,
         parentCallId: readString(record.parentCallId, "parentCallId"),
+        ...(typeof record.remoteAccess === "boolean"
+            ? { remoteAccess: record.remoteAccess }
+            : {}),
         requestId: readString(record.requestId, "requestId"),
         ...(resolveInstanceTarget === undefined ? {} : { resolveInstanceTarget }),
         signal,

@@ -61,6 +61,8 @@ export interface CliNativeCommandInvocationContext {
 
 /** Invocation state for a model-facing command. Builtin CLI authority is intentionally absent. */
 export interface CliModelCommandInvocationContext {
+    /** Model-authorized extension IDs configured for the current instance. */
+    readonly allowedExtensions?: readonly string[];
     /** Authenticated Context id resolved by the host ModelCommandBroker. Never supplied by model arguments. */
     readonly ctxId?: string;
     /** Operations scoped to the authoritative MCP Context without exposing its internal id. */
@@ -68,6 +70,8 @@ export interface CliModelCommandInvocationContext {
     /** Authoritative managed instance resolved by the model command broker. */
     readonly instance: string;
     readonly io?: CliCommandIo;
+    /** Whether the entry instance's remote ACL permits cross-instance access. */
+    readonly remoteAccess?: boolean;
     readonly requestId: string;
     readonly signal: AbortSignal;
     /** Authoritative Workspace bound to the originating MCP Context. */

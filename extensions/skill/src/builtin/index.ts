@@ -29,5 +29,5 @@ export function activate(context: ExtensionContext): void {
         async (argv, invocation) =>
             await executeSkillModelCommand(context, argv, invocation),
     );
-    context.register(objects, "skill", createSkillCodeObject());
+    context.register(objects, "skill", createSkillCodeObject(context));
 }

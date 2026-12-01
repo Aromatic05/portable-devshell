@@ -38,6 +38,7 @@ const instanceKeys = [
     "approvalPolicy",
     "alerts",
     "container",
+    "description",
     "dockerBinary",
     "enabled",
     "env",
@@ -50,6 +51,7 @@ const instanceKeys = [
     "provider",
     "security",
     "ssh",
+    "tags",
     "tools",
     "workspace",
 ] as const;
@@ -126,6 +128,10 @@ export function parseConfigInstanceDraft(
             record.container === undefined
                 ? undefined
                 : parseContainerDraft(record.container, [...path, "container"]),
+        description: readOptionalTrimmedString(record.description, [
+            ...path,
+            "description",
+        ]),
         dockerBinary: readOptionalTrimmedString(record.dockerBinary, [
             ...path,
             "dockerBinary",
@@ -166,6 +172,10 @@ export function parseConfigInstanceDraft(
             record.ssh === undefined
                 ? undefined
                 : parseSshDraft(record.ssh, [...path, "ssh"]),
+        tags:
+            record.tags === undefined
+                ? undefined
+                : readStringArray(record.tags, [...path, "tags"]),
         tools:
             record.tools === undefined
                 ? undefined
@@ -193,6 +203,9 @@ export function parseConfigInstancePatch(
         ),
         container: readNullable(record.container, (entry) =>
             parseContainerDraft(entry, [...path, "container"]),
+        ),
+        description: readNullable(record.description, (entry) =>
+            readRequiredTrimmedString(entry, [...path, "description"]),
         ),
         dockerBinary: readNullable(record.dockerBinary, (entry) =>
             readRequiredTrimmedString(entry, [...path, "dockerBinary"]),
@@ -233,6 +246,9 @@ export function parseConfigInstancePatch(
                 : parseSecurityDraft(record.security, [...path, "security"]),
         ssh: readNullable(record.ssh, (entry) =>
             parseSshDraft(entry, [...path, "ssh"]),
+        ),
+        tags: readNullable(record.tags, (entry) =>
+            readStringArray(entry, [...path, "tags"]),
         ),
         tools: readNullable(record.tools, (entry) =>
             parseTools(entry, [...path, "tools"]),

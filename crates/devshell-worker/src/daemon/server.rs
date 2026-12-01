@@ -91,9 +91,12 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
     .map_err(|error| error.message)?;
     let receives = ArtifactReceiveStore::new(instance_paths.artifacts_dir.join("receives"))
         .map_err(|error| error.message)?;
-    let resources = Arc::new(crate::instance::storage::ExtensionResourceStore::new(
-        instance_paths.instance_root.clone(),
-    ));
+    let resources = Arc::new(
+        crate::instance::storage::ExtensionResourceStore::with_home_root(
+            instance_paths.instance_root.clone(),
+            instance_paths.home_root.clone(),
+        ),
+    );
     let builtin_tools = builtin_registry(
         &instance_paths,
         &socket_paths,

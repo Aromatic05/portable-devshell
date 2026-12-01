@@ -180,7 +180,7 @@ Skill 的 native 命令读取 Control-host catalog；Context-bound model 命令�
 
 ```text
 project  <workspace>/.agents/skills
-managed  ~/.devshell/skill
+managed  ~/.devshell/skills
 global   $XDG_CONFIG_HOME/agents/skills
 ```
 

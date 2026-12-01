@@ -8,16 +8,19 @@ import type {
 import type { ExtensionWorkerSession } from "@portable-devshell/extension/worker";
 import type { CliModelCommandInvocationContext } from "@portable-devshell/extension/cli";
 
+import { createSkillCodeObject } from "../../src/builtin/SkillCodeObject.ts";
 import { executeSkillModelCommand } from "../../src/builtin/SkillModelCommand.ts";
 
 function invocation(): CliModelCommandInvocationContext {
     return {
+        allowedExtensions: ["instance", "skill"],
         context: {
             async instanceReference() {
                 return { current: true };
             },
         },
         instance: "remote-one",
+        remoteAccess: true,
         requestId: "model-skill",
         signal: new AbortController().signal,
         workspace: "/remote/workspace",
@@ -94,6 +97,7 @@ function session(
                 const requested = Array.isArray(request.files)
                     ? asRecord(request.files[0])
                     : {};
+                assert.equal(requested.view, "raw");
                 const path =
                     typeof requested.path === "string"
                         ? requested.path
@@ -115,11 +119,24 @@ function session(
                         ],
                     };
                 }
+                if (requested.selector === "5:raw") {
+                    return {
+                        files: [
+                            {
+                                content: "Second page content.",
+                                path,
+                            },
+                        ],
+                    };
+                }
                 return {
                     files: [
                         {
                             content:
-                                "1:---\n2:description: Review remote changes\n3:---\n4:# Review",
+                                "---\ndescription: Review remote changes\n---\n# Review",
+                            ...(requested.selector === undefined
+                                ? { nextSelector: "5" }
+                                : {}),
                             path,
                         },
                     ],
@@ -164,7 +181,7 @@ test("Skill model command discovers project Skills through the authoritative Wor
     assert.equal(calls.at(-1), "close");
 });
 
-test("Skill model load reads the current Worker project Skill without Control cwd", async () => {
+test("Skill model load paginates raw Worker project Skill without Control cwd", async () => {
     const calls: string[] = [];
     const result = await executeSkillModelCommand(
         context(calls),
@@ -178,6 +195,7 @@ test("Skill model load reads the current Worker project Skill without Control cw
             : undefined;
     assert.equal(value?.source, "project");
     assert.match(value?.content ?? "", /Review remote changes/u);
+    assert.match(value?.content ?? "", /Second page content\./u);
     assert.equal(calls[0], "open:remote-one:/remote/workspace");
 });
 
@@ -200,6 +218,50 @@ test("Skill model read surfaces Worker batch error details", async () => {
         },
     );
     assert.equal(calls.at(-1), "close");
+});
+
+test("Skill code object enforces model Worker workspace and rejects custom workspace argument", async () => {
+    const calls: string[] = [];
+    const codeObject = createSkillCodeObject(context(calls));
+    const signal = new AbortController().signal;
+
+    await assert.rejects(
+        async () =>
+            await codeObject.invoke(
+                "list",
+                { workspace: "/etc" },
+                {
+                    audience: "model",
+                    instance: "remote-one",
+                    localOwner: false,
+                    parentCallId: "code-1",
+                    requestId: "req-1",
+                    signal,
+                    workspace: "/remote/workspace",
+                },
+            ),
+        /does not accept a custom "workspace" argument/u,
+    );
+
+    const loaded = (await codeObject.invoke(
+        "load",
+        { name: "review" },
+        {
+            allowedExtensions: ["instance", "skill"],
+            audience: "model",
+            instance: "remote-one",
+            localOwner: false,
+            parentCallId: "code-2",
+            remoteAccess: true,
+            requestId: "req-2",
+            signal,
+            workspace: "/remote/workspace",
+        },
+    )) as Record<string, unknown>;
+    assert.equal(loaded.source, "project");
+    assert.equal("sourcePath" in loaded, false);
+    assert.match(String(loaded.content), /Second page content\./u);
+    assert.equal(calls[0], "open:remote-one:/remote/workspace");
 });
 
 function asRecord(value: unknown): Record<string, unknown> {

@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
 import { nativeCommands, modelCommands, type CliCommandResult } from "@portable-devshell/extension/cli";
 import { routes, streams } from "@portable-devshell/extension/control";
+import { entries as skillEntries } from "@portable-devshell/extension/skill";
 import { applications } from "@portable-devshell/extension/web";
 import { BrowserRuntime, identity } from "./Browser.js";
 import { BrowserStore, type BrowserTarget } from "./Store.js";
@@ -141,6 +142,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
         return result(await browser.command(target, argv, invocation.workspace));
     });
     context.register(applications, "browser", { source: { kind: "files", directory: "web" } });
+    context.register(skillEntries, "devshell-browser", { directory: "skills/devshell-browser" });
     context.register(routes, "browser-request", async (request, invocation) => {
         if (invocation.peer !== "web") throw new Error("Browser Viewer requests require WebUI.");
         const body = payload(request.payload);

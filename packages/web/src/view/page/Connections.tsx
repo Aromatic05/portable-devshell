@@ -17,6 +17,11 @@ import { ListInput } from "../component/ListInput.js";
 import { ConfirmationDialog } from "../component/Confirm.js";
 import { useNow } from "../Clock.js";
 import { formatDuration } from "../Presentation.js";
+import {
+    normalizeMcpModelOutput,
+    stripViewOnlyInstanceFields,
+    updateMcpModelOutput,
+} from "./ConfigDraft.js";
 
 interface ConnectionDrafts {
     instanceMcp: ConfigInstancePatch["mcp"];
@@ -196,6 +201,12 @@ export function Connections({
             const baseline = JSON.parse(editor.baseline) as ConnectionDrafts;
             const instanceMcp = changedConnectionFields(baseline.instanceMcp ?? {}, drafts.instanceMcp ?? {});
             const mcp = changedConnectionFields(baseline.mcp, drafts.mcp);
+            if (
+                baseline.mcp.modelOutput !== undefined &&
+                drafts.mcp.modelOutput === undefined
+            ) {
+                mcp.modelOutput = null;
+            }
             const web = changedConnectionFields(baseline.web, drafts.web);
             const succeeded = await store.updateConfig({
                 ...(selectedName === undefined || Object.keys(instanceMcp).length === 0
@@ -424,6 +435,70 @@ export function Connections({
                                     }))
                                 }
                                 value={String(drafts.mcp.publicBaseUrl ?? "")}
+                            />
+                        </Field>
+                        <Field label="Model output default tokens">
+                            <input
+                                min={1}
+                                onChange={(event) => {
+                                    const parsed = parseOptionalInteger(
+                                        event.target.value,
+                                    );
+                                    setDrafts((current) => {
+                                        const next = updateMcpModelOutput(
+                                            current.mcp.modelOutput ?? undefined,
+                                            { defaultTokens: parsed },
+                                        );
+                                        const { modelOutput: _prev, ...rest } =
+                                            current.mcp;
+                                        return {
+                                            ...current,
+                                            mcp:
+                                                next === undefined
+                                                    ? rest
+                                                    : {
+                                                          ...rest,
+                                                          modelOutput: next,
+                                                      },
+                                        };
+                                    });
+                                }}
+                                step={1}
+                                type="number"
+                                value={
+                                    drafts.mcp.modelOutput?.defaultTokens ?? ""
+                                }
+                            />
+                        </Field>
+                        <Field label="Model output max tokens">
+                            <input
+                                min={1}
+                                onChange={(event) => {
+                                    const parsed = parseOptionalInteger(
+                                        event.target.value,
+                                    );
+                                    setDrafts((current) => {
+                                        const next = updateMcpModelOutput(
+                                            current.mcp.modelOutput ?? undefined,
+                                            { maxTokens: parsed },
+                                        );
+                                        const { modelOutput: _prev, ...rest } =
+                                            current.mcp;
+                                        return {
+                                            ...current,
+                                            mcp:
+                                                next === undefined
+                                                    ? rest
+                                                    : {
+                                                          ...rest,
+                                                          modelOutput: next,
+                                                      },
+                                        };
+                                    });
+                                }}
+                                step={1}
+                                type="number"
+                                value={drafts.mcp.modelOutput?.maxTokens ?? ""}
                             />
                         </Field>
                     </div>
@@ -941,6 +1016,7 @@ function globalOAuthApproval(configView: ConfigView | undefined): {
 
 function configMcpPatch(value: unknown): ConfigMcpPatch {
     const record = asRecord(value);
+    const modelOutput = normalizeMcpModelOutput(record?.modelOutput);
     return {
         enabled: record?.enabled !== false,
         listenHost:
@@ -949,6 +1025,7 @@ function configMcpPatch(value: unknown): ConfigMcpPatch {
                 : "127.0.0.1",
         listenPort:
             typeof record?.listenPort === "number" ? record.listenPort : 0,
+        ...(modelOutput === undefined ? {} : { modelOutput }),
         publicBaseUrl:
             typeof record?.publicBaseUrl === "string"
                 ? record.publicBaseUrl
@@ -986,24 +1063,22 @@ function fullValidationDraft(
               const record = asRecord(entry);
               if (record === undefined || typeof record.name !== "string")
                   return [];
-              const clone = structuredClone(record) as Record<
-                  string,
-                  JsonValue
-              >;
-              const security = asRecord(clone.security);
-              if (security !== undefined) {
-                  delete security.effectiveMode;
-                  clone.security = security;
-              }
+              const clone = stripViewOnlyInstanceFields(record);
               if (record.name === selected)
                   clone.mcp = drafts.instanceMcp as unknown as JsonValue;
               return [clone as never];
           })
         : [];
+    const { modelOutput, ...mcpRest } = drafts.mcp;
     return {
         control: asRecord(configView?.control) as ConfigDraft["control"],
         instances,
-        mcp: drafts.mcp as ConfigDraft["mcp"],
+        mcp: {
+            ...mcpRest,
+            ...(modelOutput === undefined || modelOutput === null
+                ? {}
+                : { modelOutput }),
+        } as ConfigDraft["mcp"],
         web: drafts.web as ConfigDraft["web"],
     };
 }
@@ -1089,6 +1164,12 @@ function webEndpoint(drafts: ConnectionDrafts): string {
 function parsePort(raw: string): number {
     const value = Number(raw);
     return Number.isInteger(value) && value >= 0 ? value : 0;
+}
+
+function parseOptionalInteger(raw: string): number | undefined {
+    if (raw.trim().length === 0) return undefined;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : undefined;
 }
 
 function splitList(raw: string): string[] {

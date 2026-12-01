@@ -268,6 +268,7 @@ export class ControlFactory {
                                 input.signal,
                             );
                             return {
+                                directory: `${prepared.directory.replace(/[\\/]+$/u, "")}/${input.target.key}`,
                                 transferredBytes: completed.transferredBytes,
                             };
                         },
@@ -317,10 +318,17 @@ export class ControlFactory {
                             options.config
                                 .require()
                                 .instances.map((instance) => ({
+                                    ...(instance.description === undefined
+                                        ? {}
+                                        : { description: instance.description }),
                                     enabled: instance.enabled,
                                     mcpEnabled: instance.mcp.enabled,
                                     name: instance.name,
                                     provider: instance.provider,
+                                    ...(instance.tags === undefined ||
+                                    instance.tags.length === 0
+                                        ? {}
+                                        : { tags: [...instance.tags] }),
                                 })),
                         process: (name) =>
                             createProcessTransport(internalEndpoint, name),
@@ -471,6 +479,9 @@ export class ControlFactory {
                 config: () => options.config.require(),
                 contexts,
                 extensions,
+                ...(options.homeDirectory === undefined
+                    ? {}
+                    : { homeDirectory: options.homeDirectory }),
                 instanceChanges: options.instances.changes,
                 instances: options.instances.registry,
                 internalEndpoint,

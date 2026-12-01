@@ -224,9 +224,17 @@ function renderDevshellPiSkills(
         (skill) => !skill.resource.disableModelInvocation,
     );
     if (visible.length === 0) return "";
+    const hasControlCatalogSkills = visible.some(
+        (skill) => skill.loadVia === "control-catalog",
+    );
     const lines = [
-        "The following project skills provide specialized instructions for specific tasks.",
+        "The following skills provide specialized instructions for specific tasks.",
         "Use file_read to load a skill file when the task matches its description.",
+        ...(hasControlCatalogSkills
+            ? [
+                  'For skills with a devshell-skill://<name>/SKILL.md location (hosted on Control), load them via `devshell skill load <name>` in bash_run or `await devshell.skill.load({ name: "<name>" })` in code_eval.',
+              ]
+            : []),
         "Resolve relative references against the skill directory.",
         "",
         "<available_skills>",

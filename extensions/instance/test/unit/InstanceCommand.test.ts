@@ -176,6 +176,39 @@ test("Instance model list and status omit handle column when reference has no ha
     );
 });
 
+test("Instance model list supports --tag filtering and prints instance tags", async () => {
+    const base = fakeCapability();
+    const taggedCapability: ExtensionInstanceObserveCapability = {
+        ...base,
+        async list() {
+            const entries = await base.list();
+            return entries.map((entry) =>
+                entry.name === "remote-test"
+                    ? { ...entry, tags: ["prod", "web"] }
+                    : entry.name === "local-test"
+                      ? { ...entry, tags: ["dev"] }
+                      : entry,
+            );
+        },
+    };
+    const autoInvocation = invocation([], {
+        "local-test": { current: true },
+        "remote-test": { current: false },
+        "masked-test": undefined,
+    });
+    assert.deepEqual(
+        await executeInstanceCommand(
+            taggedCapability,
+            ["list", "--tag", "prod"],
+            autoInvocation,
+        ),
+        {
+            kind: "text",
+            text: "remote-test\tready\tready=true\ttags=prod,web\n",
+        },
+    );
+});
+
 test("Instance model status exposes a remote handle and rejects masked instances", async () => {
     assert.deepEqual(
         await executeInstanceCommand(

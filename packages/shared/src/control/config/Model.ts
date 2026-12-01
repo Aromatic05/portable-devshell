@@ -99,6 +99,7 @@ export interface ControlInstanceSshConfig {
 export interface ControlInstanceConfigBase {
     alerts?: ControlInstanceAlertsConfig;
     approvalPolicy?: ApprovalPolicy;
+    description?: string;
     enabled: boolean;
     env?: Record<string, string>;
     execution?: ControlExecutionConfig;
@@ -107,6 +108,7 @@ export interface ControlInstanceConfigBase {
     mcp: ControlInstanceMcpConfig;
     name: string;
     security: ControlInstanceSecurityConfig;
+    tags?: string[];
     tools?: ControlInstanceToolsConfig;
     workspace: ControlInstanceWorkspaceConfig;
 }
@@ -354,6 +356,7 @@ export interface ConfigInstanceDraft {
     alerts?: ControlInstanceAlertsConfig;
     approvalPolicy?: ApprovalPolicy;
     container?: InstanceContainerDraft;
+    description?: string;
     dockerBinary?: string;
     enabled?: boolean;
     env?: Record<string, string>;
@@ -373,6 +376,7 @@ export interface ConfigInstanceDraft {
     ssh?: {
         command?: string;
     };
+    tags?: string[];
     tools?: ControlInstanceToolsConfig;
     workspace?: {
         enabled?: boolean;
@@ -431,6 +435,7 @@ export interface ConfigInstancePatch {
     alerts?: ConfigNullable<ControlInstanceAlertsConfig>;
     approvalPolicy?: ConfigNullable<ApprovalPolicy>;
     container?: ConfigNullable<InstanceContainerDraft>;
+    description?: ConfigNullable<string>;
     dockerBinary?: ConfigNullable<string>;
     enabled?: boolean;
     env?: ConfigNullable<Record<string, string>>;
@@ -455,6 +460,7 @@ export interface ConfigInstancePatch {
     ssh?: ConfigNullable<{
         command?: string;
     }>;
+    tags?: ConfigNullable<string[]>;
     tools?: ConfigNullable<ControlInstanceToolsConfig>;
     workspace?: {
         enabled?: boolean;

@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+    applyConfigInstancePatch,
+    applyConfigMcpPatch,
+    createDefaultControlConfig,
+    normalizeConfigInstanceDraft,
     type InstanceCreateSchema,
     type InstanceCreateSummary,
     type JsonValue,
@@ -8,9 +12,11 @@ import {
 import { TuiAppStore } from "../../src/state/store/App.ts";
 import { createDefaultInstanceDraft } from "../../src/state/editor/Instance.ts";
 import {
+    changedTuiConfigFields,
     coerceTuiEditorRecord,
     parseTuiInstanceDraft,
     parseTuiInstancePatch,
+    parseTuiMcpPatch,
     tuiEditorRecordsEqual,
 } from "../../src/state/editor/Config.ts";
 import { buildInstancesPageBoxes } from "../../src/view/page/instance/Instances.ts";
@@ -300,4 +306,143 @@ test("editor coerces only known boolean fields and preserves other literal strin
         alerts: { enabled: false, inlineToolCalls: true },
         token: "false",
     });
+});
+
+test("instance editor coerces, diffs, and patches 1.1.0 description, tags, and security.remote", () => {
+    const base: Record<string, JsonValue> = {
+        ...createDefaultInstanceDraft(),
+        description: "Primary worker",
+        name: "alpha-one",
+        security: { mode: "disabled", remote: ["*"] },
+        tags: ["gpu", "linux"],
+    };
+
+    // Editing values trims/dedupes tags and remote allowlists
+    const edited: Record<string, JsonValue> = {
+        ...base,
+        description: "  Updated worker  ",
+        security: { mode: "disabled", remote: "beta-one, gamma-two, beta-one" },
+        tags: "gpu, arm64, gpu",
+    };
+    const updateFields = changedTuiConfigFields(base, edited, "instance");
+    assert.deepEqual(updateFields, {
+        description: "Updated worker",
+        security: { remote: ["beta-one", "gamma-two"] },
+        tags: ["gpu", "arm64"],
+    });
+    const parsedUpdate = parseTuiInstancePatch(updateFields);
+    const currentConfig = normalizeConfigInstanceDraft({
+        description: "Primary worker",
+        name: "alpha-one",
+        provider: "local",
+        security: { mode: "disabled", remote: ["*"] },
+        tags: ["gpu", "linux"],
+    });
+    const updatedConfig = normalizeConfigInstanceDraft(
+        applyConfigInstancePatch(currentConfig, parsedUpdate),
+    );
+    assert.equal(updatedConfig.description, "Updated worker");
+    assert.deepEqual(updatedConfig.tags, ["gpu", "arm64"]);
+    assert.deepEqual(updatedConfig.security.remote, ["beta-one", "gamma-two"]);
+
+    // Clearing optional fields emits explicit null and disables remote access as []
+    const cleared: Record<string, JsonValue> = {
+        ...base,
+        description: "   ",
+        security: { mode: "disabled", remote: "" },
+        tags: " , ",
+    };
+    const clearFields = changedTuiConfigFields(base, cleared, "instance");
+    assert.deepEqual(clearFields, {
+        description: null,
+        security: { remote: [] },
+        tags: null,
+    });
+    const clearedConfig = normalizeConfigInstanceDraft(
+        applyConfigInstancePatch(
+            currentConfig,
+            parseTuiInstancePatch(clearFields),
+        ),
+    );
+    assert.equal(clearedConfig.description, undefined);
+    assert.equal(clearedConfig.tags, undefined);
+    assert.deepEqual(clearedConfig.security.remote, []);
+
+    // Equivalent representations stay clean (not dirty)
+    assert.equal(
+        tuiEditorRecordsEqual(
+            base,
+            {
+                ...base,
+                security: { mode: "disabled", remote: "*" },
+                tags: "gpu, linux, gpu",
+            },
+            true,
+        ),
+        true,
+    );
+    assert.deepEqual(
+        coerceTuiEditorRecord({
+            env: { description: "", remote: "origin", tags: "" },
+            security: { mode: "disabled", remote: "false" },
+        }),
+        {
+            env: { description: "", remote: "origin", tags: "" },
+            security: { mode: "disabled", remote: [] },
+        },
+    );
+});
+
+test("global MCP editor coerces and patches mcp.modelOutput budgets and clears with null", () => {
+    const baseMcp = createDefaultControlConfig().mcp;
+    const baseRecord: Record<string, JsonValue> = {
+        enabled: true,
+        listenHost: "127.0.0.1",
+        listenPort: 17890,
+        modelOutput: {
+            byTool: { bash_run: 3000 },
+            defaultTokens: 2000,
+            maxTokens: 8000,
+        },
+    };
+    const editedRecord: Record<string, JsonValue> = {
+        ...baseRecord,
+        modelOutput: {
+            byTool: { bash_run: 3000 },
+            defaultTokens: "4096",
+            maxTokens: "",
+        },
+    };
+    const updateFields = changedTuiConfigFields(baseRecord, editedRecord, "mcp");
+    assert.deepEqual(updateFields, {
+        modelOutput: {
+            byTool: { bash_run: 3000 },
+            defaultTokens: 4096,
+        },
+    });
+    const appliedUpdate = applyConfigMcpPatch(
+        baseMcp,
+        parseTuiMcpPatch(updateFields),
+    );
+    assert.equal(appliedUpdate?.modelOutput?.defaultTokens, 4096);
+    assert.equal(appliedUpdate?.modelOutput?.maxTokens, undefined);
+    assert.deepEqual(appliedUpdate?.modelOutput?.byTool, { bash_run: 3000 });
+
+    const baseNoByTool: Record<string, JsonValue> = {
+        enabled: true,
+        listenHost: "127.0.0.1",
+        listenPort: 17890,
+        modelOutput: { defaultTokens: 2000, maxTokens: 8000 },
+    };
+    const clearedRecord: Record<string, JsonValue> = {
+        ...baseNoByTool,
+        modelOutput: { defaultTokens: "", maxTokens: "" },
+    };
+    const clearFields = changedTuiConfigFields(baseNoByTool, clearedRecord, "mcp");
+    assert.deepEqual(clearFields, { modelOutput: null });
+    const appliedClear = applyConfigMcpPatch(
+        { ...baseMcp, modelOutput: { defaultTokens: 2000, maxTokens: 8000 } },
+        parseTuiMcpPatch(clearFields),
+    );
+    assert.equal(appliedClear?.modelOutput, undefined);
 });

@@ -22,6 +22,7 @@ import { CliExtensionCommandService } from "./extension/api/point/cli/command/in
 import { createModelMemoryLookup } from "./extension/api/point/cli/command/Memory.js";
 import { McpExtensionService } from "./extension/api/point/mcp/index.js";
 import { resolveExecutionDrivers } from "./extension/api/point/execution/index.js";
+import { syncExtensionBuiltinSkills } from "./extension/api/point/skill/Sync.js";
 import { ToolCallExtensionBinding } from "./extension/api/point/toolcall/index.js";
 import { ToolCallSecretRewrite } from "./extension/api/interface/secret/index.js";
 import type { BuiltinExtensionSource } from "./extension/install/BuiltinSource.js";
@@ -37,6 +38,7 @@ export interface ControlStateOptions {
     config?: () => ControlConfig;
     contexts: ContextRuntime;
     extensions: ExtensionRuntime;
+    homeDirectory?: string;
     instanceChanges: InstanceChangeHub;
     instances: InstanceRegistry;
     internalEndpoint: Endpoint;
@@ -49,8 +51,11 @@ export class ControlState {
     readonly debug: DebugRuntime;
     readonly extensions: ExtensionRuntime;
     readonly #builtinExtensionSources: readonly BuiltinExtensionSource[];
+    readonly #homeDirectory?: string;
     readonly #toolCallHookUnregister: Array<() => void>;
     readonly #modelCommands: ModelCommandBroker;
+    #skillSyncChain: Promise<void> = Promise.resolve();
+    #unsubscribeSkillSync?: () => void;
     #closed = false;
     #extensionsReady = false;
 
@@ -62,6 +67,7 @@ export class ControlState {
         this.#builtinExtensionSources = Object.freeze([
             ...(options.builtinExtensionSources ?? []),
         ]);
+        this.#homeDirectory = options.homeDirectory;
 
         const extensionToolCalls = new ToolCallExtensionBinding(
             this.extensions,
@@ -161,6 +167,28 @@ export class ControlState {
             }
         }
         this.#extensionsReady = true;
+        await this.#syncBuiltinSkills();
+        this.#unsubscribeSkillSync = this.extensions.onChange(() => {
+            if (!this.#extensionsReady || this.#closed) return;
+            void this.#syncBuiltinSkills();
+        });
+    }
+
+    #syncBuiltinSkills(): Promise<void> {
+        const next = this.#skillSyncChain.then(async () => {
+            if (this.#closed) return;
+            try {
+                await syncExtensionBuiltinSkills(this.extensions, {
+                    ...(this.#homeDirectory === undefined
+                        ? {}
+                        : { homeDirectory: this.#homeDirectory }),
+                });
+            } catch (error) {
+                console.warn("Builtin Skill sync unavailable:", error);
+            }
+        });
+        this.#skillSyncChain = next;
+        return next;
     }
 
     async retireContextEnvironment(event: ContextEnvironmentRetiredEvent): Promise<void> {
@@ -185,6 +213,9 @@ export class ControlState {
             }
         }
         this.#extensionsReady = false;
+        this.#unsubscribeSkillSync?.();
+        this.#unsubscribeSkillSync = undefined;
+        await this.#skillSyncChain.catch(() => undefined);
         await this.extensions.stop().catch((error) => failures.push(error));
         await this.debug.close().catch((error) => failures.push(error));
         await this.artifact.stop().catch((error) => failures.push(error));

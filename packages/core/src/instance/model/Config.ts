@@ -4,6 +4,7 @@ import {
 } from "@portable-devshell/shared";
 
 export interface InstanceConfig {
+    readonly description?: string;
     readonly enabled: boolean;
     readonly mcpEnabled: boolean;
     readonly mcpPath: string;
@@ -14,12 +15,16 @@ export interface InstanceConfig {
     readonly provider: ControlInstanceConfig["provider"];
     readonly remoteAcl?: readonly string[];
     readonly securityMode?: ControlInstanceConfig["security"]["mode"];
+    readonly tags?: readonly string[];
 }
 
 export function toInstanceConfig(
     config: ControlInstanceConfig,
 ): InstanceConfig {
     return {
+        ...(config.description === undefined
+            ? {}
+            : { description: config.description }),
         enabled: config.enabled,
         mcpEnabled: config.mcp.enabled,
         mcpPath: config.mcp.path,
@@ -30,5 +35,8 @@ export function toInstanceConfig(
         provider: config.provider,
         remoteAcl: [...resolveRemoteInstanceAcl(config.security.remote)],
         securityMode: config.security.mode,
+        ...(config.tags === undefined || config.tags.length === 0
+            ? {}
+            : { tags: [...config.tags] }),
     };
 }

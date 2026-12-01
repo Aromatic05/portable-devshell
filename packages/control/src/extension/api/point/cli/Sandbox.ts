@@ -100,11 +100,22 @@ export const cliModelCommandsSandboxCodec: ExtensionSandboxPointCodec =
             return await (binding as CliModelCommandBinding)(
                 argv,
                 Object.freeze({
+                    ...(invocation.allowedExtensions === undefined
+                        ? {}
+                        : {
+                              allowedExtensions: readStringArray(
+                                  invocation.allowedExtensions,
+                                  "allowedExtensions",
+                              ),
+                          }),
                     context: createCliSandboxModelContext(context),
                     ...(invocation.ctxId === undefined ? {} : { ctxId: readString(invocation.ctxId, "ctxId") }),
                     instance: readString(invocation.instance, "instance"),
                     ...(invocation.io === true
                         ? { io: createCliSandboxIo(context) }
+                        : {}),
+                    ...(typeof invocation.remoteAccess === "boolean"
+                        ? { remoteAccess: invocation.remoteAccess }
                         : {}),
                     requestId: readString(invocation.requestId, "requestId"),
                     signal,
@@ -163,9 +174,15 @@ export function createCliModelSandboxBinding(
             {
                 argv: [...argv],
                 context: {
+                    ...(invocation.allowedExtensions === undefined
+                        ? {}
+                        : { allowedExtensions: [...invocation.allowedExtensions] }),
                     ...(invocation.ctxId === undefined ? {} : { ctxId: invocation.ctxId }),
                     instance: invocation.instance,
                     io: invocation.io !== undefined,
+                    ...(invocation.remoteAccess === undefined
+                        ? {}
+                        : { remoteAccess: invocation.remoteAccess }),
                     requestId: invocation.requestId,
                     workspace: invocation.workspace,
                 },

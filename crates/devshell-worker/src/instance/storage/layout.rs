@@ -5,6 +5,7 @@ use crate::instance::InstanceName;
 
 #[derive(Clone, Debug)]
 pub struct InstancePaths {
+    pub home_root: PathBuf,
     pub instance_root: PathBuf,
     pub artifacts_dir: PathBuf,
     pub config_file: PathBuf,
@@ -23,6 +24,7 @@ impl InstancePaths {
         let logs_dir = instance_root.join("logs");
         let state_dir = instance_root.join("state");
         Ok(Self {
+            home_root,
             artifacts_dir: instance_root.join("artifacts"),
             config_file: instance_root.join("config.toml"),
             log_file: logs_dir.join("worker.log"),
