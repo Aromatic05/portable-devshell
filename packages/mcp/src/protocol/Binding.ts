@@ -24,19 +24,14 @@ import {
 
 import { McpToolSchemaUnavailableError } from "./tool/Schema.js";
 import { McpEndpoint } from "./Endpoint.js";
+import { getMcpModePolicy } from "./ModePolicy.js";
 import { McpNativeToolResult, type McpEndpointResult } from "./call/Boundary.js";
 import {
     projectMcpModelOutput,
+    resolveToolOutputBudget,
     validateMcpModelOutputBudget,
     type McpModelOutputBudget,
 } from "./call/ModelOutput.js";
-
-const contextModeInstructions = {
-    "openai-session": "Call environ_info with the user's absolute workspace path before other tools. The client session binds the Context automatically; do not pass ctxId.",
-    "agy-session": "Call environ_info with the user's absolute workspace path before other tools. The client conversation binds the Context automatically; do not pass ctxId. Results are available as text; no MCP App.",
-    explicit: "Call environ_info with the user's absolute workspace path. Retain the returned ctxId and pass it to subsequent context-bound tools. No MCP App.",
-    stateless: "Call bash_run, file_read, file_edit, file_glob, file_grep and task_input, task_inspect, task_manage directly using absolute Worker paths. bash_run and task_manage create require absolute cwd. Use returned cursors and task IDs for follow-up calls. No workspace initialization or ctxId.",
-} as const;
 
 function requiresStreamingResponse(body: JsonValue): boolean {
     if (body === null || typeof body !== "object" || Array.isArray(body))
@@ -109,7 +104,8 @@ export class McpEndpointBinding {
 
     #createServer(): Server {
         const endpoint = this.#endpoint;
-        const mirrorStructuredText = endpoint.contextMode !== "openai-session" || !endpoint.hasAppResources();
+        const modePolicy = getMcpModePolicy(endpoint.contextMode);
+        const mirrorStructuredText = modePolicy.resultFormat !== "structured" || !endpoint.hasAppResources();
         const resources = endpoint.listResources();
         const appResources = endpoint.hasAppResources();
         const server = new Server(
@@ -118,7 +114,7 @@ export class McpEndpointBinding {
                 version: this.#serverVersion,
             },
             {
-                instructions: contextModeInstructions[endpoint.contextMode],
+                instructions: modePolicy.instructions,
                 capabilities: {
                     ...(appResources
                         ? { extensions: { [EXTENSION_ID]: {} } }
@@ -208,7 +204,7 @@ export class McpEndpointBinding {
                     onProgress,
                 );
                 await progressTail;
-                if (endpoint.contextMode !== "openai-session") {
+                if (modePolicy.resultFormat === "lightweight") {
                     return toLightweightCallToolResult(
                         request.params.name,
                         result,
@@ -307,13 +303,11 @@ function toLightweightCallToolResult(
             !Array.isArray(structured.error));
     const nativeContent = result instanceof McpNativeToolResult ? result.content : [];
     const nonTextContent = nativeContent.filter((item) => item.type !== "text");
-    const configuredTokens =
-        policy.byTool?.[toolName] ?? policy.defaultTokens ?? policy.maxTokens;
-    const maxCharacters =
-        configuredTokens === undefined
-            ? undefined
-            : Math.min(configuredTokens, policy.maxTokens ?? configuredTokens) * 3;
-    const options = maxCharacters === undefined ? undefined : { maxCharacters };
+    const { maxBytes: maxCharacters } = resolveToolOutputBudget(
+        toolName,
+        policy,
+    );
+    const options = { maxCharacters };
     const projected = projectAgentModelToolResult(toolName, structured, options);
     // Native presentation is authoritative after outbound Rewrite. Retain
     // distinct text alongside the compact structured projection, without

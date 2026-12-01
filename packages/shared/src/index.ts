@@ -130,11 +130,16 @@ export {
     prepareAgentModelToolInput,
     projectAgentModelToolResult,
     projectAgentModelTools,
+    summarizeFileEditOperations,
+    toolSupportsRemoteInstance,
+    toolSupportsTaskHandles,
     type AgentModelToolDefinitionLike,
     type AgentModelToolProjectionOptions,
     type AgentModelToolResultProjectionOptions,
     type AgentToolDefinitionLike,
+    type FileEditOperationsSummary,
     type PrepareAgentModelToolInputOptions,
+    type SummarizeFileEditOperationsOptions,
 } from "./execution/toolcall/AgentProjection.js";
 export {
     AgentTaskHandleRegistry,

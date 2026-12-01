@@ -2,6 +2,7 @@ import {
     bootstrapToolNamespace,
     processModelOutputHint,
     toolNamespace,
+    toolSupportsRemoteInstance,
     type JsonValue,
     type ToolDefinition,
 } from "@portable-devshell/shared";
@@ -11,6 +12,7 @@ import {
     createMcpContextSelector,
     type McpContextSelector,
 } from "../context/Selector.js";
+import { getMcpModePolicy, type McpModePolicy } from "../ModePolicy.js";
 import {
     mcpToolAnnotations,
     mcpToolHiddenInputProperties,
@@ -59,6 +61,8 @@ export class McpEndpointCatalog {
     readonly #toolCallPresentationResourceUri?: string;
     readonly #toolCallPresentationResourceUriForTool?: (toolName: string) => string | undefined;
     readonly #contextSelector: McpContextSelector;
+    readonly #policy: McpModePolicy;
+    readonly #explicitContextSelector: boolean;
     readonly #instanceName: string;
     readonly #instanceRoutingEnabled: () => boolean;
     readonly #source: McpToolSource;
@@ -71,15 +75,23 @@ export class McpEndpointCatalog {
             options.bootstrapPresentationResourceUri;
         this.#toolCallPresentationResourceUri = options.toolCallPresentationResourceUri;
         this.#toolCallPresentationResourceUriForTool = options.toolCallPresentationResourceUriForTool;
+        this.#explicitContextSelector = options.contextSelector !== undefined;
         this.#contextSelector =
             options.contextSelector ?? createMcpContextSelector("explicit");
+        this.#policy = getMcpModePolicy(this.#contextSelector.id);
         this.#instanceName = options.instanceName;
         const routing = options.instanceRoutingEnabled;
         this.#instanceRoutingEnabled =
             typeof routing === "function" ? routing : () => routing === true;
         this.#source = options.source;
         const appEnabled = options.appEnabled;
-        this.#appEnabled = typeof appEnabled === "function" ? appEnabled : () => appEnabled !== false;
+        const policyAllowsApp = this.#explicitContextSelector
+            ? this.#policy.appEnabled
+            : true;
+        this.#appEnabled =
+            typeof appEnabled === "function"
+                ? () => policyAllowsApp && appEnabled()
+                : () => policyAllowsApp && appEnabled !== false;
     }
 
     snapshot(): McpEndpointCatalogSnapshot {
@@ -113,7 +125,7 @@ export class McpEndpointCatalog {
 
     #allowsEntry(entry: McpToolSourceEntry): boolean {
         const name = entry.definition.name;
-        if (this.#contextSelector.id === "stateless")
+        if (this.#policy.stateless)
             return entry.scope === this.#instanceName && statelessToolNames.has(name);
         if (name === "environ_remote" && !this.#instanceRoutingEnabled()) {
             return false;
@@ -133,7 +145,7 @@ export class McpEndpointCatalog {
     }
 
     adapt(tool: ToolDefinition): McpTool {
-        const stateless = this.#contextSelector.id === "stateless";
+        const stateless = this.#policy.stateless;
         const lightweight = this.#isLightweight();
         if (stateless && tool.name === "bash_run") tool = withStatelessCwd(tool);
         const appEnabled = this.#appEnabled();
@@ -143,12 +155,15 @@ export class McpEndpointCatalog {
             this.#toolCallPresentationResourceUri,
             this.#toolCallPresentationResourceUriForTool,
         ) : { ...tool, _meta: withoutAppMetadata(asRecord(tool._meta)) };
+        const exposeProvenance =
+            !lightweight &&
+            (!this.#explicitContextSelector || this.#policy.exposeProvenance);
         const provenanceTool =
-            lightweight || isBootstrapTool(modelTool.name) || !isModelFacingTool(modelTool)
+            !exposeProvenance || isBootstrapTool(modelTool.name) || !isModelFacingTool(modelTool)
                 ? modelTool
                 : withMcpProvenance(modelTool);
         const modelFacing = isModelFacingTool(provenanceTool);
-        const explicit = this.#contextSelector.requiresExplicitContextId;
+        const explicit = this.#policy.requiresExplicitContextId;
         const contextualTool = !modelFacing
             ? withMcpContextId(provenanceTool, "Internal Context ID carried by the MCP App.")
             : explicit && !isBootstrapTool(provenanceTool.name)
@@ -222,7 +237,7 @@ export class McpEndpointCatalog {
     ): ToolDefinition {
         return instanceRoutingEnabled &&
             entry.scope !== "*" &&
-            entry.definition.name !== "code_eval"
+            toolSupportsRemoteInstance(entry.definition.name)
             ? withMcpInstanceTarget(entry.definition)
             : entry.definition;
     }

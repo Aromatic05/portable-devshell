@@ -8,6 +8,8 @@ import {
     type ContextRecord,
 } from "@portable-devshell/shared";
 
+import { getMcpModePolicy, type McpModePolicy } from "../ModePolicy.js";
+
 export interface McpContextRequestContext {
     principal: string;
     requestMeta?: Record<string, unknown>;
@@ -20,6 +22,7 @@ export interface McpResolvedContext {
 
 export interface McpContextSelector {
     readonly id: ControlMcpContextMode;
+    readonly policy: McpModePolicy;
     readonly requiresExplicitContextId: boolean;
     bindings(
         requestContext: McpContextRequestContext,
@@ -40,20 +43,20 @@ export function createMcpContextSelector(
 
 class UnifiedContextSelector implements McpContextSelector {
     readonly id: ControlMcpContextMode;
+    readonly policy: McpModePolicy;
     readonly requiresExplicitContextId: boolean;
 
     constructor(mode: ControlMcpContextMode) {
         this.id = mode;
-        this.requiresExplicitContextId = mode === "explicit";
+        this.policy = getMcpModePolicy(mode);
+        this.requiresExplicitContextId = this.policy.requiresExplicitContextId;
     }
 
     bindings(
         requestContext: McpContextRequestContext,
     ): ContextExternalBinding[] {
-        if (this.requiresExplicitContextId || this.id === "stateless") return [];
-        const kind = this.id === "openai-session"
-            ? "openai/session"
-            : "antigravity.google/conversation_id";
+        const kind = this.policy.externalBindingKind;
+        if (kind === undefined) return [];
         const value = requestContext.requestMeta?.[kind];
         if (typeof value !== "string" || value.trim().length === 0)
             throw createRemoteError({
@@ -70,8 +73,15 @@ class UnifiedContextSelector implements McpContextSelector {
         requestContext: McpContextRequestContext,
         options: { touch?: boolean } = {},
     ): Promise<McpResolvedContext> {
-        const contextInput = readOptionalMcpContextInput(input);
-        if (this.requiresExplicitContextId) {
+        if (this.policy.stateless) {
+            throw createRemoteError({
+                code: contextErrorCodes.invalid,
+                message: "Stateless MCP mode does not resolve a Context.",
+                retryable: false,
+            });
+        }
+        if (this.policy.requiresExplicitContextId) {
+            const contextInput = readOptionalMcpContextInput(input);
             if (contextInput.ctxId === undefined)
                 throw missingExplicitContext();
             return {
@@ -83,16 +93,11 @@ class UnifiedContextSelector implements McpContextSelector {
                 }),
             };
         }
-        if (contextInput.ctxId !== undefined) {
-            throw createRemoteError({
-                code: contextErrorCodes.invalid,
-                message:
-                    "ctxId is internal when Context authority is externally bound.",
-                retryable: false,
-            });
-        }
+        const sanitizedInput = this.policy.stripClientCtxId
+            ? stripMcpContextId(input)
+            : input;
         return {
-            input: contextInput.input,
+            input: sanitizedInput,
             record: await contexts.resolve({
                 externalBindings: this.bindings(requestContext),
                 principal: requestContext.principal,
@@ -100,6 +105,12 @@ class UnifiedContextSelector implements McpContextSelector {
             }),
         };
     }
+}
+
+export function stripMcpContextId(value: JsonValue): JsonValue {
+    if (!isRecord(value) || !("ctxId" in value)) return value;
+    const { ctxId: _ctxId, ...visible } = value;
+    return visible;
 }
 
 export function readMcpContextInput(input: JsonValue): {

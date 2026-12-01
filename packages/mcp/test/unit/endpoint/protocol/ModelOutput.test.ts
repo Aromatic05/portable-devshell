@@ -4,6 +4,7 @@ import test from "node:test";
 import { McpNativeToolResult } from "../../../../src/protocol/call/Boundary.ts";
 import {
     projectMcpModelOutput,
+    resolveToolOutputBudget,
     validateMcpModelOutputBudget,
 } from "../../../../src/protocol/call/ModelOutput.ts";
 import type { JsonValue } from "@portable-devshell/shared";
@@ -482,4 +483,89 @@ test("task_manage oversized list keeps running/persistent tasks and accounts for
     for (const r of running) {
         assert.equal(kept.some((entry) => entry.id === r.id), true);
     }
+});
+
+test("resolveToolOutputBudget resolves per-tool defaults and policy overrides consistently", () => {
+    assert.deepEqual(resolveToolOutputBudget("code_eval"), {
+        tokens: 4_000,
+        maxBytes: 12_000,
+    });
+    assert.deepEqual(resolveToolOutputBudget("file_glob"), {
+        tokens: 2_000,
+        maxBytes: 6_000,
+    });
+    assert.deepEqual(resolveToolOutputBudget("task_manage"), {
+        tokens: 1_000,
+        maxBytes: 3_000,
+    });
+    assert.deepEqual(
+        resolveToolOutputBudget("code_eval", {
+            byTool: { code_eval: 2_500 },
+            maxTokens: 2_000,
+        }),
+        { tokens: 2_000, maxBytes: 6_000 },
+    );
+});
+
+test("non-cursor file_glob results are bounded with explicit omittedEntries and recovery hint", () => {
+    const original = {
+        entries: Array.from({ length: 300 }, (_, i) => ({
+            path: `packages/feature/src/module-${i}.ts`,
+            type: "file",
+        })),
+    };
+    const projected = projectMcpModelOutput("file_glob", original);
+    const output = data(projected);
+    const kept = output.entries as Array<Record<string, JsonValue>>;
+    assert.equal(size(projected) <= 2_000 * 3, true);
+    assert.equal(output.truncated, true);
+    assert.equal((output.omittedEntries as number) > 0, true);
+    assert.equal(kept.length + (output.omittedEntries as number), 300);
+    assert.match(
+        String((output.comment as string[] | undefined)?.[0]),
+        /narrower patterns/u,
+    );
+});
+
+test("code_eval eval and describe outputs are bounded within the 4000-token default budget", () => {
+    const largeEval = {
+        mode: "eval",
+        hasValue: true,
+        logs: Array.from({ length: 60 }, (_, i) => ({
+            level: "log",
+            text: `step-${i}: ${"L".repeat(200)}`,
+            timestampMs: i,
+        })),
+        meta: {
+            callId: "code_large",
+            durationMs: 50,
+            toolCalls: 4,
+            truncatedLogs: false,
+            truncatedValue: false,
+        },
+        value: "V".repeat(20_000),
+    };
+    const projectedEval = projectMcpModelOutput("code_eval", largeEval);
+    const evalOutput = data(projectedEval);
+    const evalMeta = evalOutput.meta as Record<string, JsonValue>;
+    assert.equal(size(projectedEval) <= 4_000 * 3, true);
+    assert.equal(evalMeta.truncatedValue, true);
+    assert.match(
+        String((evalOutput.comment as string[] | undefined)?.[0]),
+        /filter or summarize/u,
+    );
+
+    const largeDescribe = {
+        mode: "describe",
+        namespaces: ["file", "bash", "task"],
+        dts: "declare namespace devshell {\n" + "  export const item: string;\n".repeat(1_000) + "}",
+    };
+    const projectedDescribe = projectMcpModelOutput("code_eval", largeDescribe);
+    const describeOutput = data(projectedDescribe);
+    assert.equal(size(projectedDescribe) <= 4_000 * 3, true);
+    assert.equal(describeOutput.truncated, true);
+    assert.match(
+        String((describeOutput.comment as string[] | undefined)?.[0]),
+        /narrower describe target/u,
+    );
 });

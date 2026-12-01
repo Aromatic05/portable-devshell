@@ -6,6 +6,7 @@ import {
     isRemoteInstanceAllowed,
     statelessMcpContextId,
     toolNamespace,
+    toolSupportsRemoteInstance,
     type ContextTransport,
     type ToolCallApi,
     type ToolCallHookValue,
@@ -19,8 +20,10 @@ import {
 import {
     createMcpContextSelector,
     readMcpContextInput,
+    stripMcpContextId,
     type McpContextSelector,
 } from "../context/Selector.js";
+import { getMcpModePolicy, type McpModePolicy } from "../ModePolicy.js";
 import {
     presentMcpEndpointResult,
     throwIfMcpEndpointAborted,
@@ -56,6 +59,7 @@ export class McpEndpointDispatch {
     readonly #catalog: McpEndpointCatalog;
     readonly #context: Pick<ContextTransport, "resolve">;
     readonly #contextSelector: McpContextSelector;
+    readonly #policy: McpModePolicy;
     readonly #instanceName: string;
     readonly #remoteAcl: () => readonly string[] | undefined;
     readonly #toolProvenance?: McpToolProvenanceRecorder;
@@ -66,6 +70,7 @@ export class McpEndpointDispatch {
         this.#context = options.context;
         this.#contextSelector =
             options.contextSelector ?? createMcpContextSelector("explicit");
+        this.#policy = getMcpModePolicy(this.#contextSelector.id);
         this.#instanceName = options.instanceName;
         const acl = options.remoteAcl;
         this.#remoteAcl = typeof acl === "function" ? acl : () => acl;
@@ -111,7 +116,10 @@ export class McpEndpointDispatch {
         const appOnlyInteraction = isAppOnlyInteractionTool(toolName);
         const provenanceInput = readMcpProvenanceInput(input);
         input = provenanceInput.input;
-        const stateless = this.#contextSelector.id === "stateless";
+        const stateless = this.#policy.stateless;
+        if (stateless && this.#policy.stripClientCtxId) {
+            input = stripMcpContextId(input);
+        }
         const resolvedContext = stateless ? undefined : appOnlyInteraction
             ? await this.#resolveAppOnlyContext(
                   input,
@@ -127,7 +135,7 @@ export class McpEndpointDispatch {
               );
         if (resolvedContext !== undefined) input = resolvedContext.input;
         const routed =
-            selected.scope !== "*" && toolName !== "code_eval"
+            selected.scope !== "*" && toolSupportsRemoteInstance(toolName)
                 ? readMcpRoutedInput(
                       input,
                       snapshot.instanceRoutingEnabled,
@@ -193,11 +201,14 @@ export class McpEndpointDispatch {
             return accepted;
         };
         const callInput =
-            this.#contextSelector.id !== "openai-session" &&
+            this.#policy.defaultFileEditResultDetail !== undefined &&
             toolName === "file_edit" &&
             isRecord(routed.input) &&
             routed.input.resultDetail === undefined
-                ? { ...routed.input, resultDetail: "diff" }
+                ? {
+                      ...routed.input,
+                      resultDetail: this.#policy.defaultFileEditResultDetail,
+                  }
                 : routed.input;
         const result = await this.#tools.call(
                 routed.instance,
@@ -231,7 +242,7 @@ export class McpEndpointDispatch {
         provenance: ToolCallProvenance,
     ): Promise<McpAcceptedCall> {
         const { instance, ctxId } = value.context;
-        if (this.#contextSelector.id === "stateless") {
+        if (this.#policy.stateless) {
             if (
                 instance !== routedInstance ||
                 !isRemoteInstanceAllowed(

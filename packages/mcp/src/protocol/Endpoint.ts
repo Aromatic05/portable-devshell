@@ -7,7 +7,11 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { McpAuthConfig } from "../oauth/Config.js";
-import { createMcpContextSelector } from "./context/Selector.js";
+import {
+    createMcpContextSelector,
+    stripMcpContextId,
+} from "./context/Selector.js";
+import { getMcpModePolicy, type McpModePolicy } from "./ModePolicy.js";
 import type { McpTool } from "./tool/Schema.js";
 import type { McpToolSource } from "./tool/Source.js";
 import { McpExtensionRegistry } from "./extension/Registry.js";
@@ -43,6 +47,7 @@ export interface McpEndpointOptions {
 
 export class McpEndpoint {
     readonly contextMode: ControlMcpContextMode;
+    readonly #policy: McpModePolicy;
     readonly #catalog: McpEndpointCatalog;
     readonly #dispatch: McpEndpointDispatch;
     readonly #extensions: McpExtensionRegistry;
@@ -54,8 +59,9 @@ export class McpEndpoint {
             options.contextMode ?? "explicit",
         );
         this.contextMode = contextSelector.id;
+        this.#policy = getMcpModePolicy(this.contextMode);
         const appEnabled = options.appEnabled;
-        this.#appEnabled = () => this.contextMode === "openai-session" &&
+        this.#appEnabled = () => this.#policy.appEnabled &&
             (typeof appEnabled === "function" ? appEnabled() : appEnabled !== false);
         this.#extensions = options.extensions ?? new McpExtensionRegistry();
         this.#catalog = new McpEndpointCatalog({
@@ -115,8 +121,11 @@ export class McpEndpoint {
         signal?: AbortSignal,
         onProgress?: (progress: JsonValue) => void,
     ): Promise<McpEndpointResult> {
-        const hideContext = this.contextMode !== "explicit" && !isAppOnlyInteractionTool(toolName);
-        if (hideContext && this.contextMode !== "stateless") input = withoutContextId(input);
+        const appOnly = isAppOnlyInteractionTool(toolName);
+        const hideContext = this.#policy.hideContextId && !appOnly;
+        if (this.#policy.stripClientCtxId && !appOnly) {
+            input = stripMcpContextId(input);
+        }
         const adapter = this.#appEnabled() ? this.#toolAdapter : undefined;
         const intercepted = await adapter?.call(toolName, input, requestContext, signal);
         if (intercepted !== undefined) return intercepted;
@@ -129,8 +138,8 @@ export class McpEndpoint {
             onProgress,
         );
         const result = !hideContext ? executed : executed instanceof McpNativeToolResult
-            ? new McpNativeToolResult({ ...executed, structuredContent: withoutContextId(executed.structuredContent) })
-            : withoutContextId(executed);
+            ? new McpNativeToolResult({ ...executed, structuredContent: stripMcpContextId(executed.structuredContent) })
+            : stripMcpContextId(executed);
         if (adapter !== undefined) return await adapter.present(toolName, result, requestContext, input);
         return !this.#appEnabled() && result instanceof McpNativeToolResult
             ? new McpNativeToolResult({ ...result, _meta: withoutAppMetadata(result._meta) })
@@ -140,12 +149,6 @@ export class McpEndpoint {
     catalogSnapshot() {
         return this.#catalog.snapshot();
     }
-}
-
-function withoutContextId(value: JsonValue): JsonValue {
-    if (typeof value !== "object" || value === null || Array.isArray(value) || !("ctxId" in value)) return value;
-    const { ctxId: _ctxId, ...visible } = value;
-    return visible;
 }
 
 export { McpNativeToolResult, type McpEndpointResult } from "./call/Boundary.js";

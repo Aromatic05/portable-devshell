@@ -4,6 +4,10 @@ import test from "node:test";
 import {
     AgentTaskHandleRegistry,
     compactModelInputSchema,
+    normalizeModelInputSchema,
+    summarizeFileEditOperations,
+    toolSupportsRemoteInstance,
+    toolSupportsTaskHandles,
     type JsonValue,
 } from "@portable-devshell/shared";
 
@@ -228,4 +232,126 @@ test("AgentTaskHandleRegistry scopes handles by (instance, taskId), auto-fills m
         () => registry.resolveReference(1, "box-a"),
         /Task handle 1 belongs to the primary instance, not "box-a"/u,
     );
+});
+
+test("flattenRootObjectUnion merges discriminator const/enum values across variants", () => {
+    const taggedUnion: JsonValue = {
+        oneOf: [
+            {
+                additionalProperties: false,
+                properties: {
+                    command: { const: "list", type: "string" },
+                },
+                required: ["command"],
+                type: "object",
+            },
+            {
+                additionalProperties: false,
+                properties: {
+                    command: { const: "create", type: "string" },
+                    cwd: { type: "string" },
+                },
+                required: ["command"],
+                type: "object",
+            },
+            {
+                additionalProperties: false,
+                properties: {
+                    command: { enum: ["close", "list"], type: "string" },
+                    task: { type: "string" },
+                },
+                required: ["command", "task"],
+                type: "object",
+            },
+        ],
+    };
+
+    const flattened = normalizeModelInputSchema(taggedUnion) as {
+        additionalProperties?: boolean;
+        oneOf?: unknown;
+        properties?: Record<string, { const?: unknown; enum?: unknown[]; type?: string }>;
+        required?: string[];
+        type?: string;
+    };
+
+    assert.equal(flattened.type, "object");
+    assert.equal(flattened.oneOf, undefined);
+    assert.equal(flattened.additionalProperties, false);
+    assert.deepEqual(flattened.required, ["command"]);
+    assert.equal(flattened.properties?.command?.const, undefined);
+    assert.deepEqual(flattened.properties?.command?.enum, [
+        "list",
+        "create",
+        "close",
+    ]);
+    assert.equal(flattened.properties?.cwd?.type, "string");
+    assert.equal(flattened.properties?.task?.type, "string");
+});
+
+test("compactModelInputSchema flattens optional nullable anyOf both for scalar enums and general schemas", () => {
+    const schema: JsonValue = {
+        $defs: {
+            Mode: { enum: ["fast", "safe"], type: "string" },
+        },
+        properties: {
+            mode: { anyOf: [{ $ref: "#/$defs/Mode" }, { type: "null" }] },
+            note: {
+                anyOf: [{ type: "string" }, { type: "null" }],
+                description: "Optional note.",
+            },
+            requiredMode: { anyOf: [{ $ref: "#/$defs/Mode" }, { type: "null" }] },
+        },
+        required: ["requiredMode"],
+        type: "object",
+    };
+
+    const compacted = compactModelInputSchema(schema, {
+        flattenOptionalNullables: true,
+        preserveInputDescriptions: true,
+    }) as {
+        $defs?: unknown;
+        properties: Record<string, Record<string, unknown>>;
+    };
+
+    assert.equal(compacted.$defs, undefined);
+    assert.deepEqual(compacted.properties.mode, {
+        enum: ["fast", "safe"],
+        type: "string",
+    });
+    assert.deepEqual(compacted.properties.note, {
+        description: "Optional note.",
+        type: "string",
+    });
+    assert.ok(Array.isArray(compacted.properties.requiredMode?.anyOf));
+});
+
+test("summarizeFileEditOperations counts applied, failed, and camelCase notExecuted statuses", () => {
+    const summary = summarizeFileEditOperations([
+        { action: "patch", path: "a.ts", status: "applied", addedLines: 5, removedLines: 2 },
+        {
+            action: "patch",
+            path: "b.ts",
+            status: "failed",
+            error: { code: "file.conflict", message: "conflict at line 4" },
+        },
+        { action: "delete", path: "c.ts", status: "notExecuted" },
+        { action: "rewrite", path: "d.ts", status: "notExecuted" },
+    ]);
+
+    assert.deepEqual(summary, {
+        totalOperations: 4,
+        appliedOperations: 1,
+        failedOperations: 1,
+        notExecutedOperations: 2,
+        addedLines: 5,
+        removedLines: 2,
+        failures: ["b.ts: conflict at line 4"],
+    });
+    assert.equal(toolSupportsRemoteInstance("bash_run"), true);
+    assert.equal(toolSupportsRemoteInstance("devshell_file_read"), true);
+    assert.equal(toolSupportsRemoteInstance("code_eval"), false);
+    assert.equal(toolSupportsRemoteInstance("environ_info"), false);
+    assert.equal(toolSupportsTaskHandles("task_input"), true);
+    assert.equal(toolSupportsTaskHandles("devshell_task_manage"), true);
+    assert.equal(toolSupportsTaskHandles("bash_run"), false);
 });

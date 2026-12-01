@@ -1,4 +1,7 @@
-import type { JsonValue } from "@portable-devshell/shared";
+import {
+    summarizeFileEditOperations,
+    type JsonValue,
+} from "@portable-devshell/shared";
 import { isPresentationBinaryPayload, isPresentationSecretKey, redactPresentationText } from "./Presentation.js";
 
 export const mcpAppWidgetPayloadKey = "portable-devshell/widgetPayload";
@@ -8,23 +11,15 @@ export const mcpAppWidgetPayloadSchema = "portable-devshell.toolcall.v1";
 export function mcpAppFileEditSummary(output: unknown): Record<string, JsonValue> | undefined {
     if (typeof output !== "object" || output === null || !("operations" in output) ||
         !Array.isArray(output.operations)) return undefined;
-    const operations = output.operations.filter((item): item is Record<string, unknown> =>
-        typeof item === "object" && item !== null && !Array.isArray(item));
-    const failures = operations.filter((item) => item.status === "failed");
-    const lines = (key: string) => operations.reduce((sum, item) =>
-        sum + (typeof item[key] === "number" && Number.isFinite(item[key]) ? item[key] : 0), 0);
+    const summary = summarizeFileEditOperations(output.operations, {
+        sanitize: redactPresentationText,
+    });
     return {
-        totalOperations: operations.length,
-        failedOperations: failures.length,
-        addedLines: lines("addedLines"),
-        removedLines: lines("removedLines"),
-        failures: failures.slice(0, 5).map((item) => {
-            const error = typeof item.error === "object" && item.error !== null
-                ? item.error as Record<string, unknown> : {};
-            return [item.path, error.message ?? error.code ?? "This operation failed"]
-                .filter((value): value is string => typeof value === "string")
-                .map((value) => redactPresentationText(value).slice(0, 300)).join(": ");
-        }),
+        totalOperations: summary.totalOperations,
+        failedOperations: summary.failedOperations,
+        addedLines: summary.addedLines,
+        removedLines: summary.removedLines,
+        failures: summary.failures,
     };
 }
 
