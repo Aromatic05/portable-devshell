@@ -114,6 +114,25 @@ importers:
         specifier: workspace:*
         version: link:../../packages/shared
 
+  extensions/computer:
+    dependencies:
+      '@jitl/quickjs-ng-wasmfile-release-sync':
+        specifier: ^0.32.0
+        version: 0.32.0
+      '@portable-devshell/extension':
+        specifier: workspace:*
+        version: link:../../packages/extension
+      quickjs-emscripten:
+        specifier: ^0.32.0
+        version: 0.32.0
+    devDependencies:
+      '@portable-devshell/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      vite:
+        specifier: ^8.3.0
+        version: 8.3.0(@types/node@24.13.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.13)(yaml@2.9.0)
+
   extensions/direnv:
     dependencies:
       '@portable-devshell/extension':

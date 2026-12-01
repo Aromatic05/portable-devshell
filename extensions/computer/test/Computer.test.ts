@@ -1,0 +1,438 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { afterEach, describe, it } from "node:test";
+import type {
+    ExtensionCapabilities,
+    ExtensionContext,
+    ExtensionJsonValue,
+    ExtensionPoint,
+    ExtensionPointDeclaration,
+} from "@portable-devshell/extension";
+import { modelCommands, nativeCommands } from "@portable-devshell/extension/cli";
+import { objects as codeObjects, type CodeObjectBinding } from "@portable-devshell/extension/code";
+import type {
+    ExtensionDatabaseConnection,
+    ExtensionSqlRow,
+    ExtensionSqlValue,
+} from "@portable-devshell/extension/database";
+import type { ExtensionWorkerProcess } from "@portable-devshell/extension/worker";
+import {
+    FrameEncoding,
+    WireDecoder,
+    WireKind,
+    decodeFrame,
+    decodeMessage,
+    encodeFrame,
+    encodeMessage,
+} from "../src/Wire.js";
+import { ComputerStore } from "../src/Store.js";
+import { ComputerSession } from "../src/Session.js";
+import { activate, deactivate } from "../src/index.js";
+
+function createSqliteConnection(): ExtensionDatabaseConnection {
+    const db = new DatabaseSync(":memory:");
+    const connection: ExtensionDatabaseConnection = {
+        async exec(sql: string): Promise<void> {
+            db.exec(sql);
+        },
+        async get<T extends ExtensionSqlRow>(
+            sql: string,
+            parameters: readonly ExtensionSqlValue[] = [],
+        ): Promise<T | undefined> {
+            return db.prepare(sql).get(...(parameters as SQLInputValue[])) as T | undefined;
+        },
+        async all<T extends ExtensionSqlRow>(
+            sql: string,
+            parameters: readonly ExtensionSqlValue[] = [],
+        ): Promise<T[]> {
+            return db.prepare(sql).all(...(parameters as SQLInputValue[])) as T[];
+        },
+        async run(sql: string, parameters: readonly ExtensionSqlValue[] = []): Promise<number> {
+            return Number(db.prepare(sql).run(...(parameters as SQLInputValue[])).changes);
+        },
+        async transaction<T>(
+            operation: (conn: ExtensionDatabaseConnection) => Promise<T>,
+        ): Promise<T> {
+            db.exec("BEGIN");
+            try {
+                const value = await operation(connection);
+                db.exec("COMMIT");
+                return value;
+            } catch (error) {
+                db.exec("ROLLBACK");
+                throw error;
+            }
+        },
+        async close(): Promise<void> {
+            db.close();
+        },
+    };
+    return connection;
+}
+
+class FakeHelperProcess implements ExtensionWorkerProcess {
+    readonly #incoming: (Uint8Array | undefined)[] = [];
+    readonly #waiters: ((chunk: Uint8Array | undefined) => void)[] = [];
+    readonly #decoder = new WireDecoder();
+    readonly received: Array<{ id?: number; op?: string; args?: ExtensionJsonValue }> = [];
+    closed = false;
+
+    constructor(
+        private readonly handler: (
+            req: { id?: number; op?: string; args?: ExtensionJsonValue },
+            push: (packet: Uint8Array) => void,
+        ) => void,
+    ) {}
+
+    push(packet: Uint8Array): void {
+        const waiter = this.#waiters.shift();
+        if (waiter !== undefined) waiter(packet);
+        else this.#incoming.push(packet);
+    }
+
+    async write(chunk: Uint8Array): Promise<void> {
+        for (const rec of this.#decoder.push(chunk)) {
+            if (rec.kind === WireKind.message) {
+                const req = decodeMessage(rec) as {
+                    id?: number;
+                    op?: string;
+                    args?: ExtensionJsonValue;
+                };
+                this.received.push(req);
+                this.handler(req, (packet) => this.push(packet));
+            }
+        }
+    }
+
+    async read(): Promise<Uint8Array | undefined> {
+        if (this.#incoming.length > 0) return this.#incoming.shift();
+        if (this.closed) return undefined;
+        return await new Promise<Uint8Array | undefined>((resolve) => {
+            this.#waiters.push(resolve);
+        });
+    }
+
+    async finish(): Promise<void> {
+        await this.close();
+    }
+
+    async close(): Promise<void> {
+        if (this.closed) return;
+        this.closed = true;
+        while (this.#waiters.length > 0) {
+            this.#waiters.shift()?.(undefined);
+        }
+    }
+}
+
+function createMockContext(dir: string, capabilities: ExtensionCapabilities) {
+    const bindings = new Map<string, unknown>();
+    const context: ExtensionContext = {
+        capabilities,
+        config: {
+            get: () => undefined,
+            onDidChange: () => ({ dispose() {} }),
+            set: async () => undefined,
+        } as never,
+        extensionId: "computer",
+        logger: {
+            debug() {},
+            error() {},
+            info() {},
+            warn() {},
+        },
+        paths: {
+            codeDirectory: dir,
+            dataDirectory: dir,
+            runtimeDirectory: dir,
+            stateDirectory: dir,
+        },
+        register<D extends ExtensionPointDeclaration, B>(
+            point: ExtensionPoint<D, B>,
+            id: string,
+            binding: B,
+        ) {
+            bindings.set(`${point.id}:${id}`, binding);
+            return { dispose() {} };
+        },
+        subscriptions: [],
+    } as unknown as ExtensionContext;
+
+    return {
+        context,
+        getBinding<T>(point: ExtensionPoint<ExtensionPointDeclaration, unknown>, id: string): T {
+            const value = bindings.get(`${point.id}:${id}`);
+            assert.ok(value !== undefined, `missing binding ${point.id}:${id}`);
+            return value as T;
+        },
+    };
+}
+
+const tempDirs: string[] = [];
+afterEach(async () => {
+    await deactivate();
+    while (tempDirs.length > 0) {
+        const dir = tempDirs.pop()!;
+        await rm(dir, { force: true, recursive: true }).catch(() => undefined);
+    }
+});
+
+describe("Wire framing", () => {
+    it("round-trips messages and DPI-scaled frames split across arbitrary chunks", () => {
+        const msg = encodeMessage({ id: 1, op: "observe" });
+        const frame = encodeFrame(1920, 1080, new Uint8Array([0xff, 0xd8, 0xff]), {
+            encoding: FrameEncoding.jpeg,
+            scale: 1.5,
+        });
+        const combined = new Uint8Array(msg.length + frame.length);
+        combined.set(msg, 0);
+        combined.set(frame, msg.length);
+
+        const decoder = new WireDecoder();
+        const records = [
+            ...decoder.push(combined.subarray(0, 3)),
+            ...decoder.push(combined.subarray(3, msg.length + 7)),
+            ...decoder.push(combined.subarray(msg.length + 7)),
+        ];
+        assert.equal(records.length, 2);
+        assert.deepEqual(decodeMessage(records[0]!), { id: 1, op: "observe" });
+        const decoded = decodeFrame(records[1]!.data);
+        assert.equal(decoded.width, 1920);
+        assert.equal(decoded.height, 1080);
+        assert.equal(decoded.scale, 1.5);
+        assert.equal(decoded.encoding, FrameEncoding.jpeg);
+        assert.deepEqual([...decoded.payload], [0xff, 0xd8, 0xff]);
+    });
+});
+
+describe("ComputerStore", () => {
+    it("persists runtime, control mode, and prunes actions beyond retention cap", async () => {
+        const store = new ComputerStore(createSqliteConnection(), {
+            maxActionsPerInstance: 3,
+        });
+        await store.initialize();
+        await store.setRuntime({
+            executable: "bin/devshell-computer-helper",
+            generation: "g1",
+            instance: "niri-box",
+        });
+        assert.equal((await store.runtime("niri-box"))?.generation, "g1");
+        assert.equal(await store.controlMode("niri-box"), "shared");
+        await store.setControlMode("niri-box", "human");
+        assert.equal(await store.controlMode("niri-box"), "human");
+
+        for (let i = 1; i <= 5; i++) {
+            await store.recordAction({
+                action: `act-${i}`,
+                actor: "model",
+                instance: "niri-box",
+                ok: true,
+                revision: i,
+            });
+        }
+        const actions = await store.actions("niri-box", 10);
+        assert.equal(actions.length, 3);
+        assert.deepEqual(
+            actions.map((a) => a.action),
+            ["act-5", "act-4", "act-3"],
+        );
+    });
+});
+
+describe("ComputerSession takeover, revision, and on-demand screencast", () => {
+    it("enforces human takeover, expectedRevision, and toggles cast only while viewers are attached", async () => {
+        const helper = new FakeHelperProcess((req, push) => {
+            if (req.op === "cast") {
+                push(encodeMessage({ id: req.id, result: req.args ?? null }));
+                const args = req.args as { enabled?: boolean } | undefined;
+                if (args?.enabled) {
+                    push(encodeFrame(1280, 720, new Uint8Array([1, 2, 3]), { scale: 1 }));
+                }
+                return;
+            }
+            push(encodeMessage({ id: req.id, result: { ok: true } }));
+        });
+        const session = new ComputerSession(helper, () => {});
+        try {
+            assert.equal(session.revision, 1);
+            session.setControlMode("human");
+            assert.equal(session.revision, 2);
+
+            assert.throws(
+                () => session.assertWriteAllowed({ actor: "model" }),
+                (err: unknown) =>
+                    err instanceof Error &&
+                    (err as { code?: string }).code === "computer.human_takeover",
+            );
+
+            session.setControlMode("shared");
+            assert.equal(session.revision, 3);
+            assert.throws(
+                () => session.assertWriteAllowed({ actor: "model", expectedRevision: 2 }),
+                (err: unknown) =>
+                    err instanceof Error &&
+                    (err as { code?: string }).code === "computer.stale_observation",
+            );
+            session.assertWriteAllowed({ actor: "model", expectedRevision: 3 });
+
+            // On-demand screencast starts on viewer attach and stops on abort
+            const ac = new AbortController();
+            const frames: Uint8Array[] = [];
+            for await (const frame of session.frames(ac.signal)) {
+                frames.push(frame);
+                ac.abort();
+            }
+            assert.equal(frames.length, 1);
+            assert.deepEqual(
+                helper.received.filter((r) => r.op === "cast").map((r) => r.args),
+                [{ enabled: true }, { enabled: false }],
+            );
+        } finally {
+            await session.close();
+        }
+    });
+});
+
+describe("Computer extension code.objects and CLI run JS sandbox", () => {
+    it("supports devshell.computer handles, takeover, and devshell computer run QuickJS scripts", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "devshell-computer-ext-"));
+        tempDirs.push(dir);
+        const db = createSqliteConnection();
+        const store = new ComputerStore(db);
+        await store.initialize();
+        await store.setRuntime({
+            executable: "bin/devshell-computer-helper",
+            generation: "g1",
+            instance: "niri-box",
+        });
+
+        const helper = new FakeHelperProcess((req, push) => {
+            if (req.op === "windows") {
+                push(
+                    encodeMessage({
+                        id: req.id,
+                        result: [{ appId: "code", focused: true, id: "w_1", title: "VS Code" }],
+                    }),
+                );
+                return;
+            }
+            if (req.op === "observe") {
+                push(
+                    encodeMessage({
+                        id: req.id,
+                        result: {
+                            nodes: [{ name: "Run", ref: "e12", role: "push-button" }],
+                            window: (req.args as Record<string, unknown>)?.windowId ?? "w_1",
+                        },
+                    }),
+                );
+                return;
+            }
+            if (req.op === "act") {
+                push(
+                    encodeMessage({
+                        id: req.id,
+                        result: {
+                            ok: true,
+                            received: req.args ?? null,
+                        },
+                    }),
+                );
+                return;
+            }
+            push(encodeMessage({ id: req.id, result: { ok: true } }));
+        });
+
+        const { context, getBinding } = createMockContext(dir, {
+            database: { async open() { return db; } },
+            workerProcesses: {
+                async start() {
+                    return helper;
+                },
+            },
+        });
+        await activate(context);
+
+        const binding = getBinding<CodeObjectBinding>(codeObjects, "computer");
+        const modelCli = getBinding<
+            (argv: readonly string[], ctx: Record<string, unknown>) => Promise<{ kind: string; value?: unknown }>
+        >(modelCommands, "computer");
+        const nativeCli = getBinding<
+            (argv: readonly string[], ctx: Record<string, unknown>) => Promise<{ kind: string; value?: unknown }>
+        >(nativeCommands, "computer");
+        const signal = new AbortController().signal;
+
+        // 1. Code Mode injected object + scoped window handle
+        const codeCtx = {
+            audience: "model" as const,
+            instance: "niri-box",
+            localOwner: false,
+            parentCallId: "call-1",
+            requestId: "req-1",
+            signal,
+        };
+        const handleId = await binding.openHandle?.({ windowId: "w_1" }, codeCtx);
+        assert.ok(typeof handleId === "string");
+        const snap = (await binding.invokeHandle?.(handleId, "observe", {}, codeCtx)) as {
+            nodes: Array<{ ref: string }>;
+            revision: number;
+            window: string;
+        };
+        assert.equal(snap.window, "w_1");
+        assert.equal(snap.revision, 1);
+
+        const acted = (await binding.invokeHandle?.(
+            handleId,
+            "act",
+            { action: "click", expectedRevision: snap.revision, ref: "e12" },
+            codeCtx,
+        )) as { ok: boolean; revision: number; received: { windowId: string; ref: string } };
+        assert.equal(acted.ok, true);
+        assert.equal(acted.revision, 2);
+        assert.equal(acted.received.windowId, "w_1");
+        await binding.closeHandle?.(handleId);
+
+        // 2. Non-Code-Mode CLI JS runner (`devshell computer run`)
+        const ran = await modelCli(
+            [
+                "run",
+                `
+                const wins = await computer.windows();
+                const w = computer(wins[0].id);
+                const s = await w.observe();
+                console.log("saw", s.nodes.length);
+                const res = await w.act({ ref: s.nodes[0].ref, action: "click", expectedRevision: s.revision });
+                return { title: wins[0].title, revision: res.revision };
+                `,
+            ],
+            { instance: "niri-box", requestId: "req-run", signal },
+        );
+        assert.equal(ran.kind, "json");
+        assert.deepEqual(ran.value, {
+            logs: ["saw 1"],
+            value: { revision: 3, title: "VS Code" },
+        });
+
+        // 3. Human takeover blocks model writes, while model CLI cannot call takeover itself
+        await assert.rejects(
+            modelCli(["takeover"], { instance: "niri-box", requestId: "req-bad", signal }),
+            /require the user/u,
+        );
+        await nativeCli(["--instance", "niri-box", "takeover"], {
+            localOwner: true,
+            requestId: "req-owner",
+            signal,
+        });
+        await assert.rejects(
+            Promise.resolve(
+                binding.invoke("act", { action: "click", ref: "e12" }, codeCtx),
+            ),
+            (err: unknown) =>
+                err instanceof Error &&
+                (err as { code?: string }).code === "computer.human_takeover",
+        );
+    });
+});

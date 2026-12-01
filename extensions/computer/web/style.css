@@ -1,0 +1,68 @@
+* { box-sizing: border-box; }
+html, body {
+    margin: 0;
+    height: 100%;
+    background: #111318;
+    color: #e6ebf5;
+    font-family: system-ui, -apple-system, sans-serif;
+    display: flex;
+    flex-direction: column;
+}
+.toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: #1a1e26;
+    border-bottom: 1px solid #2b313e;
+}
+.group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.brand { font-weight: 600; }
+button, select {
+    background: #252b37;
+    color: #e6ebf5;
+    border: 1px solid #3a4254;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 13px;
+    cursor: pointer;
+}
+button:hover { background: #31394a; }
+.badge {
+    font-family: ui-monospace, monospace;
+    font-size: 12px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: #263248;
+    color: #8ab4f8;
+}
+.stage {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 8px;
+}
+#desktop-canvas {
+    max-width: 100%;
+    max-height: 100%;
+    background: #000;
+    border: 1px solid #2b313e;
+    border-radius: 6px;
+    outline: none;
+}
+#desktop-canvas:focus { border-color: #60a5fa; }
+.statusbar {
+    padding: 6px 12px;
+    font-size: 12px;
+    color: #9aa4b8;
+    background: #161920;
+    border-top: 1px solid #2b313e;
+}
