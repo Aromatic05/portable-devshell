@@ -4,8 +4,30 @@ import { parseSource, type BrowserSource } from "./Source.js";
 export type BrowserTarget = { instance: string; profile: string };
 export type RuntimeRow = { instance: string; generation: string; executable: string };
 
+export interface BrowserStoreOptions {
+    maxActionsPerProfile?: number;
+    maxRequestsPerProfile?: number;
+}
+
+const DEFAULT_MAX_ACTIONS_PER_PROFILE = 1_000;
+const DEFAULT_MAX_REQUESTS_PER_PROFILE = 2_000;
+
+function normalizeLimit(value: number | undefined, fallback: number): number {
+    if (value === undefined) return fallback;
+    if (!Number.isInteger(value) || value < 1) {
+        throw new RangeError("Browser store retention limit must be a positive integer.");
+    }
+    return value;
+}
+
 export class BrowserStore {
-    constructor(private readonly db: ExtensionDatabaseConnection) {}
+    private readonly maxActionsPerProfile: number;
+    private readonly maxRequestsPerProfile: number;
+
+    constructor(private readonly db: ExtensionDatabaseConnection, options: BrowserStoreOptions = {}) {
+        this.maxActionsPerProfile = normalizeLimit(options.maxActionsPerProfile, DEFAULT_MAX_ACTIONS_PER_PROFILE);
+        this.maxRequestsPerProfile = normalizeLimit(options.maxRequestsPerProfile, DEFAULT_MAX_REQUESTS_PER_PROFILE);
+    }
 
     async initialize(): Promise<void> {
         await this.db.exec("CREATE TABLE IF NOT EXISTS runtimes (instance TEXT PRIMARY KEY, generation TEXT NOT NULL, executable TEXT NOT NULL)");
@@ -13,6 +35,8 @@ export class BrowserStore {
         await this.db.exec("CREATE TABLE IF NOT EXISTS profile_sources (instance TEXT NOT NULL, profile TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY(instance, profile))");
         await this.db.exec("CREATE TABLE IF NOT EXISTS actions (id INTEGER PRIMARY KEY, instance TEXT, profile TEXT, action TEXT, at INTEGER, ok INTEGER)");
         await this.db.exec("CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY, instance TEXT, profile TEXT, method TEXT, url TEXT, status INTEGER, at INTEGER)");
+        await this.db.exec("CREATE INDEX IF NOT EXISTS idx_actions_instance_profile_id ON actions (instance, profile, id)");
+        await this.db.exec("CREATE INDEX IF NOT EXISTS idx_requests_instance_profile_id ON requests (instance, profile, id)");
     }
 
     runtime(instance: string): Promise<RuntimeRow | undefined> {
@@ -47,16 +71,33 @@ export class BrowserStore {
     }
 
     async removeProfile(target: BrowserTarget): Promise<void> {
-        await this.db.run("DELETE FROM profile_sources WHERE instance=? AND profile=?", [target.instance, target.profile]);
-        await this.db.run("DELETE FROM profiles WHERE instance=? AND profile=?", [target.instance, target.profile]);
+        const params = [target.instance, target.profile];
+        await this.db.run("DELETE FROM actions WHERE instance=? AND profile=?", params);
+        await this.db.run("DELETE FROM requests WHERE instance=? AND profile=?", params);
+        await this.db.run("DELETE FROM profile_sources WHERE instance=? AND profile=?", params);
+        await this.db.run("DELETE FROM profiles WHERE instance=? AND profile=?", params);
     }
 
     async action(target: BrowserTarget, action: string, ok: boolean): Promise<void> {
-        await this.db.run("INSERT INTO actions (instance,profile,action,at,ok) VALUES (?,?,?,?,?)", [target.instance, target.profile, action, Date.now(), Number(ok)]);
+        await this.db.run(
+            "INSERT INTO actions (instance,profile,action,at,ok) VALUES (?,?,?,?,?)",
+            [target.instance, target.profile, action, Date.now(), Number(ok)],
+        );
+        await this.db.run(
+            "DELETE FROM actions WHERE instance=? AND profile=? AND id <= (SELECT id FROM actions WHERE instance=? AND profile=? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+            [target.instance, target.profile, target.instance, target.profile, this.maxActionsPerProfile],
+        );
     }
 
     async request(target: BrowserTarget, event: { method: string; url: string; status: number }): Promise<void> {
-        await this.db.run("INSERT INTO requests (instance,profile,method,url,status,at) VALUES (?,?,?,?,?,?)", [target.instance, target.profile, event.method, event.url, event.status, Date.now()]);
+        await this.db.run(
+            "INSERT INTO requests (instance,profile,method,url,status,at) VALUES (?,?,?,?,?,?)",
+            [target.instance, target.profile, event.method, event.url, event.status, Date.now()],
+        );
+        await this.db.run(
+            "DELETE FROM requests WHERE instance=? AND profile=? AND id <= (SELECT id FROM requests WHERE instance=? AND profile=? ORDER BY id DESC LIMIT 1 OFFSET ?)",
+            [target.instance, target.profile, target.instance, target.profile, this.maxRequestsPerProfile],
+        );
     }
 
     actions(target: BrowserTarget) {

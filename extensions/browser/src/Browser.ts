@@ -11,6 +11,13 @@ export function identity(target: BrowserTarget): string {
     return JSON.stringify([target.instance, target.profile]);
 }
 
+function requireCapability<T>(capability: T | undefined, name: string): T {
+    if (capability === undefined) {
+        throw new Error(`Browser extension requires the "${name}" capability.`);
+    }
+    return capability;
+}
+
 export class BrowserRuntime {
     readonly #sessions = new Map<string, Promise<BrowserSession>>();
     readonly #transitions = new Map<string, Promise<unknown>>();
@@ -22,13 +29,13 @@ export class BrowserRuntime {
     }
 
     async install(instance: string, directory: string, signal: AbortSignal): Promise<ExtensionJsonValue> {
-        const assets = this.context.capabilities.assets!;
+        const assets = requireCapability(this.context.capabilities.assets, "assets");
         const bundle = await assets.installDirectory(directory);
         return this.useRuntime(instance, bundle.generation, signal);
     }
 
     async useRuntime(instance: string, generation: string, signal: AbortSignal): Promise<ExtensionJsonValue> {
-        const assets = this.context.capabilities.assets!;
+        const assets = requireCapability(this.context.capabilities.assets, "assets");
         const bundle = await assets.resolveBundle(generation);
         if (!bundle) throw new Error("Browser runtime bundle is not installed.");
         const manifest = JSON.parse(await readFile(join(bundle.directory, "runtime.json"), "utf8")) as { executable: string };
@@ -57,12 +64,13 @@ export class BrowserRuntime {
     }
 
     async #probe(instance: string, generation: string, executable: string, signal: AbortSignal): Promise<void> {
-        const process = await this.context.capabilities.workerProcesses!.start({
+        const workerProcesses = requireCapability(this.context.capabilities.workerProcesses, "workerProcesses");
+        const process = await workerProcesses.start({
             instance, executable: { collection: "runtime", key: generation, path: executable },
             args: [{ collection: "runtime", key: generation, path: "helper.mjs" }, "--probe"],
         }, signal);
         const probe = new BrowserSession(process, async () => {}, () => {});
-        try { await probe.request("probe"); }
+        try { await probe.request("probe", null, { signal }); }
         finally { await probe.close(); }
     }
 
@@ -108,7 +116,8 @@ export class BrowserRuntime {
         const runtime = await this.store.runtime(target.instance);
         if (runtime === undefined) throw new Error("Install a Browser runtime for this instance first.");
         const root = { collection: "runtime", key: runtime.generation };
-        const process = await this.context.capabilities.workerProcesses!.start({
+        const workerProcesses = requireCapability(this.context.capabilities.workerProcesses, "workerProcesses");
+        const process = await workerProcesses.start({
             instance: target.instance,
             executable: { ...root, path: runtime.executable },
             args: [{ ...root, path: "helper.mjs" }, { collection: "profiles", key: target.profile }],
@@ -237,7 +246,7 @@ export class BrowserRuntime {
     async exportFile(target: BrowserTarget, name: string, workspace: string, destination: string): Promise<ExtensionJsonValue> {
         if (!destination || destination.startsWith("/") || destination.includes("\\") || destination.split("/").some(part => part === "..") || posix.isAbsolute(destination))
             throw new Error("Destination must be a relative path in the model workspace.");
-        const artifacts = this.context.capabilities.artifacts!;
+        const artifacts = requireCapability(this.context.capabilities.artifacts, "artifacts");
         const transfer = await artifacts.startTransfer({
             authorityInstance: target.instance, source: await this.#source(target, name),
             target: { instance: target.instance, workspace, path: './' + destination.replace(/^\.\//, '') },
@@ -248,17 +257,22 @@ export class BrowserRuntime {
     }
 
     async shareFile(target: BrowserTarget, name: string): Promise<ExtensionJsonValue> {
-        const share = await this.context.capabilities.artifacts!.createShare({
+        const artifacts = requireCapability(this.context.capabilities.artifacts, "artifacts");
+        const share = await artifacts.createShare({
             authorityInstance: target.instance, source: await this.#source(target, name), expiresInSeconds: 300,
         });
         return { url: share.url, name: share.downloadName };
     }
 
     async retire(instance?: string): Promise<void> {
-        const sessions = [...this.#sessions.entries()].filter(([key]) => instance === undefined || (JSON.parse(key) as string[])[0] === instance);
-        await Promise.allSettled(sessions.map(async ([key, pending]) => {
-            try { await (await pending).close(); }
-            finally { if (this.#sessions.get(key) === pending) this.#sessions.delete(key); }
-        }));
+        const keys = new Set<string>([...this.#sessions.keys(), ...this.#transitions.keys()]);
+        const targets: BrowserTarget[] = [];
+        for (const key of keys) {
+            const [sessionInstance, profile] = JSON.parse(key) as [string, string];
+            if (instance === undefined || sessionInstance === instance) {
+                targets.push({ instance: sessionInstance, profile });
+            }
+        }
+        await Promise.allSettled(targets.map(target => this.#transition(target, () => this.#close(target))));
     }
 }
