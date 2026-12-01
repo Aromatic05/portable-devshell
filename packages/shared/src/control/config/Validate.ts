@@ -211,6 +211,33 @@ function validateGlobalMcp(config: ControlConfig): void {
     if (config.mcp.publicBaseUrl !== undefined) {
         parseUrl(config.mcp.publicBaseUrl, ["mcp", "publicBaseUrl"]);
     }
+    if (config.mcp.additionalBaseUrls !== undefined) {
+        for (const [index, entry] of config.mcp.additionalBaseUrls.entries()) {
+            const path = ["mcp", "additionalBaseUrls", index] as const;
+            const parsed = parseUrl(entry, path);
+            if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+                throw configInputError(
+                    "semantic",
+                    path,
+                    "config.url.protocol",
+                    "must use http or https",
+                );
+            }
+            if (
+                parsed.username.length > 0 ||
+                parsed.password.length > 0 ||
+                parsed.search.length > 0 ||
+                parsed.hash.length > 0
+            ) {
+                throw configInputError(
+                    "semantic",
+                    path,
+                    "config.url.invalid",
+                    "must not contain credentials, query parameters, or fragments",
+                );
+            }
+        }
+    }
     const budget = config.mcp.modelOutput;
     if (budget !== undefined) {
         const check = (value: number, path: string[]) => {

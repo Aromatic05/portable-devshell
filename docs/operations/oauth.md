@@ -28,7 +28,11 @@ enabled = true
 listenHost = "127.0.0.1"
 listenPort = 17890
 publicBaseUrl = "https://devshell.example.com"
+# 可选：除 publicBaseUrl 与当前监听地址外，额外允许作为 OAuth resource 的受信任来源
+# additionalBaseUrls = ["https://devshell.tailnet.ts.net", "http://10.50.250.105:17890"]
 ```
+
+当 `listenPort > 0` 时，OAuth 受保护资源会自动把当前监听绑定的本地 origin（如 `http://127.0.0.1:17890` 与 `http://localhost:17890`）加入受信任 resource 白名单；如需额外域名或内网 IP，可在 `[mcp].additionalBaseUrls` 中显式声明。所有来源共享同一个 canonical OAuth `issuer`（`publicBaseUrl`），Protected Resource Metadata 与 401 `WWW-Authenticate` 按请求的受信任来源返回对应 `resource`，且 token `aud` 在不同来源之间严格隔离；带代理转发头或来自非 loopback 对端的请求不会匹配本地 loopback alias。
 
 endpoint 的 MCP auth 仍由 instance 选择；全局文件同时管理 Listener/public URL 与 OAuth approval 模式、token。fresh `devshell init` 使用 token 模式并输出 approval token，用于浏览器授权页确认。全局配置可以包含：
 

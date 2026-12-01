@@ -11,6 +11,7 @@ import type { McpToolProvenanceRecorder } from "../protocol/tool/Provenance.js";
 import type { McpToolSource } from "../protocol/tool/Source.js";
 import type { McpServer } from "./index.js";
 import { createMcpRouteEntries, McpProtocolRoute } from "../protocol/Route.js";
+import { buildLocalBindOrigins } from "../protocol/ResourceOrigin.js";
 import { McpExtensionRegistry } from "../protocol/extension/Registry.js";
 import type { McpEndpointOptions } from "../protocol/Endpoint.js";
 import { McpAppRoute } from "../mcpapp/Route.js";
@@ -27,6 +28,7 @@ export interface McpHostInstanceConfig {
 }
 
 export interface McpHostConfig {
+    additionalBaseUrls?: readonly string[];
     instances: readonly McpHostInstanceConfig[];
     listenHost: string;
     listenPort: number;
@@ -59,6 +61,11 @@ export class McpHost {
         this.#runtimeState = state;
         this.#contexts = state.context;
         const configuredOAuth = oauthConfig(config.instances);
+        const trustProxy = isLoopbackHost(config.listenHost);
+        const localBindOrigins = buildLocalBindOrigins(
+            config.listenHost,
+            config.listenPort,
+        );
         this.#oauth =
             config.publicBaseUrl !== undefined && config.storageDir !== undefined
                 ? this.#runtimeState.oauthResource(
@@ -66,15 +73,20 @@ export class McpHost {
                       config.publicBaseUrl,
                       config.storageDir,
                       config.oauthApproval ?? { mode: "tui" },
-                      isLoopbackHost(config.listenHost),
+                      trustProxy,
                   )
                 : undefined;
 
         this.#httpServer = http.acquire({ listenHost: config.listenHost, listenPort: config.listenPort });
         this.#protocol = new McpProtocolRoute(this.#httpServer, {
+            ...(config.additionalBaseUrls === undefined
+                ? {}
+                : { additionalBaseUrls: config.additionalBaseUrls }),
+            ...(localBindOrigins.length === 0 ? {} : { localBindOrigins }),
             ...(this.#oauth === undefined ? {} : { oauth: this.#oauth }),
             ...(config.publicBaseUrl === undefined ? {} : { publicBaseUrl: config.publicBaseUrl }),
             ...(config.requestLogger === undefined ? {} : { requestLogger: config.requestLogger }),
+            trustProxy,
         });
 
         for (const instance of config.instances) {

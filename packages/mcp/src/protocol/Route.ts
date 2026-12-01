@@ -11,6 +11,10 @@ import type { McpOAuthProtectedResource } from "../oauth/Route.js";
 import { McpEndpointBinding } from "./Binding.js";
 import type { McpEndpointOptions } from "./Endpoint.js";
 import { McpEndpoint } from "./Endpoint.js";
+import {
+    resolveResourceOriginCandidates,
+    selectResourceUrlForRequest,
+} from "./ResourceOrigin.js";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024;
 const MCP_DRAIN_TIMEOUT_MS = 5_000;
@@ -51,20 +55,29 @@ export class McpProtocolRoute {
     readonly #http: McpHttpRoute;
     readonly #oauth?: McpOAuthProtectedResource;
     readonly #publicBaseUrl?: string;
+    readonly #additionalBaseUrls: readonly string[];
+    readonly #localBindOrigins: readonly string[];
+    readonly #trustProxy: boolean;
     readonly #requestLogger?: (line: string) => void;
     #active = false;
 
     constructor(
         http: McpHttpRoute,
         options: {
+            additionalBaseUrls?: readonly string[];
+            localBindOrigins?: readonly string[];
             oauth?: McpOAuthProtectedResource;
             publicBaseUrl?: string;
             requestLogger?: (line: string) => void;
+            trustProxy?: boolean;
         } = {},
     ) {
         this.#http = http;
         this.#oauth = options.oauth;
         this.#publicBaseUrl = options.publicBaseUrl;
+        this.#additionalBaseUrls = [...(options.additionalBaseUrls ?? [])];
+        this.#localBindOrigins = [...(options.localBindOrigins ?? [])];
+        this.#trustProxy = options.trustProxy ?? false;
         this.#requestLogger = options.requestLogger;
     }
 
@@ -188,14 +201,19 @@ export class McpProtocolRoute {
     #mount(entry: McpHostRouteEntry): () => void {
         const { auth, binding, path } = entry;
         const releases: Array<() => void> = [];
-        const resourceUrl = this.#publicBaseUrl === undefined ? undefined : new URL(this.#publicBaseUrl);
-        if (resourceUrl !== undefined) {
-            const pathname = resourceUrl.pathname === "/" ? "" : resourceUrl.pathname.replace(/\/+$/u, "");
-            resourceUrl.pathname = `${pathname}${path.startsWith("/") ? path : `/${path}`}`;
-            resourceUrl.search = "";
-            resourceUrl.hash = "";
-        }
+        const resourceCandidates =
+            this.#publicBaseUrl === undefined
+                ? []
+                : resolveResourceOriginCandidates({
+                      additionalBaseUrls: this.#additionalBaseUrls,
+                      localBindOrigins: this.#localBindOrigins,
+                      path,
+                      publicBaseUrl: this.#publicBaseUrl,
+                  });
+        const resourceUrl = resourceCandidates[0]?.url;
         const requestPath = resourceUrl?.pathname ?? path;
+        const resolveRequestResourceUrl = (request: IncomingMessage): URL =>
+            selectResourceUrlForRequest(request, resourceCandidates, this.#trustProxy);
         let released = false;
         const releaseAll = () => {
             if (released) return;
@@ -204,24 +222,33 @@ export class McpProtocolRoute {
         };
         try {
             if (auth?.provider === "oauth2" && this.#oauth !== undefined && resourceUrl !== undefined) {
-                releases.push(this.#oauth.registerResource(resourceUrl, auth.oauth2));
+                for (const candidate of resourceCandidates) {
+                    releases.push(this.#oauth.registerResource(candidate.url, auth.oauth2));
+                }
                 const metadata = `/.well-known/oauth-protected-resource${resourceUrl.pathname === "/" ? "" : resourceUrl.pathname}`;
                 releases.push(
-                    this.#http.registerRawRoute("get", metadata, (_request, response) => {
+                    this.#http.registerRawRoute("get", metadata, (request, response) => {
                         respond(
                             response,
                             200,
-                            this.#oauth!.protectedResourceMetadata(resourceUrl, auth.oauth2),
+                            this.#oauth!.protectedResourceMetadata(
+                                resolveRequestResourceUrl(request),
+                                auth.oauth2,
+                            ),
                         );
                     }),
                 );
             }
-            const oauthApp =
-                auth?.provider === "oauth2" && this.#oauth !== undefined && resourceUrl !== undefined
-                    ? express()
+            const oauthApps =
+                auth?.provider === "oauth2" && this.#oauth !== undefined && resourceCandidates.length > 0
+                    ? new Map(
+                          resourceCandidates.map((candidate) => {
+                              const app = express();
+                              app.use(this.#oauth!.requestAuthHandler(candidate.url, auth.oauth2));
+                              return [candidate.origin, app] as const;
+                          }),
+                      )
                     : undefined;
-            if (oauthApp !== undefined && auth?.provider === "oauth2")
-                oauthApp.use(this.#oauth!.requestAuthHandler(resourceUrl!, auth.oauth2));
             releases.push(
                 this.#http.registerMiddleware(requestPath, (request, response, next) => {
                     // An Express-based test listener strips the mounted prefix from
@@ -298,13 +325,21 @@ export class McpProtocolRoute {
                         });
                     };
                     if (auth?.provider === "oauth2") {
-                        if (this.#oauth === undefined || resourceUrl === undefined) {
+                        if (
+                            this.#oauth === undefined ||
+                            oauthApps === undefined ||
+                            resourceCandidates.length === 0
+                        ) {
                             respond(response, 503, { error: "OAuth authentication is unavailable" });
                             return;
                         }
+                        const matchedResourceUrl = resolveRequestResourceUrl(request);
+                        const oauthApp =
+                            oauthApps.get(matchedResourceUrl.origin) ??
+                            oauthApps.get(resourceCandidates[0]!.origin)!;
                         // The bearer verifier is Express middleware; adapt the
                         // native Control request without teaching HTTP about OAuth.
-                        oauthApp!(
+                        oauthApp(
                             request as Parameters<Express>[0],
                             response as Parameters<Express>[1],
                             dispatch,

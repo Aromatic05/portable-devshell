@@ -187,6 +187,7 @@ export interface ControlGlobalConfig {
         logLevel: string;
     };
     mcp: {
+        additionalBaseUrls?: string[];
         enabled: boolean;
         listenHost: string;
         listenPort: number;
@@ -407,6 +408,7 @@ export interface ConfigGlobalDraft {
         logLevel?: string;
     };
     mcp?: {
+        additionalBaseUrls?: string[] | null;
         enabled?: boolean;
         listenHost?: string;
         listenPort?: number;
@@ -469,6 +471,7 @@ export interface ConfigInstancePatch {
 }
 
 export interface ConfigMcpPatch {
+    additionalBaseUrls?: ConfigNullable<string[]>;
     enabled?: boolean;
     listenHost?: string;
     listenPort?: number;

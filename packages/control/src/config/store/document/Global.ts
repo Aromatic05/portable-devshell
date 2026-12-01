@@ -50,6 +50,7 @@ export class ControlGlobalTomlDocument {
                 logLevel: config.control.logLevel,
             },
             mcp: {
+                additionalBaseUrls: config.mcp.additionalBaseUrls,
                 enabled: config.mcp.enabled,
                 listenHost: config.mcp.listenHost,
                 listenPort: config.mcp.listenPort,

@@ -70,6 +70,13 @@ export function normalizeConfigGlobalDraft(
             logLevel: draft.control?.logLevel ?? "info",
         },
         mcp: {
+            ...(normalizeAdditionalBaseUrls(draft.mcp?.additionalBaseUrls) === undefined
+                ? {}
+                : {
+                      additionalBaseUrls: normalizeAdditionalBaseUrls(
+                          draft.mcp?.additionalBaseUrls,
+                      ),
+                  }),
             enabled: draft.mcp?.enabled ?? false,
             listenHost: mcpListenHost,
             listenPort: mcpListenPort,
@@ -341,6 +348,10 @@ export function applyConfigMcpPatch(
                           : patch.oauth2.token,
               });
     return {
+        additionalBaseUrls:
+            patch.additionalBaseUrls === undefined
+                ? current.additionalBaseUrls
+                : patch.additionalBaseUrls,
         enabled: patch.enabled ?? current.enabled,
         listenHost: patch.listenHost ?? current.listenHost,
         listenPort: patch.listenPort ?? current.listenPort,
@@ -806,6 +817,16 @@ function cloneNonEmptyRecord(
 
 function deduplicate<T>(values: readonly T[]): T[] {
     return [...new Set(values)];
+}
+
+function normalizeAdditionalBaseUrls(
+    values: readonly string[] | null | undefined,
+): string[] | undefined {
+    if (values === undefined || values === null) return undefined;
+    const normalized = deduplicate(
+        values.map((entry) => entry.trim()).filter((entry) => entry.length > 0),
+    );
+    return normalized.length === 0 ? undefined : normalized;
 }
 
 function applyNullable<T>(

@@ -828,6 +828,224 @@ test("OAuth carries the public prefix and does not reuse existing bare-route tok
     }
 });
 
+test("OAuth simultaneously serves bound local loopback origin, publicBaseUrl, and additionalBaseUrls with strict audience isolation", async () => {
+    const { createServer } = await import("node:net");
+    const freePort = await new Promise<number>((resolve, reject) => {
+        const probe = createServer();
+        probe.once("error", reject);
+        probe.listen(0, "127.0.0.1", () => {
+            const addr = probe.address();
+            const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+            probe.close((closeError) => (closeError ? reject(closeError) : resolve(port)));
+        });
+    });
+
+    const storageDir = await createTestTempDirectory("mcp-multi-origin");
+    const oauthConfig = { requiredScopes: ["mcp"], resourceName: "aromatic" };
+    const publicOrigin = "https://dev.example.test";
+    const altOrigin = "https://alt.example.test";
+    const localOrigin = `http://127.0.0.1:${freePort}`;
+    const routePath = "/demo/mcp/agy-session";
+
+    const seeder = new McpOAuthProviderRuntime({
+        approvals: new McpOAuthApprovalService(storageDir),
+        config: oauthConfig,
+        publicBaseUrl: publicOrigin,
+        storageDir,
+    });
+    const r1 = seeder.registerResource(new URL(`${publicOrigin}${routePath}`), oauthConfig);
+    const r2 = seeder.registerResource(new URL(`${localOrigin}${routePath}`), oauthConfig);
+    const r3 = seeder.registerResource(new URL(`${altOrigin}${routePath}`), oauthConfig);
+    await seeder.warmup();
+    const now = Math.floor(Date.now() / 1000);
+    await seeder.provider.AccessToken.adapter.upsert(
+        "token-local-origin",
+        {
+            aud: `${localOrigin}${routePath}`,
+            clientId: "agy-client",
+            exp: now + 3600,
+            grantId: "grant-local",
+            iat: now,
+            kind: "AccessToken",
+            scope: "mcp",
+        },
+        3600,
+    );
+    await seeder.provider.AccessToken.adapter.upsert(
+        "token-public-origin",
+        {
+            aud: `${publicOrigin}${routePath}`,
+            clientId: "agy-client",
+            exp: now + 3600,
+            grantId: "grant-public",
+            iat: now,
+            kind: "AccessToken",
+            scope: "mcp",
+        },
+        3600,
+    );
+    await seeder.provider.AccessToken.adapter.upsert(
+        "token-alt-origin",
+        {
+            aud: `${altOrigin}${routePath}`,
+            clientId: "agy-client",
+            exp: now + 3600,
+            grantId: "grant-alt",
+            iat: now,
+            kind: "AccessToken",
+            scope: "mcp",
+        },
+        3600,
+    );
+    r1();
+    r2();
+    r3();
+
+    const host = createHost({
+        additionalBaseUrls: [altOrigin],
+        auth: {
+            enabled: true,
+            oauth2: oauthConfig,
+            provider: "oauth2",
+        },
+        listenPort: freePort,
+        publicBaseUrl: publicOrigin,
+        storageDir,
+    });
+    await host.start();
+
+    try {
+        // 1. Direct loopback PRM reports local origin resource while keeping canonical authorization_servers
+        const localMetadata = await fetch(
+            `${localOrigin}/.well-known/oauth-protected-resource${routePath}`,
+        );
+        assert.equal(localMetadata.status, 200);
+        assert.deepEqual(await localMetadata.json(), {
+            authorization_servers: [publicOrigin],
+            resource: `${localOrigin}${routePath}`,
+            resource_name: "aromatic",
+            scopes_supported: ["mcp"],
+        });
+
+        // 2. Proxied public PRM reports publicBaseUrl resource
+        const publicMetadata = await fetch(
+            `${localOrigin}/.well-known/oauth-protected-resource${routePath}`,
+            {
+                headers: {
+                    "x-forwarded-for": "203.0.113.20",
+                    "x-forwarded-host": "dev.example.test",
+                    "x-forwarded-proto": "https",
+                },
+            },
+        );
+        assert.equal(publicMetadata.status, 200);
+        assert.deepEqual(await publicMetadata.json(), {
+            authorization_servers: [publicOrigin],
+            resource: `${publicOrigin}${routePath}`,
+            resource_name: "aromatic",
+            scopes_supported: ["mcp"],
+        });
+
+        // 3. Proxied additionalBaseUrl PRM reports alt origin resource
+        const altMetadata = await fetch(
+            `${localOrigin}/.well-known/oauth-protected-resource${routePath}`,
+            {
+                headers: {
+                    "x-forwarded-for": "203.0.113.20",
+                    "x-forwarded-host": "alt.example.test",
+                    "x-forwarded-proto": "https",
+                },
+            },
+        );
+        assert.equal(altMetadata.status, 200);
+        assert.deepEqual(await altMetadata.json(), {
+            authorization_servers: [publicOrigin],
+            resource: `${altOrigin}${routePath}`,
+            resource_name: "aromatic",
+            scopes_supported: ["mcp"],
+        });
+
+        // 4. Proxied request with X-Forwarded-For cannot spoof loopback alias
+        const spoofedMetadata = await fetch(
+            `${localOrigin}/.well-known/oauth-protected-resource${routePath}`,
+            {
+                headers: {
+                    "x-forwarded-for": "203.0.113.20",
+                },
+            },
+        );
+        assert.equal(spoofedMetadata.status, 200);
+        assert.equal(
+            ((await spoofedMetadata.json()) as { resource: string }).resource,
+            `${publicOrigin}${routePath}`,
+        );
+
+        // 5. 401 WWW-Authenticate resource_metadata matches the request origin
+        const localChallenge = await fetch(
+            `${localOrigin}${routePath}`,
+            modernRequestInit("tools/list", modernRpcRequest("challenge-local", "tools/list")),
+        );
+        assert.equal(localChallenge.status, 401);
+        assert.match(
+            localChallenge.headers.get("www-authenticate") ?? "",
+            new RegExp(`resource_metadata="${localOrigin.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/\\.well-known/oauth-protected-resource${routePath}"`, "u"),
+        );
+
+        const publicChallengeHeaders = new Headers(
+            modernRequestInit("tools/list", modernRpcRequest("challenge-public", "tools/list")).headers,
+        );
+        publicChallengeHeaders.set("x-forwarded-for", "203.0.113.20");
+        publicChallengeHeaders.set("x-forwarded-host", "dev.example.test");
+        publicChallengeHeaders.set("x-forwarded-proto", "https");
+        const publicChallenge = await fetch(`${localOrigin}${routePath}`, {
+            ...modernRequestInit("tools/list", modernRpcRequest("challenge-public", "tools/list")),
+            headers: publicChallengeHeaders,
+        });
+        assert.equal(publicChallenge.status, 401);
+        assert.match(
+            publicChallenge.headers.get("www-authenticate") ?? "",
+            new RegExp(`resource_metadata="${publicOrigin.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/\\.well-known/oauth-protected-resource${routePath}"`, "u"),
+        );
+
+        // 6. Strict audience isolation across origins
+        const callToolsList = async (
+            token: string,
+            extraHeaders?: Record<string, string>,
+        ) => {
+            const init = modernRequestInit("tools/list", modernRpcRequest("call", "tools/list"));
+            const headers = new Headers(init.headers);
+            headers.set("authorization", `Bearer ${token}`);
+            for (const [key, value] of Object.entries(extraHeaders ?? {})) {
+                headers.set(key, value);
+            }
+            const response = await fetch(`${localOrigin}${routePath}`, { ...init, headers });
+            await response.text();
+            return response.status;
+        };
+
+        const publicProxyHeaders = {
+            "x-forwarded-for": "203.0.113.20",
+            "x-forwarded-host": "dev.example.test",
+            "x-forwarded-proto": "https",
+        };
+        const altProxyHeaders = {
+            "x-forwarded-for": "203.0.113.20",
+            "x-forwarded-host": "alt.example.test",
+            "x-forwarded-proto": "https",
+        };
+
+        assert.equal(await callToolsList("token-local-origin"), 200);
+        assert.equal(await callToolsList("token-local-origin", publicProxyHeaders), 401);
+        assert.equal(await callToolsList("token-public-origin", publicProxyHeaders), 200);
+        assert.equal(await callToolsList("token-public-origin"), 401);
+        assert.equal(await callToolsList("token-alt-origin", altProxyHeaders), 200);
+        assert.equal(await callToolsList("token-alt-origin", publicProxyHeaders), 401);
+    } finally {
+        await host.stop();
+        await rm(storageDir, { force: true, recursive: true });
+    }
+});
+
 test("running host replaces and unregisters instance bindings without restart", async () => {
     const host = createHost();
     await host.start();
@@ -924,6 +1142,7 @@ async function readFixture(name: string): Promise<JsonValue> {
 }
 
 function createHost(overrides?: {
+    additionalBaseUrls?: readonly string[];
     auth?: McpAuthConfig;
     contextTools?: boolean;
     listenPort?: number;
@@ -933,6 +1152,9 @@ function createHost(overrides?: {
     tools?: ToolCallApi;
 }): McpHost {
     return new McpHost({
+        ...(overrides?.additionalBaseUrls === undefined
+            ? {}
+            : { additionalBaseUrls: overrides.additionalBaseUrls }),
         listenHost: "127.0.0.1",
         listenPort: overrides?.listenPort ?? 0,
         tools: overrides?.contextTools === true ? undefined : overrides?.tools ?? createHttpToolCallApi(),

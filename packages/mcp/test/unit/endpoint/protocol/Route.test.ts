@@ -120,3 +120,48 @@ test("failed OAuth middleware or metadata registration releases the new Resource
     assert.deepEqual([...resources.keys()], []);
     assert.deepEqual(port.paths(), []);
 });
+
+test("Protocol registers and cleans up all trusted OAuth resource origins", () => {
+    const port = recordingHttp();
+    const resources = new Map<string, number>();
+    const oauth = {
+        registerResource(url: URL) {
+            resources.set(url.href, (resources.get(url.href) ?? 0) + 1);
+            return () => {
+                const remaining = (resources.get(url.href) ?? 0) - 1;
+                if (remaining > 0) resources.set(url.href, remaining);
+                else resources.delete(url.href);
+            };
+        },
+        protectedResourceMetadata(url: URL) {
+            return { authorization_servers: ["https://dev.example.com"], resource: url.href };
+        },
+        requestAuthHandler() {
+            return (_req: unknown, _res: unknown, next: () => void) => next();
+        },
+    } as unknown as McpOAuthProtectedResource;
+    const auth: McpAuthConfig = {
+        enabled: true,
+        provider: "oauth2",
+        oauth2: { requiredScopes: ["mcp"], resourceName: "demo" },
+    };
+    const protocol = new McpProtocolRoute(port.http, {
+        additionalBaseUrls: ["https://alt.example.com"],
+        localBindOrigins: ["http://127.0.0.1:17890", "http://localhost:17890"],
+        oauth,
+        publicBaseUrl: "https://dev.example.com",
+        trustProxy: true,
+    });
+    protocol.register("demo", [makeEntry("demo", "/demo/mcp/agy-session", auth)]);
+    protocol.start();
+    assert.deepEqual([...resources.keys()], [
+        "https://dev.example.com/demo/mcp/agy-session",
+        "https://alt.example.com/demo/mcp/agy-session",
+        "http://127.0.0.1:17890/demo/mcp/agy-session",
+        "http://localhost:17890/demo/mcp/agy-session",
+    ]);
+
+    protocol.stop();
+    assert.deepEqual([...resources.keys()], []);
+    assert.deepEqual(port.paths(), []);
+});

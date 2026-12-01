@@ -4,6 +4,7 @@ import test from "node:test";
 import {
     ConfigInputError,
     applyConfigInstancePatch,
+    applyConfigMcpPatch,
     canCreateRemoteInstance,
     configInstanceChangedPaths,
     configInstanceRequiresRestart,
@@ -12,6 +13,7 @@ import {
     normalizeConfigDraft,
     normalizeConfigInstanceDraft,
     parseConfigDraft,
+    parseConfigGlobalDraft,
     parseConfigInstancePatch,
     toConfigView,
     validateConfigSemantics,
@@ -493,6 +495,62 @@ test("semantic validation permits explicitly exposed unauthenticated endpoints a
         "semantic",
         ["mcp", "publicBaseUrl"],
         "config.reverse.publicBaseUrlRequired",
+    );
+});
+
+test("mcp.additionalBaseUrls parses, deduplicates, patches, and rejects invalid URLs", () => {
+    const parsed = parseConfigGlobalDraft({
+        mcp: {
+            additionalBaseUrls: [
+                " https://alt.example.com ",
+                "http://10.50.250.105:17890",
+                "https://alt.example.com",
+            ],
+            enabled: true,
+            publicBaseUrl: "https://dev.example.com",
+        },
+    });
+    const normalized = normalizeConfigDraft({ ...parsed, instances: [] });
+    assert.deepEqual(normalized.mcp.additionalBaseUrls, [
+        "https://alt.example.com",
+        "http://10.50.250.105:17890",
+    ]);
+    assert.doesNotThrow(() => validateConfigSemantics(normalized));
+
+    const cleared = normalizeConfigDraft({
+        instances: [],
+        mcp: applyConfigMcpPatch(normalized.mcp, { additionalBaseUrls: null }),
+    });
+    assert.equal(cleared.mcp.additionalBaseUrls, undefined);
+
+    const invalidProtocol = normalizeConfigDraft({
+        instances: [],
+        mcp: {
+            additionalBaseUrls: ["ftp://invalid.example.com"],
+            enabled: true,
+            publicBaseUrl: "https://dev.example.com",
+        },
+    });
+    assertConfigIssue(
+        () => validateConfigSemantics(invalidProtocol),
+        "semantic",
+        ["mcp", "additionalBaseUrls", 0],
+        "config.url.protocol",
+    );
+
+    const withQuery = normalizeConfigDraft({
+        instances: [],
+        mcp: {
+            additionalBaseUrls: ["https://alt.example.com?bad=1"],
+            enabled: true,
+            publicBaseUrl: "https://dev.example.com",
+        },
+    });
+    assertConfigIssue(
+        () => validateConfigSemantics(withQuery),
+        "semantic",
+        ["mcp", "additionalBaseUrls", 0],
+        "config.url.invalid",
     );
 });
 

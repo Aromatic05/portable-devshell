@@ -267,11 +267,31 @@ export function parseConfigMcpPatch(
     const record = readRecord(value, path);
     assertKnownKeys(
         record,
-        ["enabled", "listenHost", "listenPort", "modelOutput", "oauth2", "publicBaseUrl"],
+        [
+            "additionalBaseUrls",
+            "enabled",
+            "listenHost",
+            "listenPort",
+            "modelOutput",
+            "oauth2",
+            "publicBaseUrl",
+        ],
         path,
     );
 
     return {
+        ...(record.additionalBaseUrls === undefined
+            ? {}
+            : {
+                  additionalBaseUrls: readNullable(
+                      record.additionalBaseUrls,
+                      (entry) =>
+                          readStringArray(entry, [
+                              ...path,
+                              "additionalBaseUrls",
+                          ]),
+                  ),
+              }),
         enabled: readOptionalBoolean(record.enabled, [...path, "enabled"]),
         listenHost: readOptionalTrimmedString(record.listenHost, [
             ...path,
@@ -538,11 +558,31 @@ function parseGlobalMcpDraft(
     const record = readRecord(value, path);
     assertKnownKeys(
         record,
-        ["enabled", "listenHost", "listenPort", "modelOutput", "oauth2", "publicBaseUrl"],
+        [
+            "additionalBaseUrls",
+            "enabled",
+            "listenHost",
+            "listenPort",
+            "modelOutput",
+            "oauth2",
+            "publicBaseUrl",
+        ],
         path,
     );
 
     return {
+        ...(record.additionalBaseUrls === undefined
+            ? {}
+            : {
+                  additionalBaseUrls: readNullable(
+                      record.additionalBaseUrls,
+                      (entry) =>
+                          readStringArray(entry, [
+                              ...path,
+                              "additionalBaseUrls",
+                          ]),
+                  ),
+              }),
         enabled: readOptionalBoolean(record.enabled, [...path, "enabled"]),
         listenHost: readOptionalTrimmedString(record.listenHost, [
             ...path,

@@ -64,6 +64,9 @@ export class McpRuntimeFactory {
             throw new Error("MCP requires the Control-owned Context runtime.");
         return new McpHost(
             {
+                ...(config.mcp.additionalBaseUrls === undefined
+                    ? {}
+                    : { additionalBaseUrls: config.mcp.additionalBaseUrls }),
                 instances: endpoints,
                 listenHost: config.mcp.listenHost,
                 listenPort: config.mcp.listenPort,
