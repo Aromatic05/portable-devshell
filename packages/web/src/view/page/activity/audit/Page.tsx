@@ -8,6 +8,7 @@ import {
 
 import {
     compactContextId,
+    statelessMcpContextId,
     type ApprovalRequest,
     type ArtifactImageContent,
     type InstanceListEntry,
@@ -148,8 +149,8 @@ export function Audit({
     }>();
     const allCalls = useMemo(
         () =>
-            Object.values(toolCallsState.instances).flatMap(
-                (value) => value.calls,
+            Object.values(toolCallsState.instances).flatMap((value) =>
+                value.calls.filter((call) => call.source !== "extension"),
             ),
         [toolCallsState],
     );
@@ -248,7 +249,9 @@ export function Audit({
         ],
     );
     const scopedCalls = scope.kind === "context"
-        ? (contextHistory?.calls ?? []).filter((call) => callMatchesScope(call, scope))
+        ? (contextHistory?.calls ?? []).filter(
+              (call) => call.source !== "extension" && callMatchesScope(call, scope),
+          )
         : calls.filter((call) => callMatchesScope(call, scope));
     const scopedApprovals = allApprovals.filter((approval) => callMatchesScope(approval, scope) &&
         callMatchesContextFilter(approval, scope, contextRecords, contextStatus, now) &&
@@ -420,7 +423,7 @@ export function Audit({
                 scopes={scopes}
                 tools={tools}
             />
-            {scope.kind === "context" ? (
+            {scope.kind === "context" && scope.ctxId !== statelessMcpContextId ? (
                 <ContextIntervention
                     ctxId={scope.ctxId}
                     disabled={disabled}
@@ -446,7 +449,7 @@ export function Audit({
                             <li className="activity-record approval-record" key={approvalOperationKey(approval.instance, approval.approvalId)}>
                                 <article>
                                     <h4>{approval.toolName} · {approval.instance}</h4>
-                                    <p>{approval.ctxId === undefined ? "No Context" : `ctx ${approval.ctxId}`} · {workspaceFolderName(approval.workspace)} · {approval.riskLevel} risk</p>
+                                    <p>{approval.ctxId === undefined ? "No Context" : approval.ctxId === statelessMcpContextId ? "Stateless" : `ctx ${approval.ctxId}`} · {workspaceFolderName(approval.workspace)} · {approval.riskLevel} risk</p>
                                     <p>{approval.reason}</p>
                                     <pre>{approval.inputSummary}</pre>
                                     <ApprovalActions approval={approval} disabled={!interactive}
@@ -669,7 +672,7 @@ function auditScopeOptions(
     }
     for (const call of calls) {
         instanceNames.add(call.instance);
-        if (call.ctxId !== undefined) {
+        if (call.ctxId !== undefined && call.ctxId !== statelessMcpContextId) {
             const key = `${call.instance}\u0000${call.ctxId}`;
             if (!contextEntries.has(key))
                 contextEntries.set(key, {
@@ -679,12 +682,22 @@ function auditScopeOptions(
                 });
         }
     }
+    const sortedInstances = [...instanceNames].sort();
     return [
         { label: "All instances", scope: { kind: "all" } },
-        ...[...instanceNames].sort().map((instance): AuditScopeOption => ({
+        ...sortedInstances.map((instance): AuditScopeOption => ({
             group: { id: "instances", label: "Instances" },
             label: instance,
             scope: { kind: "instance", instance },
+        })),
+        ...sortedInstances.map((instance): AuditScopeOption => ({
+            group: { id: "stateless", label: "Stateless" },
+            label: `Stateless · ${instance}`,
+            scope: {
+                kind: "context",
+                instance,
+                ctxId: statelessMcpContextId,
+            },
         })),
         ...[...contextEntries.values()]
             .filter(
@@ -765,6 +778,8 @@ function callMatchesScope(
 function scopeLabel(scope: AuditScope): string {
     if (scope.kind === "all") return "All instances";
     if (scope.kind === "instance") return `Instance · ${scope.instance}`;
+    if (scope.ctxId === statelessMcpContextId)
+        return `Stateless · ${scope.instance}`;
     return `Context · ${scope.ctxId} · ${scope.instance}`;
 }
 

@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import {
     asInstanceName,
+    statelessMcpContextId,
     type ToolCallRecord,
 } from "@portable-devshell/shared";
 import { describe, expect, it, vi } from "vitest";
@@ -272,19 +273,57 @@ describe("Audit", () => {
         expect(screen.queryByText("Loading Context Tool Calls…")).not.toBeInTheDocument();
     });
 
-    it("identifies independent Extension calls by source rather than fabricating a Context", () => {
+    it("excludes internal Extension calls from Audit while keeping non-extension unscoped calls", () => {
         const { container } = renderAudit({
             toolCalls: {
-                alpha: [{ ...alphaCall, callId: "call-independent", ctxId: undefined, extensionId: "comment", source: "extension" }],
+                alpha: [
+                    { ...alphaCall, callId: "call-ext-comment", ctxId: undefined, extensionId: "comment", source: "extension", toolName: "file_read" },
+                    { ...alphaCall, callId: "call-cli-unscoped", ctxId: undefined, source: "cli", toolName: "bash_run" },
+                ],
                 beta: [],
             },
         });
-        expect(screen.getByText("extension comment · no Context")).toBeInTheDocument();
-        expect(screen.queryByText(/ctx unscoped/u)).not.toBeInTheDocument();
+        expect(screen.queryByText(/extension comment/u)).not.toBeInTheDocument();
+        expect(screen.queryByText("file_read", { selector: "strong" })).not.toBeInTheDocument();
+        expect(screen.getByText("cli · no Context")).toBeInTheDocument();
         fireEvent.click(screen.getByText("bash_run", { selector: "strong" }).closest("summary")!);
         expect(container.querySelector(".activity-detail")).toHaveTextContent("ContextNot bound");
-        expect(container.querySelector(".activity-detail")).toHaveTextContent("Sourceextension");
-        expect(container.querySelector(".activity-detail")).toHaveTextContent("Extensioncomment");
+        expect(container.querySelector(".activity-detail")).toHaveTextContent("Sourcecli");
+    });
+
+    it("lists Stateless scopes per instance, labels stateless calls cleanly, and omits Context controls", () => {
+        const statelessCall: ToolCallRecord = {
+            ...alphaCall,
+            callId: "call-stateless",
+            ctxId: statelessMcpContextId,
+            workspace: undefined,
+        };
+        const { container } = renderAudit({
+            toolCalls: {
+                alpha: [statelessCall],
+                beta: [],
+            },
+        });
+        const scopeSelect = screen.getByLabelText("Scope");
+        expect(within(scopeSelect).getByRole("option", { name: "Stateless · alpha" })).toBeInTheDocument();
+        expect(within(scopeSelect).getByRole("option", { name: "Stateless · beta" })).toBeInTheDocument();
+        expect(within(scopeSelect).queryByRole("option", { name: /57a7e1e5/u })).not.toBeInTheDocument();
+        expect(screen.getByText("stateless")).toBeInTheDocument();
+        fireEvent.click(screen.getByText("bash_run", { selector: "strong" }).closest("summary")!);
+        expect(container.querySelector(".activity-detail")).toHaveTextContent("ContextStateless");
+
+        const { unmount } = renderAudit({
+            route: {
+                page: "audit",
+                scope: { kind: "context", instance: "alpha", ctxId: statelessMcpContextId },
+                view: "timeline",
+            },
+            toolCalls: { alpha: [statelessCall], beta: [] },
+        });
+        expect(screen.getAllByText("Stateless · alpha").length).toBeGreaterThan(0);
+        expect(screen.queryByText("Context controls")).not.toBeInTheDocument();
+        expect(screen.queryByText("Context registry record unavailable.")).not.toBeInTheDocument();
+        unmount();
     });
 
     it("keeps pending approval actions on the matching Tool Call card", async () => {

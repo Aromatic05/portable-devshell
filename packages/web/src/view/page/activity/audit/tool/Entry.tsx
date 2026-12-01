@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import type {
-    ApprovalRequest,
-    ArtifactImageContent,
-    InstanceLogEntry,
-    ToolCallRecord,
+import {
+    statelessMcpContextId,
+    type ApprovalRequest,
+    type ArtifactImageContent,
+    type InstanceLogEntry,
+    type ToolCallRecord,
 } from "@portable-devshell/shared";
 
 import { workspaceFolderName } from "../../../../Presentation.js";
@@ -100,7 +101,9 @@ export function ToolCallEntry({
                     </span>
                     <span>{call.ctxId === undefined
                         ? `${call.extensionId === undefined ? call.source : `extension ${call.extensionId}`} · no Context`
-                        : `ctx ${call.ctxId}`}</span>
+                        : call.ctxId === statelessMcpContextId
+                          ? "stateless"
+                          : `ctx ${call.ctxId}`}</span>
                     <span className={`result ${toolCallResult(call)}`}>
                         {call.status}
                     </span>
@@ -224,7 +227,11 @@ function ToolCallDetails({
                 </div>
                 <div>
                     <dt>Context</dt>
-                    <dd>{call.ctxId ?? "Not bound"}</dd>
+                    <dd>{call.ctxId === undefined
+                        ? "Not bound"
+                        : call.ctxId === statelessMcpContextId
+                          ? "Stateless"
+                          : call.ctxId}</dd>
                 </div>
                 <div>
                     <dt>Source</dt>

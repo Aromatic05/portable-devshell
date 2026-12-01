@@ -87,7 +87,8 @@ export function selectOperationalActivity(
     records: readonly ToolCallRecord[],
     limit: number,
 ): OperationalOverviewActivity[] {
-    return [...records]
+    return records
+        .filter((record) => record.source !== "extension")
         .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
         .slice(0, Math.max(0, limit))
         .map(toOperationalActivity);

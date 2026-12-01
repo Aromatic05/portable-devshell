@@ -397,7 +397,7 @@ export class ControlFactory {
                         allowed,
                         extensionId,
                         instances: options.instances.registry,
-                        recording: "host",
+                        recording: "caller",
                         validateContext: validateWorkerContext,
                     }),
             });

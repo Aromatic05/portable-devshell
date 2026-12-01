@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
     asInstanceName,
+    statelessMcpContextId,
     type ArtifactShareResult,
     type ArtifactTransferRecord,
 } from "@portable-devshell/shared";
@@ -289,6 +290,70 @@ import { TuiRootLayout } from "../../src/view/shell/Layout.tsx";
                 context.key.kind === "context" ? context.key.ctxId : "unscoped",
             ),
             ["ctx-host", "ext-agent-session"],
+        );
+    });
+
+    test("Audit excludes extension calls and lists Stateless cleanly without Disable/Renew controls", () => {
+        const domains = new TuiTestDomains();
+        domains.setInstances([
+            { enabled: true, mcpEnabled: true, name: "alpha", provider: "local" },
+        ]);
+        domains.setToolCalls("alpha", [
+            {
+                callId: "call-ext",
+                completedAt: "2026-09-10T12:00:01.000Z",
+                extensionId: "comment",
+                inputSummary: "{}",
+                instance: asInstanceName("alpha"),
+                source: "extension",
+                startedAt: "2026-09-10T12:00:00.000Z",
+                status: "completed",
+                toolName: "file_read",
+                workspace: "/workspace",
+            },
+            {
+                callId: "call-stateless",
+                completedAt: "2026-09-10T12:01:01.000Z",
+                ctxId: statelessMcpContextId,
+                inputSummary: "{}",
+                instance: asInstanceName("alpha"),
+                source: "mcp",
+                startedAt: "2026-09-10T12:01:00.000Z",
+                status: "completed",
+                toolName: "bash_run",
+            },
+        ]);
+
+        const contexts = projectAuditContexts(domains.reader, "alpha");
+        assert.equal(
+            contexts.some((context) => context.key.kind === "unscoped"),
+            false,
+        );
+        const stateless = contexts.find(
+            (context) =>
+                context.key.kind === "context" &&
+                context.key.ctxId === statelessMcpContextId,
+        );
+        assert.ok(stateless);
+        assert.equal(stateless.label, "stateless");
+        assert.equal(stateless.calls.length, 1);
+
+        const store = new TuiAppStore({ domains: domains.reader });
+        store.setSelectedInstance("alpha");
+        store.setSelectedPage("audit");
+        const model = selectMainScreenModel(store.getState(), domains.reader);
+        const statelessBox = model.boxes.find(
+            (box) => box.id === `audit-context:${statelessMcpContextId}`,
+        );
+        assert.ok(statelessBox);
+        assert.equal(statelessBox.title, "Stateless");
+        assert.equal(
+            statelessBox.expandedLines.some(
+                (line) =>
+                    line.id?.endsWith("context.disable") === true ||
+                    line.id?.endsWith("context.renew") === true,
+            ),
+            false,
         );
     });
 }

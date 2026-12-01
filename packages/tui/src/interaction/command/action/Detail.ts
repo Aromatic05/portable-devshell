@@ -1,4 +1,7 @@
-import { generateOAuth2ApprovalToken } from "@portable-devshell/shared";
+import {
+    generateOAuth2ApprovalToken,
+    statelessMcpContextId,
+} from "@portable-devshell/shared";
 import type { TuiAppStore } from "../../../state/store/App.js";
 import type { TuiInteractionProjection } from "../../Projection.js";
 import type { TuiUiIntent } from "../../../state/Interaction.js";
@@ -315,7 +318,8 @@ export class TuiCommandDispatcherDetail {
             (actionId === "context.disable" || actionId === "context.renew")
         ) {
             const ctxId = ctxIdFromBox(boxId);
-            if (ctxId === undefined) return false;
+            if (ctxId === undefined || ctxId === statelessMcpContextId)
+                return false;
             if (actionId === "context.disable") {
                 const context = this.#projection.domains.context.contexts.find(
                     (candidate) => candidate.ctxId === ctxId,

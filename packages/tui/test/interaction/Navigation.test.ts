@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
     asInstanceName,
+    statelessMcpContextId,
     type MessagePreferencesPatch,
     createRemoteError,
     type ContextMessageRecord,
@@ -755,7 +756,10 @@ import { selectHeaderSummary } from "../../src/view/projection/View.ts";
             selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes.map(
                 (box) => box.id,
             ),
-            ["audit-context:ctx-alpha"],
+            [
+                "audit-context:ctx-alpha",
+                `audit-context:${statelessMcpContextId}`,
+            ],
         );
     });
     test("Audit opens Comment message only from a concrete context route", async () => {
@@ -789,6 +793,17 @@ import { selectHeaderSummary } from "../../src/view/projection/View.ts";
             topTuiOverlay(unscoped.store.getState().interaction.overlays),
             undefined,
         );
+
+        const stateless = createHarness();
+        enableContextMessageMcp(stateless);
+        enterAuditContext(stateless, statelessMcpContextId);
+        await stateless.press("m");
+        assert.deepEqual(currentTuiRoute(stateless.store.getState()), {
+            ctxId: statelessMcpContextId,
+            page: "audit",
+            scope: "context",
+            view: "context",
+        });
 
         const context = createHarness();
         enableContextMessageMcp(context);

@@ -1,4 +1,5 @@
 import {
+    statelessMcpContextId,
     toolCallOutcome,
     toolCallOutput,
     type InstanceLogEntry,
@@ -70,7 +71,11 @@ export function selectToolCalls(
     for (const call of [...calls].sort((left, right) =>
         right.startedAt.localeCompare(left.startedAt),
     )) {
-        if (ctxId.length > 0 && (call.ctxId ?? "").toLowerCase() !== ctxId)
+        if (
+            ctxId.length > 0 &&
+            !(ctxId === "stateless" && call.ctxId === statelessMcpContextId) &&
+            (call.ctxId ?? "").toLowerCase() !== ctxId
+        )
             continue;
         if (filters.tool !== "all" && call.toolName !== filters.tool) continue;
         if (filters.result !== "all" && toolCallResult(call) !== filters.result)
@@ -109,6 +114,7 @@ function callSearchText(call: ToolCallRecord): string {
     const text = [
         call.callId,
         call.ctxId,
+        call.ctxId === statelessMcpContextId ? "stateless" : undefined,
         call.error,
         call.explanation,
         call.inputSummary,

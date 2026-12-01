@@ -1,6 +1,7 @@
-import type {
-    ApprovalRequest,
-    ToolCallRecord,
+import {
+    statelessMcpContextId,
+    type ApprovalRequest,
+    type ToolCallRecord,
 } from "@portable-devshell/shared";
 
 import { workspaceFolderName } from "../../../presentation/Workspace.js";
@@ -90,7 +91,11 @@ function callBox(
         detailLines: [
             formatField(
                 "Context",
-                key.kind === "unscoped" ? "unscoped" : key.ctxId,
+                key.kind === "unscoped"
+                    ? "unscoped"
+                    : key.ctxId === statelessMcpContextId
+                      ? "stateless"
+                      : key.ctxId,
             ),
             formatField("Call", call.callId),
             formatField("Tool", call.toolName),

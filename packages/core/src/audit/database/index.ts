@@ -498,7 +498,8 @@ export class AuditDatabase {
         const where = `
             collection = 'toolCalls' AND
             occurred_at_ms >= ? AND occurred_at_ms <= ? AND
-            json_extract(payload, '$.status') IN ('failed', 'queueTimeout')
+            json_extract(payload, '$.status') IN ('failed', 'queueTimeout') AND
+            COALESCE(json_extract(payload, '$.source'), '') != 'extension'
         `;
         const count = this.#database
             .prepare(

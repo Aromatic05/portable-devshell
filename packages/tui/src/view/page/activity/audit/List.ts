@@ -1,3 +1,4 @@
+import { statelessMcpContextId } from "@portable-devshell/shared";
 import { type BoxModel } from "../../../../layout/Box.js";
 import { workspaceFolderName } from "../../../presentation/Workspace.js";
 import { type TuiAppState } from "../../../../state/store/Model.js";
@@ -40,6 +41,7 @@ export function buildAuditContextListBoxes(
                     ? []
                     : [formatField("Status", context.contextStatus)]),
                 ...(context.key.kind === "unscoped" ||
+                context.key.ctxId === statelessMcpContextId ||
                 context.contextStatus === "disabled"
                     ? []
                     : [
@@ -94,9 +96,12 @@ export function buildAuditContextListBoxes(
                 context.latestActivityAt,
             ],
             title:
-                context.workspace === undefined
-                    ? context.label
-                    : workspaceFolderName(context.workspace),
+                context.key.kind === "context" &&
+                context.key.ctxId === statelessMcpContextId
+                    ? "Stateless"
+                    : context.workspace === undefined
+                      ? context.label
+                      : workspaceFolderName(context.workspace),
         }),
     );
 }

@@ -1,4 +1,5 @@
 import {
+    statelessMcpContextId,
     toolCallOutcome,
     type ApprovalRequest,
     type ContextStatus,
@@ -72,13 +73,19 @@ export function projectAuditContexts(
             approvals: [],
             calls: [],
             key,
-            label: key.kind === "unscoped" ? "unscoped" : key.ctxId,
+            label:
+                key.kind === "unscoped"
+                    ? "unscoped"
+                    : key.ctxId === statelessMcpContextId
+                      ? "stateless"
+                      : key.ctxId,
         };
         contextMap.set(mapKey, created);
         return created;
     };
 
     for (const call of toolCalls) {
+        if (call.source === "extension") continue;
         resolve(call.ctxId).calls.push(call);
     }
     // Wait for the first instance ledger read before exposing registry-only
@@ -88,9 +95,12 @@ export function projectAuditContexts(
             if (record.environments.some((environment) => environment.instance === instance))
                 resolve(record.ctxId);
         }
+        resolve(statelessMcpContextId);
     }
     if (contextHistory?.instance === instance)
-        resolve(contextHistory.ctxId).calls = [...contextHistory.calls];
+        resolve(contextHistory.ctxId).calls = contextHistory.calls.filter(
+            (call) => call.source !== "extension",
+        );
     for (const approval of approvals) {
         if (approval.recording === "caller" && approval.status !== "pending") continue;
         resolve(approval.ctxId).approvals.push(approval);

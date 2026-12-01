@@ -1,3 +1,4 @@
+import { statelessMcpContextId } from "@portable-devshell/shared";
 import type { TuiUiIntent } from "../../../state/Interaction.js";
 import type { TuiAppStore } from "../../../state/store/App.js";
 import type { TuiPageId } from "../../../state/Ui.js";
@@ -352,7 +353,8 @@ export class TuiCommandDispatcherNavigation {
             instance === undefined ||
             route.page !== "audit" ||
             route.view !== "context" ||
-            route.scope !== "context"
+            route.scope !== "context" ||
+            route.ctxId === statelessMcpContextId
         ) {
             return false;
         }
