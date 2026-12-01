@@ -20,6 +20,7 @@ export type CodeObjectScopeLevel = "control" | "instance";
 export interface CodeExecutionPrincipal {
     readonly allowedExtensions?: readonly string[];
     readonly audience: CodeAudience;
+    readonly autoRemote?: boolean;
     readonly ctxId?: string;
     readonly instance?: string;
     readonly localOwner: boolean;
@@ -52,13 +53,23 @@ export interface CodeObjectDescriptor {
     readonly summary: string;
 }
 
+export interface CodeInstanceTargetResolution {
+    readonly instance: string;
+    readonly workspace?: string;
+}
+
 export interface CodeMethodInvocationContext {
     readonly audience: CodeAudience;
+    readonly autoRemote?: boolean;
     readonly ctxId?: string;
     readonly instance?: string;
     readonly localOwner: boolean;
     readonly parentCallId: string;
     readonly requestId: string;
+    readonly resolveInstanceTarget?: (
+        target: string,
+        options?: { autoAttach?: boolean },
+    ) => Promise<CodeInstanceTargetResolution | undefined>;
     readonly signal: AbortSignal;
     readonly toolCtxId?: string;
     readonly workingDirectory?: string;

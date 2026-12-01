@@ -4,6 +4,7 @@ import {
     type JsonValue,
 } from "@portable-devshell/shared";
 
+import type { ContextApi } from "../../context/Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
 import type {
     ToolCallDefinitionRegistration,
@@ -17,6 +18,7 @@ export function installCodeTools(
     instances: InstanceRegistry,
     changes: { onChange(listener: () => void): () => void },
     hooks: ToolCallRegistry,
+    contexts?: Pick<ContextApi, "registry">,
 ): () => void {
     const registrations = new Map<string, ToolCallDefinitionRegistration>();
     const definition = codeEvalDefinition();
@@ -51,13 +53,31 @@ export function installCodeTools(
             const allowedExtensions = descriptor?.config.modelExtensions ?? [];
             const controlCtxId =
                 value.context.ctxId !== undefined &&
-                value.context.source !== "cli"
+                (value.context.source !== "cli" ||
+                    value.context.autoRemote === true ||
+                    value.context.ctxId.startsWith("ctx-"))
                     ? value.context.ctxId
                     : undefined;
+            let contextAutoRemote: boolean | undefined;
+            if (controlCtxId !== undefined && contexts !== undefined) {
+                try {
+                    const record = await contexts.registry.validateForInstance(
+                        controlCtxId,
+                        instanceName,
+                    );
+                    contextAutoRemote = record.autoRemote === true;
+                } catch {
+                    // Fall back to caller hint if the Context lookup fails here;
+                    // downstream Context resolution remains authoritative.
+                }
+            }
+            const autoRemote =
+                contextAutoRemote ?? (value.context.autoRemote === true);
             const toolCtxId = value.context.ctxId;
             const principal: CodeExecutionPrincipal = Object.freeze({
                 allowedExtensions,
                 audience: "model",
+                ...(autoRemote ? { autoRemote: true } : {}),
                 ...(controlCtxId === undefined
                     ? {}
                     : { ctxId: controlCtxId }),

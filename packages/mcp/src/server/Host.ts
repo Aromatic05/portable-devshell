@@ -1,4 +1,7 @@
-import type { ContextTransport } from "@portable-devshell/shared";
+import {
+    hasRemoteInstanceAccess,
+    type ContextTransport,
+} from "@portable-devshell/shared";
 import type { McpHttpAccess, McpHttpListener } from "./Api.js";
 import type { McpAuthConfig, McpOAuthApprovalConfig } from "../oauth/Config.js";
 import type { McpOAuthProtectedResource } from "../oauth/Route.js";
@@ -20,6 +23,7 @@ export interface McpHostInstanceConfig {
     name: string;
     modelOutput?: McpModelOutputBudget;
     path?: string;
+    remoteAcl?: readonly string[] | (() => readonly string[] | undefined);
 }
 
 export interface McpHostConfig {
@@ -178,12 +182,16 @@ export class McpHost {
         });
         try {
             if (mountApp) this.#appRoute?.register(instance.name);
+            const remoteAcl = instance.remoteAcl;
+            const resolveAcl =
+                typeof remoteAcl === "function" ? remoteAcl : () => remoteAcl;
             const common = {
                 auth: instance.auth,
                 context: this.#contexts,
                 instanceName: instance.name,
-                instanceRoutingEnabled: true,
+                instanceRoutingEnabled: () => hasRemoteInstanceAccess(resolveAcl()),
                 modelOutput: instance.modelOutput ?? this.#config.modelOutput,
+                remoteAcl: resolveAcl,
                 toolProvenance: this.#config.toolProvenance,
                 toolSource: this.#config.toolSource,
                 tools: this.#runtimeState.tools,

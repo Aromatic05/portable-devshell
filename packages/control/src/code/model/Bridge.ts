@@ -13,6 +13,7 @@ export interface CodeBootstrapCatalog {
     readonly activeInstance?: string;
     readonly activeWorkspace?: string;
     readonly audience: "model" | "native";
+    readonly autoRemote?: boolean;
     readonly objects: readonly CodeBootstrapObjectInfo[];
 }
 
@@ -20,6 +21,7 @@ export function buildBootstrapCatalog(options: {
     activeInstance?: string;
     activeWorkspace?: string;
     audience: "model" | "native";
+    autoRemote?: boolean;
     objects: readonly CodeObjectDescriptor[];
 }): CodeBootstrapCatalog {
     return {
@@ -30,6 +32,7 @@ export function buildBootstrapCatalog(options: {
             ? {}
             : { activeWorkspace: options.activeWorkspace }),
         audience: options.audience,
+        ...(options.autoRemote === true ? { autoRemote: true } : {}),
         objects: options.objects.map((object) => ({
             callable: object.callable === true,
             id: object.id,
@@ -83,7 +86,9 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         if (methodMap.has(prop)) {
           return (input) => {
             if (obj.scopeLevel === "instance") {
-              if (!target || (!target.instance && !target.handle) || !target.workspace) {
+              const hasTarget = target && (target.instance || target.handle);
+              const needsWorkspace = !(catalog.autoRemote === true && hasTarget);
+              if (!hasTarget || (needsWorkspace && !target.workspace)) {
                 throw new Error(
                   "No active instance/workspace is bound for devshell." + obj.id + "." + prop +
                   "(). Pass --instance and --workspace to \\"devshell code\\", or use devshell.instance({ name, workspace })."
@@ -180,24 +185,36 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   for (const [id, obj] of controlObjects.entries()) {
     if (id === "instance") {
       const instanceFactory = (spec) => {
-        if (typeof spec !== "object" || spec === null || Array.isArray(spec)) {
+        const targetSpec =
+          typeof spec === "string" && spec.length > 0 ? { name: spec } : spec;
+        if (typeof targetSpec !== "object" || targetSpec === null || Array.isArray(targetSpec)) {
           throw new TypeError(
-            "devshell.instance(target) requires an object: { name?: string, handle?: string, workspace: string }"
+            "devshell.instance(target) requires an instance name or object: { name?: string, handle?: string, workspace?: string }"
           );
         }
-        const name = typeof spec.name === "string" && spec.name.length > 0 ? spec.name : undefined;
-        const handle = typeof spec.handle === "string" && spec.handle.length > 0 ? spec.handle : undefined;
+        const name = typeof targetSpec.name === "string" && targetSpec.name.length > 0 ? targetSpec.name : undefined;
+        const handle = typeof targetSpec.handle === "string" && targetSpec.handle.length > 0 ? targetSpec.handle : undefined;
         const resolvedName = name || (handle ? undefined : catalog.activeInstance);
+        const explicitWorkspace =
+          typeof targetSpec.workspace === "string" && targetSpec.workspace.length > 0
+            ? targetSpec.workspace
+            : undefined;
+        const isRemoteTarget =
+          handle !== undefined ||
+          (resolvedName !== undefined &&
+            resolvedName !== "current" &&
+            resolvedName !== catalog.activeInstance);
         const resolvedWorkspace =
-          typeof spec.workspace === "string" && spec.workspace.length > 0
-            ? spec.workspace
-            : catalog.activeWorkspace;
+          explicitWorkspace ??
+          (catalog.autoRemote === true && isRemoteTarget
+            ? undefined
+            : catalog.activeWorkspace);
         if (!resolvedName && !handle) {
           throw new TypeError(
             "devshell.instance(target) requires \\"name\\" (or \\"handle\\" in model mode) when no active instance is bound."
           );
         }
-        if (!resolvedWorkspace) {
+        if (!resolvedWorkspace && !(catalog.autoRemote === true && isRemoteTarget)) {
           throw new TypeError(
             "devshell.instance(target) requires a non-empty \\"workspace\\" path."
           );

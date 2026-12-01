@@ -44,7 +44,7 @@ export interface McpEndpointCatalogOptions {
     toolCallPresentationResourceUri?: string;
     toolCallPresentationResourceUriForTool?: (toolName: string) => string | undefined;
     instanceName: string;
-    instanceRoutingEnabled?: boolean;
+    instanceRoutingEnabled?: boolean | (() => boolean);
     source: McpToolSource;
 }
 
@@ -60,7 +60,7 @@ export class McpEndpointCatalog {
     readonly #toolCallPresentationResourceUriForTool?: (toolName: string) => string | undefined;
     readonly #contextSelector: McpContextSelector;
     readonly #instanceName: string;
-    readonly #instanceRoutingEnabled: boolean;
+    readonly #instanceRoutingEnabled: () => boolean;
     readonly #source: McpToolSource;
     readonly #appEnabled: () => boolean;
     readonly #schemaAdapter = new McpToolSchemaAdapter();
@@ -74,7 +74,9 @@ export class McpEndpointCatalog {
         this.#contextSelector =
             options.contextSelector ?? createMcpContextSelector("explicit");
         this.#instanceName = options.instanceName;
-        this.#instanceRoutingEnabled = options.instanceRoutingEnabled === true && this.#contextSelector.id !== "stateless";
+        const routing = options.instanceRoutingEnabled;
+        this.#instanceRoutingEnabled =
+            typeof routing === "function" ? routing : () => routing === true;
         this.#source = options.source;
         const appEnabled = options.appEnabled;
         this.#appEnabled = typeof appEnabled === "function" ? appEnabled : () => appEnabled !== false;
@@ -83,7 +85,7 @@ export class McpEndpointCatalog {
     snapshot(): McpEndpointCatalogSnapshot {
         return {
             entries: this.#source.list(this.#instanceName).filter((entry) => this.#allowsEntry(entry)),
-            instanceRoutingEnabled: this.#instanceRoutingEnabled,
+            instanceRoutingEnabled: this.#instanceRoutingEnabled(),
         };
     }
 
@@ -113,6 +115,9 @@ export class McpEndpointCatalog {
         const name = entry.definition.name;
         if (this.#contextSelector.id === "stateless")
             return entry.scope === this.#instanceName && statelessToolNames.has(name);
+        if (name === "environ_remote" && !this.#instanceRoutingEnabled()) {
+            return false;
+        }
         if (this.#isLightweight()) {
             return (
                 !name.startsWith("mcpapp_") &&
@@ -215,7 +220,9 @@ export class McpEndpointCatalog {
         entry: McpToolSourceEntry,
         instanceRoutingEnabled: boolean,
     ): ToolDefinition {
-        return instanceRoutingEnabled && entry.scope !== "*"
+        return instanceRoutingEnabled &&
+            entry.scope !== "*" &&
+            entry.definition.name !== "code_eval"
             ? withMcpInstanceTarget(entry.definition)
             : entry.definition;
     }

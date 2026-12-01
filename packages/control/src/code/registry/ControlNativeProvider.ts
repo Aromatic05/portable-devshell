@@ -1,5 +1,8 @@
 import {
+    controlErrorCodes,
     createProcessTransport,
+    createRemoteError,
+    isRemoteInstanceAllowed,
     toConfigView,
     type JsonValue,
 } from "@portable-devshell/shared";
@@ -241,7 +244,7 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
     describe(principal: CodeExecutionPrincipal): readonly CodeObjectDescriptor[] {
         const instanceDescriptor =
             principal.audience === "model"
-                ? buildModelInstanceDescriptor()
+                ? buildModelInstanceDescriptor(principal.autoRemote === true)
                 : buildNativeInstanceDescriptor();
         const all: CodeObjectDescriptor[] = [instanceDescriptor];
         if (this.#options.config !== undefined) all.push(CONFIG_OBJECT);
@@ -292,8 +295,27 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
             case "list": {
                 const raw = this.#listRawInstances();
                 if (context.audience === "model") {
+                    const entryAcl = this.#entryRemoteAcl(context.instance);
+                    const allowed =
+                        context.instance === undefined
+                            ? raw
+                            : raw.filter((item) =>
+                                  isRemoteInstanceAllowed(
+                                      context.instance!,
+                                      item.name,
+                                      entryAcl,
+                                  ),
+                              );
                     if (context.ctxId === undefined || this.#options.contexts === undefined) {
-                        return raw
+                        if (context.autoRemote === true) {
+                            return allowed.map((item) => ({
+                                current: item.name === context.instance,
+                                enabled: item.enabled,
+                                name: item.name,
+                                provider: item.provider,
+                            }));
+                        }
+                        return allowed
                             .filter((item) => item.name === context.instance)
                             .map((item) => ({
                                 current: true,
@@ -302,7 +324,7 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                             }));
                     }
                     const projected: JsonValue[] = [];
-                    for (const item of raw) {
+                    for (const item of allowed) {
                         if (item.name === context.instance) {
                             try {
                                 await this.#options.contexts.registry.assertInstanceAvailable(
@@ -315,6 +337,7 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                             projected.push({
                                 current: true,
                                 enabled: item.enabled,
+                                ...(context.autoRemote === true ? { name: item.name } : {}),
                                 provider: item.provider,
                             });
                             continue;
@@ -328,9 +351,11 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                         projected.push({
                             current: false,
                             enabled: item.enabled,
-                            ...(reference.handle === undefined
-                                ? {}
-                                : { handle: reference.handle }),
+                            ...(context.autoRemote === true
+                                ? { name: item.name }
+                                : reference.handle === undefined
+                                  ? {}
+                                  : { handle: reference.handle }),
                             provider: item.provider,
                         });
                     }
@@ -534,6 +559,7 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                     context.ctxId,
                     handle,
                 );
+            this.#assertRemoteAllowed(context.instance, resolved);
             await this.#options.contexts.registry.assertInstanceAvailable(
                 context.ctxId,
                 resolved,
@@ -547,7 +573,20 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                     context.instance,
                 );
             }
-            return { label: "current", name: context.instance };
+            return {
+                label: context.autoRemote === true ? context.instance : "current",
+                name: context.instance,
+            };
+        }
+        if (name !== undefined && context.autoRemote === true) {
+            this.#assertRemoteAllowed(context.instance, name);
+            if (context.ctxId !== undefined && this.#options.contexts !== undefined) {
+                await this.#options.contexts.registry.assertInstanceAvailable(
+                    context.ctxId,
+                    name,
+                );
+            }
+            return { label: name, name };
         }
         if (name === undefined && context.instance !== undefined) {
             if (context.ctxId !== undefined && this.#options.contexts !== undefined) {
@@ -556,11 +595,41 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
                     context.instance,
                 );
             }
-            return { label: "current", name: context.instance };
+            return {
+                label: context.autoRemote === true ? context.instance : "current",
+                name: context.instance,
+            };
         }
         throw new Error(
             "In model Code Mode, non-current instances must be referenced by an opaque handle from devshell.instance.list().",
         );
+    }
+
+    #entryRemoteAcl(entryInstance: string | undefined): readonly string[] | undefined {
+        if (entryInstance === undefined) return undefined;
+        const fromRegistry = this.#options.instances?.get(entryInstance)?.config.remoteAcl;
+        if (fromRegistry !== undefined) return fromRegistry;
+        return this.#options.config?.().instances.find((item) => item.name === entryInstance)
+            ?.security.remote;
+    }
+
+    #assertRemoteAllowed(entryInstance: string | undefined, targetInstance: string): void {
+        if (entryInstance === undefined) return;
+        if (
+            isRemoteInstanceAllowed(
+                entryInstance,
+                targetInstance,
+                this.#entryRemoteAcl(entryInstance),
+            )
+        ) {
+            return;
+        }
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            details: { entryInstance, instance: targetInstance },
+            message: `Instance ${targetInstance} is not accessible from ${entryInstance}.`,
+            retryable: false,
+        });
     }
 }
 
@@ -574,7 +643,39 @@ function buildNativeInstanceDescriptor(): CodeObjectDescriptor {
     };
 }
 
-function buildModelInstanceDescriptor(): CodeObjectDescriptor {
+function buildModelInstanceDescriptor(autoRemote = false): CodeObjectDescriptor {
+    if (autoRemote) {
+        return {
+            ...INSTANCE_OBJECT,
+            callableExample:
+                'const peer = devshell.instance("demo-remote"); await peer.bash.run({ command: "uname -a" });',
+            callableSignature:
+                "(target: string | { name?: string; workspace?: string }): InstanceHandle",
+            methods: INSTANCE_OBJECT.methods.map((method): CodeMethodDescriptor => {
+                if (method.name === "list") {
+                    return {
+                        ...method,
+                        outputSchema: {
+                            items: {
+                                properties: {
+                                    current: { type: "boolean" },
+                                    enabled: { type: "boolean" },
+                                    name: { type: "string" },
+                                    provider: { type: "string" },
+                                },
+                                required: ["current", "name", "provider", "enabled"],
+                                type: "object",
+                            },
+                            type: "array",
+                        },
+                        summary:
+                            "List ACL-allowed DevShell instances (current has current: true; peer instances can be targeted via devshell.instance({ name, workspace? })).",
+                    };
+                }
+                return method;
+            }),
+        };
+    }
     return {
         ...INSTANCE_OBJECT,
         callableExample:

@@ -202,9 +202,13 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
         const effectiveCtxId = context.toolCtxId ?? context.ctxId;
         const transport = createToolTransport(this.#endpoint, context.instance);
         const output = await transport.callStreaming(toolName, input, context.workspace, {
+            ...(context.autoRemote === true ? { autoRemote: true } : {}),
             ...(effectiveCtxId === undefined ? {} : { ctxId: effectiveCtxId }),
             operationId: context.parentCallId,
             signal: context.signal,
+            ...(context.audience === "model" && effectiveCtxId !== undefined
+                ? { source: "mcp" as const }
+                : {}),
         });
         const descriptor = entry?.descriptor.methods.find((item) => item.name === method);
         throwIfWorkerToolError(objectId, method, descriptor, output);
