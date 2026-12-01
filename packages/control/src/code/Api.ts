@@ -131,6 +131,7 @@ export interface CodeRuntime extends CodePort {
 }
 
 export interface CodeServiceOptions {
+    readonly config?: () => ControlConfig;
     readonly contexts?: ContextApi;
     readonly endpoint?: Endpoint;
     readonly instances?: InstanceRegistry;

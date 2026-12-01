@@ -111,4 +111,29 @@ test("code route enforces CLI peer and local-owner workingDirectory, streams log
     assert.deepEqual((closedValue as { value: unknown }).value, [
         { name: "demo-local" },
     ]);
+
+    // Unified timeoutMs validation rejects non-integer, <= 0, and > 600000
+    for (const badTimeout of [0, -10, 1.5, 600_001, "100"]) {
+        await assert.rejects(
+            async () => {
+                await evalStream.handle(
+                    fakeStream as never,
+                    {
+                        id: "4",
+                        name: "eval",
+                        payload: {
+                            source: "1 + 1",
+                            timeoutMs: badTimeout as never,
+                        },
+                    },
+                    createContext(),
+                );
+            },
+            (error: unknown) =>
+                typeof error === "object" &&
+                error !== null &&
+                "code" in error &&
+                (error as { code: unknown }).code === controlErrorCodes.codeEvalInvalid,
+        );
+    }
 });

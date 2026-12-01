@@ -630,3 +630,43 @@ test("Validate enforces oneOf to require exactly one matching subschema", () => 
         /does not match any allowed schema variant/u,
     );
 });
+
+test("DtsEmitter relies on explicit callableSignature without hardcoded instance fallback", async () => {
+    const providerWithoutSig: CodeObjectProvider = {
+        describe: () => [
+            {
+                callable: true,
+                id: "instance",
+                methods: [],
+                scopeLevel: "control",
+                summary: "Custom callable without explicit signature.",
+            },
+            {
+                callable: true,
+                callableSignature: "(target: { id: string }): CustomHandle",
+                id: "custom",
+                methods: [],
+                scopeLevel: "control",
+                summary: "Custom callable with explicit signature.",
+            },
+        ],
+        invoke: async () => undefined,
+        owns: (id) => id === "instance" || id === "custom",
+    };
+    const service = new CodeService({ providers: [providerWithoutSig] });
+    const principal = createTestPrincipal();
+
+    const instanceDts = service.describe({ target: "instance" }, principal).dts;
+    assert.match(instanceDts, /\/\/ Callable: devshell\.instance\(target: unknown\): unknown/u);
+    assert.doesNotMatch(instanceDts, /InstanceHandle/u);
+
+    const overviewDts = service.describe({}, principal).dts;
+    assert.match(
+        overviewDts,
+        /readonly instance: \{ \(target: unknown\): unknown;/u,
+    );
+    assert.match(
+        overviewDts,
+        /readonly custom: \{ \(target: \{ id: string \}\): CustomHandle;/u,
+    );
+});

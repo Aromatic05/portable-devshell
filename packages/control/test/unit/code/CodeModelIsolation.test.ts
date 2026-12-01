@@ -648,3 +648,196 @@ test("devshell.instance.list exposes instance tags/description and filters by ta
     ]);
     endpoint.close();
 });
+
+test("instance.list outputSchema matches emitted fields for both model non-autoRemote and native audiences", async () => {
+    const config = createDefaultControlConfig();
+    config.instances.push(
+        normalizeConfigInstanceDraft({
+            description: "Local dev box",
+            name: "entry-local",
+            provider: "local",
+            security: { remote: ["*"] },
+            tags: ["dev"],
+        }),
+        normalizeConfigInstanceDraft({
+            description: "Remote worker",
+            name: "remote-box",
+            provider: "local",
+            tags: ["prod"],
+        }),
+    );
+    const endpoint = new Endpoint({ host: "test-control" });
+    const registry = new InstanceRegistry([
+        { config: { name: "entry-local", remoteAcl: ["*"] } } as never,
+    ]);
+    const contexts = {
+        registry: {
+            assertInstanceAvailable: async () => undefined,
+            referenceInstance: async (_ctxId: string, instance: string) =>
+                instance === "entry-local"
+                    ? { current: true }
+                    : { current: false, handle: `ih-${instance}` },
+        },
+    } as unknown as ContextApi;
+
+    const nativeProvider = new ControlNativeCodeObjectProvider({
+        config: () => config,
+        contexts,
+        endpoint,
+        instances: registry,
+    });
+    const service = new CodeService({
+        config: () => config,
+        contexts,
+        endpoint,
+        instances: registry,
+        providers: [nativeProvider],
+    });
+
+    const modelManualPrincipal = {
+        allowedExtensions: ["instance"],
+        audience: "model" as const,
+        ctxId: "ctx-schema",
+        instance: "entry-local",
+        localOwner: false,
+        requestId: "req-schema-model",
+        workspace: "/repo",
+    };
+    const nativePrincipal = {
+        audience: "native" as const,
+        localOwner: true,
+        requestId: "req-schema-native",
+    };
+
+    // 1. Model non-autoRemote outputSchema & .d.ts include optional description and tags
+    const modelDescriptor = nativeProvider
+        .describe(modelManualPrincipal)
+        .find((desc) => desc.id === "instance")!;
+    const modelListMethod = modelDescriptor.methods.find((m) => m.name === "list")!;
+    const modelItemProps = (
+        modelListMethod.outputSchema as {
+            items: { properties: Record<string, unknown>; required: string[] };
+        }
+    ).items;
+    assert.deepEqual(modelItemProps.properties.description, { type: "string" });
+    assert.deepEqual(modelItemProps.properties.tags, {
+        items: { type: "string" },
+        type: "array",
+    });
+    assert.ok(!modelItemProps.required.includes("description"));
+    assert.ok(!modelItemProps.required.includes("tags"));
+
+    const modelDts = service.describe({ target: "instance.list" }, modelManualPrincipal).dts;
+    assert.match(modelDts, /description\?: string/u);
+    assert.match(modelDts, /tags\?: string\[\]/u);
+    assert.match(modelDts, /handle\?: string/u);
+
+    const modelListed = await service.eval(
+        { source: "await devshell.instance.list()" },
+        { principal: modelManualPrincipal },
+    );
+    assert.deepEqual(modelListed.value, [
+        {
+            current: true,
+            description: "Local dev box",
+            enabled: true,
+            provider: "local",
+            tags: ["dev"],
+        },
+        {
+            current: false,
+            description: "Remote worker",
+            enabled: true,
+            handle: "ih-remote-box",
+            provider: "local",
+            tags: ["prod"],
+        },
+    ]);
+
+    // 2. Native outputSchema & .d.ts include required active: boolean matching runtime listRawInstances
+    const nativeDescriptor = nativeProvider
+        .describe(nativePrincipal)
+        .find((desc) => desc.id === "instance")!;
+    const nativeListMethod = nativeDescriptor.methods.find((m) => m.name === "list")!;
+    const nativeItemProps = (
+        nativeListMethod.outputSchema as {
+            items: { properties: Record<string, unknown>; required: string[] };
+        }
+    ).items;
+    assert.deepEqual(nativeItemProps.properties.active, { type: "boolean" });
+    assert.ok(nativeItemProps.required.includes("active"));
+
+    const nativeDts = service.describe({ target: "instance.list" }, nativePrincipal).dts;
+    assert.match(nativeDts, /active: boolean/u);
+
+    const nativeListed = await service.eval(
+        { source: "await devshell.instance.list()" },
+        { principal: nativePrincipal },
+    );
+    assert.deepEqual(nativeListed.value, [
+        {
+            active: true,
+            description: "Local dev box",
+            enabled: true,
+            mcpEnabled: true,
+            name: "entry-local",
+            provider: "local",
+            tags: ["dev"],
+        },
+        {
+            active: false,
+            description: "Remote worker",
+            enabled: true,
+            mcpEnabled: true,
+            name: "remote-box",
+            provider: "local",
+            tags: ["prod"],
+        },
+    ]);
+
+    // 3. TargetResolver config fallback enforces security.remote ACL even when registry lacks entry
+    const configOnlyService = new CodeService({
+        config: () => {
+            const restricted = createDefaultControlConfig();
+            restricted.instances.push(
+                normalizeConfigInstanceDraft({
+                    name: "entry-only-cfg",
+                    provider: "local",
+                    security: { remote: ["allowed-only"] },
+                }),
+                normalizeConfigInstanceDraft({ name: "allowed-only", provider: "local" }),
+                normalizeConfigInstanceDraft({ name: "denied-only", provider: "local" }),
+            );
+            return restricted;
+        },
+        contexts,
+        endpoint,
+        instances: new InstanceRegistry([]),
+        providers: [nativeProvider],
+    });
+    await assert.rejects(
+        configOnlyService.eval(
+            {
+                source: `
+                    const blocked = devshell.instance("denied-only");
+                    return await blocked.ready();
+                `,
+            },
+            {
+                principal: {
+                    allowedExtensions: ["instance"],
+                    audience: "model",
+                    autoRemote: true,
+                    ctxId: "ctx-cfg-fallback",
+                    instance: "entry-only-cfg",
+                    localOwner: false,
+                    requestId: "req-cfg-fallback",
+                    workspace: "/repo",
+                },
+            },
+        ),
+        /not accessible from entry-only-cfg/u,
+    );
+
+    endpoint.close();
+});

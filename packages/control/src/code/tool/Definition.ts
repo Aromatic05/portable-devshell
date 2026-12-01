@@ -1,5 +1,11 @@
 import type { ToolDefinition } from "@portable-devshell/shared";
 
+import {
+    CODE_EVAL_DEFAULT_TIMEOUT_MS,
+    CODE_EVAL_MAX_TIMEOUT_MS,
+    CODE_EVAL_MIN_TIMEOUT_MS,
+} from "../Timeout.js";
+
 export const codeEvalToolName = "code_eval" as const;
 
 export function codeEvalDefinition(): ToolDefinition {
@@ -56,9 +62,9 @@ export function codeEvalDefinition(): ToolDefinition {
                     type: ["string", "null"],
                 },
                 timeoutMs: {
-                    description: "Optional timeout in milliseconds (default 120000, max 600000).",
-                    maximum: 600_000,
-                    minimum: 1,
+                    description: `Optional timeout in milliseconds (default ${CODE_EVAL_DEFAULT_TIMEOUT_MS}, max ${CODE_EVAL_MAX_TIMEOUT_MS}).`,
+                    maximum: CODE_EVAL_MAX_TIMEOUT_MS,
+                    minimum: CODE_EVAL_MIN_TIMEOUT_MS,
                     type: ["integer", "null"],
                 },
             },

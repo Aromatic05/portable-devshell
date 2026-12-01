@@ -47,6 +47,7 @@ export function createCodeRuntime(
         ...(options.providers ?? []),
     ];
     return new CodeService({
+        ...(options.config === undefined ? {} : { config: options.config }),
         contexts: options.contexts,
         endpoint: options.endpoint,
         instances: options.instances,
