@@ -160,6 +160,7 @@ export class QuickJsEngine {
         });
 
         const vm = runtime.newContext();
+        let jsonParseHandle: QuickJSHandle | undefined;
         const logs: CodeLogEntry[] = [];
         let logBytes = 0;
         let truncatedLogs = false;
@@ -245,7 +246,11 @@ export class QuickJsEngine {
                                 return;
                             }
                             try {
-                                const handle = toQuickJsHandle(vm, result);
+                                const handle = toQuickJsHandle(
+                                    vm,
+                                    jsonParseHandle!,
+                                    result,
+                                );
                                 deferred.resolve(handle);
                                 handle.dispose();
                             } catch (error) {
@@ -287,6 +292,13 @@ export class QuickJsEngine {
         };
 
         try {
+            const jsonGlobal = vm.getProp(vm.global, "JSON");
+            try {
+                jsonParseHandle = vm.getProp(jsonGlobal, "parse");
+            } finally {
+                jsonGlobal.dispose();
+            }
+
             installHostPrimitives(vm, {
                 bridge: input.bridge,
                 bridgeAsync,
@@ -420,6 +432,7 @@ export class QuickJsEngine {
                 if (deferred.alive) deferred.dispose();
             }
             activeDeferreds.clear();
+            if (jsonParseHandle?.alive) jsonParseHandle.dispose();
             vm.dispose();
             runtime.dispose();
         }
@@ -694,6 +707,7 @@ function serializeFinalValue(
 
 function toQuickJsHandle(
     vm: QuickJSContext,
+    jsonParseHandle: QuickJSHandle,
     value: JsonValue | undefined,
 ): QuickJSHandle {
     if (value === undefined) return vm.undefined;
@@ -702,17 +716,18 @@ function toQuickJsHandle(
     if (typeof value === "number") return vm.newNumber(value);
     if (typeof value === "string") return vm.newString(value);
     const json = JSON.stringify(value);
-    const parsed = vm.evalCode(
-        `JSON.parse(${JSON.stringify(json)})`,
-        "<host-value>",
-        EvalFlags.JS_EVAL_TYPE_GLOBAL,
-    );
-    if (parsed.error !== undefined) {
-        const msg = formatQuickJsError(vm, parsed.error);
-        parsed.error.dispose();
-        throw new Error(`Failed to pass host value into QuickJS: ${msg}`);
+    const jsonHandle = vm.newString(json);
+    try {
+        const parsed = vm.callFunction(jsonParseHandle, vm.undefined, jsonHandle);
+        if (parsed.error !== undefined) {
+            const msg = formatQuickJsError(vm, parsed.error);
+            parsed.error.dispose();
+            throw new Error(`Failed to pass host value into QuickJS: ${msg}`);
+        }
+        return parsed.value;
+    } finally {
+        jsonHandle.dispose();
     }
-    return parsed.value;
 }
 
 function drainPendingJobs(runtime: QuickJSRuntime): void {

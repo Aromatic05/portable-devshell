@@ -134,6 +134,7 @@ const DEFAULT_HOST_CALLBACK_TIMEOUT_MS = 30_000;
 const DEFAULT_HEALTH_CHECK_INTERVAL_MS = 1_000;
 const DEFAULT_HEALTH_CHECK_TIMEOUT_MS = 3_000;
 const DEFAULT_MEMORY_WATCH_INTERVAL_MS = 25;
+const DEFAULT_IDLE_MEMORY_WATCH_INTERVAL_MS = 5_000;
 const DEFAULT_DISPOSE_TIMEOUT_MS = 5_000;
 const WORKER_TERMINATE_WAIT_MS = 1_000;
 
@@ -177,10 +178,13 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
     #healthGraceUsed = false;
     #healthProbeId?: string;
     #healthTimer?: NodeJS.Timeout;
+    #memoryWatchInFlight = false;
+    #memoryWatchIsIdle = false;
     #memoryWatchTimer?: NodeJS.Timeout;
     #readyReject?: (error: Error) => void;
     #readySettled = false;
     #readyTimer?: NodeJS.Timeout;
+    #workerOnline = false;
 
     get faultError(): Error | undefined {
         return this.#faulted;
@@ -237,7 +241,16 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             send: (message) => this.#send(message),
         });
         this.#toolCallHistoryCapability = options.toolCallHistory;
-        this.#workerProcesses = new ExtensionSandboxWorkerProcessBridge(options.workerProcesses);
+        this.#workerProcesses = new ExtensionSandboxWorkerProcessBridge({
+            acceptanceError: () =>
+                this.#faulted ??
+                (this.#closing
+                    ? new Error(
+                          "Extension sandbox stopped accepting Worker processes.",
+                      )
+                    : undefined),
+            capability: options.workerProcesses,
+        });
         this.#sessions = new ExtensionSandboxWorkerSessions({
             acceptanceError: () =>
                 this.#faulted ??
@@ -326,7 +339,10 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             });
             this.#port.start();
             this.#worker.on("error", (error) => this.#fault(error));
-            this.#worker.once("online", () => this.#scheduleMemoryWatch());
+            this.#worker.once("online", () => {
+                this.#workerOnline = true;
+                this.#scheduleMemoryWatch();
+            });
             this.#worker.on("exit", (code) => {
                 if (!this.#closing && this.#faulted === undefined) {
                     this.#fault(
@@ -408,10 +424,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
     async dispose(): Promise<void> {
         if (this.#closing) return;
         if (this.#faulted !== undefined) {
-            const cleanupFailure = await this.#sessions.closeAll().then(
-                () => undefined,
-                (error: unknown) => toError(error),
-            );
+            const cleanupFailure = await this.#closeManagedResources();
             this.#processes.releaseSubscriptions();
             this.#releaseConfigSubscription();
             this.#closing = true;
@@ -439,10 +452,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             this.#fault(failure);
         }
         if (timer !== undefined) clearTimeout(timer);
-        const cleanupFailure = await this.#sessions.closeAll().then(
-            () => undefined,
-            (error: unknown) => toError(error),
-        );
+        const cleanupFailure = await this.#closeManagedResources();
         this.#processes.releaseSubscriptions();
         this.#releaseConfigSubscription();
         this.#closing = true;
@@ -488,7 +498,8 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                 if (
                     this.#faulted !== undefined ||
                     this.#closing ||
-                    this.#sessions.closing
+                    this.#sessions.closing ||
+                    this.#workerProcesses.closing
                 )
                     return;
                 await this.#executeCapability(
@@ -550,6 +561,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
     ): Promise<void> {
         const controller = new AbortController();
         this.#capabilityControllers.set(id, controller);
+        this.#wakeMemoryWatch();
         try {
             const value = await this.#dispatchCapability(
                 id,
@@ -908,6 +920,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                 signal.addEventListener("abort", abort, { once: true });
             }
             this.#pending.set(id, pending);
+            this.#wakeMemoryWatch();
             if (options.interfacePort !== undefined) {
                 this.#invocationInterfaces.set(id, options.interfacePort);
             }
@@ -1018,8 +1031,35 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
                 },
             );
         });
+        void this.#workerProcesses.closeAll().catch((cleanupError: unknown) => {
+            this.#logger.warn(
+                "Extension sandbox Worker processes did not close cleanly after a fault.",
+                {
+                    error:
+                        cleanupError instanceof Error
+                            ? cleanupError.message
+                            : String(cleanupError),
+                },
+            );
+        });
         this.#onFault?.(error);
         void this.#terminate();
+    }
+
+    async #closeManagedResources(): Promise<Error | undefined> {
+        const results = await Promise.allSettled([
+            this.#sessions.closeAll(),
+            this.#workerProcesses.closeAll(),
+        ]);
+        const failures = results.flatMap((result) =>
+            result.status === "rejected" ? [toError(result.reason)] : [],
+        );
+        if (failures.length === 0) return undefined;
+        if (failures.length === 1) return failures[0];
+        return new AggregateError(
+            failures,
+            "Extension sandbox Worker sessions and processes failed to close.",
+        );
     }
 
     #releaseConfigSubscription(): void {
@@ -1041,22 +1081,60 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
         await Promise.race([termination, delay(WORKER_TERMINATE_WAIT_MS)]);
     }
 
+    #isMemoryWatchActive(): boolean {
+        return (
+            !this.#readySettled ||
+            this.#pending.size > 0 ||
+            this.#capabilityControllers.size > 0
+        );
+    }
+
+    #memoryWatchDelayMs(): number {
+        return this.#isMemoryWatchActive()
+            ? this.#memoryWatchIntervalMs
+            : Math.max(
+                  this.#memoryWatchIntervalMs,
+                  DEFAULT_IDLE_MEMORY_WATCH_INTERVAL_MS,
+              );
+    }
+
     #scheduleMemoryWatch(): void {
         if (
+            !this.#workerOnline ||
             this.#closing ||
             this.#faulted !== undefined ||
-            this.#memoryWatchTimer !== undefined
+            this.#memoryWatchTimer !== undefined ||
+            this.#memoryWatchInFlight
         )
             return;
+        const delayMs = this.#memoryWatchDelayMs();
+        this.#memoryWatchIsIdle = delayMs > this.#memoryWatchIntervalMs;
         this.#memoryWatchTimer = setTimeout(() => {
             this.#memoryWatchTimer = undefined;
+            this.#memoryWatchIsIdle = false;
             void this.#checkExternalMemory();
-        }, this.#memoryWatchIntervalMs);
+        }, delayMs);
         this.#memoryWatchTimer.unref();
+    }
+
+    #wakeMemoryWatch(): void {
+        if (
+            !this.#workerOnline ||
+            this.#closing ||
+            this.#faulted !== undefined
+        )
+            return;
+        if (this.#memoryWatchTimer !== undefined && this.#memoryWatchIsIdle) {
+            clearTimeout(this.#memoryWatchTimer);
+            this.#memoryWatchTimer = undefined;
+            this.#memoryWatchIsIdle = false;
+            this.#scheduleMemoryWatch();
+        }
     }
 
     async #checkExternalMemory(): Promise<void> {
         if (this.#closing || this.#faulted !== undefined) return;
+        this.#memoryWatchInFlight = true;
         try {
             const statistics = await this.#worker.getHeapStatistics();
             if (this.#closing || this.#faulted !== undefined) return;
@@ -1078,11 +1156,14 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             if (!this.#closing && this.#faulted === undefined)
                 this.#fault(toError(error));
             return;
+        } finally {
+            this.#memoryWatchInFlight = false;
         }
         this.#scheduleMemoryWatch();
     }
 
     #clearMemoryWatch(): void {
+        this.#memoryWatchIsIdle = false;
         if (this.#memoryWatchTimer === undefined) return;
         clearTimeout(this.#memoryWatchTimer);
         this.#memoryWatchTimer = undefined;

@@ -21,7 +21,7 @@ export class ContextCleanupLedger implements ContextCleanupLedgerPort {
     }
 
     async listCleanupPending(): Promise<ContextRecord[]> {
-        return await this.#host.run(async () => {
+        return await this.#runRead(async () => {
             this.#host.assertInitialized();
             return [...this.#host.records.values()]
                 .filter(
@@ -35,7 +35,7 @@ export class ContextCleanupLedger implements ContextCleanupLedgerPort {
     }
 
     async listRetiredEnvironmentInstances(ctxId: string): Promise<string[]> {
-        return this.#host.run(async () => {
+        return this.#runRead(async () => {
             this.#host.assertInitialized();
             return [...(this.#host.records.get(ctxId)?.retiredEnvironmentInstances ?? [])];
         });
@@ -57,7 +57,7 @@ export class ContextCleanupLedger implements ContextCleanupLedgerPort {
     async listEnvironmentCleanup(
         ctxId?: string,
     ): Promise<Array<{ cleanup: ContextEnvironmentCleanup; ctxId: string }>> {
-        return await this.#host.run(async () => {
+        return await this.#runRead(async () => {
             this.#host.assertInitialized();
             return [...this.#host.records.values()]
                 .filter(
@@ -148,5 +148,9 @@ export class ContextCleanupLedger implements ContextCleanupLedgerPort {
                 }
             });
         });
+    }
+
+    #runRead<Result>(operation: () => Promise<Result>): Promise<Result> {
+        return (this.#host.runRead ?? this.#host.run)(operation);
     }
 }

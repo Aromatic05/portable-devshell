@@ -44,31 +44,28 @@ export class ContextIdentityArchive {
             "SELECT record FROM context_identity WHERE ctx_id = ?",
         ).get(ctxId) as { record?: unknown } | undefined;
         if (typeof row?.record !== "string") return undefined;
-        const record = parseRecord(JSON.parse(row.record) as unknown);
-        if (record === undefined || record.ctxId !== ctxId || record.status !== "expired")
-            throw new Error("Invalid collected Context authority record.");
-        return record;
+        return this.#parseIdentityRecord(ctxId, row.record);
     }
 
     list(): ContextStoredRecord[] {
         const rows = this.#database.prepare(
-            "SELECT ctx_id FROM context_identity",
-        ).all() as Array<{ ctx_id: string }>;
-        return rows.map(({ ctx_id }) => this.get(ctx_id)!);
+            "SELECT ctx_id, record FROM context_identity",
+        ).all() as Array<{ ctx_id: string; record: unknown }>;
+        return rows.map((row) => this.#parseIdentityRecord(row.ctx_id, row.record));
     }
 
     byExternal(external: ContextExternalBinding, principal: string): ContextStoredRecord[] {
         const rows = this.#database.prepare(
-            "SELECT ctx_id FROM context_binding WHERE principal = ? AND kind = ? AND value = ?",
-        ).all(principal, external.kind, external.value) as Array<{ ctx_id: string }>;
-        return rows.map(({ ctx_id }) => this.get(ctx_id)!);
+            "SELECT ci.ctx_id, ci.record FROM context_binding cb JOIN context_identity ci ON ci.ctx_id = cb.ctx_id WHERE cb.principal = ? AND cb.kind = ? AND cb.value = ?",
+        ).all(principal, external.kind, external.value) as Array<{ ctx_id: string; record: unknown }>;
+        return rows.map((row) => this.#parseIdentityRecord(row.ctx_id, row.record));
     }
 
     byInstance(instance: string): ContextStoredRecord[] {
         const rows = this.#database.prepare(
-            "SELECT ctx_id FROM context_instance WHERE instance = ?",
-        ).all(instance) as Array<{ ctx_id: string }>;
-        return rows.map(({ ctx_id }) => this.get(ctx_id)!);
+            "SELECT ci.ctx_id, ci.record FROM context_instance ci_inst JOIN context_identity ci ON ci.ctx_id = ci_inst.ctx_id WHERE ci_inst.instance = ?",
+        ).all(instance) as Array<{ ctx_id: string; record: unknown }>;
+        return rows.map((row) => this.#parseIdentityRecord(row.ctx_id, row.record));
     }
 
     collect(record: ContextStoredRecord): void {
@@ -80,6 +77,9 @@ export class ContextIdentityArchive {
             throw new Error("Cannot collect a Context with unfinished cleanup.");
 
         const identity: ContextStoredRecord = {
+            ...(record.autoRemote === undefined
+                ? {}
+                : { autoRemote: record.autoRemote }),
             createdAt: record.createdAt,
             ctxId: record.ctxId,
             environments: record.environments.map(({ instance, workspace }) => ({
@@ -136,5 +136,14 @@ export class ContextIdentityArchive {
 
     close(): void {
         this.#database.close();
+    }
+
+    #parseIdentityRecord(ctxId: string, raw: unknown): ContextStoredRecord {
+        if (typeof raw !== "string")
+            throw new Error("Invalid collected Context authority record.");
+        const record = parseRecord(JSON.parse(raw) as unknown);
+        if (record === undefined || record.ctxId !== ctxId || record.status !== "expired")
+            throw new Error("Invalid collected Context authority record.");
+        return record;
     }
 }

@@ -10,6 +10,7 @@ import type {
     CodeObjectProvider,
 } from "../../../src/code/Api.js";
 import { CodeService } from "../../../src/code/Service.js";
+import { validateMethodInput } from "../../../src/code/schema/Validate.js";
 
 function createTestPrincipal(
     overrides: Partial<CodeExecutionPrincipal> = {},
@@ -564,4 +565,68 @@ test("QuickJsEngine queues Promise.all bursts above maxConcurrentCalls instead o
     assert.equal((res.value as number[])[23], 48);
     assert.ok(peak <= 4, `expected peak concurrency <= 4, got ${peak}`);
     assert.ok(peak >= 2, `expected real parallelism >= 2, got ${peak}`);
+});
+
+test("QuickJsEngine survives guest overriding or deleting globalThis.JSON.parse when returning host values", async () => {
+    const { provider } = createMockProviders();
+    const service = new CodeService({ providers: [provider] });
+
+    const result = await service.eval(
+        {
+            instance: "alpha-local",
+            source: `
+                globalThis.JSON.parse = () => { throw new Error("pwned"); };
+                const list = await devshell.instance.list();
+                delete globalThis.JSON;
+                const run = await devshell.bash.run({ command: "echo ok" });
+                return { count: list.length, first: list[0].name, stdout: run.stdout };
+            `,
+            workspace: "/repo",
+        },
+        { principal: createTestPrincipal() },
+    );
+    assert.deepEqual(result.value, {
+        count: 2,
+        first: "alpha-local",
+        stdout: "alpha-local:/repo:echo ok",
+    });
+});
+
+test("Validate enforces oneOf to require exactly one matching subschema", () => {
+    const method: CodeObjectDescriptor["methods"][number] = {
+        audiences: ["native"],
+        inputSchema: {
+            oneOf: [
+                {
+                    properties: { a: { type: "string" } },
+                    required: ["a"],
+                    type: "object",
+                },
+                {
+                    properties: { b: { type: "string" } },
+                    required: ["b"],
+                    type: "object",
+                },
+            ],
+        },
+        name: "choose",
+        summary: "Requires exactly one variant.",
+    };
+
+    assert.deepEqual(
+        validateMethodInput("test", method, { a: "only-a" }),
+        { a: "only-a" },
+    );
+    assert.deepEqual(
+        validateMethodInput("test", method, { b: "only-b" }),
+        { b: "only-b" },
+    );
+    assert.throws(
+        () => validateMethodInput("test", method, { a: "both", b: "both" }),
+        /must match exactly one allowed schema variant/u,
+    );
+    assert.throws(
+        () => validateMethodInput("test", method, {}),
+        /does not match any allowed schema variant/u,
+    );
 });

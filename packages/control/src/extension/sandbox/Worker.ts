@@ -109,6 +109,7 @@ interface PendingInterfaceRequest {
 interface SandboxProcessRuntime {
     closed: Promise<ExtensionProcessExit>;
     messageListeners: Set<(message: ExtensionJsonValue) => void>;
+    pendingFlush?: PendingProcessEvents;
     resolveClosed(exit: ExtensionProcessExit): void;
     stderrListeners: Set<(chunk: string) => void>;
     stdoutListeners: Set<(chunk: string) => void>;
@@ -140,6 +141,8 @@ const sandboxPoints = createControlExtensionSandboxPointRegistry();
 const workerSessionClosures = new Map<string, () => void>();
 const processes = new Map<string, SandboxProcessRuntime>();
 const pendingProcessEvents = new Map<string, PendingProcessEvents>();
+const MAX_PENDING_PROCESS_EVENTS = 64;
+let inFlightProcessStarts = 0;
 const hostModules = new ExtensionHostModuleResolver(import.meta.url, {
     deniedSpecifiers: ["node:vm", "vm"],
 });
@@ -256,9 +259,13 @@ async function acceptHostMessage(
         case "processMessage": {
             const runtime = processes.get(message.processId);
             if (runtime === undefined) {
-                pendingProcessEvent(message.processId).messages.push(
+                pendingProcessEvent(message.processId)?.messages.push(
                     message.message,
                 );
+                return;
+            }
+            if (runtime.pendingFlush !== undefined) {
+                runtime.pendingFlush.messages.push(message.message);
                 return;
             }
             for (const listener of runtime.messageListeners)
@@ -268,9 +275,13 @@ async function acceptHostMessage(
         case "processStderr": {
             const runtime = processes.get(message.processId);
             if (runtime === undefined) {
-                pendingProcessEvent(message.processId).stderr.push(
+                pendingProcessEvent(message.processId)?.stderr.push(
                     message.chunk,
                 );
+                return;
+            }
+            if (runtime.pendingFlush !== undefined) {
+                runtime.pendingFlush.stderr.push(message.chunk);
                 return;
             }
             for (const listener of runtime.stderrListeners)
@@ -280,9 +291,13 @@ async function acceptHostMessage(
         case "processStdout": {
             const runtime = processes.get(message.processId);
             if (runtime === undefined) {
-                pendingProcessEvent(message.processId).stdout.push(
+                pendingProcessEvent(message.processId)?.stdout.push(
                     message.chunk,
                 );
+                return;
+            }
+            if (runtime.pendingFlush !== undefined) {
+                runtime.pendingFlush.stdout.push(message.chunk);
                 return;
             }
             for (const listener of runtime.stdoutListeners)
@@ -292,7 +307,12 @@ async function acceptHostMessage(
         case "processClosed": {
             const runtime = processes.get(message.processId);
             if (runtime === undefined) {
-                pendingProcessEvent(message.processId).exit = message.exit;
+                const pending = pendingProcessEvent(message.processId);
+                if (pending !== undefined) pending.exit = message.exit;
+                return;
+            }
+            if (runtime.pendingFlush !== undefined) {
+                runtime.pendingFlush.exit = message.exit;
                 return;
             }
             closeProcessRuntime(message.processId, runtime, message.exit);
@@ -743,73 +763,107 @@ function createProcessCapability(): ExtensionProcessCapability {
                     ? {}
                     : { messages: input.messages }),
             };
-            const opened = (await requestCapability(
-                "processes.start",
-                request,
-            )) as ExtensionSandboxProcessDescriptor;
-            let resolveClosed!: (exit: ExtensionProcessExit) => void;
-            const closed = new Promise<ExtensionProcessExit>((resolve) => {
-                resolveClosed = resolve;
-            });
-            const runtime: SandboxProcessRuntime = {
-                closed,
-                messageListeners: new Set(),
-                resolveClosed,
-                stderrListeners: new Set(),
-                stdoutListeners: new Set(),
-            };
-            processes.set(opened.processId, runtime);
-            const pending = pendingProcessEvents.get(opened.processId);
-            if (pending !== undefined)
-                pendingProcessEvents.delete(opened.processId);
-            const managed: ExtensionManagedProcess = {
-                closed,
-                onMessage: (listener) => {
-                    runtime.messageListeners.add(listener);
-                    return () => runtime.messageListeners.delete(listener);
-                },
-                onStderr: (listener) => {
-                    runtime.stderrListeners.add(listener);
-                    return () => runtime.stderrListeners.delete(listener);
-                },
-                onStdout: (listener) => {
-                    runtime.stdoutListeners.add(listener);
-                    return () => runtime.stdoutListeners.delete(listener);
-                },
-                send: async (message) => {
-                    await requestCapability("processes.send", {
-                        message,
-                        processId: opened.processId,
-                    } satisfies SandboxProcessSendInput);
-                },
-                terminate: async (signal) => {
-                    if (!processes.has(opened.processId)) return;
-                    await requestCapability("processes.terminate", {
-                        processId: opened.processId,
-                        ...(signal === undefined ? {} : { signal }),
-                    } satisfies SandboxProcessTerminateInput);
-                },
-            };
-            if (pending?.exit !== undefined) {
-                closeProcessRuntime(opened.processId, runtime, pending.exit);
-            } else if (pending !== undefined) {
-                setImmediate(() => {
-                    if (processes.get(opened.processId) !== runtime) return;
-                    for (const message of pending.messages) {
-                        for (const listener of runtime.messageListeners)
-                            listener(message);
-                    }
-                    for (const chunk of pending.stderr) {
-                        for (const listener of runtime.stderrListeners)
-                            listener(chunk);
-                    }
-                    for (const chunk of pending.stdout) {
-                        for (const listener of runtime.stdoutListeners)
-                            listener(chunk);
-                    }
+            inFlightProcessStarts += 1;
+            try {
+                const opened = (await requestCapability(
+                    "processes.start",
+                    request,
+                )) as ExtensionSandboxProcessDescriptor;
+                let resolveClosed!: (exit: ExtensionProcessExit) => void;
+                const closed = new Promise<ExtensionProcessExit>((resolve) => {
+                    resolveClosed = resolve;
                 });
+                const runtime: SandboxProcessRuntime = {
+                    closed,
+                    messageListeners: new Set(),
+                    resolveClosed,
+                    stderrListeners: new Set(),
+                    stdoutListeners: new Set(),
+                };
+                processes.set(opened.processId, runtime);
+                const pending = pendingProcessEvents.get(opened.processId);
+                if (pending !== undefined)
+                    pendingProcessEvents.delete(opened.processId);
+                const managed: ExtensionManagedProcess = {
+                    closed,
+                    onMessage: (listener) => {
+                        runtime.messageListeners.add(listener);
+                        return () => runtime.messageListeners.delete(listener);
+                    },
+                    onStderr: (listener) => {
+                        runtime.stderrListeners.add(listener);
+                        return () => runtime.stderrListeners.delete(listener);
+                    },
+                    onStdout: (listener) => {
+                        runtime.stdoutListeners.add(listener);
+                        return () => runtime.stdoutListeners.delete(listener);
+                    },
+                    send: async (message) => {
+                        await requestCapability("processes.send", {
+                            message,
+                            processId: opened.processId,
+                        } satisfies SandboxProcessSendInput);
+                    },
+                    terminate: async (signal) => {
+                        if (
+                            !processes.has(opened.processId) ||
+                            runtime.pendingFlush?.exit !== undefined
+                        )
+                            return;
+                        await requestCapability("processes.terminate", {
+                            processId: opened.processId,
+                            ...(signal === undefined ? {} : { signal }),
+                        } satisfies SandboxProcessTerminateInput);
+                    },
+                };
+                if (pending !== undefined) {
+                    const hasBufferedOutput =
+                        pending.messages.length > 0 ||
+                        pending.stderr.length > 0 ||
+                        pending.stdout.length > 0;
+                    if (hasBufferedOutput) {
+                        runtime.pendingFlush = pending;
+                        setImmediate(() => {
+                            const buffered = runtime.pendingFlush;
+                            runtime.pendingFlush = undefined;
+                            if (
+                                buffered === undefined ||
+                                processes.get(opened.processId) !== runtime
+                            )
+                                return;
+                            for (const message of buffered.messages) {
+                                for (const listener of runtime.messageListeners)
+                                    listener(message);
+                            }
+                            for (const chunk of buffered.stderr) {
+                                for (const listener of runtime.stderrListeners)
+                                    listener(chunk);
+                            }
+                            for (const chunk of buffered.stdout) {
+                                for (const listener of runtime.stdoutListeners)
+                                    listener(chunk);
+                            }
+                            if (buffered.exit !== undefined) {
+                                closeProcessRuntime(
+                                    opened.processId,
+                                    runtime,
+                                    buffered.exit,
+                                );
+                            }
+                        });
+                    } else if (pending.exit !== undefined) {
+                        closeProcessRuntime(
+                            opened.processId,
+                            runtime,
+                            pending.exit,
+                        );
+                    }
+                }
+                return Object.freeze(managed);
+            } finally {
+                inFlightProcessStarts -= 1;
+                if (inFlightProcessStarts === 0) pendingProcessEvents.clear();
             }
-            return Object.freeze(managed);
         },
     });
 }
@@ -910,9 +964,17 @@ function createWorkerProcessCapability(): ExtensionWorkerProcessCapability {
     };
 }
 
-function pendingProcessEvent(processId: string): PendingProcessEvents {
+function pendingProcessEvent(
+    processId: string,
+): PendingProcessEvents | undefined {
+    if (inFlightProcessStarts === 0) return undefined;
     let pending = pendingProcessEvents.get(processId);
     if (pending === undefined) {
+        while (pendingProcessEvents.size >= MAX_PENDING_PROCESS_EVENTS) {
+            const oldest = pendingProcessEvents.keys().next().value;
+            if (oldest === undefined) break;
+            pendingProcessEvents.delete(oldest);
+        }
         pending = { messages: [], stderr: [], stdout: [] };
         pendingProcessEvents.set(processId, pending);
     }

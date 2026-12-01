@@ -74,7 +74,9 @@ export class ContextRegistry implements ContextRegistryPort {
             records: this.#contexts,
             assertInitialized: () => this.#assertInitialized(),
             run: <Result>(operation: () => Promise<Result>) =>
-                this.#run(operation),
+                this.#runWrite(operation),
+            runRead: <Result>(operation: () => Promise<Result>) =>
+                this.#runRead(operation),
             mutate: (operation: () => void) =>
                 this.#mutateAndPersist(operation),
         };
@@ -101,7 +103,7 @@ export class ContextRegistry implements ContextRegistryPort {
     }
 
     async initialize(): Promise<void> {
-        await this.#run(async () => {
+        await this.#runWrite(async () => {
             if (this.#initialized) {
                 return;
             }
@@ -122,6 +124,7 @@ export class ContextRegistry implements ContextRegistryPort {
                         this.#archive ??= new ContextIdentityArchive(`${this.#filePath}.identity.sqlite3`);
                         this.#archive.collect(record);
                         this.#contexts.delete(record.ctxId);
+                        this.#persistedExpiresAt.delete(record.ctxId);
                         collected = true;
                     }
                 const compacted = this.#compactTerminalContexts();
@@ -143,7 +146,7 @@ export class ContextRegistry implements ContextRegistryPort {
     }
 
     async create(binding: ContextBinding): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
             const environments = parseContextEnvironments(
                 binding.environments === undefined ? [] : binding.environments,
@@ -180,7 +183,7 @@ export class ContextRegistry implements ContextRegistryPort {
         external: ContextExternalBinding,
         binding: ContextValidationBinding,
     ): Promise<ContextRecord | undefined> {
-        return await this.#run(async () => {
+        return await this.#runRead(async () => {
             this.#assertInitialized();
             if (!isExternalBinding(external)) {
                 throw invalidExternalBinding();
@@ -197,7 +200,7 @@ export class ContextRegistry implements ContextRegistryPort {
         binding: ContextValidationBinding,
         instance: string,
     ): Promise<ContextRecord | undefined> {
-        return await this.#run(async () => {
+        return await this.#runRead(async () => {
             this.#assertInitialized();
             const belongsToRequest = (record: ContextStoredRecord) =>
                 record.principal === binding.principal &&
@@ -217,7 +220,7 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         binding: ContextValidationBinding,
     ): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runRead(async () => {
             this.#assertInitialized();
             return cloneRecordForRead(
                 this.#record(ctxId, binding.principal, false),
@@ -230,7 +233,7 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         binding: ContextValidationBinding,
     ): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
             const record = this.#record(ctxId);
             if (record.principal !== binding.principal) {
@@ -257,7 +260,7 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         instance: string,
     ): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runRead(async () => {
             this.#assertInitialized();
             const record = this.#record(ctxId, undefined, false);
             await this.#requireActive(record);
@@ -275,7 +278,7 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         instance: string,
     ): Promise<ContextEnvironment | undefined> {
-        return await this.#run(async () => {
+        return await this.#runRead(async () => {
             this.#assertInitialized();
             const record = this.#activeRecord(ctxId, false);
             const environment = contextEnvironment(record, instance);
@@ -287,7 +290,7 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         instance: string,
     ): Promise<void> {
-        await this.#run(async () => {
+        await this.#runRead(async () => {
             this.#assertInitialized();
             const record = this.#activeRecord(ctxId, false);
             if ((record.maskedInstances ?? []).includes(instance)) {
@@ -297,7 +300,7 @@ export class ContextRegistry implements ContextRegistryPort {
     }
 
     async detachInstance(instance: string): Promise<ContextRecord[]> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
             for (const archived of this.#archive?.byInstance(instance) ?? [])
                 this.#record(archived.ctxId);
@@ -353,7 +356,7 @@ export class ContextRegistry implements ContextRegistryPort {
             principal: string;
         },
     ): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
             const record = this.#record(ctxId);
             await this.#requireActive(record);
@@ -427,9 +430,9 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         instance: string,
     ): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
-            const record = this.#record(ctxId);
+            const record = this.#record(ctxId, undefined, false);
             if (
                 !record.environments.some(
                     (environment) => environment.instance === instance,
@@ -438,6 +441,7 @@ export class ContextRegistry implements ContextRegistryPort {
                 return cloneRecord(record);
             }
             await this.#mutateAndPersist(() => {
+                if (!this.#contexts.has(ctxId)) this.#contexts.set(ctxId, record);
                 record.environments = record.environments.filter(
                     (environment) => environment.instance !== instance,
                 );
@@ -450,9 +454,9 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         instance: string,
     ): Promise<ContextInstanceReference | undefined> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
-            const record = this.#activeRecord(ctxId);
+            const record = this.#activeRecord(ctxId, false);
             if ((record.maskedInstances ?? []).includes(instance))
                 return undefined;
             const existing = record.remoteInstanceHandles?.find(
@@ -463,6 +467,7 @@ export class ContextRegistry implements ContextRegistryPort {
             }
             const handle = `ih-${randomUUID()}`;
             await this.#mutateAndPersist(() => {
+                if (!this.#contexts.has(ctxId)) this.#contexts.set(ctxId, record);
                 record.remoteInstanceHandles = [
                     ...(record.remoteInstanceHandles ?? []),
                     { handle, instance },
@@ -476,7 +481,7 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         handle: string,
     ): Promise<string> {
-        return await this.#run(async () => {
+        return await this.#runRead(async () => {
             this.#assertInitialized();
             const record = this.#activeRecord(ctxId, false);
             const reference = record.remoteInstanceHandles?.find(
@@ -494,9 +499,9 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         handle: string,
     ): Promise<ContextMaskedInstance> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
-            const record = this.#activeRecord(ctxId);
+            const record = this.#activeRecord(ctxId, false);
             const reference = record.remoteInstanceHandles?.find(
                 (candidate) => candidate.handle === handle,
             );
@@ -509,6 +514,7 @@ export class ContextRegistry implements ContextRegistryPort {
                 environment !== undefined
             ) {
                 await this.#mutateAndPersist(() => {
+                    if (!this.#contexts.has(ctxId)) this.#contexts.set(ctxId, record);
                     if (environment !== undefined) {
                         appendEnvironmentCleanup(record, {
                             instance: reference.instance,
@@ -544,7 +550,7 @@ export class ContextRegistry implements ContextRegistryPort {
     }
 
     async snapshot(): Promise<ContextSnapshot> {
-        return this.#run(async () => {
+        return this.#runRead(async () => {
             this.#assertInitialized();
             const now = this.#now();
             this.#publishPublicChanges(now);
@@ -558,7 +564,7 @@ export class ContextRegistry implements ContextRegistryPort {
     }
 
     async list(query: ContextQuery = {}): Promise<ContextRecord[]> {
-        return await this.#run(async () => {
+        return await this.#runRead(async () => {
             this.#assertInitialized();
             const now = this.#now();
             return (query.status === "active" ? [...this.#contexts.values()] : this.#allRecords())
@@ -587,7 +593,7 @@ export class ContextRegistry implements ContextRegistryPort {
     }
 
     async listCleanupPending(): Promise<ContextRecord[]> {
-        await this.#run(async () => {
+        await this.#runWrite(async () => {
             this.#assertInitialized();
             if ([...this.#contexts.values()].some((record) =>
                 (record.status === "active" && Date.parse(record.expiresAt) <= this.#now()) ||
@@ -620,7 +626,7 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         cleanup: ContextEnvironmentCleanup,
     ): Promise<void> {
-        await this.#run(async () => {
+        await this.#runWrite(async () => {
             this.#assertInitialized();
             this.#record(ctxId);
         });
@@ -628,14 +634,15 @@ export class ContextRegistry implements ContextRegistryPort {
     }
 
     async disable(ctxId: string): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
-            const record = this.#record(ctxId);
+            const record = this.#record(ctxId, undefined, false);
             if (
                 record.status !== "disabled" ||
                 record.cleanupPending === undefined
             ) {
                 await this.#mutateAndPersist(() => {
+                    if (!this.#contexts.has(ctxId)) this.#contexts.set(ctxId, record);
                     record.status = "disabled";
                     record.cleanupPending = true;
                 });
@@ -662,12 +669,15 @@ export class ContextRegistry implements ContextRegistryPort {
     }
 
     async discard(ctxId: string): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
-            const record = this.#record(ctxId);
-            await this.#mutateAndPersist(() => {
-                this.#contexts.delete(ctxId);
-            });
+            const record = this.#record(ctxId, undefined, false);
+            if (this.#contexts.has(ctxId)) {
+                await this.#mutateAndPersist(() => {
+                    this.#contexts.delete(ctxId);
+                });
+            }
+            this.#persistedExpiresAt.delete(ctxId);
             this.#archive?.forget(ctxId);
             return cloneRecord(record);
         });
@@ -677,14 +687,14 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         binding: ContextValidationBinding,
     ): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
             return await this.#renew(this.#record(ctxId, binding.principal));
         });
     }
 
     async renew(ctxId: string): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
             return await this.#renew(this.#record(ctxId));
         });
@@ -698,7 +708,7 @@ export class ContextRegistry implements ContextRegistryPort {
             "temporaryDirectory" | "workspace"
         >,
     ): Promise<ContextRecord> {
-        return await this.#run(async () => {
+        return await this.#runWrite(async () => {
             this.#assertInitialized();
             const record = this.#record(ctxId);
             await this.#requireActive(record);
@@ -790,7 +800,7 @@ export class ContextRegistry implements ContextRegistryPort {
 
     async #collectSettled(ctxId: string): Promise<void> {
         if (this.#filePath === undefined) return;
-        await this.#run(async () => {
+        await this.#runWrite(async () => {
             const record = this.#contexts.get(ctxId);
             if (record?.status !== "expired" || record.cleanupPending !== false ||
                 (record.pendingEnvironmentCleanup?.length ?? 0) !== 0) return;
@@ -907,6 +917,7 @@ export class ContextRegistry implements ContextRegistryPort {
         for (const record of terminal.slice(0, overflow)) {
             if (record.cleanupPending === false) {
                 this.#contexts.delete(record.ctxId);
+                this.#persistedExpiresAt.delete(record.ctxId);
                 changed = true;
                 continue;
             }
@@ -995,7 +1006,16 @@ export class ContextRegistry implements ContextRegistryPort {
         this.changes.publish(changed, terminal);
     }
 
-    async #run<T>(operation: () => Promise<T>): Promise<T> {
+    async #runRead<T>(operation: () => Promise<T>): Promise<T> {
+        const result = this.#operation.then(operation, operation);
+        this.#operation = result.then(
+            () => undefined,
+            () => undefined,
+        );
+        return await result;
+    }
+
+    async #runWrite<T>(operation: () => Promise<T>): Promise<T> {
         const observe = async () => {
             try {
                 return await operation();

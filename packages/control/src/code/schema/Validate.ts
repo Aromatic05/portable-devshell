@@ -67,10 +67,15 @@ function checkSchema(
         return [];
     }
     if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
-        const ok = schema.oneOf.some(
-            (branch) => checkSchema(branch, value, path, rootSchema, seenRefs).length === 0,
-        );
-        if (!ok) return [`${path} does not match any allowed schema variant`];
+        let matches = 0;
+        for (const branch of schema.oneOf) {
+            if (checkSchema(branch, value, path, rootSchema, seenRefs).length === 0) {
+                matches += 1;
+                if (matches > 1) break;
+            }
+        }
+        if (matches === 0) return [`${path} does not match any allowed schema variant`];
+        if (matches > 1) return [`${path} must match exactly one allowed schema variant`];
         return [];
     }
 

@@ -20,6 +20,7 @@ import type {
 } from "@portable-devshell/extension/process";
 import type {
     ExtensionWorkerCapability,
+    ExtensionWorkerProcessCapability,
     ExtensionWorkerSession,
 } from "@portable-devshell/extension/worker";
 import type { ExtensionArtifactCapability } from "@portable-devshell/extension/artifact";
@@ -1649,6 +1650,145 @@ export function activate(context) {
     });
 });
 
+test("Extension sandbox flushes buffered stdout, stderr, and messages for a process that exits before start resolves", async (t) => {
+    const processes: ExtensionProcessCapability = {
+        async start(): Promise<ExtensionManagedProcess> {
+            return {
+                closed: Promise.resolve({ code: 0 }),
+                onMessage(listener) {
+                    listener({ step: "fast-msg" });
+                    return () => undefined;
+                },
+                onStderr(listener) {
+                    listener("fast-err");
+                    return () => undefined;
+                },
+                onStdout(listener) {
+                    listener("fast-out");
+                    return () => undefined;
+                },
+                async send() {},
+                async terminate() {},
+            };
+        },
+    };
+    const sandbox = await setupSandbox(
+        t,
+        "extension-sandbox-process-fast-exit-output",
+        `
+export function activate(context) {
+    context.register({ id: "cli.native-commands" }, "test", async () => {
+        const managed = await context.capabilities.processes.start({ command: "fast-exit" });
+        const stdout = [];
+        const stderr = [];
+        const messages = [];
+        managed.onStdout((chunk) => stdout.push(chunk));
+        managed.onStderr((chunk) => stderr.push(chunk));
+        managed.onMessage((msg) => messages.push(msg));
+        const exit = await managed.closed;
+        return { kind: "json", value: { stdout, stderr, messages, exit } };
+    });
+}
+`,
+        { capabilities: ["processes"], processes },
+    );
+    await sandbox.start();
+    assert.deepEqual(await cliJson(sandbox, [], "process-fast-exit-output"), {
+        exit: { code: 0 },
+        messages: [{ step: "fast-msg" }],
+        stderr: ["fast-err"],
+        stdout: ["fast-out"],
+    });
+});
+
+test("Extension sandbox closes workerProcesses on dispose and on fault", async (t) => {
+    let closedOnDispose = 0;
+    const disposeProcesses: ExtensionWorkerProcessCapability = {
+        async start() {
+            return {
+                async read() { return undefined; },
+                async write() {},
+                async finish() {},
+                async close() { closedOnDispose += 1; },
+            };
+        },
+    };
+    const disposeSandbox = await setupSandbox(
+        t,
+        "extension-sandbox-worker-process-dispose",
+        `
+export function activate(context) {
+    context.register({ id: "cli.native-commands" }, "test", async () => {
+        await context.capabilities.workerProcesses.start({
+            instance: "dev",
+            executable: { collection: "runtime", key: "bundle", path: "bin/node" },
+        }, new AbortController().signal);
+        return { kind: "text", text: "started" };
+    });
+}
+`,
+        { capabilities: ["worker.process"], workerProcesses: disposeProcesses },
+    );
+    await disposeSandbox.start();
+    assert.equal(await cliText(disposeSandbox, [], "wp-dispose"), "started");
+    assert.equal(closedOnDispose, 0);
+    await disposeSandbox.dispose();
+    assert.equal(closedOnDispose, 1);
+
+    let closedOnFault = 0;
+    let resolveFaultClose!: () => void;
+    const faultClosed = new Promise<void>((resolve) => {
+        resolveFaultClose = resolve;
+    });
+    const faultProcesses: ExtensionWorkerProcessCapability = {
+        async start() {
+            return {
+                async read() { return undefined; },
+                async write() {},
+                async finish() {},
+                async close() {
+                    closedOnFault += 1;
+                    resolveFaultClose();
+                },
+            };
+        },
+    };
+    const faultSandbox = await setupSandbox(
+        t,
+        "extension-sandbox-worker-process-fault",
+        `
+export function activate(context) {
+    context.register({ id: "cli.native-commands" }, "test", async (argv) => {
+        if (argv[0] === "start") {
+            await context.capabilities.workerProcesses.start({
+                instance: "dev",
+                executable: { collection: "runtime", key: "bundle", path: "bin/node" },
+            }, new AbortController().signal);
+            return { kind: "text", text: "started" };
+        }
+        await new Promise(() => {});
+    });
+}
+`,
+        {
+            capabilities: ["worker.process"],
+            invocationAbortGraceMs: 40,
+            workerProcesses: faultProcesses,
+        },
+    );
+    await faultSandbox.start();
+    assert.equal(await cliText(faultSandbox, ["start"], "wp-fault-start"), "started");
+    const abortController = new AbortController();
+    const stuck = sandboxCliCommand(faultSandbox, CLI_ID, ["hang"], {
+        ...invocation("wp-fault-hang"),
+        signal: abortController.signal,
+    });
+    setTimeout(() => abortController.abort(new Error("cancel hang")), 20);
+    await assert.rejects(stuck, /did not stop after cancellation|cancel hang/u);
+    await faultClosed;
+    assert.equal(closedOnFault, 1);
+});
+
 test("Extension sandbox preserves Web files bindings through the Web-owned descriptor codec", async (t) => {
     const sandbox = await setupSandbox(
         t,
@@ -1835,6 +1975,7 @@ function createSandbox(options: {
     toolCallHistory?: ToolCallHistoryCapability;
     workerDelegate?: ExtensionWorkerCapability;
     workerExecute?: ExtensionWorkerCapability;
+    workerProcesses?: ExtensionWorkerProcessCapability;
     workerFactory?: ExtensionSandboxHostOptions["workerFactory"];
 }): ExtensionSandboxHost {
     const root = join(options.codeDirectory, "..", "runtime");
@@ -1893,7 +2034,7 @@ function createSandbox(options: {
         toolCallHistory: options.toolCallHistory ?? fakeToolCallHistory([]),
         workerDelegate: options.workerDelegate ?? fakeWorker([]),
         workerExecute: options.workerExecute ?? fakeWorker([]),
-        workerProcesses: { start: async () => { throw new Error("Unexpected Worker process."); } },
+        workerProcesses: options.workerProcesses ?? { start: async () => { throw new Error("Unexpected Worker process."); } },
         ...(options.workerFactory === undefined ? {} : { workerFactory: options.workerFactory }),
     });
 }
