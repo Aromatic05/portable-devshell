@@ -6,10 +6,17 @@ import {
     useState,
 } from "react";
 import { FitAddon } from "@xterm/addon-fit";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
+
+export const TERMINAL_FONT_FAMILY =
+    '"JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "MesloLGS NF", "FiraCode Nerd Font Mono", "CaskaydiaCove Nerd Font Mono", "Hack Nerd Font Mono", "Symbols Nerd Font Mono", "JetBrains Mono", "PureNerdFont", "Fira Code", Menlo, Consolas, monospace';
 
 export interface XtermViewHandle {
     dimensions(): { cols: number; rows: number };
+    fit(): void;
     focus(): void;
     reset(): void;
     write(data: string): void;
@@ -17,6 +24,7 @@ export interface XtermViewHandle {
 
 export interface XtermViewProps {
     ariaLabel?: string;
+    fontSize?: number;
     onInput(data: string): void;
     onResize(cols: number, rows: number): void;
     writable: boolean;
@@ -24,21 +32,30 @@ export interface XtermViewProps {
 
 export const XtermView = forwardRef<XtermViewHandle, XtermViewProps>(
     function XtermView(
-        { ariaLabel = "Interactive terminal", onInput, onResize, writable },
+        {
+            ariaLabel = "Interactive terminal",
+            fontSize = 14,
+            onInput,
+            onResize,
+            writable,
+        },
         ref,
     ) {
         const containerRef = useRef<HTMLDivElement>(null);
         const terminalRef = useRef<Terminal>();
         const fitRef = useRef<FitAddon>();
+        const webglRef = useRef<WebglAddon>();
         const onInputRef = useRef(onInput);
         const onResizeRef = useRef(onResize);
         const writableRef = useRef(writable);
+        const fontSizeRef = useRef(fontSize);
         const [fallbackText, setFallbackText] = useState<string>();
         const fallbackActiveRef = useRef(false);
 
         onInputRef.current = onInput;
         onResizeRef.current = onResize;
         writableRef.current = writable;
+        fontSizeRef.current = fontSize;
 
         useImperativeHandle(
             ref,
@@ -49,6 +66,13 @@ export const XtermView = forwardRef<XtermViewHandle, XtermViewProps>(
                         return { cols: term.cols, rows: term.rows };
                     }
                     return { cols: 80, rows: 24 };
+                },
+                fit() {
+                    try {
+                        fitRef.current?.fit();
+                    } catch {
+                        // Ignore fit errors when hidden or zero-sized.
+                    }
                 },
                 focus() {
                     terminalRef.current?.focus();
@@ -71,62 +95,115 @@ export const XtermView = forwardRef<XtermViewHandle, XtermViewProps>(
         useEffect(() => {
             const container = containerRef.current;
             if (container === null) return;
+            let active = true;
             let term: Terminal | undefined;
             let fit: FitAddon | undefined;
+            let webgl: WebglAddon | undefined;
             let resizeObserver: ResizeObserver | undefined;
+            let rafId: number | undefined;
+
             try {
                 term = new Terminal({
-                    allowProposedApi: false,
+                    allowProposedApi: true,
                     convertEol: false,
                     cursorBlink: writableRef.current,
+                    cursorStyle: "block",
+                    customGlyphs: true,
+                    drawBoldTextInBrightColors: true,
                     disableStdin: !writableRef.current,
-                    fontFamily:
-                        'ui-monospace, "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace',
-                    fontSize: 13,
-                    scrollback: 5_000,
+                    fontFamily: TERMINAL_FONT_FAMILY,
+                    fontSize: fontSizeRef.current,
+                    lineHeight: 1.15,
+                    rescaleOverlappingGlyphs: true,
+                    scrollback: 10_000,
                     theme: {
-                        background: "#0b0f17",
-                        black: "#1a2232",
-                        blue: "#6ea8fe",
-                        brightBlack: "#5c6f8c",
-                        brightBlue: "#9ec5fe",
-                        brightCyan: "#8be9fd",
-                        brightGreen: "#a8e6c5",
-                        brightMagenta: "#e2b5ff",
-                        brightRed: "#ffb4bd",
-                        brightWhite: "#ffffff",
-                        brightYellow: "#ffe69c",
-                        cursor: "#8ab4ff",
-                        cursorAccent: "#0b0f17",
-                        cyan: "#5ccfe6",
-                        foreground: "#e8ecf4",
-                        green: "#73d6a2",
-                        magenta: "#c792ea",
-                        red: "#f07178",
-                        selectionBackground: "#2c4266",
-                        white: "#d5deec",
-                        yellow: "#f3ce82",
+                        background: "#0d1117",
+                        black: "#484f58",
+                        blue: "#58a6ff",
+                        brightBlack: "#6e7681",
+                        brightBlue: "#79c0ff",
+                        brightCyan: "#56d4dd",
+                        brightGreen: "#56d364",
+                        brightMagenta: "#d2a8ff",
+                        brightRed: "#ffa198",
+                        brightWhite: "#f0f6fc",
+                        brightYellow: "#e3b341",
+                        cursor: "#79c0ff",
+                        cursorAccent: "#0d1117",
+                        cyan: "#39c5cf",
+                        foreground: "#e6edf3",
+                        green: "#3fb950",
+                        magenta: "#bc8cff",
+                        red: "#ff7b72",
+                        selectionBackground: "rgba(56, 139, 253, 0.35)",
+                        white: "#b1bac4",
+                        yellow: "#d29922",
                     },
                 });
                 fit = new FitAddon();
                 term.loadAddon(fit);
+
+                try {
+                    const unicode11 = new Unicode11Addon();
+                    term.loadAddon(unicode11);
+                    term.unicode.activeVersion = "11";
+                } catch {
+                    // Fallback to default Unicode version if unsupported.
+                }
+
+                try {
+                    term.loadAddon(new WebLinksAddon());
+                } catch {
+                    // Non-critical in headless environments.
+                }
+
                 term.open(container);
+
+                try {
+                    webgl = new WebglAddon();
+                    webgl.onContextLoss(() => {
+                        webgl?.dispose();
+                        webgl = undefined;
+                        webglRef.current = undefined;
+                    });
+                    term.loadAddon(webgl);
+                    webglRef.current = webgl;
+                } catch {
+                    // WebGL unavailable (e.g., jsdom or software-only browser): DOM renderer stays active.
+                    webgl = undefined;
+                    webglRef.current = undefined;
+                }
+
                 terminalRef.current = term;
                 fitRef.current = fit;
                 fallbackActiveRef.current = false;
                 setFallbackText(undefined);
 
                 const syncSize = () => {
+                    if (!active || term === undefined) return;
                     try {
                         fit?.fit();
                     } catch {
                         // Ignore fit errors when container is hidden or zero-sized.
                     }
-                    if (term !== undefined && term.cols >= 2 && term.rows >= 2) {
+                    if (term.cols >= 2 && term.rows >= 2) {
                         onResizeRef.current(term.cols, term.rows);
                     }
                 };
                 syncSize();
+                rafId = window.requestAnimationFrame(() => syncSize());
+
+                if (typeof document !== "undefined" && "fonts" in document) {
+                    void document.fonts.ready.then(() => {
+                        if (!active) return;
+                        try {
+                            webglRef.current?.clearTextureAtlas();
+                        } catch {
+                            // Ignore if WebGL context already disposed.
+                        }
+                        syncSize();
+                    });
+                }
 
                 const dataDisposable = term.onData((data) => {
                     if (writableRef.current) {
@@ -147,15 +224,22 @@ export const XtermView = forwardRef<XtermViewHandle, XtermViewProps>(
                 }
 
                 return () => {
+                    active = false;
+                    if (rafId !== undefined) window.cancelAnimationFrame(rafId);
                     resizeObserver?.disconnect();
                     dataDisposable.dispose();
                     resizeDisposable.dispose();
+                    webgl?.dispose();
+                    webglRef.current = undefined;
                     term?.dispose();
                     terminalRef.current = undefined;
                     fitRef.current = undefined;
                 };
             } catch {
                 // Non-canvas environments (e.g., jsdom tests) fall back to preformatted text.
+                active = false;
+                webgl?.dispose();
+                webglRef.current = undefined;
                 term?.dispose();
                 terminalRef.current = undefined;
                 fitRef.current = undefined;
@@ -173,6 +257,24 @@ export const XtermView = forwardRef<XtermViewHandle, XtermViewProps>(
             term.options.disableStdin = !writable;
             term.options.cursorBlink = writable;
         }, [writable]);
+
+        useEffect(() => {
+            const term = terminalRef.current;
+            if (term === undefined) return;
+            if (term.options.fontSize !== fontSize) {
+                term.options.fontSize = fontSize;
+                try {
+                    webglRef.current?.clearTextureAtlas();
+                } catch {
+                    // Ignore if WebGL context is unavailable.
+                }
+                try {
+                    fitRef.current?.fit();
+                } catch {
+                    // Ignore fit errors when hidden.
+                }
+            }
+        }, [fontSize]);
 
         return (
             <div

@@ -182,6 +182,13 @@ impl ShellCommand {
             if needs_default_term {
                 env.insert("TERM".to_string(), Some("xterm-256color".to_string()));
             }
+            let needs_default_colorterm = match env.get("COLORTERM") {
+                None | Some(None) => true,
+                Some(Some(value)) => value.trim().is_empty(),
+            };
+            if needs_default_colorterm {
+                env.insert("COLORTERM".to_string(), Some("truecolor".to_string()));
+            }
         }
         Ok(Self { program, args, env })
     }
@@ -245,6 +252,10 @@ mod tests {
             assert_eq!(
                 prepared.env.get("TERM"),
                 Some(&Some("xterm-256color".to_string()))
+            );
+            assert_eq!(
+                prepared.env.get("COLORTERM"),
+                Some(&Some("truecolor".to_string()))
             );
         }
     }
