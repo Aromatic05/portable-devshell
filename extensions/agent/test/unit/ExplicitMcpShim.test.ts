@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { JsonValue } from "@portable-devshell/shared";
+import {
+    AgentTaskHandleRegistry,
+    type JsonValue,
+} from "@portable-devshell/shared";
 
 import {
     ExplicitMcpClient,
@@ -68,6 +71,34 @@ function fakeUpstreamTools(): UpstreamMcpTool[] {
             name: "file_read",
         },
         {
+            description: "Edit files",
+            inputSchema: {
+                properties: {
+                    changes: { type: "string" },
+                    ctxId: { type: "string" },
+                    instance: { type: "string" },
+                    resultDetail: { type: "string" },
+                },
+                required: ["changes", "ctxId"],
+                type: "object",
+            },
+            name: "file_edit",
+        },
+        {
+            description: "Poll or send input to task",
+            inputSchema: {
+                properties: {
+                    ctxId: { type: "string" },
+                    cursor: { type: "string" },
+                    instance: { type: "string" },
+                    task: { type: "string" },
+                },
+                required: ["ctxId", "task"],
+                type: "object",
+            },
+            name: "task_input",
+        },
+        {
             description: "Run QuickJS Code Mode",
             inputSchema: {
                 properties: {
@@ -121,7 +152,7 @@ test("ExplicitMcpShim initializes ctxId silently, hides environ_info/ctxId, and 
     assert.equal(localShim.ctxId, "ctx-alpha");
     assert.deepEqual(
         (await localShim.listProjectedTools()).map((tool) => tool.name),
-        ["bash_run", "file_read"],
+        ["bash_run", "file_read", "file_edit", "task_input"],
     );
     const localBashProps = (
         (await localShim.listProjectedTools())[0]!.inputSchema as {
@@ -151,13 +182,13 @@ test("ExplicitMcpShim initializes ctxId silently, hides environ_info/ctxId, and 
 
     const fullShim = await ExplicitMcpShim.create({
         client,
-        codeMode: true,
-        remoteManagement: true,
         workspace: "/work/local",
     });
+    assert.equal(fullShim.codeMode, true);
+    assert.equal(fullShim.remoteManagement, true);
     assert.deepEqual(
         (await fullShim.listProjectedTools()).map((tool) => tool.name),
-        ["environ_remote", "bash_run", "file_read", "code_eval"],
+        ["bash_run", "file_read", "file_edit", "task_input", "code_eval"],
     );
     const fullBashProps = (
         (await fullShim.listProjectedTools()).find((t) => t.name === "bash_run")!
@@ -165,6 +196,11 @@ test("ExplicitMcpShim initializes ctxId silently, hides environ_info/ctxId, and 
     ).properties!;
     assert.ok(fullBashProps.instance !== undefined);
     assert.equal(fullBashProps.ctxId, undefined);
+    const fullCodeProps = (
+        (await fullShim.listProjectedTools()).find((t) => t.name === "code_eval")!
+            .inputSchema as { properties?: Record<string, unknown> }
+    ).properties!;
+    assert.equal(fullCodeProps.instance, undefined);
 
     await fullShim.callProjectedTool("bash_run", {
         command: "hostname",
@@ -173,6 +209,15 @@ test("ExplicitMcpShim initializes ctxId silently, hides environ_info/ctxId, and 
     assert.deepEqual(calls.at(-1), {
         args: { command: "hostname", ctxId: "ctx-alpha", instance: "remote-1" },
         name: "bash_run",
+    });
+
+    await fullShim.callProjectedTool("code_eval", {
+        instance: "ignored-on-code-eval",
+        source: "1 + 1",
+    });
+    assert.deepEqual(calls.at(-1), {
+        args: { ctxId: "ctx-alpha", source: "1 + 1" },
+        name: "code_eval",
     });
 });
 
@@ -214,7 +259,7 @@ test("ExplicitMcpShim auto-renews expired ctxId once and serves MCP over HTTP", 
         const listed = await downstream.listTools();
         assert.deepEqual(
             listed.map((tool) => tool.name),
-            ["bash_run", "file_read", "code_eval"],
+            ["bash_run", "file_read", "file_edit", "task_input", "code_eval"],
         );
         assert.ok(
             listed.every(
@@ -248,22 +293,88 @@ test("extractContextIdFromToolResult handles lightweight text and JSON formats, 
     const parsed = parseMcpBridgeCliArgs([
         "--transport",
         "http",
-        "--url",
-        "https://remote.example/prod/mcp/explicit",
-        "--token",
+        "--control-url",
+        "https://remote.example/control",
+        "--control-token",
         "secret-tok",
-        "--workspace",
-        "/srv/app",
+        "--target",
+        "prod:/srv/app",
         "--code-mode",
         "--remote",
         "--port",
         "9090",
     ]);
     assert.equal(parsed.transport, "http");
-    assert.equal(parsed.url, "https://remote.example/prod/mcp/explicit");
-    assert.equal(parsed.token, "secret-tok");
-    assert.equal(parsed.workspace, "/srv/app");
+    assert.equal(parsed.controlUrl, "https://remote.example/control");
+    assert.equal(parsed.controlToken, "secret-tok");
+    assert.equal(parsed.target, "prod:/srv/app");
     assert.equal(parsed.codeMode, true);
     assert.equal(parsed.remoteManagement, true);
     assert.equal(parsed.port, 9090);
+
+    assert.throws(
+        () => parseMcpBridgeCliArgs(["--url", "https://remote.example/prod/mcp/explicit"]),
+        /--url has been removed/u,
+    );
+});
+
+test("ExplicitMcpShim projects short task handles with remote auto-routing and sets file_edit diff detail", async () => {
+    const calls: Array<{ args: Record<string, JsonValue>; name: string }> = [];
+    const taskHandles = new AgentTaskHandleRegistry();
+    const handle = taskHandles.register("proc-remote-9", "cur-1", true, "prod-b");
+    assert.equal(handle.id, 1);
+
+    const client: ExplicitMcpClientLike = {
+        async initialize() {},
+        async listTools() {
+            return fakeUpstreamTools();
+        },
+        async callTool(name, args) {
+            calls.push({ args, name });
+            if (name === "environ_info") {
+                return { content: [{ text: "ctxId=ctx-shim", type: "text" }] };
+            }
+            return { content: [{ text: "ok", type: "text" }] };
+        },
+    };
+
+    const shim = await ExplicitMcpShim.create({
+        client,
+        instance: "local",
+        taskHandles,
+        workspace: "/work/local",
+    });
+
+    const taskInputSchema = (
+        (await shim.listProjectedTools()).find((tool) => tool.name === "task_input")!
+            .inputSchema as { properties?: Record<string, { type?: string }> }
+    ).properties!;
+    assert.equal(taskInputSchema.task?.type, "integer");
+
+    // Polling short handle 1 without specifying instance auto-routes to prod-b with default cursor
+    await shim.callProjectedTool("task_input", { task: 1 });
+    assert.deepEqual(calls.at(-1), {
+        args: {
+            ctxId: "ctx-shim",
+            cursor: "cur-1",
+            instance: "prod-b",
+            task: "proc-remote-9",
+        },
+        name: "task_input",
+    });
+
+    // file_edit injects resultDetail: "diff" just like Pi / OpenCode
+    await shim.callProjectedTool("file_edit", {
+        changes: "*** Begin Patch\n*** End Patch",
+        instance: "prod-b",
+    });
+    assert.deepEqual(calls.at(-1), {
+        args: {
+            changes: "*** Begin Patch\n*** End Patch",
+            ctxId: "ctx-shim",
+            instance: "prod-b",
+            resultDetail: "diff",
+        },
+        name: "file_edit",
+    });
 });

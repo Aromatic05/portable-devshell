@@ -138,6 +138,44 @@ test("Instance model list is Context-filtered and exposes handles only for remot
     );
 });
 
+test("Instance model list and status omit handle column when reference has no handle (auto/stateless)", async () => {
+    const autoInvocation = invocation([], {
+        "local-test": { current: true },
+        "remote-test": { current: false },
+        "masked-test": undefined,
+    });
+    assert.deepEqual(
+        await executeInstanceCommand(fakeCapability(), ["list"], autoInvocation),
+        {
+            kind: "text",
+            text: [
+                "local-test\tready\tready=true\tcurrent=true",
+                "remote-test\tready\tready=true",
+                "",
+            ].join("\n"),
+        },
+    );
+    assert.deepEqual(
+        await executeInstanceCommand(
+            fakeCapability(),
+            ["status", "remote-test"],
+            autoInvocation,
+        ),
+        {
+            kind: "text",
+            text: [
+                "instance: remote-test",
+                "status: ready",
+                "ready: true",
+                "daemonState: running",
+                "connectionState: connected",
+                "lastSeq: 3",
+                "",
+            ].join("\n"),
+        },
+    );
+});
+
 test("Instance model status exposes a remote handle and rejects masked instances", async () => {
     assert.deepEqual(
         await executeInstanceCommand(

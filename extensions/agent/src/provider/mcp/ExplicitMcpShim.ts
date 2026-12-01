@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
     createServer,
     type IncomingMessage,
@@ -16,20 +17,32 @@ import {
 } from "@modelcontextprotocol/server";
 import { StdioServerTransport } from "@modelcontextprotocol/server/stdio";
 import {
+    AgentTaskHandleRegistry,
     CONTROL_PROTOCOL_VERSION,
     Endpoint,
     connectControlChannel,
     createConfigTransport,
+    createContextTransport,
     createInstanceTransport,
+    createProcessTransport,
     createServerTransport,
+    createToolTransport,
+    extractAutoSessionTarget,
+    hasExplicitAgentTaskCursor,
+    hasRemoteInstanceAccess,
     isAgentCodeModeEnabled,
+    isAgentRemoteEnabled,
+    isRecoverableAutoContextError,
+    prepareAgentModelToolInput,
+    projectAgentModelToolResult,
     projectAgentModelTools,
+    resolveAutoRemoteWorkspace,
+    selectDefaultInstanceName,
     type AgentModelToolDefinitionLike,
     type JsonValue,
 } from "@portable-devshell/shared";
 
 import {
-    ExplicitMcpClient,
     UpstreamMcpRpcError,
     extractContextIdFromToolResult,
     type ExplicitMcpClientLike,
@@ -37,27 +50,25 @@ import {
 } from "./ExplicitMcpClient.js";
 
 export interface ExplicitMcpShimOptions {
-    /** Expose `code_eval` in addition to the 8 core workspace tools. */
+    /** Expose `code_eval` in addition to the 8 core workspace tools (default: `true`). */
     readonly codeMode?: boolean;
-    /** Upstream `/explicit` client override (primarily for testing). */
+    /** Upstream client override (primarily for testing). */
     readonly client?: ExplicitMcpClientLike;
-    /** Remote Control token (used only when auto-discovering MCP URL). */
+    /** Remote Control token (used when connecting through the Control channel). */
     readonly controlToken?: string;
-    /** Remote Control URL (used only when auto-discovering MCP URL). */
+    /** Remote Control URL (used when connecting through the Control channel). */
     readonly controlUrl?: string;
     readonly cwd?: string;
     readonly environment?: NodeJS.ProcessEnv;
-    /** Target instance name when auto-discovering the local/remote `/explicit` URL. */
+    /** Target instance name when connecting through the Control channel. */
     readonly instance?: string;
     readonly name?: string;
-    /** Expose `environ_remote` and retain the `instance` routing field on tools. */
+    /** Enable auto-managed remote instance routing via `instance` (default: `true`). */
     readonly remoteManagement?: boolean;
     /** `<instance>:<workspace>` shorthand. */
     readonly target?: string;
-    /** Bearer token for the upstream `/explicit` HTTP MCP endpoint. */
-    readonly token?: string;
-    /** Explicit upstream `/<instance>/mcp/explicit` URL (local or remote). */
-    readonly url?: string;
+    /** Optional per-session short task handle registry override (primarily for testing). */
+    readonly taskHandles?: AgentTaskHandleRegistry;
     readonly version?: string;
     /** Workspace directory bound to this shim session (defaults to `cwd`). */
     readonly workspace?: string;
@@ -86,8 +97,7 @@ const CONTEXT_RETRY_CODES = new Set([
 export function isAgentRemoteManagementEnabled(
     environment: NodeJS.ProcessEnv = process.env,
 ): boolean {
-    const raw = environment.DEVSHELL_AGENT_REMOTE?.trim().toLowerCase();
-    return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+    return isAgentRemoteEnabled(environment);
 }
 
 export function parseShimTarget(value: string): {
@@ -115,13 +125,14 @@ export function parseShimTarget(value: string): {
 }
 
 /**
- * Pi-style `ctxId`-bridging MCP shim.
+ * Pi-style auto-managed MCP shim.
  *
- * Connects upstream to a DevShell lightweight `/<instance>/mcp/explicit` endpoint
- * (local or remote), silently binds `(workspace -> ctxId)` via `environ_info`,
- * hides `environ_info` and `ctxId` from the downstream model, exposes only the
- * concise Pi toolset (8 core tools + optional `code_eval` + optional
- * `environ_remote` / `instance`), and injects the managed `ctxId` on every
+ * Connects upstream directly to a local or remote Control channel (with
+ * automatic remote `homeDirectory` attachment and entry `[security].remote`
+ * ACL enforcement), silently binds `(workspace -> ctxId)`, hides
+ * `environ_info`, `environ_remote`, and `ctxId` from the downstream model,
+ * exposes the concise Pi toolset (8 core tools + default `code_eval` + default
+ * ACL-governed `instance` routing), and injects the managed `ctxId` on every
  * forwarded tool call (auto-renewing if the Context expires).
  */
 export class ExplicitMcpShim {
@@ -130,7 +141,11 @@ export class ExplicitMcpShim {
     readonly remoteManagement: boolean;
     readonly upstreamUrl: string;
     readonly #client: ExplicitMcpClientLike;
+    readonly #closeClient?: () => Promise<void>;
+    readonly #defaultInstance?: string;
     readonly #name: string;
+    readonly #taskHandles: AgentTaskHandleRegistry;
+    readonly #updateCursorByPayload: WeakMap<Record<string, JsonValue>, boolean>;
     readonly #version: string;
     #ctxId?: string;
     #contextPromise?: Promise<string>;
@@ -138,17 +153,25 @@ export class ExplicitMcpShim {
 
     private constructor(options: {
         client: ExplicitMcpClientLike;
+        closeClient?: () => Promise<void>;
         codeMode: boolean;
+        defaultInstance?: string;
         name: string;
         remoteManagement: boolean;
+        taskHandles: AgentTaskHandleRegistry;
+        updateCursorByPayload: WeakMap<Record<string, JsonValue>, boolean>;
         upstreamUrl: string;
         version: string;
         workspace: string;
     }) {
         this.#client = options.client;
+        this.#closeClient = options.closeClient;
         this.codeMode = options.codeMode;
+        this.#defaultInstance = options.defaultInstance;
         this.#name = options.name;
         this.remoteManagement = options.remoteManagement;
+        this.#taskHandles = options.taskHandles;
+        this.#updateCursorByPayload = options.updateCursorByPayload;
         this.upstreamUrl = options.upstreamUrl;
         this.#version = options.version;
         this.workspace = options.workspace;
@@ -165,7 +188,7 @@ export class ExplicitMcpShim {
                   ? parseShimTarget(environment.DEVSHELL_AGENT_TARGET)
                   : undefined;
 
-        const instance = options.instance ?? parsedTarget?.instance;
+        let defaultInstance = options.instance ?? parsedTarget?.instance;
         const workspace =
             options.workspace ??
             parsedTarget?.workspace ??
@@ -173,44 +196,68 @@ export class ExplicitMcpShim {
             environment.PORTABLE_DEVSHELL_WORKSPACE ??
             process.cwd();
         const codeMode = options.codeMode ?? isAgentCodeModeEnabled(environment);
-        const remoteManagement =
+        let remoteManagement =
             options.remoteManagement ??
             isAgentRemoteManagementEnabled(environment);
+        const taskHandles = options.taskHandles ?? new AgentTaskHandleRegistry();
+        const updateCursorByPayload = new WeakMap<
+            Record<string, JsonValue>,
+            boolean
+        >();
 
         let client = options.client;
-        let upstreamUrl = options.url ?? environment.DEVSHELL_MCP_URL ?? "";
+        let closeClient: (() => Promise<void>) | undefined;
+        let upstreamUrl = "";
         if (client === undefined) {
-            if (upstreamUrl.trim().length === 0) {
-                upstreamUrl = await discoverExplicitMcpUrl({
-                    ...(options.controlToken === undefined
-                        ? {}
-                        : { controlToken: options.controlToken }),
-                    ...(options.controlUrl === undefined
-                        ? {}
-                        : { controlUrl: options.controlUrl }),
-                    environment,
-                    ...(instance === undefined ? {} : { instance }),
-                });
-            }
-            const token = options.token ?? environment.DEVSHELL_MCP_TOKEN;
-            client = new ExplicitMcpClient({
-                ...(token === undefined ? {} : { token }),
-                url: upstreamUrl,
+            const controlBacked = await openControlBackedMcpClient({
+                ...(options.controlToken === undefined
+                    ? {}
+                    : { controlToken: options.controlToken }),
+                ...(options.controlUrl === undefined
+                    ? {}
+                    : { controlUrl: options.controlUrl }),
+                environment,
+                ...(defaultInstance === undefined
+                    ? {}
+                    : { instance: defaultInstance }),
+                remoteManagement,
+                taskHandles,
+                updateCursorByPayload,
+                workspace,
             });
+            client = controlBacked.client;
+            closeClient = controlBacked.close;
+            defaultInstance = controlBacked.instance;
+            remoteManagement = controlBacked.remoteManagement;
+            upstreamUrl = controlBacked.upstreamUrl;
         }
 
         const shim = new ExplicitMcpShim({
             client,
+            ...(closeClient === undefined ? {} : { closeClient }),
             codeMode,
+            ...(defaultInstance === undefined ? {} : { defaultInstance }),
             name: options.name ?? DEFAULT_SHIM_NAME,
             remoteManagement,
+            taskHandles,
+            updateCursorByPayload,
             upstreamUrl: upstreamUrl || "custom-client",
             version: options.version ?? DEFAULT_SHIM_VERSION,
             workspace,
         });
-        await shim.ensureContext();
-        await shim.listProjectedTools();
-        return shim;
+        try {
+            await shim.ensureContext();
+            await shim.listProjectedTools();
+            return shim;
+        } catch (error) {
+            await shim.close().catch(() => undefined);
+            throw error;
+        }
+    }
+
+    async close(): Promise<void> {
+        this.#taskHandles.clear();
+        await this.#closeClient?.();
     }
 
     get ctxId(): string | undefined {
@@ -243,6 +290,7 @@ export class ExplicitMcpShim {
             {
                 codeMode: this.codeMode,
                 remoteManagement: this.remoteManagement,
+                taskHandles: true,
             },
         );
         this.#cachedTools = projected;
@@ -262,23 +310,51 @@ export class ExplicitMcpShim {
             );
         }
 
-        const cleanArgs = stripShimManagedArgs(rawArgs, this.remoteManagement);
+        const cleanArgs = stripShimManagedArgs(
+            rawArgs,
+            this.remoteManagement && toolName !== "code_eval",
+        );
+        const updateCursor = !hasExplicitAgentTaskCursor(toolName, cleanArgs);
+        const preparedValue = prepareAgentModelToolInput(toolName, cleanArgs, {
+            ...(this.#defaultInstance === undefined
+                ? {}
+                : { defaultInstance: this.#defaultInstance }),
+            taskHandles: this.#taskHandles,
+        });
+        const preparedArgs =
+            typeof preparedValue === "object" &&
+            preparedValue !== null &&
+            !Array.isArray(preparedValue)
+                ? preparedValue
+                : cleanArgs;
+        if (
+            !this.remoteManagement &&
+            typeof preparedArgs.instance === "string" &&
+            preparedArgs.instance.trim().length > 0 &&
+            preparedArgs.instance.trim() !== this.#defaultInstance
+        ) {
+            throw new Error(
+                `Remote instance routing is disabled for this session (requested "${preparedArgs.instance.trim()}").`,
+            );
+        }
+        const invoke = async (ctxId: string): Promise<UpstreamMcpCallResult> => {
+            const payload: Record<string, JsonValue> = {
+                ...preparedArgs,
+                ctxId,
+            };
+            this.#updateCursorByPayload.set(payload, updateCursor);
+            return await this.#client.callTool(toolName, payload, signal);
+        };
         const ctxId = await this.ensureContext(signal);
         try {
-            return await this.#client.callTool(
-                toolName,
-                { ...cleanArgs, ctxId },
-                signal,
-            );
+            return await invoke(ctxId);
         } catch (error) {
-            if (!isRecoverableContextError(error)) throw error;
+            if (!isRecoverableContextError(error, preparedArgs.instance !== undefined)) {
+                throw error;
+            }
             this.#ctxId = undefined;
             const renewedCtxId = await this.ensureContext(signal);
-            return await this.#client.callTool(
-                toolName,
-                { ...cleanArgs, ctxId: renewedCtxId },
-                signal,
-            );
+            return await invoke(renewedCtxId);
         }
     }
 
@@ -293,7 +369,11 @@ export class ExplicitMcpShim {
                 : []),
             ...(this.remoteManagement
                 ? [
-                      "Use `environ_remote` to attach or mask remote instances, and pass `instance` when targeting a remote instance.",
+                      "Pass `instance` on supported tools (or use `devshell.instance(name)` in `code_eval`) to target an allowed remote instance; remote instances default to their home directory.",
+                      "For multi-instance workflows or cross-instance file transfers, load the `devshell-remote` skill via `devshell skill load devshell-remote` in `bash_run`" +
+                          (this.codeMode
+                              ? " (or `await devshell.skill.load({ name: \"devshell-remote\" })` in `code_eval`)."
+                              : "."),
                   ]
                 : []),
         ].join(" ");
@@ -462,12 +542,22 @@ export async function startExplicitMcpShimHttp(
     };
 }
 
-async function discoverExplicitMcpUrl(options: {
+async function openControlBackedMcpClient(options: {
     controlToken?: string;
     controlUrl?: string;
     environment: NodeJS.ProcessEnv;
     instance?: string;
-}): Promise<string> {
+    remoteManagement: boolean;
+    taskHandles: AgentTaskHandleRegistry;
+    updateCursorByPayload: WeakMap<Record<string, JsonValue>, boolean>;
+    workspace: string;
+}): Promise<{
+    client: ExplicitMcpClientLike;
+    close(): Promise<void>;
+    instance: string;
+    remoteManagement: boolean;
+    upstreamUrl: string;
+}> {
     const controlUrl =
         options.controlUrl ?? options.environment.DEVSHELL_CONTROL_URL;
     const controlToken =
@@ -486,6 +576,7 @@ async function discoverExplicitMcpUrl(options: {
                 signal,
             ),
     });
+    let closed = false;
     try {
         const service = createServerTransport(endpoint, { clientKind: "cli" });
         const hello = await service.hello();
@@ -498,77 +589,160 @@ async function discoverExplicitMcpUrl(options: {
             createConfigTransport(endpoint).get(),
             createInstanceTransport(endpoint).listInstances(),
         ]);
-        if (!config.mcp.enabled) {
-            throw new Error(
-                "Control MCP server is disabled. Enable mcp.enabled in Control config or pass --url.",
-            );
-        }
-        const selectedInstance = selectInstanceName(
-            options.instance,
+        const selectedInstance = selectDefaultInstanceName(
             instances,
             config.instances,
+            options.instance,
         );
-        const host = normalizeClientHost(config.mcp.listenHost);
-        return `http://${host}:${config.mcp.listenPort}/${selectedInstance}/mcp/explicit`;
-    } finally {
-        endpoint.close();
-    }
-}
-
-function selectInstanceName(
-    requested: string | undefined,
-    instances: readonly {
-        enabled?: boolean;
-        name: string;
-        snapshot: { ready: boolean };
-    }[],
-    configuredInstances?: readonly {
-        enabled: boolean;
-        name: string;
-        provider: string;
-    }[],
-): string {
-    if (requested !== undefined) {
-        if (!instances.some((entry) => entry.name === requested)) {
-            throw new Error(`Unknown devshell instance: ${requested}`);
+        const selected = instances.find(
+            (candidate) => candidate.name === selectedInstance,
+        );
+        if (selected === undefined) {
+            throw new Error(`Unknown devshell instance: ${selectedInstance}`);
         }
-        return requested;
+        if (!selected.snapshot.ready) {
+            await (await createProcessTransport(endpoint, selectedInstance).start())
+                .snapshot;
+        }
+        const entryConfig = config.instances.find(
+            (candidate) => candidate.name === selectedInstance,
+        );
+        const effectiveRemote =
+            options.remoteManagement &&
+            hasRemoteInstanceAccess(entryConfig?.security.remote);
+        const contextTransport = createContextTransport(endpoint);
+        const primaryTool = createToolTransport(endpoint, selectedInstance);
+        const opened = await primaryTool.openSession(options.workspace);
+        const upstreamTools = opened.tools.map((tool) => ({
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+            name: tool.name,
+        }));
+        const client: ExplicitMcpClientLike = {
+            async initialize() {},
+            async listTools() {
+                return upstreamTools;
+            },
+            async callTool(name, args, signal) {
+                if (name === "environ_info") {
+                    if (contextTransport.ensureAutoSession === undefined) {
+                        throw new Error(
+                            "Connected Control does not support auto-managed Context sessions.",
+                        );
+                    }
+                    const ensured = await contextTransport.ensureAutoSession(
+                        {
+                            autoRemote: effectiveRemote,
+                            instance: selectedInstance,
+                            workspace: opened.workspace,
+                        },
+                        signal,
+                    );
+                    return {
+                        content: [{ text: `ctxId=${ensured.ctxId}`, type: "text" }],
+                    };
+                }
+                const ctxId =
+                    typeof args.ctxId === "string" && args.ctxId.length > 0
+                        ? args.ctxId
+                        : undefined;
+                const { ctxId: _ignoredCtxId, ...argsWithoutCtx } = args;
+                const extracted = extractAutoSessionTarget(
+                    name,
+                    argsWithoutCtx,
+                    selectedInstance,
+                );
+                try {
+                    let targetWorkspace = opened.workspace;
+                    if (extracted.isRemote) {
+                        if (!effectiveRemote) {
+                            throw new Error(
+                                `Remote instance routing is disabled for ${selectedInstance}.`,
+                            );
+                        }
+                        if (ctxId === undefined) {
+                            throw new UpstreamMcpRpcError(
+                                -32602,
+                                "Context session is required for remote routing.",
+                                { code: "mcp.contextExpired" },
+                            );
+                        }
+                        targetWorkspace = await resolveAutoRemoteWorkspace(
+                            contextTransport,
+                            ctxId,
+                            selectedInstance,
+                            extracted.targetInstance,
+                            signal,
+                        );
+                    }
+                    const transport = extracted.isRemote
+                        ? createToolTransport(endpoint, extracted.targetInstance)
+                        : primaryTool;
+                    const result = await transport.callStreaming(
+                        name,
+                        extracted.payload,
+                        targetWorkspace,
+                        {
+                            ...(ctxId === undefined
+                                ? {}
+                                : { ctxId, source: "mcp" as const }),
+                            operationId: randomUUID(),
+                            recording: "caller",
+                            signal,
+                        },
+                    );
+                    const updateCursor =
+                        options.updateCursorByPayload.get(args) ??
+                        !hasExplicitAgentTaskCursor(name, extracted.payload);
+                    return {
+                        content: [
+                            {
+                                text: projectAgentModelToolResult(name, result, {
+                                    defaultInstance: selectedInstance,
+                                    ...(extracted.isRemote
+                                        ? { instance: extracted.targetInstance }
+                                        : {}),
+                                    taskHandles: options.taskHandles,
+                                    updateCursor,
+                                }),
+                                type: "text",
+                            },
+                        ],
+                    };
+                } catch (error) {
+                    if (isRecoverableAutoContextError(error)) {
+                        throw new UpstreamMcpRpcError(
+                            -32602,
+                            error instanceof Error ? error.message : String(error),
+                            { code: "mcp.contextExpired" },
+                        );
+                    }
+                    throw error;
+                }
+            },
+        };
+        return {
+            client,
+            async close() {
+                if (closed) return;
+                closed = true;
+                try {
+                    await primaryTool.closeSession();
+                } finally {
+                    endpoint.close();
+                }
+            },
+            instance: selectedInstance,
+            remoteManagement: effectiveRemote,
+            upstreamUrl: `control://${selectedInstance}`,
+        };
+    } catch (error) {
+        if (!closed) {
+            closed = true;
+            endpoint.close();
+        }
+        throw error;
     }
-    const local = instances.find((entry) => entry.name === "local");
-    if (local !== undefined) return local.name;
-    if (configuredInstances !== undefined) {
-        const localProviderNames = new Set(
-            configuredInstances
-                .filter((entry) => entry.provider === "local")
-                .map((entry) => entry.name),
-        );
-        const localCandidates = instances.filter((entry) =>
-            localProviderNames.has(entry.name),
-        );
-        const enabledLocal = localCandidates.filter(
-            (entry) => entry.enabled !== false,
-        );
-        if (enabledLocal.length === 1) return enabledLocal[0]!.name;
-        const readyLocal = enabledLocal.filter((entry) => entry.snapshot.ready);
-        if (readyLocal.length === 1) return readyLocal[0]!.name;
-        if (localCandidates.length === 1) return localCandidates[0]!.name;
-    }
-    const ready = instances.filter((entry) => entry.snapshot.ready);
-    if (ready.length === 1) return ready[0]!.name;
-    if (instances.length === 1) return instances[0]!.name;
-    throw new Error(
-        instances.length === 0
-            ? "No devshell instance is configured."
-            : "Multiple devshell instances are available; pass --instance <name>, --target <instance>:<workspace>, or --url.",
-    );
-}
-
-function normalizeClientHost(listenHost: string): string {
-    if (listenHost === "0.0.0.0" || listenHost === "") return "127.0.0.1";
-    if (listenHost === "::") return "[::1]";
-    return listenHost.includes(":") && !listenHost.startsWith("[")
-        ? `[${listenHost}]`
-        : listenHost;
 }
 
 function stripShimManagedArgs(
@@ -588,12 +762,16 @@ function stripShimManagedArgs(
     return cleaned;
 }
 
-function isRecoverableContextError(error: unknown): boolean {
+function isRecoverableContextError(
+    error: unknown,
+    isRemoteCall: boolean,
+): boolean {
     if (!(error instanceof UpstreamMcpRpcError)) return false;
-    return (
-        error.remoteCode !== undefined &&
-        CONTEXT_RETRY_CODES.has(error.remoteCode)
-    );
+    if (error.remoteCode === undefined) return false;
+    if (isRemoteCall && error.remoteCode === "mcp.contextWorkspaceRequired") {
+        return false;
+    }
+    return CONTEXT_RETRY_CODES.has(error.remoteCode);
 }
 
 function toProtocolTool(tool: AgentModelToolDefinitionLike): Tool {

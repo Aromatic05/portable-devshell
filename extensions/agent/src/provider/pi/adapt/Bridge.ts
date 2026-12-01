@@ -152,6 +152,23 @@ const PI_CODE_EVAL_SAMPLING: NonNullable<PiToolLike["constrainedSampling"]> = {
 const PI_FILE_EDIT_DESCRIPTION =
     "Apply one ordered multi-file change set (raw *** Begin Patch / *** End Patch text, no JSON or code fence); stops on first failure. Operations: *** Add File:, *** Rewrite File: (+ on every line), *** Delete File:, *** Update File: (optional *** Move to:, @@ or @@ <exact preceding line> hunks with space/-/+ lines strictly after the anchor, optional *** Beginning/End of File). Update matches exact context (3-way merge if read); Rewrite/Delete require prior read.";
 
+const PI_FILE_EDIT_REMOTE_DESCRIPTION =
+    "Apply one ordered multi-file change set (raw *** Begin Patch / *** End Patch text, no JSON or code fence); stops on first failure. To target a remote instance, prepend an optional first line `instance: <name>` before *** Begin Patch (defaults to target home directory; prefer explicit paths). Operations: *** Add File:, *** Rewrite File: (+ on every line), *** Delete File:, *** Update File: (optional *** Move to:, @@ or @@ <exact preceding line> hunks with space/-/+ lines strictly after the anchor, optional *** Beginning/End of File). Update matches exact context (3-way merge if read); Rewrite/Delete require prior read.";
+
+const PI_FILE_EDIT_PARAMETERS = {
+    additionalProperties: false,
+    properties: {
+        changes: {
+            description:
+                "Raw *** Begin Patch / *** End Patch text (optionally preceded by `instance: <name>` on the first line when targeting a remote instance).",
+            minLength: 1,
+            type: "string",
+        },
+    },
+    required: ["changes"],
+    type: "object",
+} as TSchema;
+
 const PI_FILE_EDIT_LARK_GRAMMAR = [
     "start: begin_patch operation+ end_patch",
     "",
@@ -180,10 +197,47 @@ const PI_FILE_EDIT_LARK_GRAMMAR = [
     'LF: "\\n"',
 ].join("\n");
 
+const PI_FILE_EDIT_REMOTE_LARK_GRAMMAR = [
+    "start: instance_header? begin_patch operation+ end_patch",
+    "",
+    'instance_header: "instance: " INSTANCE LF',
+    'begin_patch: "*** Begin Patch" LF',
+    'end_patch: "*** End Patch" LF?',
+    "",
+    "operation: add_file | delete_file | rewrite_file | update_file",
+    "",
+    'add_file: "*** Add File: " PATH LF add_line*',
+    'rewrite_file: "*** Rewrite File: " PATH LF add_line*',
+    'delete_file: "*** Delete File: " PATH LF',
+    'update_file: "*** Update File: " PATH LF (move_to update_hunk* | update_hunk+)',
+    "",
+    'move_to: "*** Move to: " PATH LF',
+    "update_hunk: hunk_header hunk_line+ hunk_boundary?",
+    'hunk_header: "@@" (" " /[^\\n]+/)? LF',
+    "hunk_line: context_line | delete_line | add_line | blank_line",
+    'hunk_boundary: ("*** Beginning of File" | "*** End of File") LF',
+    "",
+    'add_line: "+" /[^\\n]*/ LF',
+    'delete_line: "-" /[^\\n]*/ LF',
+    'context_line: " " /[^\\n]*/ LF',
+    "blank_line: LF",
+    "",
+    "INSTANCE: /[A-Za-z0-9][A-Za-z0-9._-]*/",
+    "PATH: /[^\\s\\n][^\\n]*/",
+    'LF: "\\n"',
+].join("\n");
+
 const PI_FILE_EDIT_SAMPLING: NonNullable<PiToolLike["constrainedSampling"]> = {
     type: "grammar",
     variants: {
         openai_lark: PI_FILE_EDIT_LARK_GRAMMAR,
+    },
+};
+
+const PI_FILE_EDIT_REMOTE_SAMPLING: NonNullable<PiToolLike["constrainedSampling"]> = {
+    type: "grammar",
+    variants: {
+        openai_lark: PI_FILE_EDIT_REMOTE_LARK_GRAMMAR,
     },
 };
 
@@ -238,7 +292,10 @@ export function createDevshellPiWorkspaceBridge(
     let resourcesPromise: Promise<DevshellPiWorkspaceResources> | undefined;
     let resourceGeneration = 0;
     let activeSkillNames: ReadonlySet<string> | undefined;
-    const structuredToolErrors = new Map<string, PiToolErrorPayload>();
+    const structuredToolErrors = new Map<
+        string,
+        { error: PiToolErrorPayload; instance?: string }
+    >();
 
     const fetchResources = async () => {
         const generation = ++resourceGeneration;
@@ -293,10 +350,10 @@ export function createDevshellPiWorkspaceBridge(
                 );
             }
             pi.on("tool_result", (event) => {
-                const error = structuredToolErrors.get(event.toolCallId);
-                if (error === undefined) return;
+                const entry = structuredToolErrors.get(event.toolCallId);
+                if (entry === undefined) return;
                 structuredToolErrors.delete(event.toolCallId);
-                const details = structuredPiToolErrorResult(error);
+                const details = structuredPiToolErrorResult(entry.error);
                 return {
                     content: [
                         {
@@ -305,7 +362,15 @@ export function createDevshellPiWorkspaceBridge(
                                 details,
                                 taskHandles === undefined
                                     ? undefined
-                                    : { taskHandles, updateCursor: false },
+                                    : {
+                                          defaultInstance:
+                                              session.target.instance,
+                                          ...(entry.instance === undefined
+                                              ? {}
+                                              : { instance: entry.instance }),
+                                          taskHandles,
+                                          updateCursor: false,
+                                      },
                             ),
                             type: "text",
                         },
@@ -350,30 +415,46 @@ export function createDevshellPiWorkspaceBridge(
 function toPiTool(
     definition: DevshellPiToolDefinition,
     session: DevshellPiToolSession,
-    structuredToolErrors: Map<string, PiToolErrorPayload>,
+    structuredToolErrors: Map<
+        string,
+        { error: PiToolErrorPayload; instance?: string }
+    >,
     taskHandles?: AgentTaskHandleRegistry,
 ): PiToolLike {
     const codeEval = definition.name === "code_eval";
-    const fileEditFreeform =
-        definition.name === "file_edit" &&
-        hasOnlySingleRequiredStringProperty(definition.inputSchema, "changes");
+    const fileEditMode = resolveFileEditFreeformMode(definition);
     return {
         description: codeEval
             ? PI_CODE_EVAL_DESCRIPTION
-            : fileEditFreeform
-              ? PI_FILE_EDIT_DESCRIPTION
-              : definition.description,
+            : fileEditMode === "remote"
+              ? PI_FILE_EDIT_REMOTE_DESCRIPTION
+              : fileEditMode === "local"
+                ? PI_FILE_EDIT_DESCRIPTION
+                : definition.description,
         async execute(toolCallId, params, signal, onUpdate) {
             signal?.throwIfAborted();
             const updateCursor = !hasExplicitAgentTaskCursor(
                 definition.name,
                 params,
             );
-            const input = prepareAgentModelToolInput(
+            const prepared = prepareAgentModelToolInput(
                 definition.name,
                 params,
-                taskHandles === undefined ? undefined : { taskHandles },
+                taskHandles === undefined
+                    ? undefined
+                    : {
+                          defaultInstance: session.target.instance,
+                          taskHandles,
+                      },
             );
+            const input =
+                definition.name === "file_edit"
+                    ? extractFreeformFileEditInput(
+                          prepared,
+                          fileEditMode === "remote",
+                      )
+                    : prepared;
+            const callInstance = extractCallInstance(input);
             let result: JsonValue;
             try {
                 result = await session.callTool(
@@ -393,6 +474,16 @@ function toPiTool(
                                               taskHandles === undefined
                                                   ? undefined
                                                   : {
+                                                        defaultInstance:
+                                                            session.target
+                                                                .instance,
+                                                        ...(callInstance ===
+                                                        undefined
+                                                            ? {}
+                                                            : {
+                                                                  instance:
+                                                                      callInstance,
+                                                              }),
                                                         taskHandles,
                                                         updateCursor: false,
                                                     },
@@ -407,7 +498,12 @@ function toPiTool(
             } catch (error) {
                 const structured = structuredPiToolError(error);
                 if (structured === undefined) throw error;
-                structuredToolErrors.set(toolCallId, structured);
+                structuredToolErrors.set(toolCallId, {
+                    error: structured,
+                    ...(callInstance === undefined
+                        ? {}
+                        : { instance: callInstance }),
+                });
                 const details = structuredPiToolErrorResult(structured);
                 return {
                     content: [
@@ -417,7 +513,15 @@ function toPiTool(
                                 details,
                                 taskHandles === undefined
                                     ? undefined
-                                    : { taskHandles, updateCursor: true },
+                                    : {
+                                          defaultInstance:
+                                              session.target.instance,
+                                          ...(callInstance === undefined
+                                              ? {}
+                                              : { instance: callInstance }),
+                                          taskHandles,
+                                          updateCursor: true,
+                                      },
                             ),
                             type: "text",
                         },
@@ -434,7 +538,14 @@ function toPiTool(
                             result,
                             taskHandles === undefined
                                 ? undefined
-                                : { taskHandles, updateCursor },
+                                : {
+                                      defaultInstance: session.target.instance,
+                                      ...(callInstance === undefined
+                                          ? {}
+                                          : { instance: callInstance }),
+                                      taskHandles,
+                                      updateCursor,
+                                  },
                         ),
                         type: "text",
                     },
@@ -446,12 +557,16 @@ function toPiTool(
         name: definition.name,
         parameters: codeEval
             ? PI_CODE_EVAL_PARAMETERS
-            : (definition.inputSchema as TSchema),
+            : fileEditMode === "remote"
+              ? PI_FILE_EDIT_PARAMETERS
+              : (definition.inputSchema as TSchema),
         ...(codeEval
             ? { constrainedSampling: PI_CODE_EVAL_SAMPLING }
-            : fileEditFreeform
-              ? { constrainedSampling: PI_FILE_EDIT_SAMPLING }
-              : {}),
+            : fileEditMode === "remote"
+              ? { constrainedSampling: PI_FILE_EDIT_REMOTE_SAMPLING }
+              : fileEditMode === "local"
+                ? { constrainedSampling: PI_FILE_EDIT_SAMPLING }
+                : {}),
         ...(definition.name === "file_edit"
             ? { renderShell: "self" as const }
             : {}),
@@ -468,6 +583,16 @@ function toPiTool(
             );
         },
     };
+}
+
+function extractCallInstance(input: JsonValue): string | undefined {
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+        return undefined;
+    }
+    const raw = input.instance;
+    if (typeof raw !== "string") return undefined;
+    const trimmed = raw.trim();
+    return trimmed.length === 0 ? undefined : trimmed;
 }
 
 function structuredPiToolError(error: unknown): PiToolErrorPayload | undefined {
@@ -497,6 +622,61 @@ function structuredPiToolErrorResult(error: PiToolErrorPayload): JsonValue {
 
 function isNamespacedToolErrorCode(code: string): boolean {
     return /^[a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9][A-Za-z0-9_-]*)+$/u.test(code);
+}
+
+function resolveFileEditFreeformMode(
+    definition: DevshellPiToolDefinition,
+): "local" | "none" | "remote" {
+    if (definition.name !== "file_edit") return "none";
+    if (hasOnlySingleRequiredStringProperty(definition.inputSchema, "changes")) {
+        return "local";
+    }
+    if (
+        hasRequiredStringAndOptionalStringProperty(
+            definition.inputSchema,
+            "changes",
+            "instance",
+        )
+    ) {
+        return "remote";
+    }
+    return "none";
+}
+
+function extractFreeformFileEditInput(
+    input: JsonValue,
+    allowRemote: boolean,
+): JsonValue {
+    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+        return input;
+    }
+    const changes = input.changes;
+    if (typeof changes !== "string") return input;
+    const match = changes.match(/^instance:[ \t]*([^\r\n]*)(?:\r?\n|$)/u);
+    if (match === null) return input;
+    if (!allowRemote) {
+        throw new Error(
+            'Remote instance routing is disabled for file_edit; remove the leading "instance:" header.',
+        );
+    }
+    const headerInstance = match[1]!.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(headerInstance)) {
+        throw new Error(
+            `Invalid instance header in file_edit patch: "${headerInstance}".`,
+        );
+    }
+    const existingInstance =
+        typeof input.instance === "string" ? input.instance.trim() : "";
+    if (existingInstance.length > 0 && existingInstance !== headerInstance) {
+        throw new Error(
+            `Conflicting instance values in file_edit ("${existingInstance}" vs "${headerInstance}").`,
+        );
+    }
+    return {
+        ...input,
+        changes: changes.slice(match[0].length),
+        instance: headerInstance,
+    };
 }
 
 function hasOnlySingleRequiredStringProperty(
@@ -532,5 +712,55 @@ function hasOnlySingleRequiredStringProperty(
         Array.isArray(schema.required) &&
         schema.required.length === 1 &&
         schema.required[0] === propertyName
+    );
+}
+
+function hasRequiredStringAndOptionalStringProperty(
+    schema: JsonValue,
+    requiredName: string,
+    optionalName: string,
+): boolean {
+    if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+        return false;
+    }
+    if (schema.type !== "object") return false;
+    const properties = schema.properties;
+    if (
+        typeof properties !== "object" ||
+        properties === null ||
+        Array.isArray(properties)
+    ) {
+        return false;
+    }
+    const propertyNames = Object.keys(properties);
+    if (
+        propertyNames.length !== 2 ||
+        !propertyNames.includes(requiredName) ||
+        !propertyNames.includes(optionalName)
+    ) {
+        return false;
+    }
+    const requiredProperty = properties[requiredName];
+    const optionalProperty = properties[optionalName];
+    if (
+        typeof requiredProperty !== "object" ||
+        requiredProperty === null ||
+        Array.isArray(requiredProperty) ||
+        requiredProperty.type !== "string"
+    ) {
+        return false;
+    }
+    if (
+        typeof optionalProperty !== "object" ||
+        optionalProperty === null ||
+        Array.isArray(optionalProperty) ||
+        optionalProperty.type !== "string"
+    ) {
+        return false;
+    }
+    return (
+        Array.isArray(schema.required) &&
+        schema.required.length === 1 &&
+        schema.required[0] === requiredName
     );
 }

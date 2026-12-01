@@ -5,6 +5,8 @@ import type { AgentToolDefinition } from "../../src/builtin/provider/AgentToolSe
 import {
     AgentTaskHandleRegistry,
     hasExplicitAgentTaskCursor,
+    isAgentCodeModeEnabled,
+    isAgentRemoteEnabled,
     prepareAgentModelToolInput,
     projectAgentModelToolResult,
     projectAgentModelTools,
@@ -186,6 +188,10 @@ test("Agent model tool projection applies compact hints to core tools and _meta.
         { remoteManagement: true },
     );
 
+    assert.deepEqual(
+        tools.map((tool) => tool.name),
+        ["task_input"],
+    );
     const taskInputSchema = tools[0]?.inputSchema as {
         properties?: Record<string, { description?: string }>;
         required?: string[];
@@ -199,11 +205,20 @@ test("Agent model tool projection applies compact hints to core tools and _meta.
         taskInputSchema.properties?.customField?.description,
         "Hint from _meta for future property.",
     );
+    assert.match(taskInputSchema.properties?.instance?.description ?? "", /Remote instance/u);
+});
 
-    const remoteSchema = tools[1]?.inputSchema as {
-        properties?: Record<string, { description?: string }>;
-    };
-    assert.equal(remoteSchema.properties?.handle?.description, "Remote handle name.");
+test("Agent Code Mode and remote env flags default to enabled and honor opt-out values", () => {
+    assert.equal(isAgentCodeModeEnabled({}), true);
+    assert.equal(isAgentCodeModeEnabled({ DEVSHELL_AGENT_CODE_MODE: "1" }), true);
+    assert.equal(isAgentCodeModeEnabled({ DEVSHELL_AGENT_CODE_MODE: "0" }), false);
+    assert.equal(isAgentCodeModeEnabled({ DEVSHELL_AGENT_CODE_MODE: "false" }), false);
+    assert.equal(isAgentCodeModeEnabled({ DEVSHELL_AGENT_CODE_MODE: "off" }), false);
+
+    assert.equal(isAgentRemoteEnabled({}), true);
+    assert.equal(isAgentRemoteEnabled({ DEVSHELL_AGENT_REMOTE: "true" }), true);
+    assert.equal(isAgentRemoteEnabled({ DEVSHELL_AGENT_REMOTE: "0" }), false);
+    assert.equal(isAgentRemoteEnabled({ DEVSHELL_AGENT_REMOTE: "no" }), false);
 });
 
 test("Agent complete process result omits internal metadata and empty streams", () => {
@@ -376,7 +391,7 @@ test("task observation keeps its cursor and terminal outcome when comments consu
     assert.ok(cancelled.includes("omit input"));
 });
 
-test("Agent model tool projection opts into code_eval and remote management cleanly", () => {
+test("Agent model tool projection defaults to code_eval + auto-remote while hiding environ_remote", () => {
     const catalog: AgentToolDefinition[] = [
         {
             name: "bash_run",
@@ -387,7 +402,6 @@ test("Agent model tool projection opts into code_eval and remote management clea
                     command: { type: "string" },
                     ctxId: { type: "string" },
                     explanation: { type: "string" },
-                    instance: { type: "string" },
                     purpose: { type: "string" },
                 },
                 required: ["command", "ctxId"],
@@ -401,9 +415,18 @@ test("Agent model tool projection opts into code_eval and remote management clea
                 properties: {
                     ctxId: { type: "string" },
                     describe: { type: "string" },
+                    instance: { type: "string" },
                     source: { type: "string" },
                 },
                 required: ["ctxId"],
+            },
+        },
+        {
+            name: "environ_info",
+            description: "Initialize context",
+            inputSchema: {
+                type: "object",
+                properties: { workspace: { type: "string" } },
             },
         },
         {
@@ -426,31 +449,24 @@ test("Agent model tool projection opts into code_eval and remote management clea
     ];
 
     const defaultTools = projectAgentModelTools(catalog);
-    assert.deepEqual(defaultTools.map((t) => t.name), ["bash_run"]);
+    assert.deepEqual(defaultTools.map((t) => t.name), ["bash_run", "code_eval"]);
     const defaultBashProps = (defaultTools[0]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
     assert.equal(defaultBashProps.ctxId, undefined);
-    assert.equal(defaultBashProps.instance, undefined);
+    assert.ok(defaultBashProps.instance !== undefined);
     assert.equal(defaultBashProps.purpose, undefined);
     assert.equal(defaultBashProps.explanation, undefined);
+    const defaultCodeProps = (defaultTools[1]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
+    assert.equal(defaultCodeProps.ctxId, undefined);
+    assert.equal(defaultCodeProps.instance, undefined);
+    assert.ok(defaultCodeProps.source !== undefined);
 
-    const codeTools = projectAgentModelTools(catalog, { codeMode: true });
-    assert.deepEqual(codeTools.map((t) => t.name), ["bash_run", "code_eval"]);
-    const codeProps = (codeTools[1]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
-    assert.equal(codeProps.ctxId, undefined);
-    assert.ok(codeProps.source !== undefined);
-
-    const remoteTools = projectAgentModelTools(catalog, {
-        codeMode: true,
-        remoteManagement: true,
+    const localOnlyTools = projectAgentModelTools(catalog, {
+        codeMode: false,
+        remoteManagement: false,
     });
-    assert.deepEqual(remoteTools.map((t) => t.name), [
-        "bash_run",
-        "code_eval",
-        "environ_remote",
-    ]);
-    const remoteBashProps = (remoteTools[0]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
-    assert.equal(remoteBashProps.ctxId, undefined);
-    assert.ok(remoteBashProps.instance !== undefined);
+    assert.deepEqual(localOnlyTools.map((t) => t.name), ["bash_run"]);
+    const localBashProps = (localOnlyTools[0]!.inputSchema as { properties?: Record<string, unknown> }).properties!;
+    assert.equal(localBashProps.instance, undefined);
 });
 
 test("Agent code_eval and environ_info results project into compact plain text", () => {
@@ -680,6 +696,73 @@ test("Agent task handles map short integer IDs and manage default cursors across
     assert.match(cancelText, /"taskId": 3/u);
     assert.doesNotMatch(cancelText, /tc3_resume_3/u);
     assert.equal(taskHandles.getById(3)?.cursor, "tc3_resume_3");
+});
+
+test("Agent taskHandles auto-fills missing remote instance and rejects conflicting instance", () => {
+    const taskHandles = new AgentTaskHandleRegistry();
+    const primaryBash = projectAgentModelToolResult(
+        "bash_run",
+        {
+            cursor: "c-local",
+            stdout: "local-out\n",
+            task: { id: "build" },
+            termination: "running",
+        },
+        { defaultInstance: "local", taskHandles },
+    );
+    assert.match(primaryBash, /^task=1$/mu);
+
+    const remoteBash = projectAgentModelToolResult(
+        "bash_run",
+        {
+            cursor: "c-box-a",
+            stdout: "remote-out\n",
+            task: { id: "build" },
+            termination: "running",
+        },
+        { defaultInstance: "local", instance: "box-a", taskHandles },
+    );
+    assert.match(remoteBash, /^task=2 instance=box-a$/mu);
+
+    // Polling remote handle without explicit instance auto-fills instance="box-a"
+    assert.deepEqual(
+        prepareAgentModelToolInput(
+            "task_input",
+            { task: 2 },
+            { defaultInstance: "local", taskHandles },
+        ),
+        { cursor: "c-box-a", instance: "box-a", task: "build" },
+    );
+
+    // Explicit matching instance works
+    assert.deepEqual(
+        prepareAgentModelToolInput(
+            "task_manage",
+            { command: "close", instance: "box-a", task: 2 },
+            { defaultInstance: "local", taskHandles },
+        ),
+        { command: "close", instance: "box-a", task: "build" },
+    );
+
+    // Explicit conflicting instance throws
+    assert.throws(
+        () =>
+            prepareAgentModelToolInput(
+                "task_input",
+                { instance: "box-b", task: 2 },
+                { defaultInstance: "local", taskHandles },
+            ),
+        /Task handle 2 belongs to instance "box-a", not "box-b"/u,
+    );
+    assert.throws(
+        () =>
+            prepareAgentModelToolInput(
+                "task_inspect",
+                { instance: "box-a", task: 1 },
+                { defaultInstance: "local", taskHandles },
+            ),
+        /Task handle 1 belongs to the primary instance, not "box-a"/u,
+    );
 });
 
 test("Agent taskHandles projection switches task parameters to integer and keeps core catalog compact", () => {
@@ -977,10 +1060,20 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
     const bashProps = (bash.inputSchema as { properties: Record<string, Record<string, unknown>> }).properties;
     assert.deepEqual(bashProps.env?.additionalProperties, { type: ["string", "null"] });
 
-    // Regression budget guard: keep full 8 core tools + code_eval compact (~1,200 / ~1,420 tokens).
+    // Regression budget guard: keep full 8 core tools + code_eval compact (both local-only and remote-enabled).
     const coreOnly = projected.filter((tool) => tool.name !== "code_eval");
     const coreBytes = JSON.stringify(coreOnly).length;
     const allBytes = JSON.stringify(projected).length;
-    assert.ok(coreBytes <= 5_400, `Core 8 projected schemas grew too large: ${coreBytes} chars`);
-    assert.ok(allBytes <= 6_300, `Core 8 + code_eval projected schemas grew too large: ${allBytes} chars`);
+    assert.ok(coreBytes <= 6_400, `Core 8 remote-enabled projected schemas grew too large: ${coreBytes} chars`);
+    assert.ok(allBytes <= 7_300, `Core 8 + code_eval remote-enabled projected schemas grew too large: ${allBytes} chars`);
+
+    const localProjected = projectAgentModelTools(rawCatalog, {
+        codeMode: true,
+        remoteManagement: false,
+        taskHandles: true,
+    });
+    const localCoreBytes = JSON.stringify(localProjected.filter((tool) => tool.name !== "code_eval")).length;
+    const localAllBytes = JSON.stringify(localProjected).length;
+    assert.ok(localCoreBytes <= 5_400, `Core 8 local projected schemas grew too large: ${localCoreBytes} chars`);
+    assert.ok(localAllBytes <= 6_300, `Core 8 + code_eval local projected schemas grew too large: ${localAllBytes} chars`);
 });

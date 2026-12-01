@@ -136,7 +136,12 @@ export function parseEditChangeSet(
     changes: string | undefined,
 ): ParsedEditOperation[] {
     if (changes === undefined) return [];
-    const lines = changes.replace(/\r\n?/gu, "\n").split("\n");
+    const rawLines = changes.replace(/\r\n?/gu, "\n").split("\n");
+    const lines =
+        rawLines.length > 0 &&
+        /^instance:[ \t]*[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(rawLines[0]!)
+            ? rawLines.slice(1)
+            : rawLines;
     const canonical = lines.find((line) => line.trim().length > 0)?.trim() === "*** Begin Patch";
     let end = lines.length;
     while (end > 0 && lines[end - 1]!.trim() === "") end -= 1;

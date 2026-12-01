@@ -31,3 +31,18 @@ test("Pi renders canonical file_edit bodies and move results in Worker operation
         { kind: "delete", path: "remove.txt", body: "" },
     ]);
 });
+
+test("Pi parses canonical file_edit patches with an optional leading instance header", () => {
+    const changes = [
+        "instance: aromatic-pc",
+        "*** Begin Patch",
+        "*** Rewrite File: /tmp/demo.txt",
+        "+hello",
+        "+world",
+        "*** End Patch",
+    ].join("\n");
+
+    assert.deepEqual(parseEditChangeSet(changes), [
+        { kind: "rewrite", path: "/tmp/demo.txt", body: "hello\nworld" },
+    ]);
+});

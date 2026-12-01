@@ -69,13 +69,13 @@
                     {
                         "name": "transfers",
                         "summary": "List artifact transfers.",
-                        "audiences": ["native"],
+                        "audiences": ["native", "model"],
                         "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
                     },
                     {
                         "name": "transfer",
-                        "summary": "Start a cross-instance artifact transfer.",
-                        "audiences": ["native"],
+                        "summary": "Start a cross-instance artifact transfer (subject to entry instance security.remote ACL in model mode).",
+                        "audiences": ["native", "model"],
                         "inputSchema": {
                             "type": "object",
                             "properties": {
@@ -89,14 +89,14 @@
                                 "overwrite": { "type": "boolean" },
                                 "authorityInstance": { "type": "string" }
                             },
-                            "required": ["targetInstance", "targetWorkspace", "targetPath"],
+                            "required": ["targetInstance", "targetPath"],
                             "additionalProperties": false
                         }
                     },
                     {
                         "name": "transferStatus",
                         "summary": "Inspect status of an artifact transfer.",
-                        "audiences": ["native"],
+                        "audiences": ["native", "model"],
                         "inputSchema": {
                             "type": "object",
                             "properties": { "transferId": { "type": "string" } },
@@ -107,7 +107,7 @@
                     {
                         "name": "cancelTransfer",
                         "summary": "Cancel an in-progress artifact transfer.",
-                        "audiences": ["native"],
+                        "audiences": ["native", "model"],
                         "inputSchema": {
                             "type": "object",
                             "properties": { "transferId": { "type": "string" } },
