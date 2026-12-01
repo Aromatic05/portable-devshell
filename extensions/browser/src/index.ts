@@ -1,10 +1,12 @@
 import { resolve } from "node:path";
 import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
 import { nativeCommands, modelCommands, type CliCommandResult } from "@portable-devshell/extension/cli";
+import { objects as codeObjects } from "@portable-devshell/extension/code";
 import { routes, streams } from "@portable-devshell/extension/control";
 import { entries as skillEntries } from "@portable-devshell/extension/skill";
 import { applications } from "@portable-devshell/extension/web";
 import { BrowserRuntime, identity } from "./Browser.js";
+import { createBrowserCodeObject } from "./BrowserCodeObject.js";
 import { BrowserStore, type BrowserTarget } from "./Store.js";
 import { parseSource } from "./Source.js";
 
@@ -141,6 +143,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
         if (argv[0] === "profile" && argv[1] === "delete") throw new Error("Profile deletion requires the user.");
         return result(await browser.command(target, argv, invocation.workspace));
     });
+    context.register(codeObjects, "browser", createBrowserCodeObject(browser));
     context.register(applications, "browser", { source: { kind: "files", directory: "web" } });
     context.register(skillEntries, "devshell-browser", { directory: "skills/devshell-browser" });
     context.register(routes, "browser-request", async (request, invocation) => {

@@ -50,6 +50,12 @@ export class DescriptorCatalog {
                 const filteredMethods = descriptor.methods.filter((method) =>
                     method.audiences.includes(principal.audience),
                 );
+                const filteredHandleMethods =
+                    descriptor.handleMethods === undefined
+                        ? undefined
+                        : descriptor.handleMethods.filter((method) =>
+                              method.audiences.includes(principal.audience),
+                          );
                 if (
                     filteredMethods.length === 0 &&
                     descriptor.callable !== true
@@ -59,6 +65,9 @@ export class DescriptorCatalog {
                 if (!merged.has(descriptor.id)) {
                     merged.set(descriptor.id, {
                         ...descriptor,
+                        ...(filteredHandleMethods === undefined
+                            ? {}
+                            : { handleMethods: filteredHandleMethods }),
                         methods: filteredMethods,
                     });
                 }
@@ -108,9 +117,11 @@ export class DescriptorCatalog {
             const methodName = normalized.slice(dotIndex + 1);
             const parent = objects.find((obj) => obj.id === ns);
             if (parent !== undefined) {
-                const exactMethod = parent.methods.find(
-                    (method) => method.name === methodName,
-                );
+                const exactMethod =
+                    parent.methods.find((method) => method.name === methodName) ??
+                    parent.handleMethods?.find(
+                        (method) => method.name === methodName,
+                    );
                 if (exactMethod !== undefined && filter === undefined) {
                     return emitMethodDts(parent, exactMethod);
                 }

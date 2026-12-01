@@ -47,8 +47,10 @@ export interface CodeObjectDescriptor {
     readonly callableInterface?: string;
     readonly callableSignature?: string;
     readonly extensionId?: string;
+    readonly handleMethods?: readonly CodeMethodDescriptor[];
     readonly id: string;
     readonly methods: readonly CodeMethodDescriptor[];
+    readonly requiresWorkspace?: boolean;
     readonly scopeLevel: CodeObjectScopeLevel;
     readonly summary: string;
 }

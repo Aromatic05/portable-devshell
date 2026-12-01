@@ -39,8 +39,13 @@ function parseCodeObjectDeclaration(
         Record<string, ExtensionJsonValue | undefined>;
     const allowed = new Set([
         "callable",
+        "callableExample",
+        "callableInterface",
+        "callableSignature",
+        "handleMethods",
         "id",
         "methods",
+        "requiresWorkspace",
         "scopeLevel",
         "summary",
     ]);
@@ -66,11 +71,57 @@ function parseCodeObjectDeclaration(
         }
         callable = record.callable;
     }
-    const methods = readMethods(record.methods);
+    let requiresWorkspace: boolean | undefined;
+    if (record.requiresWorkspace !== undefined) {
+        if (typeof record.requiresWorkspace !== "boolean") {
+            throw new TypeError(
+                `${objects.id} declaration requiresWorkspace must be a boolean.`,
+            );
+        }
+        if (scopeLevel !== "instance") {
+            throw new TypeError(
+                `${objects.id} declaration requiresWorkspace is only valid when scopeLevel is "instance".`,
+            );
+        }
+        requiresWorkspace = record.requiresWorkspace;
+    }
+    const callableSignature =
+        record.callableSignature === undefined
+            ? undefined
+            : readString(record.callableSignature, "callableSignature");
+    const callableInterface =
+        record.callableInterface === undefined
+            ? undefined
+            : readString(record.callableInterface, "callableInterface");
+    const callableExample =
+        record.callableExample === undefined
+            ? undefined
+            : readString(record.callableExample, "callableExample");
+    const handleMethods =
+        record.handleMethods === undefined
+            ? undefined
+            : readMethods(record.handleMethods, "handleMethods");
+    if (
+        callable !== true &&
+        (callableSignature !== undefined ||
+            callableInterface !== undefined ||
+            callableExample !== undefined ||
+            handleMethods !== undefined)
+    ) {
+        throw new TypeError(
+            `${objects.id} declaration callable metadata and handleMethods require callable: true.`,
+        );
+    }
+    const methods = readMethods(record.methods, "methods");
     return Object.freeze({
         ...(callable === undefined ? {} : { callable }),
+        ...(callableExample === undefined ? {} : { callableExample }),
+        ...(callableInterface === undefined ? {} : { callableInterface }),
+        ...(callableSignature === undefined ? {} : { callableSignature }),
+        ...(handleMethods === undefined ? {} : { handleMethods }),
         id: value.id,
         methods,
+        ...(requiresWorkspace === undefined ? {} : { requiresWorkspace }),
         scopeLevel,
         summary,
     });
@@ -78,9 +129,10 @@ function parseCodeObjectDeclaration(
 
 function readMethods(
     value: ExtensionJsonValue | undefined,
+    fieldName = "methods",
 ): CodeMethodDeclaration[] {
     if (!Array.isArray(value)) {
-        throw new TypeError(`${objects.id} declaration methods must be an array.`);
+        throw new TypeError(`${objects.id} declaration ${fieldName} must be an array.`);
     }
     const seen = new Set<string>();
     const parsed: CodeMethodDeclaration[] = [];
