@@ -6,15 +6,21 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import {
+    AutoContextSession,
     CONTROL_PROTOCOL_VERSION,
     Endpoint,
     connectControlChannel,
     createConfigTransport,
+    createContextTransport,
     createInstanceTransport,
     createProcessTransport,
     createServerTransport,
     createToolTransport,
+    hasRemoteInstanceAccess,
+    resolveAutoRemoteWorkspace,
+    selectDefaultInstanceName,
     type ConfigTransport,
+    type ContextTransport,
     type InstanceTransport,
     type ProcessTransport,
     type ServerTransport,
@@ -23,6 +29,7 @@ import {
 
 import {
     isAgentCodeModeEnabled,
+    isAgentRemoteEnabled,
     projectAgentModelTools,
 } from "../../../builtin/provider/AgentToolProjection.js";
 import type { DevshellPiToolSession } from "./Bridge.js";
@@ -38,11 +45,13 @@ export interface StandaloneDevshellPiOptions {
     controlCommand?: string;
     cwd?: string;
     environment?: NodeJS.ProcessEnv;
+    remoteManagement?: boolean;
     target?: DevshellPiTarget | string;
 }
 
 interface StandaloneControlSession {
     config: ConfigTransport;
+    context: ContextTransport;
     instance: InstanceTransport;
     service: ServerTransport;
     runtime(instance: string): ProcessTransport;
@@ -146,16 +155,26 @@ export async function openStandaloneDevshellPiToolSession(
 ): Promise<DevshellPiToolSession> {
     const control = await connectStandaloneControl(options);
     try {
+        const environment = options.environment ?? process.env;
         const requested = resolveStandaloneTarget(options);
+        const [instances, configView] = await Promise.all([
+            control.instance.listInstances(),
+            control.config.get().catch(() => undefined),
+        ]);
         const instance =
             requested.instance ??
-            (await selectStandaloneInstance(control.instance, control.config));
-        const instances = await control.instance.listInstances();
+            selectDefaultLocalInstanceName(instances, configView?.instances);
         const selected = instances.find(
             (candidate) => candidate.name === instance,
         );
         if (selected === undefined)
             throw new Error(`Unknown devshell instance: ${instance}`);
+        const entryConfig = configView?.instances.find(
+            (candidate) => candidate.name === instance,
+        );
+        const aclAllowsRemote = hasRemoteInstanceAccess(
+            entryConfig?.security.remote,
+        );
         const runtime = control.runtime(instance);
         const tool = control.tool(instance);
         if (!selected.snapshot.ready)
@@ -167,24 +186,76 @@ export async function openStandaloneDevshellPiToolSession(
             inputSchema: tool.inputSchema,
             name: tool.name,
         }));
-        const codeMode =
-            options.codeMode ??
-            isAgentCodeModeEnabled(options.environment ?? process.env);
+        const codeMode = options.codeMode ?? isAgentCodeModeEnabled(environment);
+        const remoteManagement =
+            (options.remoteManagement ?? isAgentRemoteEnabled(environment)) &&
+            aclAllowsRemote;
+        const autoSession = new AutoContextSession({
+            ensureContext: async (signal) => {
+                if (control.context.ensureAutoSession === undefined) {
+                    return undefined;
+                }
+                const ensured = await control.context.ensureAutoSession(
+                    {
+                        autoRemote: remoteManagement,
+                        instance,
+                        workspace: opened.workspace,
+                    },
+                    signal,
+                );
+                return ensured.ctxId;
+            },
+            primaryInstance: instance,
+            primaryWorkspace: opened.workspace,
+            remoteEnabled: remoteManagement,
+            resolveRemoteWorkspace: async (
+                ctxId,
+                entryInstance,
+                targetInstance,
+                signal,
+            ) =>
+                await resolveAutoRemoteWorkspace(
+                    control.context,
+                    ctxId,
+                    entryInstance,
+                    targetInstance,
+                    signal,
+                ),
+        });
+        await autoSession.ensureContext().catch(() => undefined);
         let closed = false;
         return {
             target: { instance, workspace: opened.workspace },
             modelTools: projectAgentModelTools(tools, {
                 codeMode,
+                remoteManagement,
                 taskHandles: true,
             }),
             tools,
             async callTool(toolName, input, operationId, signal, onProgress) {
-                signal?.throwIfAborted();
-                const result = await tool.callStreaming(
+                const result = await autoSession.execute(
                     toolName,
                     input,
-                    opened.workspace,
-                    { onProgress, operationId, recording: "caller", signal },
+                    async ({ ctxId, instance: targetInstance, isRemote, payload, workspace }) => {
+                        const targetTool = isRemote
+                            ? control.tool(targetInstance)
+                            : tool;
+                        return await targetTool.callStreaming(
+                            toolName,
+                            payload,
+                            workspace,
+                            {
+                                ...(ctxId === undefined
+                                    ? {}
+                                    : { ctxId, source: "mcp" as const }),
+                                onProgress,
+                                operationId,
+                                recording: "caller",
+                                signal,
+                            },
+                        );
+                    },
+                    signal,
                 );
                 signal?.throwIfAborted();
                 return result;
@@ -270,6 +341,7 @@ function createStandaloneControl(
     });
     return {
         config: createConfigTransport(endpoint),
+        context: createContextTransport(endpoint),
         instance: createInstanceTransport(endpoint),
         runtime: (instance) => createProcessTransport(endpoint, instance),
         service: createServerTransport(endpoint, { clientKind: "cli" }),
@@ -318,48 +390,7 @@ export function selectDefaultLocalInstanceName(
         readonly provider: string;
     }[],
 ): string {
-    const namedLocal = instances.find(
-        (candidate) => candidate.name === "local",
-    );
-    if (namedLocal !== undefined) return namedLocal.name;
-    if (configuredInstances !== undefined) {
-        const localProviderNames = new Set(
-            configuredInstances
-                .filter((candidate) => candidate.provider === "local")
-                .map((candidate) => candidate.name),
-        );
-        const localCandidates = instances.filter((candidate) =>
-            localProviderNames.has(candidate.name),
-        );
-        const enabledLocal = localCandidates.filter(
-            (candidate) => candidate.enabled !== false,
-        );
-        if (enabledLocal.length === 1) return enabledLocal[0]!.name;
-        const readyLocal = enabledLocal.filter(
-            (candidate) => candidate.snapshot.ready,
-        );
-        if (readyLocal.length === 1) return readyLocal[0]!.name;
-        if (localCandidates.length === 1) return localCandidates[0]!.name;
-    }
-    const ready = instances.filter((candidate) => candidate.snapshot.ready);
-    if (ready.length === 1) return ready[0]!.name;
-    if (instances.length === 1) return instances[0]!.name;
-    throw new Error(
-        instances.length === 0
-            ? "No devshell instance is configured."
-            : "Multiple devshell instances are available; set DEVSHELL_AGENT_TARGET=<instance>:<workspace>.",
-    );
-}
-
-async function selectStandaloneInstance(
-    instance: InstanceTransport,
-    config: ConfigTransport,
-): Promise<string> {
-    const [instances, configView] = await Promise.all([
-        instance.listInstances(),
-        config.get().catch(() => undefined),
-    ]);
-    return selectDefaultLocalInstanceName(instances, configView?.instances);
+    return selectDefaultInstanceName(instances, configuredInstances);
 }
 
 async function startControl(

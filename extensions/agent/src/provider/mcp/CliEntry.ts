@@ -19,34 +19,31 @@ export interface ParsedMcpBridgeCliArgs {
     readonly port: number;
     readonly remoteManagement?: boolean;
     readonly target?: string;
-    readonly token?: string;
     readonly transport: "http" | "stdio";
-    readonly url?: string;
     readonly workspace?: string;
 }
 
 const USAGE = [
     "Usage: devshell-agent-mcp [options]",
     "",
-    "Pi-style ctxId-bridging MCP shim for DevShell tool replacement.",
-    "Connects upstream to a local or remote Control /<instance>/mcp/explicit",
-    "endpoint, silently initializes and manages ctxId for the workspace, and",
-    "exposes only the concise workspace tools (8 core + optional code_eval +",
-    "optional environ_remote).",
+    "Pi-style auto-managed MCP shim for DevShell tool replacement.",
+    "Connects upstream directly to a local or remote Control channel,",
+    "silently initializes and manages ctxId for the workspace, hides",
+    "environ_info/environ_remote/ctxId, and exposes the concise workspace",
+    "tools (8 core + default code_eval + default ACL-governed remote",
+    "instance routing).",
     "",
     "Options:",
     "  --transport <stdio|http>   Downstream MCP transport (default: stdio)",
-    "  -u, --url <url>            Upstream /<instance>/mcp/explicit URL (or DEVSHELL_MCP_URL)",
-    "  --token <token>            Bearer token for upstream MCP URL (or DEVSHELL_MCP_TOKEN)",
-    "  -t, --target <inst:path>   Target <instance>:<workspace> (auto-discovers MCP URL)",
-    "  -i, --instance <name>      Target DevShell instance (auto-discovers MCP URL)",
+    "  -t, --target <inst:path>   Target <instance>:<workspace> (uses Control channel)",
+    "  -i, --instance <name>      Target DevShell instance (uses Control channel)",
     "  -w, --workspace <path>     Workspace path (default: current directory)",
-    "  --code-mode                Enable Code Mode (expose code_eval)",
+    "  --code-mode                Enable Code Mode (expose code_eval; default)",
     "  --no-code-mode             Disable Code Mode",
-    "  --remote                   Enable remote management (expose environ_remote & instance)",
-    "  --no-remote                Disable remote management (local workspace only)",
-    "  --control-url <url>        Remote Control URL for MCP auto-discovery",
-    "  --control-token <token>    Remote Control token for MCP auto-discovery",
+    "  --remote                   Enable auto-managed remote instance routing (default)",
+    "  --no-remote                Disable remote instance routing (local workspace only)",
+    "  --control-url <url>        Remote Control URL",
+    "  --control-token <token>    Remote Control token",
     "  --host <host>              HTTP bind host (default: 127.0.0.1)",
     "  --port <port>              HTTP bind port (default: 0)",
     "  --path <path>              HTTP MCP route path (default: /mcp)",
@@ -66,9 +63,7 @@ export function parseMcpBridgeCliArgs(
     let port = 0;
     let remoteManagement: boolean | undefined;
     let target: string | undefined;
-    let token: string | undefined;
     let transport: "http" | "stdio" = "stdio";
-    let url: string | undefined;
     let workspace: string | undefined;
 
     const takeValue = (flag: string, index: number): string => {
@@ -111,13 +106,10 @@ export function parseMcpBridgeCliArgs(
             }
             case "-u":
             case "--url":
-                url = takeValue(arg, index);
-                index += 1;
-                break;
             case "--token":
-                token = takeValue(arg, index);
-                index += 1;
-                break;
+                throw new TypeError(
+                    `${arg} has been removed; connect directly through the Control channel using --target, --instance, or --control-url / --control-token.`,
+                );
             case "-t":
             case "--target":
                 target = takeValue(arg, index);
@@ -175,9 +167,7 @@ export function parseMcpBridgeCliArgs(
         port,
         ...(remoteManagement === undefined ? {} : { remoteManagement }),
         ...(target === undefined ? {} : { target }),
-        ...(token === undefined ? {} : { token }),
         transport,
-        ...(url === undefined ? {} : { url }),
         ...(workspace === undefined ? {} : { workspace }),
     };
 }
@@ -202,8 +192,6 @@ export async function runMcpBridgeCli(argv: readonly string[]): Promise<void> {
             ? {}
             : { remoteManagement: parsed.remoteManagement }),
         ...(parsed.target === undefined ? {} : { target: parsed.target }),
-        ...(parsed.token === undefined ? {} : { token: parsed.token }),
-        ...(parsed.url === undefined ? {} : { url: parsed.url }),
         ...(parsed.workspace === undefined
             ? {}
             : { workspace: parsed.workspace }),
@@ -214,7 +202,11 @@ export async function runMcpBridgeCli(argv: readonly string[]): Promise<void> {
     const shutdown = async () => {
         if (shuttingDown) return;
         shuttingDown = true;
-        await handle?.close();
+        try {
+            await handle?.close();
+        } finally {
+            await shim.close();
+        }
     };
 
     const onSignal = () => {

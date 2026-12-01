@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { posix as posixPath, win32 as win32Path } from "node:path";
 
 import {
+    contextErrorCodes,
+    controlErrorCodes,
     createProcessTransport,
+    createRemoteError,
+    isRemoteInstanceAllowed,
     type CodeDescribeRequest,
     type CodeDescribeResult,
     type CodeEvalRequest,
@@ -14,6 +19,7 @@ import type { InstanceRegistry } from "../instance/Api.js";
 import type {
     CodeEvalOptions,
     CodeExecutionPrincipal,
+    CodeInstanceTargetResolution,
     CodeMethodInvocationContext,
     CodeObjectDescriptor,
     CodeObjectProvider,
@@ -81,16 +87,34 @@ export class CodeService implements CodeRuntime {
         const descriptors = this.#collectDescriptors(principal, activeInstance);
         const openedHandles: Array<{
             handleId: string;
+            instance?: string;
             objectId: string;
             provider: CodeObjectProvider;
+            workspace?: string;
         }> = [];
+
+        const assertRemoteAcl = (targetInstance: string): void => {
+            if (principal.audience !== "model" || activeInstance === undefined) return;
+            const entryAcl = this.#instances?.get(activeInstance)?.config.remoteAcl;
+            if (!isRemoteInstanceAllowed(activeInstance, targetInstance, entryAcl)) {
+                throw createRemoteError({
+                    code: controlErrorCodes.invalidTarget,
+                    details: { entryInstance: activeInstance, instance: targetInstance },
+                    message: `Instance ${targetInstance} is not accessible from ${activeInstance}.`,
+                    retryable: false,
+                });
+            }
+        };
 
         const resolveTargetInstance = async (
             requested: string | undefined,
         ): Promise<string | undefined> => {
             if (requested === undefined) return activeInstance;
             if (principal.audience === "native") return requested;
-            if (requested === "current" && principal.instance !== undefined) {
+            if (
+                (requested === "current" || requested === principal.instance) &&
+                principal.instance !== undefined
+            ) {
                 if (principal.ctxId !== undefined && this.#contexts !== undefined) {
                     await this.#contexts.registry.assertInstanceAvailable(
                         principal.ctxId,
@@ -98,6 +122,42 @@ export class CodeService implements CodeRuntime {
                     );
                 }
                 return principal.instance;
+            }
+            if (principal.autoRemote === true) {
+                if (this.#instances?.get(requested) !== undefined) {
+                    assertRemoteAcl(requested);
+                    if (principal.ctxId !== undefined && this.#contexts !== undefined) {
+                        await this.#contexts.registry.assertInstanceAvailable(
+                            principal.ctxId,
+                            requested,
+                        );
+                    }
+                    return requested;
+                }
+                if (principal.ctxId !== undefined && this.#contexts !== undefined) {
+                    try {
+                        const resolved =
+                            await this.#contexts.registry.resolveRemoteInstanceHandle(
+                                principal.ctxId,
+                                requested,
+                            );
+                        assertRemoteAcl(resolved);
+                        await this.#contexts.registry.assertInstanceAvailable(
+                            principal.ctxId,
+                            resolved,
+                        );
+                        return resolved;
+                    } catch {
+                        // Fall through to ACL / unknown target check below.
+                    }
+                }
+                assertRemoteAcl(requested);
+                throw createRemoteError({
+                    code: controlErrorCodes.invalidTarget,
+                    details: { instance: requested },
+                    message: `Instance ${requested} is unavailable.`,
+                    retryable: false,
+                });
             }
             if (principal.ctxId === undefined || this.#contexts === undefined) {
                 throw new Error(
@@ -109,6 +169,7 @@ export class CodeService implements CodeRuntime {
                     principal.ctxId,
                     requested,
                 );
+            assertRemoteAcl(resolved);
             await this.#contexts.registry.assertInstanceAvailable(
                 principal.ctxId,
                 resolved,
@@ -116,10 +177,259 @@ export class CodeService implements CodeRuntime {
             return resolved;
         };
 
+        const resolveTargetWorkspace = async (
+            resolvedInstance: string | undefined,
+            requestedWorkspace: string | undefined,
+            signal: AbortSignal,
+        ): Promise<string | undefined> => {
+            let attachedWorkspace: string | undefined;
+            if (principal.audience === "model" && resolvedInstance !== undefined) {
+                if (resolvedInstance === activeInstance) {
+                    attachedWorkspace = activeWorkspace;
+                } else if (
+                    activeInstance !== undefined &&
+                    principal.autoRemote === true &&
+                    principal.ctxId !== undefined &&
+                    this.#contexts?.environment.attachAutoRemote !== undefined
+                ) {
+                    const attached =
+                        await this.#contexts.environment.attachAutoRemote(
+                            principal.ctxId,
+                            activeInstance,
+                            resolvedInstance,
+                            signal,
+                        );
+                    attachedWorkspace = attached.workspace;
+                } else if (
+                    activeInstance !== undefined &&
+                    principal.autoRemote !== true &&
+                    principal.ctxId !== undefined &&
+                    this.#contexts?.registry.resolveEnvironment !== undefined
+                ) {
+                    const existing =
+                        await this.#contexts.registry.resolveEnvironment(
+                            principal.ctxId,
+                            resolvedInstance,
+                        );
+                    if (existing?.workspace === undefined) {
+                        throw createRemoteError({
+                            code: contextErrorCodes.workspaceRequired,
+                            details: {
+                                ctxId: principal.ctxId,
+                                instance: resolvedInstance,
+                            },
+                            message:
+                                "No workspace is attached to this remote instance for the current Context. Attach it with environ_remote command='attach' and an absolute workspace first.",
+                            retryable: false,
+                        });
+                    }
+                    attachedWorkspace = existing.workspace;
+                }
+            }
+            const selectedWorkspace =
+                requestedWorkspace ??
+                attachedWorkspace ??
+                (resolvedInstance === activeInstance ||
+                resolvedInstance === undefined
+                    ? activeWorkspace
+                    : undefined);
+            if (
+                principal.audience === "model" &&
+                resolvedInstance !== undefined &&
+                attachedWorkspace !== undefined &&
+                selectedWorkspace !== undefined
+            ) {
+                const securityMode =
+                    this.#instances?.get(resolvedInstance)?.config.securityMode;
+                if (
+                    securityMode === "workspace" &&
+                    normalizeWorkspaceComparisonPath(selectedWorkspace) !==
+                        normalizeWorkspaceComparisonPath(attachedWorkspace)
+                ) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.invalidTarget,
+                        details: {
+                            attachedWorkspace,
+                            instance: resolvedInstance,
+                            requestedWorkspace: selectedWorkspace,
+                            securityMode: "workspace",
+                        },
+                        message: `Instance ${resolvedInstance} enforces security.mode="workspace"; Code Mode cannot switch workspace outside its attached root (${attachedWorkspace}). Use paths or cwd relative to the attached workspace instead.`,
+                        retryable: false,
+                    });
+                }
+            }
+            return selectedWorkspace;
+        };
+
+        const resolveModelInstanceTarget = (
+            signal: AbortSignal,
+        ): NonNullable<CodeMethodInvocationContext["resolveInstanceTarget"]> =>
+            async (
+                target: string,
+                resolveOptions?: { autoAttach?: boolean },
+            ): Promise<CodeInstanceTargetResolution | undefined> => {
+                if (target === "host" || activeInstance === undefined) {
+                    return undefined;
+                }
+                const entryAcl =
+                    this.#instances?.get(activeInstance)?.config.remoteAcl;
+                const autoAttach = resolveOptions?.autoAttach === true;
+                if (target === "current" || target === activeInstance) {
+                    if (
+                        principal.ctxId !== undefined &&
+                        this.#contexts !== undefined
+                    ) {
+                        try {
+                            await this.#contexts.registry.assertInstanceAvailable(
+                                principal.ctxId,
+                                activeInstance,
+                            );
+                        } catch {
+                            return undefined;
+                        }
+                    }
+                    return {
+                        instance: activeInstance,
+                        ...(activeWorkspace === undefined
+                            ? {}
+                            : { workspace: activeWorkspace }),
+                    };
+                }
+                if (principal.autoRemote === true) {
+                    let resolvedName: string | undefined;
+                    if (this.#instances?.get(target) !== undefined) {
+                        resolvedName = target;
+                    } else if (
+                        principal.ctxId !== undefined &&
+                        this.#contexts !== undefined
+                    ) {
+                        try {
+                            resolvedName =
+                                await this.#contexts.registry.resolveRemoteInstanceHandle(
+                                    principal.ctxId,
+                                    target,
+                                );
+                        } catch {
+                            return undefined;
+                        }
+                    }
+                    if (resolvedName === undefined || resolvedName === "host") {
+                        return undefined;
+                    }
+                    if (
+                        !isRemoteInstanceAllowed(
+                            activeInstance,
+                            resolvedName,
+                            entryAcl,
+                        )
+                    ) {
+                        return undefined;
+                    }
+                    if (
+                        principal.ctxId !== undefined &&
+                        this.#contexts !== undefined
+                    ) {
+                        try {
+                            await this.#contexts.registry.assertInstanceAvailable(
+                                principal.ctxId,
+                                resolvedName,
+                            );
+                        } catch {
+                            return undefined;
+                        }
+                        const existing =
+                            await this.#contexts.registry.resolveEnvironment(
+                                principal.ctxId,
+                                resolvedName,
+                            );
+                        if (existing?.workspace !== undefined) {
+                            return {
+                                instance: resolvedName,
+                                workspace: existing.workspace,
+                            };
+                        }
+                        if (
+                            autoAttach &&
+                            resolvedName !== activeInstance &&
+                            this.#contexts.environment.attachAutoRemote !==
+                                undefined
+                        ) {
+                            const attached =
+                                await this.#contexts.environment.attachAutoRemote(
+                                    principal.ctxId,
+                                    activeInstance,
+                                    resolvedName,
+                                    signal,
+                                );
+                            return {
+                                instance: resolvedName,
+                                ...(attached.workspace === undefined
+                                    ? {}
+                                    : { workspace: attached.workspace }),
+                            };
+                        }
+                    }
+                    return { instance: resolvedName };
+                }
+                if (
+                    principal.ctxId === undefined ||
+                    this.#contexts === undefined
+                ) {
+                    return undefined;
+                }
+                let resolvedName: string | undefined;
+                try {
+                    resolvedName =
+                        await this.#contexts.registry.resolveRemoteInstanceHandle(
+                            principal.ctxId,
+                            target,
+                        );
+                } catch {
+                    if (this.#instances?.get(target) !== undefined) {
+                        resolvedName = target;
+                    }
+                }
+                if (resolvedName === undefined || resolvedName === "host") {
+                    return undefined;
+                }
+                if (
+                    !isRemoteInstanceAllowed(
+                        activeInstance,
+                        resolvedName,
+                        entryAcl,
+                    )
+                ) {
+                    return undefined;
+                }
+                try {
+                    await this.#contexts.registry.assertInstanceAvailable(
+                        principal.ctxId,
+                        resolvedName,
+                    );
+                } catch {
+                    return undefined;
+                }
+                const existing =
+                    await this.#contexts.registry.resolveEnvironment(
+                        principal.ctxId,
+                        resolvedName,
+                    );
+                if (autoAttach && existing?.workspace === undefined) {
+                    return undefined;
+                }
+                return {
+                    instance: resolvedName,
+                    ...(existing?.workspace === undefined
+                        ? {}
+                        : { workspace: existing.workspace }),
+                };
+            };
+
         const activeInstanceLabel =
             activeInstance === undefined
                 ? undefined
-                : principal.audience === "model"
+                : principal.audience === "model" && principal.autoRemote !== true
                   ? "current"
                   : activeInstance;
 
@@ -130,6 +440,7 @@ export class CodeService implements CodeRuntime {
                     : { activeInstance: activeInstanceLabel }),
                 ...(activeWorkspace === undefined ? {} : { activeWorkspace }),
                 audience: principal.audience,
+                ...(principal.autoRemote === true ? { autoRemote: true } : {}),
                 objects: descriptors,
             }),
             help: (target, filter) =>
@@ -140,6 +451,11 @@ export class CodeService implements CodeRuntime {
                 ),
             invoke: async (call) => {
                 const resolvedInstance = await resolveTargetInstance(call.instance);
+                const resolvedWorkspace = await resolveTargetWorkspace(
+                    resolvedInstance,
+                    call.workspace,
+                    call.signal,
+                );
                 const resolvedObjects = this.#collectDescriptors(
                     principal,
                     resolvedInstance,
@@ -170,10 +486,17 @@ export class CodeService implements CodeRuntime {
                     instance: resolvedInstance,
                     parentCallId: callId,
                     principal,
+                    ...(principal.audience === "model"
+                        ? {
+                              resolveInstanceTarget: resolveModelInstanceTarget(
+                                  call.signal,
+                              ),
+                          }
+                        : {}),
                     signal: call.signal,
                     workingDirectory:
                         request.workingDirectory ?? principal.workingDirectory,
-                    workspace: call.workspace ?? activeWorkspace,
+                    workspace: resolvedWorkspace,
                 });
                 return await provider.invoke(
                     call.objectId,
@@ -184,6 +507,11 @@ export class CodeService implements CodeRuntime {
             },
             openHandle: async (call) => {
                 const resolvedInstance = await resolveTargetInstance(call.instance);
+                const resolvedWorkspace = await resolveTargetWorkspace(
+                    resolvedInstance,
+                    call.workspace,
+                    call.signal,
+                );
                 const provider = this.#findProvider(
                     call.objectId,
                     principal,
@@ -198,10 +526,17 @@ export class CodeService implements CodeRuntime {
                     instance: resolvedInstance,
                     parentCallId: callId,
                     principal,
+                    ...(principal.audience === "model"
+                        ? {
+                              resolveInstanceTarget: resolveModelInstanceTarget(
+                                  call.signal,
+                              ),
+                          }
+                        : {}),
                     signal: call.signal,
                     workingDirectory:
                         request.workingDirectory ?? principal.workingDirectory,
-                    workspace: call.workspace ?? activeWorkspace,
+                    workspace: resolvedWorkspace,
                 });
                 const handleId = await provider.openHandle(
                     call.objectId,
@@ -210,8 +545,14 @@ export class CodeService implements CodeRuntime {
                 );
                 openedHandles.push({
                     handleId,
+                    ...(resolvedInstance === undefined
+                        ? {}
+                        : { instance: resolvedInstance }),
                     objectId: call.objectId,
                     provider,
+                    ...(resolvedWorkspace === undefined
+                        ? {}
+                        : { workspace: resolvedWorkspace }),
                 });
                 return handleId;
             },
@@ -227,13 +568,20 @@ export class CodeService implements CodeRuntime {
                     );
                 }
                 const invocationContext = buildInvocationContext({
-                    instance: activeInstance,
+                    instance: entry.instance ?? activeInstance,
                     parentCallId: callId,
                     principal,
+                    ...(principal.audience === "model"
+                        ? {
+                              resolveInstanceTarget: resolveModelInstanceTarget(
+                                  call.signal,
+                              ),
+                          }
+                        : {}),
                     signal: call.signal,
                     workingDirectory:
                         request.workingDirectory ?? principal.workingDirectory,
-                    workspace: activeWorkspace,
+                    workspace: entry.workspace ?? activeWorkspace,
                 });
                 return await entry.provider.invokeHandle(
                     call.objectId,
@@ -245,7 +593,11 @@ export class CodeService implements CodeRuntime {
             },
             ready: async (call) => {
                 const resolvedInstance = await resolveTargetInstance(call.instance);
-                const workspace = call.workspace ?? activeWorkspace;
+                const workspace = await resolveTargetWorkspace(
+                    resolvedInstance,
+                    call.workspace,
+                    call.signal,
+                );
                 if (resolvedInstance === undefined || workspace === undefined) {
                     throw new Error(
                         "ready() requires a bound instance and workspace.",
@@ -395,12 +747,14 @@ function buildInvocationContext(options: {
     instance?: string;
     parentCallId: string;
     principal: CodeExecutionPrincipal;
+    resolveInstanceTarget?: CodeMethodInvocationContext["resolveInstanceTarget"];
     signal: AbortSignal;
     workingDirectory?: string;
     workspace?: string;
 }): CodeMethodInvocationContext {
     return Object.freeze({
         audience: options.principal.audience,
+        ...(options.principal.autoRemote === true ? { autoRemote: true } : {}),
         ...(options.principal.ctxId === undefined
             ? {}
             : { ctxId: options.principal.ctxId }),
@@ -408,6 +762,9 @@ function buildInvocationContext(options: {
         localOwner: options.principal.localOwner,
         parentCallId: options.parentCallId,
         requestId: options.principal.requestId,
+        ...(options.resolveInstanceTarget === undefined
+            ? {}
+            : { resolveInstanceTarget: options.resolveInstanceTarget }),
         signal: options.signal,
         ...(options.principal.toolCtxId === undefined
             ? {}
@@ -417,4 +774,19 @@ function buildInvocationContext(options: {
             : { workingDirectory: options.workingDirectory }),
         ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
     });
+}
+
+function normalizeWorkspaceComparisonPath(value: string): string {
+    const trimmed = value.trim();
+    if (/^[A-Za-z]:[\\/]/u.test(trimmed) || trimmed.startsWith("\\\\")) {
+        const normalized = win32Path
+            .normalize(trimmed)
+            .replaceAll("\\", "/")
+            .replace(/\/+$/u, "");
+        return /^[A-Za-z]:$/u.test(normalized)
+            ? `${normalized.toLowerCase()}/`
+            : normalized.toLowerCase();
+    }
+    const normalized = posixPath.normalize(trimmed);
+    return normalized.length > 1 ? normalized.replace(/\/+$/u, "") : normalized;
 }

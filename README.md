@@ -1,6 +1,6 @@
 # portable-devshell
 
-`portable-devshell` 把本地、SSH、容器和反向连接目标统一成可管理的 **instance**，并通过 CLI、TUI 和 MCP 暴露同一套开发环境能力。
+`portable-devshell` 把本地、SSH、容器和反向连接目标统一成可管理的 **instance**，并通过 CLI、TUI、WebUI、MCP 和 Code Mode 暴露同一套开发环境能力。
 
 一个长期运行的 TypeScript Control daemon 管理实例、配置、审批、审计、Context、Workspace、OAuth 与 HTTP host；每个目标环境运行独立的 Rust worker daemon。工具调用共享 Review/Rewrite/Target/Execute/Audit 边界，执行由 Worker 或 Control-owned callback 承担。
 
@@ -9,8 +9,11 @@
 - `local`、`ssh`、`docker`、`podman`、`reverse` 五种 provider。
 - 每个 instance 独立 worker、生命周期、日志、审批策略和 MCP endpoint。
 - workspace 不持久化到 instance；CLI 操作显式给出路径，MCP 通过 Context 为每个 instance 绑定 workspace。
-- `bash`、`file`、`task/terminal`、`artifact`、`todo`、Workspace 以及可选跨实例连接。
-- managed process task、persistent terminal、durable Wait 和 Workspace 自动恢复。
+- `bash_run`、`file_*`、`task_*`、Artifact、Workspace、Agent Memory 和可选跨实例连接。
+- 统一的 Process Host：Pipe / 自研 PTY、持久终端、人机接管与 durable Wait，不再依赖 tmux。
+- Code Mode：基于 QuickJS-NG 的 `devshell code` / `code_eval`，通过原生对象组合工具调用。
+- 可选 Agent Extension：Pi 原生接入、精简模型工具投影、task handle、Freeform / Lark grammar 及 MCP Shim。
+- 可选 Browser Extension：真实 Chrome/Edge 接入、独立 Headless Chromium profile、Screencast 和 WebUI 人机协作（独立产品目录分发）。
 - MCP TypeScript SDK v2；支持 2026-07-28 语义，拒绝 legacy 协议请求。
 - request-scoped SSE keepalive，使长时间 `tools/call` 不因 HTTP idle timeout 被提前切断。
 - OAuth、Artifact 分享与跨实例传输、分层 Agent Skills、Secret 扫描、运行时 Debug Patch。
@@ -120,7 +123,23 @@ MCP 模式由 URL 选择：`/<instance>/mcp` 和 `/<instance>/mcp/openai-session
 
 `bash_run(waitMs >= 180000)` 当前产品同步窗口统一为 **180 秒**。除 `environ_info` 外的 `tools/call` 使用 request-scoped SSE 和 1 秒 keepalive；其他请求使用 auto handler，keepalive 为 15 秒；如果 task 在 180 秒内结束，tool call 直接返回结果，否则转成 durable Wait，由 Workspace 继续跟踪而不停止 task。
 
+explicit、agy-session 和 stateless 使用精简 Schema 与文本结果；openai-session 保留面向 MCP App 的输出契约。工具返回格式不等同于 Worker 原始 RPC 结构。Pi 与 MCP Shim 还提供会话内短任务 handle。
+
 详细说明见 [MCP](docs/concepts/mcp.md)、[Context](docs/concepts/context.md) 和 [Workspace](docs/concepts/workspace.md)。
+
+## Code Mode 与 Agent
+
+```bash
+devshell code --dts
+devshell code --dts file
+devshell code -i demo-local -w /absolute/path/to/project 'await devshell.file.glob({patterns:["./src/**/*.rs"]})'
+```
+
+脚本在 Control 的 QuickJS-NG runtime 中执行，工具方法仍走原有执行边界。通过 `devshell.help()` 或 `--dts` 获取实际对象声明；MCP 模型通过 `code_eval` 使用受 Context 约束的对象。详见 [Code Mode](docs/tools/code.md)。
+
+安装 Agent Extension 后可管理 Pi Provider。在目标工作目录执行 `pi`，即可通过 DevShell 的 Pi adapter 使用其工具；按需设置 `DEVSHELL_AGENT_CODE_MODE=1`。详见 [Agent 接入](docs/getting-started/agent.md) 和 [Agent 安装](docs/getting-started/installation.md#安装-agent-extension)。
+
+Browser Use 独立安装 Extension 与目标 Worker 对应的 Browser runtime，不会随核心安装自动启用。详见 [Browser Use](docs/tools/browser.md)。
 
 ## 公网与 OAuth
 
@@ -150,5 +169,10 @@ instance 再独立选择 `auth = "oauth2"`。fresh `devshell init` 默认生成 
 - [配置与运行目录](docs/operations/configuration.md)
 - [安全、审批与 Secret 扫描](docs/operations/security.md)
 - [Process 与终端工具](docs/tools/process.md)
+- [文件工具](docs/tools/file.md)
+- [Code Mode](docs/tools/code.md)
+- [Agent 接入](docs/getting-started/agent.md)
+- [Browser Use](docs/tools/browser.md)
+- [1.1.0 版本说明](docs/releases/v1.1.0.md)
 - [Agent Skills](docs/tools/skills.md)
 - [验收与发布门禁](docs/development/acceptance.md)

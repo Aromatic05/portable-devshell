@@ -3,7 +3,9 @@ import test from "node:test";
 
 import type { ExtensionArtifactCapability } from "@portable-devshell/extension/artifact";
 import type { CliModelCommandInvocationContext } from "@portable-devshell/extension/cli";
+import type { CodeObjectInvocationContext } from "@portable-devshell/extension/code";
 
+import { createArtifactCodeObject } from "../../src/builtin/ArtifactCodeObject.ts";
 import { executeArtifactModelCommand } from "../../src/builtin/ArtifactModelCommand.ts";
 
 const invocation: CliModelCommandInvocationContext = {
@@ -60,8 +62,20 @@ function capability(calls: unknown[]): ExtensionArtifactCapability {
             calls.push(["revoke", shareId]);
             return { revoked: true, shareId };
         },
-        async startTransfer() {
-            throw new Error("model must not start transfers");
+        async startTransfer(input) {
+            calls.push(["transfer", input]);
+            return {
+                operation: "start",
+                transfer: {
+                    createdAt: "now",
+                    source: input.source,
+                    status: "completed",
+                    target: input.target,
+                    transferId: "xfer-new",
+                    transferredBytes: 42,
+                    updatedAt: "now",
+                },
+            };
         },
         async waitForTransfer() {
             throw new Error("unused");
@@ -139,7 +153,7 @@ test("Artifact model list/revoke hides records outside the current Context", asy
     assert.deepEqual(calls, [["revoke", "share-local"]]);
 });
 
-test("Artifact model transfer status/cancel only operate on current-Context records and cannot create transfers", async () => {
+test("Artifact model transfer status/cancel only operate on allowed records and rejects unauthorized cross-instance transfers", async () => {
     const calls: unknown[] = [];
     const listed = await executeArtifactModelCommand(
         capability(calls),
@@ -169,7 +183,195 @@ test("Artifact model transfer status/cancel only operate on current-Context reco
             ["transfer", "instance-a", "artifact:h", "instance-b", "./x"],
             invocation,
         ),
-        /do not create cross-instance transfers/u,
+        /not accessible in the current model Context/u,
+    );
+});
+
+test("Artifact model transfer allows ACL-authorized remote transfers and blocks host", async () => {
+    const calls: unknown[] = [];
+    const remoteInvocation: CliModelCommandInvocationContext = {
+        ...invocation,
+        context: {
+            async instanceReference(target) {
+                if (target === "instance-a") return { current: true };
+                if (target === "instance-b") return { current: false };
+                return undefined;
+            },
+            async resolveInstanceTarget(target) {
+                if (target === "current" || target === "instance-a") {
+                    return { instance: "instance-a", workspace: "/repo/a" };
+                }
+                if (target === "instance-b") {
+                    return { instance: "instance-b", workspace: "/home/b" };
+                }
+                return undefined;
+            },
+        },
+    };
+    const started = await executeArtifactModelCommand(
+        capability(calls),
+        [
+            "transfer",
+            "current",
+            "path:./dist.tar.gz",
+            "instance-b",
+            "./deploy/dist.tar.gz",
+            "--overwrite",
+        ],
+        remoteInvocation,
+    );
+    assert.equal(started.kind, "json");
+    assert.deepEqual(calls, [
+        [
+            "transfer",
+            {
+                authorityInstance: "instance-a",
+                overwrite: true,
+                source: {
+                    instance: "instance-a",
+                    path: "./dist.tar.gz",
+                    workspace: "/repo/a",
+                },
+                target: {
+                    instance: "instance-b",
+                    path: "./deploy/dist.tar.gz",
+                    workspace: "/home/b",
+                },
+            },
+        ],
+    ]);
+
+    const visibleTransfers = await executeArtifactModelCommand(
+        capability(calls),
+        ["transfers"],
+        remoteInvocation,
+    );
+    assert.equal(
+        visibleTransfers.kind === "json" && Array.isArray(visibleTransfers.value)
+            ? visibleTransfers.value.length
+            : 0,
+        2,
+    );
+
+    await assert.rejects(
+        executeArtifactModelCommand(
+            capability(calls),
+            ["transfer", "host", "path:/etc/hosts", "instance-b", "./hosts"],
+            remoteInvocation,
+        ),
+        /cannot target the Control "host"/u,
+    );
+    await assert.rejects(
+        executeArtifactModelCommand(
+            capability(calls),
+            ["transfer", "instance-a", "path:./a", "instance-forbidden", "./b"],
+            remoteInvocation,
+        ),
+        /not accessible in the current model Context/u,
+    );
+});
+
+test("ArtifactCodeObject enforces model ACL on share/transfer and blocks host bypass", async () => {
+    const calls: unknown[] = [];
+    const codeObject = createArtifactCodeObject(capability(calls));
+    const modelCtx: CodeObjectInvocationContext = {
+        audience: "model",
+        ctxId: "ctx-1",
+        instance: "instance-a",
+        localOwner: false,
+        parentCallId: "code-1",
+        requestId: "req-1",
+        resolveInstanceTarget: async (target) => {
+            if (target === "current" || target === "instance-a") {
+                return { instance: "instance-a", workspace: "/repo/a" };
+            }
+            if (target === "instance-b") {
+                return { instance: "instance-b", workspace: "/home/b" };
+            }
+            return undefined;
+        },
+        signal: new AbortController().signal,
+        workspace: "/repo/a",
+    };
+
+    // share must block host and unauthorized instances
+    await assert.rejects(
+        async () =>
+            await codeObject.invoke(
+                "share",
+                { instance: "host", path: "/etc/passwd", workspace: "/" },
+                modelCtx,
+            ),
+        /cannot target the Control "host"/u,
+    );
+    await assert.rejects(
+        async () =>
+            await codeObject.invoke(
+                "share",
+                { instance: "forbidden-box", path: "./secret", workspace: "/srv" },
+                modelCtx,
+            ),
+        /not accessible in the current model session/u,
+    );
+
+    // transfer succeeds within ACL and resolves remote default targetWorkspace
+    await codeObject.invoke(
+        "transfer",
+        {
+            overwrite: true,
+            sourcePath: "./bin/app",
+            targetInstance: "instance-b",
+            targetPath: "./bin/app",
+        },
+        modelCtx,
+    );
+    assert.deepEqual(calls.at(-1), [
+        "transfer",
+        {
+            authorityInstance: "instance-a",
+            overwrite: true,
+            source: {
+                instance: "instance-a",
+                path: "./bin/app",
+                workspace: "/repo/a",
+            },
+            target: {
+                instance: "instance-b",
+                path: "./bin/app",
+                workspace: "/home/b",
+            },
+        },
+    ]);
+
+    // transfer blocks unauthorized targets and host
+    await assert.rejects(
+        async () =>
+            await codeObject.invoke(
+                "transfer",
+                {
+                    sourcePath: "./bin/app",
+                    targetInstance: "forbidden-box",
+                    targetPath: "./bin/app",
+                    targetWorkspace: "/srv",
+                },
+                modelCtx,
+            ),
+        /not accessible in the current model session/u,
+    );
+    await assert.rejects(
+        async () =>
+            await codeObject.invoke(
+                "transfer",
+                {
+                    sourceInstance: "host",
+                    sourcePath: "/etc/hosts",
+                    sourceWorkspace: "/",
+                    targetInstance: "instance-b",
+                    targetPath: "./hosts",
+                },
+                modelCtx,
+            ),
+        /cannot target the Control "host"/u,
     );
 });
 

@@ -173,9 +173,10 @@ export class ToolCallExtensionBinding {
 }
 
 function extensionValue(value: Readonly<ToolCallHookValue>): ToolCallValue {
-    // OAuth identity, Extension origin, and external session authority belong to the Host,
+    // OAuth identity, Extension origin, autoRemote mode, and external session authority belong to the Host,
     // not to the Extension's rewritable ToolCall context.
     const {
+        autoRemote: _autoRemote,
         principal: _principal,
         externalBindings: _externalBindings,
         contextMode: _contextMode,
@@ -195,6 +196,7 @@ function hookValue(
     original: Readonly<ToolCallHookValue["context"]>,
 ): ToolCallHookValue {
     const {
+        autoRemote: _autoRemote,
         principal: _principal,
         externalBindings: _externalBindings,
         contextMode: _contextMode,
@@ -204,6 +206,9 @@ function hookValue(
     return {
         context: {
             ...context,
+            ...(original.autoRemote === undefined
+                ? {}
+                : { autoRemote: original.autoRemote }),
             ...(original.principal === undefined
                 ? {}
                 : { principal: original.principal }),

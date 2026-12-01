@@ -5,6 +5,8 @@ import type {
 } from "./Api.js";
 import type { MessageStream } from "@portable-devshell/shared";
 import type {
+    ContextAutoSessionInput,
+    ContextAutoSessionResult,
     ContextResolveInput,
     ContextRecord,
     ContextQuery,
@@ -31,6 +33,10 @@ type ContextAdminRegistryPort = Pick<
 export interface ContextAdminPort {
     readonly registry: ContextAdminRegistryPort;
     disable(ctxId: string): Promise<ContextRecord>;
+    ensureAutoSession?(
+        input: ContextAutoSessionInput,
+        signal?: AbortSignal,
+    ): Promise<ContextAutoSessionResult>;
     detachInstance(instance: string): Promise<ContextRecord[]>;
     reconcileInstance(instance: string): Promise<void>;
     renew(ctxId: string): Promise<ContextRecord>;
@@ -58,6 +64,18 @@ export function createContextRouteModule(
                 (await admin().disable(
                     readCtxId(request.payload),
                 )) as unknown as JsonValue,
+            ensureAutoSession: async (request, context) => {
+                const port = admin();
+                if (port.ensureAutoSession === undefined) {
+                    throw invalidContextRequest(
+                        "context.ensureAutoSession is not available.",
+                    );
+                }
+                return (await port.ensureAutoSession(
+                    readAutoSessionInput(request.payload),
+                    context.signal,
+                )) as unknown as JsonValue;
+            },
             renew: async (request) =>
                 (await admin().renew(
                     readCtxId(request.payload),
@@ -148,6 +166,39 @@ function readContextResolveInput(
         value,
         "context.resolve",
     ) as unknown as ContextResolveInput;
+}
+
+function readAutoSessionInput(
+    value: JsonValue | undefined,
+): ContextAutoSessionInput {
+    const record = readObject(value, "context.ensureAutoSession");
+    const instance = readInstance(record);
+    const workspace = record.workspace;
+    if (typeof workspace !== "string" || workspace.trim().length === 0) {
+        throw invalidContextRequest(
+            "context.ensureAutoSession requires a workspace string.",
+        );
+    }
+    if (
+        record.autoRemote !== undefined &&
+        typeof record.autoRemote !== "boolean"
+    ) {
+        throw invalidContextRequest(
+            "context.ensureAutoSession autoRemote must be a boolean.",
+        );
+    }
+    const principal =
+        typeof record.principal === "string" && record.principal.trim().length > 0
+            ? record.principal.trim()
+            : undefined;
+    return {
+        ...(record.autoRemote === undefined
+            ? {}
+            : { autoRemote: record.autoRemote }),
+        instance,
+        ...(principal === undefined ? {} : { principal }),
+        workspace: workspace.trim(),
+    };
 }
 
 function readObject(

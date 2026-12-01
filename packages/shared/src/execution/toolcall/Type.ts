@@ -45,6 +45,7 @@ export interface ToolCallContext {
     principal?: string;
     externalBindings?: readonly ToolCallExternalBinding[];
     contextMode?: ControlMcpContextMode;
+    autoRemote?: boolean;
     source: ToolCallSource;
 }
 

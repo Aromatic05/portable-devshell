@@ -292,8 +292,21 @@ class OpenCodeManagedProcess {
             const input = prepareAgentModelToolInput(
                 message.toolName,
                 message.input,
-                taskHandles === undefined ? undefined : { taskHandles },
+                taskHandles === undefined
+                    ? undefined
+                    : {
+                          defaultInstance: this.#options.tools.target.instance,
+                          taskHandles,
+                      },
             );
+            const callInstance =
+                typeof input === "object" &&
+                input !== null &&
+                !Array.isArray(input) &&
+                typeof input.instance === "string" &&
+                input.instance.trim().length > 0
+                    ? input.instance.trim()
+                    : undefined;
             const result = await this.#options.tools.callTool(
                 message.toolName,
                 input,
@@ -308,7 +321,15 @@ class OpenCodeManagedProcess {
                     result,
                     taskHandles === undefined
                         ? undefined
-                        : { taskHandles, updateCursor },
+                        : {
+                              defaultInstance:
+                                  this.#options.tools.target.instance,
+                              ...(callInstance === undefined
+                                  ? {}
+                                  : { instance: callInstance }),
+                              taskHandles,
+                              updateCursor,
+                          },
                 ),
                 type: "tool.result",
             });

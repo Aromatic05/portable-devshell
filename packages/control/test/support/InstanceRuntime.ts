@@ -122,6 +122,7 @@ export function createTestInstance(
             modelExtensions: [...config.extensions.model],
             name: config.name,
             provider: config.provider,
+            remoteAcl: [...(config.security.remote ?? ["*"])],
         },
         eventLog: {
             async flush() {},

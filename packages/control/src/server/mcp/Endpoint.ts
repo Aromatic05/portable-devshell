@@ -17,6 +17,7 @@ export class McpEndpointFactory {
                 descriptor.config.inlineToolCalls === true,
             name: descriptor.config.name,
             path: descriptor.config.mcpPath,
+            remoteAcl: () => descriptor.config.remoteAcl,
         };
     }
 }

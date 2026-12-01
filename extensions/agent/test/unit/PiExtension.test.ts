@@ -316,8 +316,9 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
     assert.equal(openaiFallbackTools[0]?.type, "function");
     assert.equal(openaiFallbackTools[1]?.type, "function");
 
-    // Remote-enabled file_edit exposes `instance` and must stay a regular JSON tool.
+    // Remote-enabled file_edit keeps OpenAI Lark constrained sampling via an optional first-line `instance: <name>` header.
     let remoteFileEditTool: PiToolLike | undefined;
+    const remoteCalls: Array<{ input: unknown; name: string }> = [];
     const remoteExtension = createDevshellPiExtension(
         {
             target: { instance: "worker-a", workspace: "/repo" },
@@ -340,8 +341,9 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
                 { remoteManagement: true },
             ),
             tools: [],
-            async callTool() {
-                return {};
+            async callTool(name, input) {
+                remoteCalls.push({ input, name });
+                return { operations: [] };
             },
             close() {},
         },
@@ -356,7 +358,97 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
         },
         sendUserMessage() {},
     });
-    assert.equal(remoteFileEditTool?.constrainedSampling, undefined);
+    const remoteSampling =
+        typeof remoteFileEditTool?.constrainedSampling === "object" &&
+        remoteFileEditTool.constrainedSampling.type === "grammar"
+            ? remoteFileEditTool.constrainedSampling
+            : undefined;
+    assert.notEqual(remoteSampling, undefined);
+    assert.match(
+        remoteSampling?.variants?.openai_lark ?? "",
+        /start:\s*instance_header\?\s*begin_patch/u,
+    );
+    const remoteOpenaiTools = openaiResponses.convertResponsesTools(
+        [remoteFileEditTool!],
+        { strict: false, supportsOpenAIGrammarTools: true },
+    );
+    assert.equal(remoteOpenaiTools[0]?.type, "custom");
+    assert.equal(
+        (remoteOpenaiTools[0]?.format as { syntax?: string; type?: string })?.syntax,
+        "lark",
+    );
+    await executePiTool(remoteFileEditTool!, "call-remote-edit", {
+        changes:
+            "instance: aromatic-pc\n*** Begin Patch\n*** Add File: /tmp/a.txt\n+hi\n*** End Patch\n",
+    });
+    assert.deepEqual(remoteCalls, [
+        {
+            input: {
+                changes: "*** Begin Patch\n*** Add File: /tmp/a.txt\n+hi\n*** End Patch\n",
+                instance: "aromatic-pc",
+                resultDetail: "diff",
+            },
+            name: "file_edit",
+        },
+    ]);
+
+    // Local-only file_edit (remoteManagement: false) must reject an `instance:` header instead of silently editing local.
+    let localOnlyFileEditTool: PiToolLike | undefined;
+    const localOnlyExtension = createDevshellPiExtension(
+        {
+            target: { instance: "worker-a", workspace: "/repo" },
+            modelTools: projectAgentModelTools(
+                [
+                    {
+                        description: "Edit files",
+                        inputSchema: {
+                            additionalProperties: false,
+                            properties: {
+                                changes: { minLength: 1, type: "string" },
+                            },
+                            required: ["changes"],
+                            type: "object",
+                        },
+                        name: "file_edit",
+                    },
+                ],
+                { remoteManagement: false },
+            ),
+            tools: [],
+            async callTool() {
+                throw new Error("local-only file_edit must not dispatch when instance: header is rejected");
+            },
+            close() {},
+        },
+        { closeSessionOnShutdown: false },
+    );
+    await localOnlyExtension({
+        getCommands: () => [],
+        on() {},
+        registerCommand() {},
+        registerTool(tool) {
+            localOnlyFileEditTool = tool;
+        },
+        sendUserMessage() {},
+    });
+    const localOnlySampling =
+        typeof localOnlyFileEditTool?.constrainedSampling === "object" &&
+        localOnlyFileEditTool.constrainedSampling.type === "grammar"
+            ? localOnlyFileEditTool.constrainedSampling
+            : undefined;
+    assert.notEqual(localOnlySampling, undefined);
+    assert.doesNotMatch(
+        localOnlySampling?.variants?.openai_lark ?? "",
+        /instance_header/u,
+    );
+    await assert.rejects(
+        () =>
+            executePiTool(localOnlyFileEditTool!, "call-local-reject", {
+                changes:
+                    "instance: aromatic-pc\n*** Begin Patch\n*** Add File: /tmp/a.txt\n+hi\n*** End Patch\n",
+            }),
+        /Remote instance routing is disabled for file_edit/u,
+    );
 
     // Ensure task_manage keeps top-level properties for Anthropic/Google/OpenAI compatibility.
     const taskManageParams = taskManageTool!.parameters as Record<string, unknown>;
@@ -364,7 +456,7 @@ test("Pi code_eval exposes raw source with grammar-constrained sampling and pass
     assert.equal(taskManageParams.anyOf, undefined);
     assert.deepEqual(
         Object.keys((taskManageParams.properties ?? {}) as Record<string, unknown>).sort(),
-        ["command", "cwd", "name", "task"],
+        ["command", "cwd", "instance", "name", "task"],
     );
     const googleDecls = googleShared.convertTools([codeEvalTool!, taskManageTool!])[0]!.functionDeclarations;
     assert.equal(googleDecls.length, 2);

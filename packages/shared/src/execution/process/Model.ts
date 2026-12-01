@@ -69,6 +69,7 @@ export interface InstanceWorkerInfo {
             version: string;
         };
     };
+    homeDirectory?: string;
     protocolVersion: string;
     version: string;
 }

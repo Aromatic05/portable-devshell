@@ -94,14 +94,24 @@ MCP 按请求选择两个共享 event bus 的 handler：
 
 同一 instance 的 MCP URL 同时提供四个模式：
 
-- `/<instance>/mcp` 与 `/<instance>/mcp/openai-session`：OpenAI 会话绑定，保留 MCP App 私有能力；裸 URL 仍使用原 OAuth resource。
-- `/<instance>/mcp/agy-session`：agy 对话绑定。只提供会话绑定，不承诺客户端自动唤醒或续跑。
-- `/<instance>/mcp/explicit`：Gemini Web / 通用客户端，显式传递 `ctxId`。
-- `/<instance>/mcp/stateless`：不绑定会话或工作目录，不调用 `environ_info`，也不提供 MCP App。提供全部 8 个 Worker 基础工具：`bash_run`、`file_read`、`file_edit`、`file_glob`、`file_grep`、`task_input`、`task_inspect`、`task_manage`。
+- `/<instance>/mcp` 与 `/<instance>/mcp/openai-session`：OpenAI 会话绑定，保留 MCP App 私有能力；裸 URL 仍使用原 OAuth resource。手动管理模式，成对暴露 `environ_info` 与 `environ_remote`。
+- `/<instance>/mcp/agy-session`：agy 对话绑定。只提供会话绑定，不承诺客户端自动唤醒或续跑。手动管理模式，成对暴露 `environ_info` 与 `environ_remote`。
+- `/<instance>/mcp/explicit`：Gemini Web / 通用客户端，显式传递 `ctxId`。手动管理模式，成对暴露 `environ_info` 与 `environ_remote`。
+- `/<instance>/mcp/stateless`：不绑定会话或工作目录，成对隐藏 `environ_info` 与 `environ_remote`，不提供 `code_eval` 与 MCP App。提供全部 8 个 Worker 基础工具：`bash_run`、`file_read`、`file_edit`、`file_glob`、`file_grep`、`task_input`、`task_inspect`、`task_manage`，支持受入口 `[security].remote` ACL 约束的可选 `instance` 跨机路由，且在 `bash_run` 中同样注入 `devshell` model shim（用于 `devshell instance list/status/logs`、`devshell skill`、`devshell artifact` 等非持久 Context 命令）。
 
-`tools/list`、`tools/call` 和资源使用同一入口契约，不按 metadata 切换。OAuth audience 按完整 URL 校验。完整模型见 [Context](context.md)。
+URL 选择 Context 模式，不按 request metadata 切换。OAuth audience 按完整 URL 校验。完整模型见 [Context](context.md)。
 
-`stateless` 由 URL 选定，不需要新 TOML 字段。文件参数必须使用 Worker 上的绝对路径，`bash_run` 及 `task_manage` 的 create 操作必须显式提供绝对 `cwd`。搜索 cursor 可以跨调用继续，不建立 Context 读取快照。Stateless Process Host 资源使用 Instance 下独立于 Workspace 的作用域，按 task/terminal ID 访问；list 仅列出该命名空间，等待超时后由调用者继续读取任务，不创建 Context Wait。`file_edit` 不要求先读，但不改变 Worker 的权限；`security.mode = "workspace"` 仍拒绝绝对文件访问和绝对 `cwd`。`bash_run` 返回的 `stdoutPath` / `stderrPath` 可原样交给后续 `file_read`；调用者不需要原会话或 Context。
+### 模型可见输出
+
+- explicit、agy-session、stateless：工具声明移除 App presentation、outputSchema 和冗余元数据；返回 `content` 文本及必要的原生非文本内容，不重复返回 `structuredContent`。保留执行错误、Comment、任务恢复信息与经出站 Rewrite 的原生呈现。
+- openai-session：保留 App 所需的结构化数据和 UI 交互。当前实现中关闭 App 后 Catalog 使用轻量声明，但 Binding 仍按 openai-session 输出结构化结果；不要把该组合与 explicit 的纯文本输出等同。
+- Pi 与 Agent MCP Shim 在这些工具之上应用共享模型投影，包括短任务 handle；直接连接 Control MCP endpoint 的客户端仍使用原任务 ID。
+
+这些都是模型呈现层变化，不修改工具实际执行或 Audit 的原始结构。自编 MCP 客户端应按所用 endpoint 的当前输出契约处理结果，而不是假设所有工具都返回相同的 JSON envelope。
+
+`code_eval` 是 Control 的程序化工具入口，在非 stateless 的可用目录中按 Context 执行 JavaScript。`code_eval` 不在工具外层注入 `instance` 参数，跨 Instance 编排在脚本内通过 `devshell.instance(...)` 完成并受入口 `[security].remote` ACL 约束。使用 `describe` 获取对象声明；详见 [Code Mode](../tools/code.md)。
+
+`stateless` 由 URL 选定，不需要新 TOML 字段。文件参数必须使用目标 Worker 上的绝对路径，`bash_run` 及 `task_manage` 的 create 操作必须显式提供绝对 `cwd`；当入口 Instance 的 `[security].remote` 允许跨 Instance 访问时，8 个工具均支持可选 `instance` 参数直接路由到受允许目标的 stateless 作用域（不创建 Context，也不附着默认 `homeDirectory`）。搜索 cursor 可以跨调用继续，不建立 Context 读取快照。Stateless Process Host 资源使用 Instance 下独立于 Workspace 的作用域，按 task/terminal ID 访问；list 仅列出该命名空间，等待超时后由调用者继续读取任务，不创建 Context Wait。`file_edit` 不要求先读，但不改变目标 Worker 的权限；`security.mode = "workspace"` 仍拒绝绝对文件访问和绝对 `cwd`。`bash_run` 返回的 `stdoutRecovery` / `stderrRecovery` 文本路径（对应 Worker 的 `stdoutPath` / `stderrPath`）可原样交给后续 `file_read`；调用者不需要原会话或 Context。
 
 ## 认证
 
@@ -128,6 +138,7 @@ MCP endpoint 不再用 instance 配置中的 group/capability 去动态裁剪 `t
 | Domain            | MCP model-facing surface                                                                       |
 | ----------------- | ---------------------------------------------------------------------------------------------- |
 | Environment       | `environ_info`、`environ_remote`                                                               |
+| Code Mode         | `code_eval`（Context-bound JS 与对象自省；stateless 不提供）                                    |
 | Worker shell/file | `bash_run`、`file_read`、`file_edit`、`file_glob`、`file_grep` 等 Worker primitive             |
 | Artifact          | Control `artifact_viewImage`；Worker 不暴露独立 Artifact 读取工具                              |
 | Task / Terminal   | `task_input`、`task_inspect`、`task_manage`                           |
@@ -138,12 +149,7 @@ MCP endpoint 不再用 instance 配置中的 group/capability 去动态裁剪 `t
 
 Worker catalog 的 description 只描述 canonical capability 契约；MCP endpoint 在暴露 Worker tool 时独立投影面向 ChatGPT/MCP consumer 的使用说明。这个投影不回写 Worker，也不与 Agent Extension 的 model description 共用实现。
 
-跨 instance bootstrap 分成两步：model-facing `devshell instance list/status` 只读取当前 Context
-可见的 managed instance，并为非 primary instance 返回 opaque handle；随后固定 MCP
-`environ_remote` 使用该 handle 修改 Context environment。它采用稳定的开放 command envelope，
-当前命令为 `help`、`attach`、`mask`，command 不写进 JSON Schema enum，因此以后增加子命令不要求
-刷新 tool schema。`mask` 对当前 Context 不可撤销，并从 model discovery 与所有 routed tool 中屏蔽
-对应 instance。创建、启动、停止、删除等 owner 管理仍由原生 `devshell instance ...` / TUI 负责。
+跨 instance bootstrap 受入口 Instance 的 `[security].remote` ACL 统一约束（默认 `["*"]` 允许全部受管 Instance，可收窄为精确白名单数组或 `[]`；ACL 非传递；当 `[security].remote = []` 时，手动 MCP 端点一并隐藏 `environ_remote` 与 `instance` 路由参数）。手动管理端点上分成两步：model-facing `devshell instance list/status/logs` 仅按入口 ACL 过滤并返回当前 Context 可见的 managed instance，为非 primary instance 返回 opaque handle；随后固定 MCP `environ_remote` 使用该 handle 及绝对 `workspace` 路径修改 Context environment。它采用稳定的开放 command envelope，当前命令为 `help`、`attach`、`mask`，command 不写进 JSON Schema enum，因此以后增加子命令不要求刷新 tool schema。`mask` 对当前 Context 不可撤销，并从 model discovery 与所有 routed tool 中屏蔽对应 instance。模型侧 `devshell instance create` 仅在入口 `[security].remote` 包含 `"*"` 时放行，受限白名单或 `[]` 会在 Control 侧拒绝；其他 owner 生命周期管理仍由原生 `devshell instance ...` / TUI 负责。
 
 可扩展命令走另一条数据面。`bash_run` 启动的进程环境中存在 Context-bound `devshell` shim；它只解析 `cli.model-commands`，并按当前 instance 的 `[extensions].model` allowlist 授权。例如：
 
@@ -166,7 +172,7 @@ App 通过带隐藏 capability 的 Live Workspace route 读取 `snapshot` / `wat
 
 ## Skills、Project memory 与环境信息
 
-`environ_info` 使用紧凑 `comment` 提示报告当前 Workspace、临时目录、Skills 和 Memory 的必要信息；Memory 的 `init` / `inherit` 指引由 Comment Extension 提供，不另建结构化 Memory 状态字段。
+`environ_info` 使用紧凑 `comment` 提示报告当前 Workspace、Alert 与 Memory 的必要信息；Memory 的 `init` / `inherit` 指引由 Comment Extension 提供，不另建结构化 Memory 状态字段。Skills 统一通过 `~/.devshell/skills/`、model `devshell skill` 或 Code Mode `devshell.skill` 发现与读取，`environ_info` 不返回 `skillsDirectory` 字段。
 
 Worker handshake 本身只提供通用的 `homeDirectory + platform`；MCP builtin module 通过通用 Worker Resource Host 准备 `skill/managed` collection；当前 `environ_info` 不返回 `skillsDirectory` 字段。Worker handshake 不理解 Skill。
 

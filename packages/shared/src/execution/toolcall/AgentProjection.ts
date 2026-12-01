@@ -17,9 +17,9 @@ export interface AgentModelToolDefinitionLike {
 }
 
 export interface AgentModelToolProjectionOptions {
-    /** Expose DevShell Code Mode (`code_eval`) alongside the core workspace tools. */
+    /** Expose DevShell Code Mode (`code_eval`) alongside the core workspace tools (default: `true`). */
     readonly codeMode?: boolean;
-    /** Expose remote instance management (`environ_remote`) and retain the `instance` routing parameter. */
+    /** Retain/inject the optional `instance` routing parameter on Worker tools (default: `true`). `environ_remote` is always hidden on auto-managed surfaces. */
     readonly remoteManagement?: boolean;
     /**
      * Expose short numeric task handles (`1`, `2`, ...) and harness-managed
@@ -29,11 +29,17 @@ export interface AgentModelToolProjectionOptions {
 }
 
 export interface PrepareAgentModelToolInputOptions {
+    /** Session's primary instance name, used to normalize explicit primary `instance` arguments. */
+    readonly defaultInstance?: string;
     /** Optional per-session registry for resolving short task handles and default cursors. */
     readonly taskHandles?: AgentTaskHandleRegistry;
 }
 
 export interface AgentModelToolResultProjectionOptions {
+    /** Session's primary instance name, used to normalize remote vs primary task handle scoping. */
+    readonly defaultInstance?: string;
+    /** Target instance that executed this tool call (when targeting a remote instance). */
+    readonly instance?: string;
     /** Optional maximum output character budget (defaults to 12,000). */
     readonly maxCharacters?: number;
     /** Optional per-session registry for projecting short task handles and updating default cursors. */
@@ -69,14 +75,32 @@ const TASK_HANDLE_TOOL_NAMES = new Set([
     "task_manage",
 ]);
 
+const REMOTE_INSTANCE_INPUT_DESCRIPTION =
+    "Remote instance (defaults to remote home; pass explicit path/cwd).";
+
 const MAX_MODEL_TOOL_RESULT_CHARACTERS = 12_000;
 const MAX_SEMANTIC_CONTENT_CHARACTERS = 9_000;
+
+function isEnvFlagDisabled(raw: string | undefined): boolean {
+    const normalized = raw?.trim().toLowerCase();
+    return (
+        normalized === "0" ||
+        normalized === "false" ||
+        normalized === "no" ||
+        normalized === "off"
+    );
+}
 
 export function isAgentCodeModeEnabled(
     environment: NodeJS.ProcessEnv = process.env,
 ): boolean {
-    const raw = environment.DEVSHELL_AGENT_CODE_MODE?.trim().toLowerCase();
-    return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+    return !isEnvFlagDisabled(environment.DEVSHELL_AGENT_CODE_MODE);
+}
+
+export function isAgentRemoteEnabled(
+    environment: NodeJS.ProcessEnv = process.env,
+): boolean {
+    return !isEnvFlagDisabled(environment.DEVSHELL_AGENT_REMOTE);
 }
 
 export function hasExplicitAgentTaskCursor(
@@ -190,7 +214,7 @@ const AGENT_MODEL_TOOL_PROJECTIONS = new Map<
     [
         "environ_remote",
         {
-            optional: "remote",
+            optional: "internal",
             projectResult: renderEnvironRemoteModelToolResult,
         },
     ],
@@ -332,8 +356,8 @@ export function projectAgentModelTools(
     tools: readonly AgentToolDefinitionLike[],
     options: AgentModelToolProjectionOptions = {},
 ): AgentModelToolDefinitionLike[] {
-    const codeMode = options.codeMode === true;
-    const remoteManagement = options.remoteManagement === true;
+    const codeMode = options.codeMode ?? true;
+    const remoteManagement = options.remoteManagement ?? true;
     const taskHandles = options.taskHandles === true;
     return tools
         .filter((tool) => {
@@ -341,7 +365,6 @@ export function projectAgentModelTools(
             if (projection === undefined) return false;
             if (projection.optional === undefined) return true;
             if (projection.optional === "codeMode") return codeMode;
-            if (projection.optional === "remote") return remoteManagement;
             return false;
         })
         .map((tool) => {
@@ -391,11 +414,24 @@ export function prepareAgentModelToolInput(
         return input;
     }
     const updated: Record<string, JsonValue> = { ...input };
+    const requestedInstance = normalizeRemoteHandleInstance(
+        typeof updated.instance === "string" ? updated.instance : undefined,
+        options.defaultInstance,
+    );
     let resolvedHandle = undefined;
     if (updated.task !== undefined && updated.task !== null) {
-        const resolved = taskHandles.resolveReference(updated.task);
+        const resolved = taskHandles.resolveReference(
+            updated.task,
+            requestedInstance,
+        );
         updated.task = resolved.taskId;
         resolvedHandle = resolved.handle;
+        if (
+            requestedInstance === undefined &&
+            resolved.instance !== undefined
+        ) {
+            updated.instance = resolved.instance;
+        }
     }
     if (normalized === "task_input") {
         if (updated.cursor === "") {
@@ -470,6 +506,10 @@ function retainedProcessRecovery(
     }
     const taskHandles = options.taskHandles;
     const updateCursor = options.updateCursor !== false;
+    const handleInstance = normalizeRemoteHandleInstance(
+        options.instance,
+        options.defaultInstance,
+    );
     const details =
         isRecord(value.error) && isRecord(value.error.details)
             ? value.error.details
@@ -485,6 +525,7 @@ function retainedProcessRecovery(
                           details.taskId,
                           rawCursor,
                           updateCursor,
+                          handleInstance,
                       ).id,
                   );
         if (
@@ -514,10 +555,19 @@ function retainedProcessRecovery(
         const displayId =
             taskHandles === undefined
                 ? id
-                : String(taskHandles.register(id, rawCursor, updateCursor).id);
+                : String(
+                      taskHandles.register(
+                          id,
+                          rawCursor,
+                          updateCursor,
+                          handleInstance,
+                      ).id,
+                  );
         return (
             [
-                "task=" + displayId,
+                handleInstance === undefined
+                    ? "task=" + displayId
+                    : `task=${displayId} instance=${handleInstance}`,
                 field("termination", projected.termination),
                 field("exitCode", projected.exitCode),
                 field("termSignal", projected.termSignal),
@@ -559,7 +609,14 @@ function retainedProcessRecovery(
     const displayId =
         taskHandles === undefined
             ? id
-            : String(taskHandles.register(id, rawCursor, updateCursor).id);
+            : String(
+                  taskHandles.register(
+                      id,
+                      rawCursor,
+                      updateCursor,
+                      handleInstance,
+                  ).id,
+              );
     return (
         [
             `taskId=${displayId}`,
@@ -598,7 +655,11 @@ function projectAgentModelInputSchema(
     remoteManagement: boolean,
     taskHandles: boolean,
 ): JsonValue {
-    const consumerHidden = remoteManagement
+    const allowInstance =
+        remoteManagement &&
+        toolName !== "code_eval" &&
+        !toolName.startsWith("environ_");
+    const consumerHidden = allowInstance
         ? REMOTE_CONSUMER_ONLY_INPUT_PROPERTIES
         : CONSUMER_ONLY_INPUT_PROPERTIES;
     const hidden = [
@@ -610,6 +671,7 @@ function projectAgentModelInputSchema(
         ...metaHints,
         ...(compact?.properties ?? {}),
         ...(taskHandles ? (compact?.taskHandleProperties ?? {}) : {}),
+        ...(allowInstance ? { instance: REMOTE_INSTANCE_INPUT_DESCRIPTION } : {}),
     };
     const compacted = compactModelInputSchema(schema, {
         dropRedundantConstraints: true,
@@ -621,10 +683,29 @@ function projectAgentModelInputSchema(
         stripDefaults: true,
         stripUnlistedDescriptions: false,
     });
+    const withRemote = allowInstance
+        ? injectRemoteInstancePropertySchema(compacted)
+        : compacted;
     if (!taskHandles || !TASK_HANDLE_TOOL_NAMES.has(toolName)) {
-        return compacted;
+        return withRemote;
     }
-    return projectTaskHandlePropertySchema(compacted);
+    return projectTaskHandlePropertySchema(withRemote);
+}
+
+function injectRemoteInstancePropertySchema(schema: JsonValue): JsonValue {
+    if (!isRecord(schema) || schema.type !== "object") return schema;
+    const properties = isRecord(schema.properties) ? schema.properties : {};
+    if (properties.instance !== undefined) return schema;
+    return {
+        ...schema,
+        properties: {
+            ...properties,
+            instance: {
+                description: REMOTE_INSTANCE_INPUT_DESCRIPTION,
+                type: "string",
+            },
+        },
+    };
 }
 
 function projectTaskHandlePropertySchema(schema: JsonValue): JsonValue {
@@ -697,10 +778,15 @@ function projectErrorForTaskHandles(
     if (typeof details.taskId !== "string") return error;
     const rawCursor =
         typeof details.cursor === "string" ? details.cursor : undefined;
+    const handleInstance = normalizeRemoteHandleInstance(
+        options.instance,
+        options.defaultInstance,
+    );
     const handle = taskHandles.register(
         details.taskId,
         rawCursor,
         options.updateCursor !== false,
+        handleInstance,
     );
     const projectedDetails: Record<string, JsonValue> = {
         ...details,
@@ -826,9 +912,18 @@ function renderBashModelToolResult(
         typeof projected.task === "string" ? projected.task : undefined;
     const rawCursor =
         typeof projected.cursor === "string" ? projected.cursor : undefined;
+    const handleInstance = normalizeRemoteHandleInstance(
+        options.instance,
+        options.defaultInstance,
+    );
     const handle =
         taskHandles !== undefined && rawTaskId !== undefined
-            ? taskHandles.register(rawTaskId, rawCursor, updateCursor)
+            ? taskHandles.register(
+                  rawTaskId,
+                  rawCursor,
+                  updateCursor,
+                  handleInstance,
+              )
             : undefined;
     const lines = [
         compactFields([
@@ -870,7 +965,11 @@ function renderBashModelToolResult(
         );
     }
     if (handle !== undefined) {
-        lines.push(`task=${handle.id}`);
+        lines.push(
+            handle.instance === undefined
+                ? `task=${handle.id}`
+                : `task=${handle.id} instance=${handle.instance}`,
+        );
     } else {
         if (rawTaskId !== undefined) lines.push("task=" + rawTaskId);
         if (projected.cursor !== undefined) {
@@ -923,9 +1022,19 @@ function renderTaskInspectModelToolResult(
     if (taskHandles === undefined || typeof value.task !== "string") {
         return renderProcessModelToolResult(value);
     }
-    const handle = taskHandles.register(value.task, undefined, false);
+    const handleInstance = normalizeRemoteHandleInstance(
+        options.instance,
+        options.defaultInstance,
+    );
+    const handle = taskHandles.register(
+        value.task,
+        undefined,
+        false,
+        handleInstance,
+    );
     return renderProcessModelToolResult({
         ...value,
+        ...(handle.instance === undefined ? {} : { instance: handle.instance }),
         task: handle.id,
     });
 }
@@ -940,11 +1049,20 @@ function renderTaskManageModelToolResult(
         return renderProcessModelToolResult(value);
     }
     const updateCursor = options.updateCursor !== false;
+    const handleInstance = normalizeRemoteHandleInstance(
+        options.instance,
+        options.defaultInstance,
+    );
     const projected: Record<string, JsonValue> = { ...value };
     if (Array.isArray(value.tasks)) {
         projected.tasks = value.tasks.map((entry) => {
             if (!isRecord(entry) || typeof entry.id !== "string") return entry;
-            const handle = taskHandles.register(entry.id, undefined, false);
+            const handle = taskHandles.register(
+                entry.id,
+                undefined,
+                false,
+                handleInstance,
+            );
             return { ...entry, id: handle.id };
         });
     }
@@ -955,6 +1073,7 @@ function renderTaskManageModelToolResult(
             value.task.id,
             rawCursor,
             updateCursor,
+            handleInstance,
         );
         projected.task = { ...value.task, id: handle.id };
         if (rawCursor !== undefined) {
@@ -962,10 +1081,31 @@ function renderTaskManageModelToolResult(
         }
     }
     if (typeof value.taskId === "string") {
-        const handle = taskHandles.register(value.taskId, undefined, false);
+        const handle = taskHandles.register(
+            value.taskId,
+            undefined,
+            false,
+            handleInstance,
+        );
         projected.taskId = handle.id;
     }
+    if (handleInstance !== undefined) {
+        projected.instance = handleInstance;
+    }
     return renderProcessModelToolResult(projected);
+}
+
+function normalizeRemoteHandleInstance(
+    instance: string | undefined,
+    defaultInstance?: string,
+): string | undefined {
+    if (typeof instance !== "string") return undefined;
+    const trimmed = instance.trim();
+    if (trimmed.length === 0) return undefined;
+    if (defaultInstance !== undefined && trimmed === defaultInstance.trim()) {
+        return undefined;
+    }
+    return trimmed;
 }
 
 function renderFileReadModelToolResult(

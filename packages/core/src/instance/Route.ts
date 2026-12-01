@@ -381,6 +381,9 @@ function workerInfo(instance: Instance) {
         : {
               worker: {
                   capabilities: handshake.capabilities,
+                  ...(handshake.homeDirectory === undefined
+                      ? {}
+                      : { homeDirectory: handshake.homeDirectory }),
                   platform: handshake.platform,
                   protocolVersion: handshake.protocolVersion,
                   version: handshake.workerVersion,

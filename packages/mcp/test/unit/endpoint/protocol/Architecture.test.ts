@@ -198,6 +198,7 @@ test("worker calls resolve Context and preserve the shared presentation", async 
         },
         {
             ctxId: "ctx-alpha",
+            entryInstance: "alpha",
             instance: "alpha",
             principal: "user-alpha",
             touch: true,

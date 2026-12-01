@@ -1,6 +1,6 @@
 # DevShell Code Mode 设计与实施方案
 
-本文档定义 `portable-devshell` 的 **Code Mode**（CLI 命令：`devshell code`）——基于 QuickJS-NG 的统一程序化交互接口。
+本文档记录 `portable-devshell` 的 **Code Mode**（CLI 命令：`devshell code`）的架构设计与实施路线。1.1.0 已实现 QuickJS-NG runtime、CLI、MCP `code_eval` 与 Extension 原生对象；现行调用示例、权限和交付边界以 [Code Mode 用户文档](../tools/code.md) 及运行时声明为准。
 
 Code Mode 与 CLI、MCP 并列作为 Control 之上的三大交互接口，分别承担**命令式、工具式、程序化**交互职责，共享同一套 Control 业务实现、权限边界、Hook、审批、Secret Rewrite 与审计体系。
 
@@ -37,7 +37,7 @@ Code Mode 与 CLI、MCP 并列作为 Control 之上的三大交互接口，分�
 ## 2. 总体架构与 Domain 边界
 
 ```text
-CLI (`devshell code ...`)  /  [M4: MCP / Web / TUI]
+CLI (`devshell code ...`)  /  MCP (`code_eval`) / Agent Adapter
                     │  Control IPC (`@control:code`)
                     ▼
    packages/control/src/code/      (Control 一等 Domain)
@@ -244,7 +244,7 @@ devshell code -i demo-local -w /repo '
     devshell.bash.run({ command: "git status --short" }),
     devshell.file.glob({ patterns: ["src/**/*.rs"] }),
   ]);
-  return { status: status.stdout, count: files.files.length };
+  return { status: status.stdout, count: files.entries.length };
 '
 
 # 执行脚本文件或 stdin
@@ -264,11 +264,13 @@ devshell code --dts file
 
 ---
 
-## 8. 分阶段实施路线
+## 8. 历史实施阶段
+
+M1–M4 为原始功能拆分，1.1.0 已合入四个阶段的核心实现。独立的 Web/TUI Code Mode 编辑器不属于本版承诺；本表是设计验收目标，不是当前 SHA 的 CI 结果。
 
 | 阶段 | 范围与提交边界 | 核心验收 |
 | --- | --- | --- |
 | **M1** | `packages/shared` Code 协议与 transport；`packages/control/src/code/` QuickJS-NG 引擎、Promise 调度、护栏、Worker ToolCall 对象投影、`@control:code` 路由；`devshell code` CLI | 并发 `Promise.all`、死循环中断、内存限制、Completion Value、Approval/Secret/Audit 穿透、`devshell code` 全流程测试通过 |
 | **M2** | `DevShellRoot` / `InstanceHandle` 分层、`devshell.instance(...)` Callable Namespace、Control 原生对象（`config` / `extension` / `context`）、Schema → `.d.ts` 自省与 Proxy/TypeBox 自愈层 | 无 `-i/-w` 执行 `devshell.instance.list()`、跨双实例 Handle 编排、错误方法/参数自愈提示与 `--dts` 测试通过 |
 | **M3** | `@portable-devshell/extension/code`（`code.objects` + Scoped Handle）、Sandbox Codec 与 parity gate、CLI 自动投影 helper、首批 builtin Extension（`artifact` / `skill` / `recall` / `secret` / `instance`）原生对象化 | 第三方 Extension 注册 `code.objects` 自动进入 `devshell.<ext>` 与 `.d.ts`；`lazy` activation、retirement 回收、全量既有 CLI 与边界测试通过 |
-| **M4（后续）** | MCP 侧 Code Mode 工具入口、Model Context 绑定、`environ_info` Layer 0 发现提示、`extensions/mcp` 原生 Handle 接入 | 保持默认 MCP 100% 兼容并支持程序化 MCP 编排 |
+| **M4** | MCP `code_eval`、Model Context 绑定、对象自省和 `extensions/mcp` 原生 Handle 接入 | 复用 Context 权限及 ToolCall 边界，支持程序化 MCP 编排；轻量 MCP 与 App 输出按各自现行契约处理 |

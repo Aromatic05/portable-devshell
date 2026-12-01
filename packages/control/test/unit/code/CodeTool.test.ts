@@ -480,3 +480,87 @@ test("code_eval accepts strict-mode nullable and empty-placeholder arguments", a
         unbind();
     }
 });
+
+test("installCodeTools derives autoRemote authoritatively from the Context record", async () => {
+    const seenAutoRemote: Array<boolean | undefined> = [];
+    const provider: CodeObjectProvider = {
+        describe: () => [
+            {
+                id: "probe",
+                methods: [
+                    {
+                        audiences: ["model"],
+                        inputSchema: { type: "object" },
+                        name: "check",
+                        summary: "Record autoRemote flag.",
+                    },
+                ],
+                scopeLevel: "control",
+                summary: "Probe.",
+            },
+        ],
+        owns: (id) => id === "probe",
+        invoke: async (_obj, _method, _input, ctx) => {
+            seenAutoRemote.push(ctx.autoRemote);
+            return { autoRemote: ctx.autoRemote === true };
+        },
+    };
+    const code = new CodeService({ providers: [provider] });
+    const enabled = fakeInstance("mcp-on", true, []);
+    const instances = new InstanceRegistry([enabled as never]);
+    const changes = new InstanceChangeHub();
+    const toolRegistry = createToolCallRegistry();
+    const unbind = toolRegistry.bind({
+        changes,
+        instances: {
+            list: () => instances.list() as never,
+            onAdding: (install) => instances.onAdding(install as never),
+        },
+    });
+    const fakeContexts = {
+        registry: {
+            validateForInstance: async (ctxId: string) => ({
+                ...(ctxId === "ctx-auto" ? { autoRemote: true } : {}),
+                createdAt: "2026-12-01T00:00:00.000Z",
+                ctxId,
+                environments: [{ instance: "mcp-on", workspace: "/repo" }],
+                expiresAt: "2026-12-02T00:00:00.000Z",
+                lastAccessedAt: "2026-12-01T00:00:00.000Z",
+                principal: "local",
+                status: "active" as const,
+            }),
+        },
+    };
+    const uninstall = installCodeTools(
+        code,
+        instances,
+        changes,
+        toolRegistry,
+        fakeContexts as never,
+    );
+    try {
+        // Auto Context enables autoRemote even when caller omits autoRemote on ToolCallContext
+        await enabled.toolRuntime.api.call(
+            "mcp-on",
+            codeEvalToolName,
+            { source: "await devshell.probe.check()" },
+            { ctxId: "ctx-auto", source: "mcp", workspace: "/repo" },
+        );
+        // Manual Context overrides any caller-supplied autoRemote: true hint
+        await enabled.toolRuntime.api.call(
+            "mcp-on",
+            codeEvalToolName,
+            { source: "await devshell.probe.check()" },
+            {
+                autoRemote: true,
+                ctxId: "ctx-manual",
+                source: "mcp",
+                workspace: "/repo",
+            },
+        );
+        assert.deepEqual(seenAutoRemote, [true, undefined]);
+    } finally {
+        uninstall();
+        unbind();
+    }
+});

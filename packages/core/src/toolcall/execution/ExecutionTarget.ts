@@ -134,11 +134,22 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
         } = request;
         let hookValue = request.value;
         const hostRecorded = recording === "host";
+        const isDelegatedAgentCall =
+            !hostRecorded &&
+            hookValue.context.source === "extension" &&
+            hookValue.context.extensionId === "agent" &&
+            hookValue.context.ctxId !== undefined;
+        const ephemeralProvenance =
+            !hostRecorded &&
+            hookValue.toolName === "bash_run" &&
+            (hookValue.context.source === "mcp" || isDelegatedAgentCall);
         const scope = this.#audit.createScope(
             callId,
             hookValue.toolName,
             hookValue.payload,
-            executionContext(hookValue.context),
+            isDelegatedAgentCall
+                ? { ...executionContext(hookValue.context), source: "mcp" }
+                : executionContext(hookValue.context),
         );
 
         const recordAudit = async (record: () => Promise<void>): Promise<void> => {
@@ -276,6 +287,8 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 executionStarted = true;
                 if (hostRecorded)
                     await recordAudit(() => this.#audit.running(scope, runningContext));
+                else if (ephemeralProvenance)
+                    this.#audit.trackEphemeralRunning(this.#instanceName, scope);
                 const ctxId = hookValue.context.ctxId;
                 const recordActivity = this.#onExecutionActivity;
                 // Goal control and UI/report calls are not evidence of work.
@@ -316,6 +329,9 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                               innerInput,
                               {
                                   ...executionContext(hookValue.context),
+                                  ...(isDelegatedAgentCall
+                                      ? { source: "mcp" as const }
+                                      : {}),
                                   operationId: callId,
                               },
                               signal,
@@ -454,6 +470,11 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                         }
                     },
                 ));
+            } else if (ephemeralProvenance) {
+                this.#audit.completeEphemeral(
+                    callId,
+                    execution.task?.running ? execution.task.id : undefined,
+                );
             }
             return result;
         } catch (error) {
@@ -640,6 +661,10 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 ));
             }
             throw withExecutionOutcome(outerFailure.error, executionCompleted, failureStage, callId);
+        } finally {
+            if (ephemeralProvenance && !toolExecutionSucceeded) {
+                this.#audit.dropEphemeral(callId);
+            }
         }
     }
 }

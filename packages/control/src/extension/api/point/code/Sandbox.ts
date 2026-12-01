@@ -8,6 +8,7 @@ import {
 
 import type {
     ExtensionPointSandboxBridge,
+    ExtensionPointSandboxInterfacePort,
     ExtensionPointSandboxInvocationContext,
     ExtensionPointValidationContext,
 } from "../../../registration/PointRegistry.js";
@@ -39,7 +40,7 @@ export const codeObjectsSandboxCodec: ExtensionSandboxPointCodec = Object.freeze
             await binding.closeHandle?.(handleId);
             return null;
         }
-        const invocation = readInvocationContext(value.context, signal);
+        const invocation = readInvocationContext(value.context, signal, context);
         if (op === "invoke") {
             return await binding.invoke(
                 readString(value.method, "method"),
@@ -102,6 +103,13 @@ export function createCodeObjectSandboxBinding(
                     op: "invoke",
                 },
                 {
+                    ...(invocation.resolveInstanceTarget === undefined
+                        ? {}
+                        : {
+                              interfacePort: createCodeObjectInterfacePort(
+                                  invocation.resolveInstanceTarget,
+                              ),
+                          }),
                     signal: invocation.signal,
                     timeoutLabel: `Code object ${context.id}.${method}`,
                 },
@@ -121,6 +129,14 @@ export function createCodeObjectSandboxBinding(
                               target,
                           },
                           {
+                              ...(invocation.resolveInstanceTarget === undefined
+                                  ? {}
+                                  : {
+                                        interfacePort:
+                                            createCodeObjectInterfacePort(
+                                                invocation.resolveInstanceTarget,
+                                            ),
+                                    }),
                               signal: invocation.signal,
                               timeoutLabel: `Code object ${context.id}.openHandle`,
                           },
@@ -142,6 +158,14 @@ export function createCodeObjectSandboxBinding(
                               op: "invokeHandle",
                           },
                           {
+                              ...(invocation.resolveInstanceTarget === undefined
+                                  ? {}
+                                  : {
+                                        interfacePort:
+                                            createCodeObjectInterfacePort(
+                                                invocation.resolveInstanceTarget,
+                                            ),
+                                    }),
                               signal: invocation.signal,
                               timeoutLabel: `Code object ${context.id}.${method}`,
                           },
@@ -195,6 +219,9 @@ function serializeContext(
     return {
         audience: invocation.audience,
         ...(invocation.ctxId === undefined ? {} : { ctxId: invocation.ctxId }),
+        ...(invocation.resolveInstanceTarget === undefined
+            ? {}
+            : { hasResolveInstanceTarget: true }),
         ...(invocation.instance === undefined
             ? {}
             : { instance: invocation.instance }),
@@ -213,6 +240,7 @@ function serializeContext(
 function readInvocationContext(
     value: ExtensionJsonValue | undefined,
     signal: AbortSignal,
+    sandboxContext: ExtensionPointSandboxInvocationContext,
 ): CodeObjectInvocationContext {
     const record = readRecord(value, "Code object invocation context");
     const audience = record.audience;
@@ -222,6 +250,34 @@ function readInvocationContext(
     if (typeof record.localOwner !== "boolean") {
         throw new TypeError("Code object invocation localOwner must be a boolean.");
     }
+    const resolveInstanceTarget =
+        record.hasResolveInstanceTarget === true
+            ? async (target: string, options?: { autoAttach?: boolean }) => {
+                  const result = await sandboxContext.requestInterface(
+                      "code.context.resolveInstanceTarget",
+                      {
+                          ...(options?.autoAttach === true
+                              ? { autoAttach: true }
+                              : {}),
+                          target,
+                      },
+                  );
+                  if (result === undefined) return undefined;
+                  const resolved = readRecord(
+                      result,
+                      "code.context.resolveInstanceTarget result",
+                  );
+                  const instance = readString(resolved.instance, "instance");
+                  const workspace =
+                      resolved.workspace === undefined
+                          ? undefined
+                          : readString(resolved.workspace, "workspace");
+                  return {
+                      instance,
+                      ...(workspace === undefined ? {} : { workspace }),
+                  };
+              }
+            : undefined;
     return Object.freeze({
         audience: audience as CodeObjectAudience,
         ...(typeof record.ctxId === "string" ? { ctxId: record.ctxId } : {}),
@@ -229,11 +285,39 @@ function readInvocationContext(
         localOwner: record.localOwner,
         parentCallId: readString(record.parentCallId, "parentCallId"),
         requestId: readString(record.requestId, "requestId"),
+        ...(resolveInstanceTarget === undefined ? {} : { resolveInstanceTarget }),
         signal,
         ...(typeof record.workingDirectory === "string"
             ? { workingDirectory: record.workingDirectory }
             : {}),
         ...(typeof record.workspace === "string" ? { workspace: record.workspace } : {}),
+    });
+}
+
+function createCodeObjectInterfacePort(
+    resolveInstanceTarget: NonNullable<
+        CodeObjectInvocationContext["resolveInstanceTarget"]
+    >,
+): ExtensionPointSandboxInterfacePort {
+    return Object.freeze({
+        async request(operation: string, input?: ExtensionJsonValue) {
+            if (operation !== "code.context.resolveInstanceTarget") {
+                throw new TypeError(
+                    `Unsupported code object sandbox interface operation: ${operation}.`,
+                );
+            }
+            const value = readRecord(input, "code.context.resolveInstanceTarget");
+            const target = readString(value.target, "target");
+            const autoAttach = value.autoAttach === true;
+            const resolved = await resolveInstanceTarget(target, { autoAttach });
+            if (resolved === undefined) return undefined;
+            return {
+                instance: resolved.instance,
+                ...(resolved.workspace === undefined
+                    ? {}
+                    : { workspace: resolved.workspace }),
+            };
+        },
     });
 }
 

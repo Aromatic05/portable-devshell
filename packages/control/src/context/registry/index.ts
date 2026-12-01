@@ -160,6 +160,7 @@ export class ContextRegistry implements ContextRegistryPort {
             }
             const at = new Date(now).toISOString();
             const record: ContextStoredRecord = {
+                ...(binding.autoRemote === true ? { autoRemote: true } : {}),
                 principal: binding.principal,
                 createdAt: at,
                 ctxId,

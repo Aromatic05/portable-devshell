@@ -30,6 +30,7 @@ import type {
     ControlInstanceToolsConfig,
     ControlProviderKind,
     ControlSecurityMode,
+    ControlSecurityRemoteInput,
     ControlToolSchedulerConfig,
 } from "./Model.js";
 
@@ -1197,9 +1198,9 @@ function parseAlerts(
 function parseSecurityDraft(
     value: unknown,
     path: readonly ConfigPathSegment[],
-): { mode?: ControlSecurityMode } {
+): { mode?: ControlSecurityMode; remote?: ControlSecurityRemoteInput } {
     const record = readRecord(value, path);
-    assertKnownKeys(record, ["mode"], path);
+    assertKnownKeys(record, ["mode", "remote"], path);
     return {
         mode:
             record.mode === undefined
@@ -1209,7 +1210,42 @@ function parseSecurityDraft(
                       [...path, "mode"],
                       ["disabled", "workspace"],
                   ),
+        ...(record.remote === undefined
+            ? {}
+            : {
+                  remote: parseSecurityRemoteInput(record.remote, [
+                      ...path,
+                      "remote",
+                  ]),
+              }),
     };
+}
+
+function parseSecurityRemoteInput(
+    value: unknown,
+    path: readonly ConfigPathSegment[],
+): ControlSecurityRemoteInput {
+    if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed === "*") return "*";
+        throw configInputError(
+            "parse",
+            path,
+            "config.security.remoteInvalid",
+            'must be "*" or an array of instance names',
+        );
+    }
+    if (!Array.isArray(value)) {
+        throw configInputError(
+            "parse",
+            path,
+            "config.security.remoteInvalid",
+            'must be "*" or an array of instance names',
+        );
+    }
+    return value.map((entry, index) =>
+        readRequiredTrimmedString(entry, [...path, index]),
+    );
 }
 
 function parseSshDraft(

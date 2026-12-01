@@ -147,9 +147,11 @@ function renderList(values: readonly InstanceProjection[]): string {
                 (value.enabled ? "unavailable" : "disabled");
             const ready = value.snapshot?.ready ?? false;
             const projection = reference.current
-                ? "current=true"
-                : `handle=${reference.handle ?? "-"}`;
-            return `${value.name}\t${status}\tready=${ready}\t${projection}`;
+                ? "\tcurrent=true"
+                : reference.handle !== undefined
+                  ? `\thandle=${reference.handle}`
+                  : "";
+            return `${value.name}\t${status}\tready=${ready}${projection}`;
         })
         .join("\n")}\n`;
 }
@@ -167,7 +169,9 @@ function renderSnapshot(
         `lastSeq: ${value.lastSeq}`,
         ...(reference.current
             ? ["current: true"]
-            : [`handle: ${reference.handle ?? "-"}`]),
+            : reference.handle !== undefined
+              ? [`handle: ${reference.handle}`]
+              : []),
     ];
     if (
         value.lastErrorCode !== undefined ||

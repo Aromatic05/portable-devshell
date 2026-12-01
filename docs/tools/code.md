@@ -1,0 +1,78 @@
+# Code Mode
+
+Code Mode 是 Control 的程序化交互入口，以 QuickJS-NG 执行 JavaScript。它与 CLI、MCP 共享业务实现和授权边界，适合组合多步工具调用、筛选大结果、批量读取、并发查询及跨 Instance / 外部 MCP 编排。
+
+## CLI
+
+```bash
+# 查看当前可用对象与方法声明
+devshell code --dts
+devshell code --dts file
+devshell code --dts mcp --filter call
+
+# Control 原生操作
+devshell code 'await devshell.instance.list()'
+
+# 显式选择 Instance 与 Workspace
+devshell code -i demo-local -w /absolute/path/to/project '
+  const [status, files] = await Promise.all([
+    devshell.bash.run({command:"git status --short"}),
+    devshell.file.glob({patterns:["./src/**/*.rs"]})
+  ]);
+  ({status:status.stdout, entries:files.entries})
+'
+```
+
+脚本可通过位置参数、`-f / --file` 或标准输入提供；`--timeout <ms>` 控制单次执行时长。示例：
+
+```bash
+devshell code -i demo-local -w /repo -f workflow.js
+cat workflow.js | devshell code -i demo-local -w /repo -
+```
+
+`--dts [target]` 支持 `--filter <text>` 和 `-i/--instance`，不执行脚本。执行支持顶层 await、最后表达式的 completion value 和显式 return；Promise completion 会被等待。CLI 的 Ctrl-C 取消对应执行。
+
+## MCP 模型入口：code_eval
+
+需要 Context 的模型工具路由提供 `code_eval`，stateless 不提供。先按 [MCP](../concepts/mcp.md) 所用模式完成环境初始化；explicit 模式在实际调用中附带对应 ctxId，自动会话模式不传。
+
+查询声明：
+
+```json
+{"describe":"file"}
+```
+
+运行：
+
+```json
+{"source":"const r = await devshell.file.read({files:[{path:'./README.md',view:'raw'}]}); r.files.map(f=>({path:f.path,content:f.content?.slice(0,1000)}))"}
+```
+
+`describe` 与 `source` 互斥；`describe:""` 查看总览，可配合 `filter` 缩小声明。MCP 还支持可选 `timeoutMs`（默认 120000，最大 600000）。实际输出由 endpoint 投影：结构化结果包括 eval/describe 模式、值、日志和元信息；轻量 endpoint 使用精简文本。不要把模型输出的截断提示当作完整值。
+
+Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模型可直接提交原始 JS（JSON function calling 降级路径仍使用 `{"source":"..."}`）。`code_eval` 不在工具外层暴露 `instance` 参数，脚本内跨机操作通过 `devshell.instance(...)` 完成并受入口 `[security].remote` ACL 校验：自动管理端点按 Instance 名直连且省略 `workspace` 时自动附着远程 `homeDirectory`，手动管理端点则继续使用 Context opaque handle 隔离。见 [Agent 接入](../getting-started/agent.md)。
+
+## 对象模型
+
+| 对象 | 作用 |
+| --- | --- |
+| `devshell.help()` / `devshell.help("file")` | 查询可见命名空间或方法的紧凑 TypeScript 声明 |
+| `devshell.bash.run` | 执行普通 Pipe / PTY 命令 |
+| `devshell.file.read / glob / grep / edit` | 文件读取、查找、搜索与有序编辑 |
+| `devshell.task` | 当前作用域内的任务操作 |
+| `devshell.instance` | 在权限允许时发现和访问 Instance |
+| `devshell.mcp(profile).<tool>(args)` | 已配置外部 MCP profile 的原生工具调用 |
+| 其他 Extension 对象 | 由安装的 Extension 通过 `code.objects` 声明，实际名称和方法使用自省获取 |
+
+方法参数与底层工具契约相对应，例如 `file.glob` 返回 `entries`，`file.read` 返回 `files`，而 `bash.run` 返回执行结果。外部 MCP 方法可返回 content、structuredContent 等 MCP 数据。命名空间是否可用取决于当前 audience、Instance、Context 与 Extension；不能假设管理端全部对象对模型开放。
+
+独立的只读查询适合 `Promise.all`；有数据依赖或共享文件/终端输入的操作应按依赖顺序执行。例如先读取，再根据真实内容编辑，避免并发改写同一资源。
+
+## 执行边界
+
+- QuickJS runtime 提供受限的 JavaScript 与 DevShell 对象，不是 Node.js 进程；不能用 `require`、Node 文件系统或任意宿主 API 绕过工具权限。
+- 模型执行绑定原 Context，原生对象方法仍受对应的 ToolCall、ACL、Review/Rewrite、执行与审计约束；CLI 管理端的权限范围不能等同于模型。
+- 调用有执行时间、内存、结果大小与队列等护栏。Promise 并发不构成跨工具事务，脚本失败不会自动回滚已经完成的操作。
+- Extension `code.objects` 使用 generation-scoped 对象及 handle；通过自省查看声明，无需靠猜测方法名。关于 ABI、对象注册和原生方法投影，见 [设计文档](../development/code-mode-design.md)。
+
+运行时的 `.d.ts` 为对象 API 的权威参考；本文不复制完整动态目录。

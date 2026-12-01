@@ -2,6 +2,7 @@ import type { ToolCallRecordEventType } from "./Event.js";
 import {
     runtimeErrorCodes,
     type CommandResult,
+    type InstanceName,
     type JsonValue,
     type ToolCallContext,
     type ToolCallFailureStage,
@@ -33,8 +34,12 @@ interface WorkerInstanceToolAuditOptions {
 
 export type ToolCallRunningContext = ToolCallScope["eventContext"];
 
+const MAX_EPHEMERAL_COMPLETED_PROVENANCE = 256;
+
 export class WorkerInstanceToolAudit {
     readonly #appendEvent: WorkerInstanceToolAuditOptions["appendEvent"];
+    readonly #ephemeral = new Map<string, ToolCallRecord>();
+    readonly #ephemeralCompletedOrder: string[] = [];
     readonly #toolCallHistory: ToolCallHistory;
 
     constructor(options: WorkerInstanceToolAuditOptions) {
@@ -263,8 +268,85 @@ export class WorkerInstanceToolAudit {
             });
     }
 
+    trackEphemeralRunning(
+        instance: InstanceName,
+        scope: ToolCallScope,
+    ): void {
+        this.#ephemeral.set(scope.callId, {
+            callId: scope.callId,
+            ...(scope.context.ctxId === undefined
+                ? {}
+                : { ctxId: scope.context.ctxId }),
+            inputSummary: scope.inputSummary,
+            instance,
+            ...(scope.context.requestId === undefined
+                ? {}
+                : { requestId: scope.context.requestId }),
+            source: scope.context.source,
+            startedAt: scope.startedAt,
+            status: "running",
+            toolName: scope.toolName,
+            ...(scope.context.workspace === undefined
+                ? {}
+                : { workspace: scope.context.workspace }),
+        });
+    }
+
+    completeEphemeral(callId: string, detachedTaskId?: string): void {
+        const existing = this.#ephemeral.get(callId);
+        if (existing === undefined) return;
+        if (detachedTaskId === undefined) {
+            this.#ephemeral.delete(callId);
+            return;
+        }
+        this.#ephemeral.set(callId, {
+            ...existing,
+            completedAt: new Date().toISOString(),
+            output: { task: { id: detachedTaskId } },
+            status: "completed",
+        });
+        this.#ephemeralCompletedOrder.push(callId);
+        while (
+            this.#ephemeralCompletedOrder.length >
+            MAX_EPHEMERAL_COMPLETED_PROVENANCE
+        ) {
+            const evicted = this.#ephemeralCompletedOrder.shift();
+            if (evicted !== undefined) {
+                const candidate = this.#ephemeral.get(evicted);
+                if (candidate?.status === "completed") {
+                    this.#ephemeral.delete(evicted);
+                }
+            }
+        }
+    }
+
+    dropEphemeral(callId: string): void {
+        this.#ephemeral.delete(callId);
+    }
+
     async read(query: ToolCallQuery = {}): Promise<ToolCallRecord[]> {
-        return await this.#toolCallHistory.read(query);
+        const records = await this.#toolCallHistory.read(query);
+        if (
+            query.callIds === undefined ||
+            query.callIds.length === 0 ||
+            this.#ephemeral.size === 0
+        ) {
+            return records;
+        }
+        const seen = new Set(records.map((entry) => entry.callId));
+        const extras: ToolCallRecord[] = [];
+        for (const callId of query.callIds) {
+            if (seen.has(callId)) continue;
+            const ephemeral = this.#ephemeral.get(callId);
+            if (ephemeral === undefined) continue;
+            if (query.includeOutput === true) {
+                extras.push(ephemeral);
+            } else {
+                const { output: _output, ...withoutOutput } = ephemeral;
+                extras.push(withoutOutput);
+            }
+        }
+        return extras.length === 0 ? records : [...records, ...extras];
     }
 
     hasActiveForContext(ctxId: string, excludeCallId?: string): boolean {

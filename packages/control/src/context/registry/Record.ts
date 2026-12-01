@@ -61,6 +61,7 @@ export function isCtxId(value: string): boolean {
 
 export function cloneRecord(record: ContextStoredRecord): ContextRecord {
     return {
+        ...(record.autoRemote === true ? { autoRemote: true } : {}),
         createdAt: record.createdAt,
         ctxId: record.ctxId,
         environments: structuredClone(record.environments),
@@ -162,6 +163,7 @@ export function parseRecord(value: unknown): ContextStoredRecord | undefined {
         typeof record.createdAt !== "string" ||
         typeof record.lastAccessedAt !== "string" ||
         typeof record.expiresAt !== "string" ||
+        (raw.autoRemote !== undefined && typeof raw.autoRemote !== "boolean") ||
         (raw.cleanupPending !== undefined &&
             typeof raw.cleanupPending !== "boolean") ||
         (status !== "active" && status !== "expired" && status !== "disabled")
@@ -175,6 +177,7 @@ export function parseRecord(value: unknown): ContextStoredRecord | undefined {
     const environments = parseContextEnvironments(record.environments);
     if (environments === undefined) return undefined;
     return {
+        ...(raw.autoRemote === true ? { autoRemote: true } : {}),
         ...(raw.cleanupPending === undefined
             ? {}
             : { cleanupPending: raw.cleanupPending as boolean }),

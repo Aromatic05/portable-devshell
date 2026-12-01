@@ -11,7 +11,7 @@ export { AuthViewModel } from "./control/auth/ViewModel.js";
 export { type CodeDescribeRequest, type CodeDescribeResult, type CodeEvalMeta, type CodeEvalRequest, type CodeEvalResult, type CodeLogEntry, type CodeLogLevel } from "./control/code/Model.js";
 export { type CodeEvalStreamOptions, type CodeTransport, createCodeTransport } from "./control/code/Transport.js";
 export { configInputError, ConfigInputError, formatConfigPath } from "./control/config/Error.js";
-export { type ConfigBatchUpdateRequest, type ConfigDraft, type ConfigGlobalDraft, configInstanceChangedPaths, type ConfigInstanceDraft, type ConfigInstancePatch, configInstanceRequiresRestart, type ConfigMcpAuthDraft, type ConfigMcpPatch, type ConfigUpdateInstanceRequest, type ConfigView, type ConfigWebPatch, type ControlConfig, type ControlExecutionConfig, type ControlGlobalConfig, type ControlInstanceAlertsConfig, type ControlInstanceConfig, type ControlMcpAuthConfig, type ControlWebAuthConfig, type ControlWebOAuth2Config, defaultConfigNormalizeContext, type InstanceContainerConfig, type InstanceContainerMountConfig, type InstanceContainerPresetSchema, MASKED_CONFIG_TOKEN, minimumAuditStorageBytes } from "./control/config/Model.js";
+export { canCreateRemoteInstance, type ConfigBatchUpdateRequest, type ConfigDraft, type ConfigGlobalDraft, configInstanceChangedPaths, type ConfigInstanceDraft, type ConfigInstancePatch, configInstanceRequiresRestart, type ConfigMcpAuthDraft, type ConfigMcpPatch, type ConfigUpdateInstanceRequest, type ConfigView, type ConfigWebPatch, type ControlConfig, type ControlExecutionConfig, type ControlGlobalConfig, type ControlInstanceAlertsConfig, type ControlInstanceConfig, type ControlMcpAuthConfig, type ControlSecurityRemoteInput, type ControlWebAuthConfig, type ControlWebOAuth2Config, DEFAULT_REMOTE_INSTANCE_ACL, defaultConfigNormalizeContext, hasRemoteInstanceAccess, type InstanceContainerConfig, type InstanceContainerMountConfig, type InstanceContainerPresetSchema, isRemoteInstanceAllowed, MASKED_CONFIG_TOKEN, minimumAuditStorageBytes, resolveRemoteInstanceAcl } from "./control/config/Model.js";
 export { type InstanceChangeEvent, type InstanceChangeKind, type InstanceCreateDraft, type InstanceCreateProvider, type InstanceCreateResult, type InstanceCreateSchema, type InstanceCreateSummary, type InstanceListEnvelope } from "./control/instance/Model.js";
 export { applyConfigInstancePatch, applyConfigMcpPatch, applyConfigWebPatch, createDefaultControlConfig, normalizeConfigDraft, normalizeConfigGlobalDraft, normalizeConfigInstanceDraft, toConfigInstanceDraft, toConfigView } from "./control/config/Normalize.js";
 export { parseConfigBatchUpdateRequest, parseConfigDraft, parseConfigGlobalDraft, parseConfigInstanceDraft, parseConfigInstancePatch, parseConfigInstanceTargetRequest, parseConfigMcpPatch, parseConfigUpdateInstanceRequest, parseConfigUpdateMcpRequest, parseConfigUpdateWebRequest, parseConfigWebPatch, parseMcpAuthDraft } from "./control/config/Parse.js";
@@ -104,7 +104,7 @@ export { type ApprovalDecision, type ApprovalDecisionBy, type ApprovalEvent, typ
 export { type ApprovalTransport, createApprovalTransport } from "./workspace/approval/Transport.js";
 export { ApprovalViewModel } from "./workspace/approval/ViewModel.js";
 export { contextErrorCodes, type ContextBinding, type ContextEnvironment, type ContextEnvironmentBinding, type ContextEnvironmentCleanup, type ContextExternalBinding, type ContextInstanceReference, type ContextMaskedInstance, type ContextQuery, type ContextRecord, type ContextStatus, type ContextValidationBinding } from "./workspace/context/Model.js";
-export { type ContextChangeEvent, type ContextResolveInput, type ContextSnapshot, type ContextTransport, createContextTransport } from "./workspace/context/Transport.js";
+export { type ContextAutoSessionInput, type ContextAutoSessionResult, type ContextChangeEvent, type ContextResolveInput, type ContextSnapshot, type ContextTransport, createContextTransport } from "./workspace/context/Transport.js";
 export { ContextViewModel } from "./workspace/context/ViewModel.js";
 export { compactContextId, type ContextMessageDirective, type ContextMessageListInput, type ContextMessageQueueInput, type ContextMessageReadResult, type ContextMessageRecord, type ContextMessageStatus, type MessageEntry, type MessageEntryKind, type MessageListInput, humanMessageTitle, isMessageEventType, type MessageEvent, type MessageEventType, parseContextMessageDirective } from "./workspace/message/Model.js";
 export { createMessagePreferenceTransport, type MessagePreferenceTransport, createMessageTransport, type MessageTransport } from "./workspace/message/Transport.js";
@@ -125,6 +125,7 @@ export { openToolSessionTransport, type OwnedToolSession, type ToolSessionBindin
 export {
     hasExplicitAgentTaskCursor,
     isAgentCodeModeEnabled,
+    isAgentRemoteEnabled,
     modelToolsUseTaskHandles,
     prepareAgentModelToolInput,
     projectAgentModelToolResult,
@@ -140,6 +141,18 @@ export {
     type AgentTaskHandle,
     type ResolvedAgentTaskReference,
 } from "./execution/toolcall/AgentTaskHandles.js";
+export {
+    AutoContextSession,
+    extractAutoSessionTarget,
+    isRecoverableAutoContextError,
+    resolveAutoRemoteWorkspace,
+    selectDefaultInstanceName,
+    type AutoContextInvocationTarget,
+    type AutoContextSessionOptions,
+    type AutoSessionTargetExtraction,
+    type ConfiguredInstanceSummary,
+    type DefaultInstanceCandidate,
+} from "./workspace/context/AutoSession.js";
 export {
     compactModelInputSchema,
     normalizeModelInputSchema,

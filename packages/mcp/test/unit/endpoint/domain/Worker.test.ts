@@ -79,10 +79,10 @@ const withContext = <T extends Record<string, unknown>>(
     ctxId: activeContext.ctxId,
 });
 
-test("MCP does not expose instance attachment management tools", () => {
+test("MCP does not expose legacy instance tools and gates environ_remote on instanceRoutingEnabled", () => {
     const worker = createWorker();
-    const endpoint = createManagedEndpoint(worker);
-    const tools = endpoint.listTools();
+    const localOnlyEndpoint = createManagedEndpoint(worker);
+    const localTools = localOnlyEndpoint.listTools();
 
     for (const name of [
         "instance_connect",
@@ -90,13 +90,27 @@ test("MCP does not expose instance attachment management tools", () => {
         "instance_status",
         "instance_create",
         "instance_stop",
+        "environ_remote",
     ]) {
         assert.equal(
-            tools.some((tool) => tool.name === name),
+            localTools.some((tool) => tool.name === name),
             false,
             name,
         );
     }
+    assert.equal(
+        (
+            localTools.find((tool) => tool.name === "bash_run")?.inputSchema as {
+                properties?: Record<string, unknown>;
+            }
+        ).properties?.instance,
+        undefined,
+    );
+
+    const routedEndpoint = createManagedEndpoint(worker, undefined, {
+        instanceRoutingEnabled: true,
+    });
+    const tools = routedEndpoint.listTools();
     const remote = tools.find((tool) => tool.name === "environ_remote");
     assert.notEqual(remote, undefined);
     const remoteSchema = remote?.inputSchema as {
@@ -113,7 +127,7 @@ test("MCP does not expose instance attachment management tools", () => {
     assert.equal(remoteSchema.properties?.command?.enum, undefined);
     assert.deepEqual(remoteSchema.required, ["command"]);
     assert.equal(remoteSchema.properties?.ctxId, undefined);
-    assert.equal(
+    assert.notEqual(
         (
             tools.find((tool) => tool.name === "bash_run")?.inputSchema as {
                 properties?: Record<string, unknown>;
@@ -304,6 +318,7 @@ function createManagedEndpoint(
     options: {
         contextMode?: "explicit" | "openai-session";
         contextState?: ReturnType<typeof createTestMcpRuntimeState>;
+        instanceRoutingEnabled?: boolean;
         toolProvenance?: McpToolProvenanceRecorder;
         toolDefinitions?: readonly ToolDefinition[];
     } = {},
@@ -323,6 +338,9 @@ function createManagedEndpoint(
         context: state.contextTransport,
         contextMode: options.contextMode,
         instanceName: "main-pc",
+        ...(options.instanceRoutingEnabled === undefined
+            ? {}
+            : { instanceRoutingEnabled: options.instanceRoutingEnabled }),
         toolProvenance: options.toolProvenance,
         toolSource,
         tools,

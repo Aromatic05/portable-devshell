@@ -7,6 +7,7 @@ import type { ExtensionWorkerSession } from "@portable-devshell/extension/worker
 import type { AgentToolSession } from "./provider/AgentToolSession.js";
 import {
     isAgentCodeModeEnabled,
+    isAgentRemoteEnabled,
     projectAgentModelTools,
 } from "./provider/AgentToolProjection.js";
 import {
@@ -42,13 +43,23 @@ function adaptWorkerSession(worker: ExtensionWorkerSession): AgentToolSession {
             name: tool.name,
         };
     });
+    const parsedTarget = parseAgentWorkerTarget(
+        `${worker.instance}:${worker.workspace}`,
+    );
+    const homeDirectory = worker.environment?.homeDirectory;
+    const remoteManagement =
+        isAgentRemoteEnabled() && worker.remoteAccess !== false;
     return {
         closed: worker.closed,
-        target: parseAgentWorkerTarget(
-            `${worker.instance}:${worker.workspace}`,
-        ),
+        target: {
+            ...parsedTarget,
+            ...(typeof homeDirectory === "string" && homeDirectory.length > 0
+                ? { homeDirectory }
+                : {}),
+        },
         modelTools: projectAgentModelTools(tools, {
             codeMode: isAgentCodeModeEnabled(),
+            remoteManagement,
             taskHandles: true,
         }),
         tools,

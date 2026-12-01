@@ -18,9 +18,12 @@ import type {
     ConfigWebView,
 } from "./Model.js";
 import {
+    DEFAULT_REMOTE_INSTANCE_ACL,
     defaultConfigNormalizeContext,
     MASKED_CONFIG_TOKEN,
+    resolveRemoteInstanceAcl,
     type ConfigNormalizeContext,
+    type ControlSecurityRemoteInput,
 } from "./Model.js";
 import type {
     ControlConfig,
@@ -130,6 +133,10 @@ export function normalizeConfigInstanceDraft(
         name: draft.name,
         security: {
             mode: draft.security?.mode ?? context.defaultSecurityMode,
+            remote: normalizeSecurityRemote(
+                draft.security?.remote,
+                context.defaultSecurityRemote ?? DEFAULT_REMOTE_INSTANCE_ACL,
+            ),
         },
         tools: cloneTools(draft.tools),
         workspace: {
@@ -283,6 +290,16 @@ export function applyConfigInstancePatch(
                 ? base.security
                 : {
                       mode: patch.security.mode ?? base.security?.mode,
+                      ...(patch.security.remote === undefined
+                          ? base.security?.remote === undefined
+                              ? {}
+                              : { remote: base.security.remote }
+                          : {
+                                remote: normalizeSecurityRemote(
+                                    patch.security.remote,
+                                    DEFAULT_REMOTE_INSTANCE_ACL,
+                                ),
+                            }),
                   },
         ssh: providerChanged
             ? applyNullable(patch.ssh, undefined)
@@ -377,6 +394,7 @@ export function toConfigView(
                 security: {
                     effectiveMode: instance.security.mode,
                     mode: instance.security.mode,
+                    remote: [...resolveRemoteInstanceAcl(instance.security.remote)],
                 },
             };
         }) as unknown as ConfigView["instances"],
@@ -443,11 +461,26 @@ export function toConfigInstanceDraft(
         name: instance.name,
         podmanBinary: instance.podmanBinary,
         provider: instance.provider,
-        security: { ...instance.security },
+        security: {
+            mode: instance.security.mode,
+            ...(instance.security.remote === undefined
+                ? {}
+                : { remote: [...instance.security.remote] }),
+        },
         ssh: instance.ssh === undefined ? undefined : { ...instance.ssh },
         tools: cloneTools(instance.tools),
         workspace: { ...instance.workspace },
     };
+}
+
+function normalizeSecurityRemote(
+    value: ControlSecurityRemoteInput | undefined,
+    fallback: readonly string[],
+): string[] {
+    if (value === undefined) return [...fallback];
+    if (value === "*") return ["*"];
+    const unique = deduplicate(value);
+    return unique.includes("*") ? ["*"] : unique;
 }
 
 function normalizeExecution(execution: ControlInstanceConfig["execution"] | ConfigInstanceDraft["execution"]): ControlInstanceConfig["execution"] {

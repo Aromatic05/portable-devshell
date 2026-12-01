@@ -21,11 +21,26 @@ import type {
 } from "./Model.js";
 
 export interface ContextResolveInput {
+    autoAttachRemote?: boolean;
+    entryInstance?: string;
     externalBindings?: readonly ContextExternalBinding[];
     ctxId?: string;
     instance?: string;
     principal: string;
     touch?: boolean;
+}
+
+export interface ContextAutoSessionInput {
+    autoRemote?: boolean;
+    instance: string;
+    principal?: string;
+    workspace: string;
+}
+
+export interface ContextAutoSessionResult {
+    ctxId: string;
+    instance: string;
+    workspace: string;
 }
 
 export interface ContextTransport {
@@ -34,6 +49,10 @@ export interface ContextTransport {
         fromRevision: number,
     ): Promise<EventStreamPort<ContextChangeEvent>>;
     disable(ctxId: string, signal?: AbortSignal): Promise<ContextRecord>;
+    ensureAutoSession?(
+        input: ContextAutoSessionInput,
+        signal?: AbortSignal,
+    ): Promise<ContextAutoSessionResult>;
     list(query?: ContextQuery, signal?: AbortSignal): Promise<ContextRecord[]>;
     renew(ctxId: string, signal?: AbortSignal): Promise<ContextRecord>;
     resolve(
@@ -74,6 +93,19 @@ export function createContextTransport(endpoint: Endpoint): ContextTransport {
             ),
         disable: (ctxId, signal) =>
             port.request<ContextRecord>("disable", { ctxId }, signal),
+        ensureAutoSession: (input, signal) =>
+            port.request<ContextAutoSessionResult>(
+                "ensureAutoSession",
+                {
+                    ...(input.autoRemote === undefined
+                        ? {}
+                        : { autoRemote: input.autoRemote }),
+                    instance: input.instance,
+                    ...(input.principal === undefined ? {} : { principal: input.principal }),
+                    workspace: input.workspace,
+                },
+                signal,
+            ),
         list: (query, signal) =>
             port.request<ContextRecord[]>("list", query, signal),
         renew: (ctxId, signal) =>

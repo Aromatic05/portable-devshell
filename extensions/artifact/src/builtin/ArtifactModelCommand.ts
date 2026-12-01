@@ -14,11 +14,12 @@ export const ARTIFACT_MODEL_USAGE = [
     "  devshell artifact share <artifact:<handle>|path:<path>> [--expires-in <seconds>] [--max-downloads <count>]",
     "  devshell artifact shares",
     "  devshell artifact revoke <shareId>",
+    "  devshell artifact transfer <source-instance> <artifact:<handle>|path:<path>> <target-instance> <target-path> [--source-workspace <absolute-path>] [--target-workspace <absolute-path>] [--overwrite]",
     "  devshell artifact transfer status <transferId>",
     "  devshell artifact transfer cancel <transferId>",
     "  devshell artifact transfers",
     "",
-    "Model commands are pinned to the current instance and Workspace. Cross-instance transfer creation is native-owner CLI only.",
+    "Cross-instance transfers are governed by the entry instance security.remote ACL (Control 'host' is never accessible).",
 ].join("\n");
 
 export async function executeArtifactModelCommand(
@@ -56,13 +57,17 @@ export async function executeArtifactModelCommand(
         }
         case "transfer":
             return json(await transfer(artifacts, rest, invocation));
-        case "transfers":
+        case "transfers": {
             expect(rest, 0, "artifact transfers");
-            return json(
-                (await artifacts.listTransfers()).filter((record) =>
-                    transferBelongsToContext(record, invocation),
-                ),
-            );
+            const all = await artifacts.listTransfers();
+            const visible: ExtensionArtifactTransferRecord[] = [];
+            for (const record of all) {
+                if (await transferBelongsToContext(record, invocation)) {
+                    visible.push(record);
+                }
+            }
+            return json(visible);
+        }
         case "help":
         case "--help":
         case "-h":
@@ -139,19 +144,88 @@ async function transfer(
     invocation: CliModelCommandInvocationContext,
 ): Promise<ExtensionArtifactTransferRecord | unknown> {
     const operation = args[0];
-    if (operation !== "status" && operation !== "cancel") {
+    if (operation === "status" || operation === "cancel") {
+        expect(args, 2, `artifact transfer ${operation} <transferId>`);
+        const transferId = required(args[1], "transferId");
+        const record = await artifacts.getTransfer(transferId);
+        if (!(await transferBelongsToContext(record, invocation)))
+            throw unavailable("transfer", transferId);
+        return operation === "status"
+            ? record
+            : await artifacts.cancelTransfer(transferId);
+    }
+
+    const parsed = parseTransferOptions(args);
+    if (parsed.positionals.length !== 4) {
         throw usage(
-            "Model Artifact commands do not create cross-instance transfers. Use artifact transfer status|cancel <transferId>.",
+            "artifact transfer requires <source-instance> <artifact:<handle>|path:<path>> <target-instance> <target-path> [--source-workspace <absolute-path>] [--target-workspace <absolute-path>] [--overwrite] (or transfer status|cancel <transferId>).",
         );
     }
-    expect(args, 2, `artifact transfer ${operation} <transferId>`);
-    const transferId = required(args[1], "transferId");
-    const record = await artifacts.getTransfer(transferId);
-    if (!transferBelongsToContext(record, invocation))
-        throw unavailable("transfer", transferId);
-    return operation === "status"
-        ? record
-        : await artifacts.cancelTransfer(transferId);
+    const [rawSourceInstance, sourceText, rawTargetInstance, targetPath] =
+        parsed.positionals as [string, string, string, string];
+    if (rawSourceInstance === "host" || rawTargetInstance === "host") {
+        throw new Error(
+            'Model Artifact transfers cannot target the Control "host".',
+        );
+    }
+    const resolvedSource = await resolveModelCommandTarget(
+        invocation,
+        rawSourceInstance,
+        { autoAttach: true },
+    );
+    const resolvedTarget = await resolveModelCommandTarget(
+        invocation,
+        rawTargetInstance,
+        { autoAttach: true },
+    );
+    const sourceWorkspace =
+        parsed.options.get("--source-workspace") ??
+        resolvedSource.workspace ??
+        (resolvedSource.instance === invocation.instance
+            ? invocation.workspace
+            : undefined);
+    const targetWorkspace =
+        parsed.options.get("--target-workspace") ??
+        resolvedTarget.workspace ??
+        (resolvedTarget.instance === invocation.instance
+            ? invocation.workspace
+            : undefined);
+    if (targetWorkspace === undefined || targetWorkspace.length === 0) {
+        throw usage(
+            `--target-workspace is required for target instance ${resolvedTarget.instance}.`,
+        );
+    }
+    const source =
+        sourceText.startsWith("artifact:") &&
+        sourceText.length > "artifact:".length
+            ? {
+                  handle: sourceText.slice("artifact:".length),
+                  instance: resolvedSource.instance,
+              }
+            : sourceText.startsWith("path:") &&
+                sourceText.length > "path:".length
+              ? {
+                    instance: resolvedSource.instance,
+                    path: sourceText.slice("path:".length),
+                    workspace: required(
+                        sourceWorkspace,
+                        "--source-workspace",
+                    ),
+                }
+              : undefined;
+    if (source === undefined) {
+        throw usage("Source must use artifact:<handle> or path:<path>.");
+    }
+    return await artifacts.startTransfer({
+        authorityInstance: resolvedSource.instance,
+        ...(parsed.overwrite ? { overwrite: true } : {}),
+        source,
+        target: {
+            instance: resolvedTarget.instance,
+            path: targetPath,
+            workspace: targetWorkspace,
+        },
+    });
 }
 
 function shareBelongsToContext(
@@ -165,10 +239,23 @@ function shareBelongsToContext(
     );
 }
 
-function transferBelongsToContext(
+async function transferBelongsToContext(
     record: ExtensionArtifactTransferRecord,
     invocation: CliModelCommandInvocationContext,
-): boolean {
+): Promise<boolean> {
+    if (record.source.instance === "host" || record.target.instance === "host")
+        return false;
+    if (invocation.context.resolveInstanceTarget !== undefined) {
+        const [source, target] = await Promise.all([
+            invocation.context.resolveInstanceTarget(record.source.instance, {
+                autoAttach: false,
+            }),
+            invocation.context.resolveInstanceTarget(record.target.instance, {
+                autoAttach: false,
+            }),
+        ]);
+        return source !== undefined && target !== undefined;
+    }
     if (
         record.source.instance !== invocation.instance ||
         record.target.instance !== invocation.instance
@@ -180,6 +267,59 @@ function transferBelongsToContext(
     )
         return false;
     return record.target.workspace === invocation.workspace;
+}
+
+async function resolveModelCommandTarget(
+    invocation: CliModelCommandInvocationContext,
+    target: string,
+    options: { autoAttach: boolean },
+): Promise<{ instance: string; workspace?: string }> {
+    if (invocation.context.resolveInstanceTarget !== undefined) {
+        const resolved = await invocation.context.resolveInstanceTarget(
+            target,
+            options,
+        );
+        if (resolved !== undefined && resolved.instance !== "host") {
+            return resolved;
+        }
+        throw new Error(
+            `Instance ${target} is not accessible in the current model Context.`,
+        );
+    }
+    if (target === "current" || target === invocation.instance) {
+        return { instance: invocation.instance, workspace: invocation.workspace };
+    }
+    throw new Error(
+        `Instance ${target} is not accessible in the current model Context.`,
+    );
+}
+
+function parseTransferOptions(args: readonly string[]): {
+    options: Map<string, string>;
+    overwrite: boolean;
+    positionals: string[];
+} {
+    const supported = new Set(["--source-workspace", "--target-workspace"]);
+    const options = new Map<string, string>();
+    const positionals: string[] = [];
+    let overwrite = false;
+    for (let index = 0; index < args.length; index += 1) {
+        const value = args[index]!;
+        if (value === "--overwrite") {
+            overwrite = true;
+            continue;
+        }
+        if (!value.startsWith("--")) {
+            positionals.push(value);
+            continue;
+        }
+        if (!supported.has(value)) throw usage(`Unknown option: ${value}`);
+        const optionValue = args[++index];
+        if (optionValue === undefined || optionValue.startsWith("--"))
+            throw usage(`${value} requires a value.`);
+        options.set(value, optionValue);
+    }
+    return { options, overwrite, positionals };
 }
 
 function parseOptions(

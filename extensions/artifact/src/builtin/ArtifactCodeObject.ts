@@ -1,6 +1,10 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
-import type { ExtensionArtifactCapability } from "@portable-devshell/extension/artifact";
 import type {
+    ExtensionArtifactCapability,
+    ExtensionArtifactTransferRecord,
+} from "@portable-devshell/extension/artifact";
+import type {
+    CodeInstanceTargetResolution,
     CodeObjectBinding,
     CodeObjectInvocationContext,
 } from "@portable-devshell/extension/code";
@@ -23,21 +27,59 @@ export function createArtifactCodeObject(
                         url: "[redacted]",
                     })) as unknown as ExtensionJsonValue;
                 case "share": {
-                    const instance =
+                    const requestedInstance =
                         optionalString(args, "instance") ?? context.instance;
-                    if (instance === undefined) {
+                    if (requestedInstance === undefined) {
                         throw new TypeError(
                             "artifact.share requires instance (or an active InstanceHandle).",
                         );
                     }
-                    const workspace =
-                        optionalString(args, "workspace") ?? context.workspace;
                     const handle = optionalString(args, "handle");
                     const path = optionalString(args, "path");
                     if ((handle === undefined) === (path === undefined)) {
                         throw new TypeError(
                             "artifact.share requires exactly one of handle or path.",
                         );
+                    }
+                    let instance = requestedInstance;
+                    let workspace =
+                        optionalString(args, "workspace") ?? context.workspace;
+                    let authorityInstance =
+                        optionalString(args, "authorityInstance") ?? instance;
+                    if (context.audience === "model") {
+                        assertNotHost(requestedInstance, "instance");
+                        const requestedAuthority = optionalString(
+                            args,
+                            "authorityInstance",
+                        );
+                        if (requestedAuthority !== undefined) {
+                            assertNotHost(
+                                requestedAuthority,
+                                "authorityInstance",
+                            );
+                        }
+                        const resolved = await resolveModelTarget(
+                            context,
+                            requestedInstance,
+                            { autoAttach: true },
+                        );
+                        instance = resolved.instance;
+                        workspace =
+                            optionalString(args, "workspace") ??
+                            resolved.workspace ??
+                            (instance === context.instance
+                                ? context.workspace
+                                : undefined);
+                        if (
+                            requestedAuthority !== undefined &&
+                            requestedAuthority !== instance &&
+                            requestedAuthority !== requestedInstance
+                        ) {
+                            throw new Error(
+                                `Model artifact.share cannot override authorityInstance to ${requestedAuthority}.`,
+                            );
+                        }
+                        authorityInstance = instance;
                     }
                     const source =
                         handle !== undefined
@@ -50,8 +92,6 @@ export function createArtifactCodeObject(
                                       "workspace",
                                   ),
                               };
-                    const authorityInstance =
-                        optionalString(args, "authorityInstance") ?? instance;
                     return (await artifacts.createShare({
                         authorityInstance,
                         ...(typeof args.expiresInSeconds === "number"
@@ -67,33 +107,143 @@ export function createArtifactCodeObject(
                     return (await artifacts.revokeShare(
                         requireString(args, "shareId"),
                     )) as unknown as ExtensionJsonValue;
-                case "transfers":
-                    return (await artifacts.listTransfers()) as unknown as ExtensionJsonValue;
-                case "transferStatus":
-                    return (await artifacts.getTransfer(
-                        requireString(args, "transferId"),
-                    )) as unknown as ExtensionJsonValue;
-                case "cancelTransfer":
+                case "transfers": {
+                    const all = await artifacts.listTransfers();
+                    if (context.audience !== "model") {
+                        return all as unknown as ExtensionJsonValue;
+                    }
+                    const visible: ExtensionArtifactTransferRecord[] = [];
+                    for (const record of all) {
+                        if (await isTransferVisibleToModel(record, context)) {
+                            visible.push(record);
+                        }
+                    }
+                    return visible as unknown as ExtensionJsonValue;
+                }
+                case "transferStatus": {
+                    const transferId = requireString(args, "transferId");
+                    const record = await artifacts.getTransfer(transferId);
+                    if (
+                        context.audience === "model" &&
+                        !(await isTransferVisibleToModel(record, context))
+                    ) {
+                        throw new Error(
+                            `Artifact transfer ${transferId} is unavailable in the current model Context.`,
+                        );
+                    }
+                    return record as unknown as ExtensionJsonValue;
+                }
+                case "cancelTransfer": {
+                    const transferId = requireString(args, "transferId");
+                    if (context.audience === "model") {
+                        const record = await artifacts.getTransfer(transferId);
+                        if (!(await isTransferVisibleToModel(record, context))) {
+                            throw new Error(
+                                `Artifact transfer ${transferId} is unavailable in the current model Context.`,
+                            );
+                        }
+                    }
                     return (await artifacts.cancelTransfer(
-                        requireString(args, "transferId"),
+                        transferId,
                     )) as unknown as ExtensionJsonValue;
+                }
                 case "transfer": {
-                    const sourceInstance =
-                        optionalString(args, "sourceInstance") ?? context.instance;
-                    if (sourceInstance === undefined) {
+                    const requestedSourceInstance =
+                        optionalString(args, "sourceInstance") ??
+                        context.instance;
+                    if (requestedSourceInstance === undefined) {
                         throw new TypeError(
                             "artifact.transfer requires sourceInstance (or an active InstanceHandle).",
                         );
                     }
-                    const sourceWorkspace =
-                        optionalString(args, "sourceWorkspace") ?? context.workspace;
                     const sourceHandle = optionalString(args, "sourceHandle");
                     const sourcePath = optionalString(args, "sourcePath");
-                    if ((sourceHandle === undefined) === (sourcePath === undefined)) {
+                    if (
+                        (sourceHandle === undefined) ===
+                        (sourcePath === undefined)
+                    ) {
                         throw new TypeError(
                             "artifact.transfer requires exactly one of sourceHandle or sourcePath.",
                         );
                     }
+                    const requestedTargetInstance = requireString(
+                        args,
+                        "targetInstance",
+                    );
+                    const targetPath = requireString(args, "targetPath");
+                    let sourceInstance = requestedSourceInstance;
+                    let sourceWorkspace =
+                        optionalString(args, "sourceWorkspace") ??
+                        (sourceInstance === context.instance
+                            ? context.workspace
+                            : undefined);
+                    let targetInstance = requestedTargetInstance;
+                    let targetWorkspace = optionalString(
+                        args,
+                        "targetWorkspace",
+                    );
+                    let authorityInstance =
+                        optionalString(args, "authorityInstance") ??
+                        (sourceInstance === "host" && targetInstance !== "host"
+                            ? targetInstance
+                            : sourceInstance);
+
+                    if (context.audience === "model") {
+                        assertNotHost(
+                            requestedSourceInstance,
+                            "sourceInstance",
+                        );
+                        assertNotHost(
+                            requestedTargetInstance,
+                            "targetInstance",
+                        );
+                        const requestedAuthority = optionalString(
+                            args,
+                            "authorityInstance",
+                        );
+                        if (requestedAuthority !== undefined) {
+                            assertNotHost(
+                                requestedAuthority,
+                                "authorityInstance",
+                            );
+                        }
+                        const resolvedSource = await resolveModelTarget(
+                            context,
+                            requestedSourceInstance,
+                            { autoAttach: true },
+                        );
+                        const resolvedTarget = await resolveModelTarget(
+                            context,
+                            requestedTargetInstance,
+                            { autoAttach: true },
+                        );
+                        sourceInstance = resolvedSource.instance;
+                        targetInstance = resolvedTarget.instance;
+                        sourceWorkspace =
+                            optionalString(args, "sourceWorkspace") ??
+                            resolvedSource.workspace ??
+                            (sourceInstance === context.instance
+                                ? context.workspace
+                                : undefined);
+                        targetWorkspace =
+                            optionalString(args, "targetWorkspace") ??
+                            resolvedTarget.workspace ??
+                            (targetInstance === context.instance
+                                ? context.workspace
+                                : undefined);
+                        if (
+                            requestedAuthority !== undefined &&
+                            requestedAuthority !== sourceInstance &&
+                            requestedAuthority !== targetInstance
+                        ) {
+                            throw new Error(
+                                `Model artifact.transfer cannot override authorityInstance to ${requestedAuthority}.`,
+                            );
+                        }
+                        authorityInstance =
+                            requestedAuthority ?? sourceInstance;
+                    }
+
                     const source =
                         sourceHandle !== undefined
                             ? { handle: sourceHandle, instance: sourceInstance }
@@ -105,14 +255,6 @@ export function createArtifactCodeObject(
                                       "sourceWorkspace",
                                   ),
                               };
-                    const targetInstance = requireString(args, "targetInstance");
-                    const targetPath = requireString(args, "targetPath");
-                    const targetWorkspace = requireString(args, "targetWorkspace");
-                    const authorityInstance =
-                        optionalString(args, "authorityInstance") ??
-                        (sourceInstance === "host" && targetInstance !== "host"
-                            ? targetInstance
-                            : sourceInstance);
                     return (await artifacts.startTransfer({
                         authorityInstance,
                         ...(args.overwrite === true ? { overwrite: true } : {}),
@@ -120,7 +262,10 @@ export function createArtifactCodeObject(
                         target: {
                             instance: targetInstance,
                             path: targetPath,
-                            workspace: targetWorkspace,
+                            workspace: requireStringValue(
+                                targetWorkspace,
+                                "targetWorkspace",
+                            ),
                         },
                     })) as unknown as ExtensionJsonValue;
                 }
@@ -129,6 +274,71 @@ export function createArtifactCodeObject(
             }
         },
     };
+}
+
+function assertNotHost(instance: string, field: string): void {
+    if (instance === "host") {
+        throw new Error(
+            `Model artifact operations cannot target the Control "host" (${field}).`,
+        );
+    }
+}
+
+async function resolveModelTargetOptional(
+    context: CodeObjectInvocationContext,
+    target: string,
+    options: { autoAttach: boolean },
+): Promise<CodeInstanceTargetResolution | undefined> {
+    if (target === "host") return undefined;
+    if (context.resolveInstanceTarget !== undefined) {
+        const resolved = await context.resolveInstanceTarget(target, options);
+        if (resolved === undefined || resolved.instance === "host") {
+            return undefined;
+        }
+        return resolved;
+    }
+    if (
+        context.instance !== undefined &&
+        (target === "current" || target === context.instance)
+    ) {
+        return {
+            instance: context.instance,
+            ...(context.workspace === undefined
+                ? {}
+                : { workspace: context.workspace }),
+        };
+    }
+    return undefined;
+}
+
+async function resolveModelTarget(
+    context: CodeObjectInvocationContext,
+    target: string,
+    options: { autoAttach: boolean },
+): Promise<CodeInstanceTargetResolution> {
+    const resolved = await resolveModelTargetOptional(context, target, options);
+    if (resolved !== undefined) return resolved;
+    throw new Error(
+        `Instance ${target} is not accessible in the current model session.`,
+    );
+}
+
+async function isTransferVisibleToModel(
+    record: ExtensionArtifactTransferRecord,
+    context: CodeObjectInvocationContext,
+): Promise<boolean> {
+    if (record.source.instance === "host" || record.target.instance === "host") {
+        return false;
+    }
+    const [source, target] = await Promise.all([
+        resolveModelTargetOptional(context, record.source.instance, {
+            autoAttach: false,
+        }),
+        resolveModelTargetOptional(context, record.target.instance, {
+            autoAttach: false,
+        }),
+    ]);
+    return source !== undefined && target !== undefined;
 }
 
 function asRecord(value: ExtensionJsonValue): Record<string, ExtensionJsonValue> {

@@ -4,12 +4,16 @@ import test from "node:test";
 import {
     ConfigInputError,
     applyConfigInstancePatch,
+    canCreateRemoteInstance,
     configInstanceChangedPaths,
     configInstanceRequiresRestart,
+    hasRemoteInstanceAccess,
+    isRemoteInstanceAllowed,
     normalizeConfigDraft,
     normalizeConfigInstanceDraft,
     parseConfigDraft,
     parseConfigInstancePatch,
+    toConfigView,
     validateConfigSemantics,
 } from "@portable-devshell/shared";
 
@@ -513,6 +517,117 @@ test("instance config change semantics distinguish hot and restart-bound fields"
         "logs.retentionDays",
     ]);
     assert.equal(configInstanceRequiresRestart(previous, restart), true);
+});
+
+test("security.remote parses wildcard or array, normalizes defaults, validates entries, and drives ACL helpers", () => {
+    const defaulted = normalizeConfigInstanceDraft({
+        name: "local-one",
+        provider: "local",
+    });
+    assert.deepEqual(defaulted.security, { mode: "disabled", remote: ["*"] });
+
+    const wildcardString = parseConfigDraft({
+        instances: [
+            {
+                name: "local-one",
+                provider: "local",
+                security: { remote: " * " },
+            },
+        ],
+    });
+    const normalizedWildcard = normalizeConfigDraft(wildcardString);
+    assert.deepEqual(normalizedWildcard.instances[0]?.security.remote, ["*"]);
+    validateConfigSemantics(normalizedWildcard);
+
+    const allowlist = normalizeConfigDraft(
+        parseConfigDraft({
+            instances: [
+                {
+                    name: "local-one",
+                    provider: "local",
+                    security: {
+                        mode: "workspace",
+                        remote: [" remote-a ", "remote-b", "remote-a"],
+                    },
+                },
+            ],
+        }),
+    );
+    assert.deepEqual(allowlist.instances[0]?.security, {
+        mode: "workspace",
+        remote: ["remote-a", "remote-b"],
+    });
+    validateConfigSemantics(allowlist);
+
+    const collapsed = normalizeConfigInstanceDraft({
+        name: "local-one",
+        provider: "local",
+        security: { remote: ["remote-a", "*"] },
+    });
+    assert.deepEqual(collapsed.security.remote, ["*"]);
+
+    const deniedPatch = applyConfigInstancePatch(defaulted, {
+        security: { remote: [] },
+    });
+    const normalizedDenied = normalizeConfigInstanceDraft(deniedPatch);
+    assert.deepEqual(normalizedDenied.security.remote, []);
+
+    const view = toConfigView({
+        ...allowlist,
+        instances: [normalizedDenied],
+    });
+    assert.deepEqual(view.instances[0]?.security, {
+        effectiveMode: "disabled",
+        mode: "disabled",
+        remote: [],
+    });
+
+    assert.equal(isRemoteInstanceAllowed("local-one", "local-one", []), true);
+    assert.equal(isRemoteInstanceAllowed("local-one", "remote-a", []), false);
+    assert.equal(isRemoteInstanceAllowed("local-one", "remote-a", ["remote-a"]), true);
+    assert.equal(isRemoteInstanceAllowed("local-one", "remote-b", ["remote-a"]), false);
+    assert.equal(isRemoteInstanceAllowed("local-one", "remote-b", ["*"]), true);
+    assert.equal(hasRemoteInstanceAccess([]), false);
+    assert.equal(hasRemoteInstanceAccess(["remote-a"]), true);
+    assert.equal(canCreateRemoteInstance(["*"]), true);
+    assert.equal(canCreateRemoteInstance(["remote-a"]), false);
+    assert.equal(canCreateRemoteInstance([]), false);
+
+    assertConfigIssue(
+        () =>
+            parseConfigDraft({
+                instances: [
+                    {
+                        name: "local-one",
+                        provider: "local",
+                        security: { remote: "remote-a" },
+                    },
+                ],
+            }),
+        "parse",
+        ["instances", 0, "security", "remote"],
+        "config.security.remoteInvalid",
+    );
+
+    assertConfigIssue(
+        () =>
+            validateConfigSemantics(
+                normalizeConfigDraft(
+                    parseConfigDraft({
+                        instances: [
+                            {
+                                name: "local-one",
+                                provider: "local",
+                                security: { remote: ["prod-*"] },
+                            },
+                        ],
+                    }),
+                ),
+            ),
+        "semantic",
+        ["instances", 0, "security", "remote", 0],
+        "config.security.remoteInvalid",
+    );
 });
 
 function assertConfigIssue(

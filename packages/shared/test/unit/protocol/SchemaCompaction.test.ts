@@ -195,3 +195,37 @@ test("AgentTaskHandleRegistry maps short integer handles, preserves cursors, and
     );
     assert.throws(() => registry.resolveReference(0), /Invalid task handle/u);
 });
+
+test("AgentTaskHandleRegistry scopes handles by (instance, taskId), auto-fills missing instance, and rejects mismatches", () => {
+    const registry = new AgentTaskHandleRegistry();
+    const localBuild = registry.register("build", "c-local", true);
+    const boxABuild = registry.register("build", "c-a", true, "box-a");
+    const boxBBuild = registry.register("build", "c-b", true, "box-b");
+
+    assert.equal(localBuild.id, 1);
+    assert.equal(localBuild.instance, undefined);
+    assert.equal(boxABuild.id, 2);
+    assert.equal(boxABuild.instance, "box-a");
+    assert.equal(boxBBuild.id, 3);
+    assert.equal(boxBBuild.instance, "box-b");
+
+    // Re-registering same (instance, taskId) deduplicates without colliding across hosts
+    assert.equal(registry.register("build", "c-a2", true, "box-a").id, 2);
+    assert.equal(registry.getById(2)?.cursor, "c-a2");
+    assert.equal(registry.getById(3)?.cursor, "c-b");
+
+    // Omitting instance on remote handle resolves to its bound instance
+    const resolvedA = registry.resolveReference(2);
+    assert.equal(resolvedA.taskId, "build");
+    assert.equal(resolvedA.instance, "box-a");
+
+    // Explicit conflicting instance throws instead of misrouting
+    assert.throws(
+        () => registry.resolveReference(2, "box-b"),
+        /Task handle 2 belongs to instance "box-a", not "box-b"/u,
+    );
+    assert.throws(
+        () => registry.resolveReference(1, "box-a"),
+        /Task handle 1 belongs to the primary instance, not "box-a"/u,
+    );
+});

@@ -1,31 +1,34 @@
 # portable-devshell 文档
 
-这套文档以 `1.0.0-rc.1` 候选版本的运行模型为基线，发行后的开发分支将继续推进版本。Beta 早期缺陷报告、测试矩阵和历史 Release Note 保留原始版本与日期，不能代替当前 HEAD 的验收结论。历史提交中的旧工具名、旧 Workspace 生命周期、旧 MCP session 假设和旧 tmux handoff 时长不作为现行契约。
+这套文档以 1.1.0 源码及其现行运行模型为基线；已发布版本和资产以 GitHub Release 为准。Beta/RC 缺陷报告、测试矩阵、历史验收记录和旧 Release Note 保留原始版本与日期，不能代替当前 HEAD 的验收结论。历史工具名、旧 Workspace 生命周期、旧 MCP session 假设和旧 tmux handoff 时长不作为现行契约。
 
 ## 从这里开始
 
 - [安装与升级](getting-started/installation.md)：Release 安装、源码安装、升级、PATH 和卸载。
 - [快速开始](getting-started/quickstart.md)：启动 Control、创建 instance、验证 worker 与 MCP。
-- [客户端接入](getting-started/clients.md)：Codex、Claude Code、ChatGPT 等 MCP Host 的接入边界。
+- [客户端接入](getting-started/clients.md)：Codex、Claude Code、ChatGPT、Gemini Web、agy 等 MCP Host 的接入边界。
+- [Agent 接入](getting-started/agent.md)：Pi 原生工具投影、Code Mode、约束解码与通用 MCP Shim。
 
 ## 核心概念
 
 - [系统架构](concepts/architecture.md)：Control、Core、Worker、provider 与 HTTP host 的职责边界。
 - [MCP](concepts/mcp.md)：endpoint、transport、认证、工具 catalog、兼容策略和长调用 transport。
 - [Context](concepts/context.md)：内部 Context、external binding、workspace attachment 与生命周期。
-- [Workspace](concepts/workspace.md)：MCP App、Goal、Todo、Wait、Approval 和模型 re-entry。
+- [Workspace](concepts/workspace.md)：MCP App、Goal、Agent Memory、Comment、Wait、Approval 和模型 re-entry。
 
 ## 工具
 
 - [文件工具](tools/file.md)：读取视图、搜索、隐式快照和有序 change set 编辑。
-- [Process 与终端工具](tools/process.md)：managed task、persistent pane、阻塞等待和 durable handoff。
+- [Process 与终端工具](tools/process.md)：统一 Pipe / PTY task、持久终端、人机接管、阻塞等待和 durable handoff。
+- [Code Mode](tools/code.md)：QuickJS-NG、CLI、模型入口、对象发现与程序化编排。
+- [Browser Use](tools/browser.md)：独立浏览器扩展、runtime、profile、Screencast 和人机操作。
 - [Artifact](tools/artifacts.md)：Artifact 读取、图片、分享与跨实例传输。
 - [运行时 Debug Patch](tools/debug.md)：本地 owner-only、Context-scoped、可回滚运行时补丁。
 - [Agent Skills](tools/skills.md)：project / managed / global 三层 catalog 与 lazy loading。
 
 ## 运维与部署
 
-- [Control 管理面](operations/control-plane.md)：CLI/TUI/Web、overview、watch、audit、Todo 与 instance 管理。
+- [Control 管理面](operations/control-plane.md)：CLI/TUI/Web、overview、watch、audit、Goal 与 instance 管理。
 - [配置与运行目录](operations/configuration.md)：Control/instance 配置、路径、CLI 管理面和 worker target。
 - [安全、审批与 Secret 扫描](operations/security.md)：ToolCall Review/Rewrite、workspace security、Secret 输入展开/输出 masking 与扫描。
 - [OAuth 与公网暴露](operations/oauth.md)：OAuth 资源服务器、审批和代理要求。
@@ -40,11 +43,13 @@
 - [Testspace](development/testspace.md)：完整本地 DevShell + MCP connector 测试环境。
 - [验收与发布门禁](development/acceptance.md)：测试入口、发布前检查与 CI 约束。
 - [RC 前收口状态](development/rc-preflight.md)：区分历史提交和当前工作树的功能链证据、交互修复与未解除的发布门禁。
-- [Beta.2 Release Note](releases/v1.0.0-beta.2.md)：beta.2 历史变更说明；当前开发版本与 RC 进度以此文档上方的收口状态为准。
+- [1.1.0 Release Note](releases/v1.1.0.md)：相对 1.0.0 的功能、兼容性与发行边界。
+- [1.0.0 Release Note](releases/v1.0.0.md)：上一正式稳定版的历史发行说明。
 - [Version 与 Compatibility Lifecycle](development/compatibility.md)：产品版本、Protocol、Extension API、persistent schema、update 与 migrate 的独立版本和兼容边界。
 - [Extension 架构与 ABI 设计](development/extension-design.md)：Capability、Extension Point、generation ownership，以及各 domain 的 public Extension API 边界。
 - [Extension Database Capability](development/extension-database.md)：由 Host 持有的 SQLite 连接、事务租约、数据库路径隔离与 Generation 退役。
-- [DevShell Code Mode 设计与实施方案](development/code-mode-design.md)：基于 QuickJS-NG 的统一程序化交互接口（`devshell code`）、对象模型、`code.objects` Extension Point 与分阶段实施路线。
+- [DevShell Code Mode 设计与实施方案](development/code-mode-design.md)：基于 QuickJS-NG 的统一程序化交互接口（`devshell code`）、对象模型、`code.objects` Extension Point 与历史实施阶段。
+- [端点 Remote 支持、多租户 ACL 与默认 Code Mode 设计方案](development/endpoint-remote-design.md)：`environ_info`/`environ_remote` 成对契约、跨 Instance ACL（`security.remote`）、自动端点远程默认 `homeDirectory`、Control 底层透传分层与 Pi `file_edit` Freeform 首行 `instance:` 规范。
 - [Transport 通信协议](development/transport-protocol.md)：当前 Provider / Carrier → Channel → Frame `envelope` service → Endpoint/Route → Envelope → Rpc/Event/Stream Packet、流控与 Reverse 边界。
 
 ## 文档约定

@@ -133,14 +133,18 @@ export type ExtensionSandboxCapabilityOperation =
 export type ExtensionSandboxInterfaceOperation =
     | "secret.environment"
     | "cli.context.instanceReference"
+    | "cli.context.resolveInstanceTarget"
     | "cli.readInput"
     | "cli.requestInput"
     | "cli.writeStderr"
-    | "cli.writeStdout";
+    | "cli.writeStdout"
+    | "code.context.resolveInstanceTarget";
 
 export interface ExtensionSandboxWorkerSessionDescriptor {
     environment: ExtensionWorkerEnvironment;
     instance: string;
+    modelExtensions?: readonly string[];
+    remoteAccess?: boolean;
     sessionId: string;
     tools: readonly ExtensionWorkerToolDefinition[];
     workspace: string;

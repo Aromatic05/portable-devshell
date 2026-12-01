@@ -239,6 +239,34 @@ function createCliSandboxModelContext(
                 ...(handle === undefined ? {} : { handle }),
             };
         },
+        resolveInstanceTarget: async (
+            target: string,
+            options?: { autoAttach?: boolean },
+        ) => {
+            const result = await context.requestInterface(
+                "cli.context.resolveInstanceTarget",
+                {
+                    ...(options?.autoAttach === true
+                        ? { autoAttach: true }
+                        : {}),
+                    target,
+                },
+            );
+            if (result === undefined) return undefined;
+            const value = readRecord(
+                result,
+                "cli.context.resolveInstanceTarget result",
+            );
+            const instance = readString(value.instance, "instance");
+            const workspace =
+                value.workspace === undefined
+                    ? undefined
+                    : readString(value.workspace, "workspace");
+            return {
+                instance,
+                ...(workspace === undefined ? {} : { workspace }),
+            };
+        },
     });
 }
 
@@ -306,6 +334,26 @@ function createCliModelInterfacePort(
                           ...(reference.handle === undefined
                               ? {}
                               : { handle: reference.handle }),
+                      };
+            }
+            if (operation === "cli.context.resolveInstanceTarget") {
+                const value = readRecord(
+                    input,
+                    "cli.context.resolveInstanceTarget",
+                );
+                const target = readString(value.target, "target");
+                const autoAttach = value.autoAttach === true;
+                const resolved =
+                    await invocation.context.resolveInstanceTarget?.(target, {
+                        autoAttach,
+                    });
+                return resolved === undefined
+                    ? undefined
+                    : {
+                          instance: resolved.instance,
+                          ...(resolved.workspace === undefined
+                              ? {}
+                              : { workspace: resolved.workspace }),
                       };
             }
             if (ioPort !== undefined)

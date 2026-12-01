@@ -32,11 +32,20 @@ export interface CliModelInstanceReference {
     readonly handle?: string;
 }
 
+export interface CliModelInstanceTargetResolution {
+    readonly instance: string;
+    readonly workspace?: string;
+}
+
 /** Read-only Context projection available only to a model CLI invocation. */
 export interface CliModelCommandContext {
     instanceReference(
         instance: string,
     ): Promise<CliModelInstanceReference | undefined>;
+    resolveInstanceTarget?(
+        target: string,
+        options?: { autoAttach?: boolean },
+    ): Promise<CliModelInstanceTargetResolution | undefined>;
 }
 
 /** Invocation state for a human/native CLI command. */

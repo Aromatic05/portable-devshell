@@ -22,9 +22,15 @@ export interface AgentModelToolDefinition {
  * Agent Extension). The provider layer deliberately does not know how Control acquires or
  * authorizes the underlying Worker connection.
  */
+export interface AgentToolSkillPolicy {
+    readonly allowedExtensions?: readonly string[];
+    readonly remoteAccess?: boolean;
+}
+
 export interface AgentToolSession {
     /** Settles when the host-owned Worker session can no longer be used. */
     readonly closed: Promise<void>;
+    readonly skillPolicy?: AgentToolSkillPolicy;
     readonly target: AgentWorkerTarget;
     /** Agent-owned model-facing projection of the canonical Worker catalog. */
     readonly modelTools: readonly AgentModelToolDefinition[];

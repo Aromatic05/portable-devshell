@@ -1,5 +1,6 @@
-import type {
-    ControlInstanceConfig,
+import {
+    resolveRemoteInstanceAcl,
+    type ControlInstanceConfig,
 } from "@portable-devshell/shared";
 
 export interface InstanceConfig {
@@ -11,6 +12,8 @@ export interface InstanceConfig {
     readonly modelExtensions: readonly string[];
     readonly name: string;
     readonly provider: ControlInstanceConfig["provider"];
+    readonly remoteAcl?: readonly string[];
+    readonly securityMode?: ControlInstanceConfig["security"]["mode"];
 }
 
 export function toInstanceConfig(
@@ -25,5 +28,7 @@ export function toInstanceConfig(
         modelExtensions: [...config.extensions.model],
         name: config.name,
         provider: config.provider,
+        remoteAcl: [...resolveRemoteInstanceAcl(config.security.remote)],
+        securityMode: config.security.mode,
     };
 }

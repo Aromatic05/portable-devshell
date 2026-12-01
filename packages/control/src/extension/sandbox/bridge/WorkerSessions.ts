@@ -64,6 +64,12 @@ export class ExtensionSandboxWorkerSessions {
         return {
             environment: opened.environment,
             instance: opened.instance,
+            ...(opened.modelExtensions === undefined
+                ? {}
+                : { modelExtensions: [...opened.modelExtensions] }),
+            ...(opened.remoteAccess === undefined
+                ? {}
+                : { remoteAccess: opened.remoteAccess }),
             sessionId,
             tools: opened.listTools(),
             workspace: opened.workspace,

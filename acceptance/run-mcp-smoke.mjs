@@ -26,7 +26,8 @@ try {
     ]);
     for (const tool of statelessTools) {
         assert.equal(Object.hasOwn(tool.inputSchema.properties, "ctxId"), false);
-        assert.equal(Object.hasOwn(tool.inputSchema.properties, "instance"), false);
+        assert.equal(Object.hasOwn(tool.inputSchema.properties, "instance"), true);
+        assert.equal((tool.inputSchema.required ?? []).includes("instance"), false);
         assert.equal(tool._meta?.ui, undefined);
     }
     const statelessBash = statelessTools.find(({ name }) => name === "bash_run");

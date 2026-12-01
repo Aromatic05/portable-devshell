@@ -20,11 +20,13 @@ import type {
 } from "./Model.js";
 
 export interface ToolCallOptions {
+    autoRemote?: boolean;
     ctxId?: string;
     onProgress?(progress: JsonValue): void;
     operationId?: string;
     recording?: "caller" | "host";
     signal?: AbortSignal;
+    source?: "mcp";
 }
 
 export interface ToolTransport {
@@ -64,6 +66,7 @@ export function createToolTransport(
             }),
         callStreaming: async (toolName, input, workspace, options = {}) => {
             const stream = await port.open("callStream", {
+                ...(options.autoRemote === true ? { autoRemote: true } : {}),
                 ...(options.ctxId === undefined ? {} : { ctxId: options.ctxId }),
                 input,
                 ...(options.operationId === undefined
@@ -72,6 +75,9 @@ export function createToolTransport(
                 ...(options.recording === undefined
                     ? {}
                     : { recording: options.recording }),
+                ...(options.source === undefined
+                    ? {}
+                    : { source: options.source }),
                 toolName,
                 workspace,
             } satisfies JsonValue, options.signal);

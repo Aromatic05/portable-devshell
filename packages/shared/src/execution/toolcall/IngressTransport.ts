@@ -187,6 +187,11 @@ function readIngress(value: unknown): {
         if (context[key] !== undefined && typeof context[key] !== "string")
             throw new TypeError(`Invalid ToolCall ingress context ${key}.`);
     if (
+        context.autoRemote !== undefined &&
+        typeof context.autoRemote !== "boolean"
+    )
+        throw new TypeError("Invalid ToolCall ingress context autoRemote.");
+    if (
         context.contextMode !== undefined &&
         context.contextMode !== "explicit" &&
         context.contextMode !== "openai-session" &&

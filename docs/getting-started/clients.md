@@ -13,7 +13,9 @@ DevShell 通过 SDK 提供 2026-07-28 协议和受支持的旧 Streamable HTTP �
 
 1. **网络可达性**：Host 能否访问 endpoint；
 2. **认证**：`none`、静态 bearer 或 OAuth；
-3. **Context selector**：由 URL 决定，通用客户端使用 `explicit`，ChatGPT 使用 `openai-session`。
+3. **Context selector**：由 URL 决定，通用客户端使用 `explicit`，ChatGPT 使用 `openai-session`，agy 使用 `agy-session`；只需绝对路径基础工具时使用 `stateless`。
+
+通用客户端使用 explicit 等轻量 MCP 路由时，需要按 `content` 文本读取结果（不是旧版重复的 `structuredContent`），保留返回的 ctxId、task 和 cursor。Pi 原生接入及自动管理 ctxId 的 MCP Shim 见 [Agent 接入](agent.md)。
 
 ## Codex
 
@@ -121,7 +123,7 @@ OpenAI workspace 管理员可能需要先审核/发布自定义 App。后续 MCP
 
 已有 ChatGPT connector 保持原 URL。原先使用裸 URL、但不发送 OpenAI 会话 metadata 的客户端，应改为 `/explicit`；OAuth 客户端换 URL 后需授权新 resource。实例 TOML 不再配置 `contextMode`。详见 [Context](../concepts/context.md)。
 
-`/stateless` 不需要先调用 `environ_info`。直接调用全部 8 个 Bash、File、Task、Terminal 基础工具，提供 Worker 绝对路径；`bash_run` 及创建 terminal 时的 `cwd` 必填。搜索、任务与终端后续调用使用 cursor 或 task/terminal ID。详见 [MCP](../concepts/mcp.md#context-selector)。
+`/stateless` 不需要先调用 `environ_info`（成对隐藏 `environ_info` 与 `environ_remote`，且不提供 `code_eval`）。直接调用全部 8 个 Bash、File、Task、Terminal 基础工具，提供目标 Worker 绝对路径；`bash_run` 及创建 terminal 时的 `cwd` 必填；入口 `[security].remote` 允许时可通过可选 `instance` 参数直接跨机路由到目标 Instance 的 stateless 作用域。搜索、任务与终端后续调用使用 cursor 或 task/terminal ID。详见 [MCP](../concepts/mcp.md#context-selector)。
 
 ## OAuth 与刷新
 

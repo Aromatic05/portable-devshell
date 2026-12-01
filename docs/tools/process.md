@@ -17,13 +17,15 @@ Process Host 是每个 Instance 内独立于 Worker 请求生命周期的进程�
 - `cwd` 与 `env` 保留 shell 执行契约。
 - `timeoutMs`、`maxCaptureBytes`、`stdin`、`keepStdin`、`tty` 已从 `bash_run` 契约移除。
 
-Worker 内部仍返回完整的 `BashRunOutput`；MCP 与 Agent 的模型结果使用精简投影：
+Worker 内部仍返回完整的 `BashRunOutput`。OpenAI App 模式使用结构化结果投影；explicit、agy-session、stateless 及 Agent 的模型结果使用精简文本投影。以下列出语义字段（不是所有入口共有的 JSON wire shape）：
 
 - 正常完成：`exitCode`、`durationMs`、非空 `stdout` / `stderr`。例如 `{"exitCode":0,"durationMs":12,"stdout":"hello\n"}`。
 - 运行中：`task` 是任务 ID 字符串，`cursor` 是不透明续读位置，可直接传给 `task_input`。正常运行没有 `exitCode` 或异常 `termination`。人工接管、全屏状态和 durable Wait 分离仅在实际发生时返回 `humanControl`、`alternateScreen`、`detached`（分别为 true）。
 - 异常终止：保留 `termination`（例如 `signaled`、`timeout`）及可用的 `termSignal`；不重复返回 `timedOut`。正常等待原因和输入参数回显不再向模型展示。
 - 输出不完整：保留对应 `stdoutTruncated` / `stderrTruncated`、字节计数、可用恢复路径和任务续读引用。若恢复 Artifact 本身也不完整，以 `stdoutArtifactTruncated` / `stderrArtifactTruncated` 标识；原始 Artifact 元数据不暴露给模型。恢复路径仍使用 `file_read` 读取。
-- 以上仅影响 `bash_run` 和 `task_input` 的模型结果；`task_manage(command="create")` 仍返回原来的任务描述符，Worker、审计、MCP App 和底层执行协议不变。
+- `task_manage(command="create")` 仍提供原任务描述符；轻量文本路由中该结果呈现为 JSON 文本。模型投影不改变底层 Worker RPC、审计和 Terminal Stream 数据。
+
+在轻量 MCP 中，运行中的任务使用 `task=process-…`、`cursor="…"` 等文本字段，正常完成使用 `exitCode=0` 和 `stdout:` / `stderr:` 区块。Pi 与 Agent MCP Shim 可使用会话内整数 task handle，并默认管理续读 cursor；这些 handle 不是 Worker 的全局任务 ID。详见 [Agent 接入](../getting-started/agent.md)。
 
 ## 交互与轮询：`task_input`
 
@@ -33,15 +35,15 @@ Worker 内部仍返回完整的 `BashRunOutput`；MCP 与 Agent 的模型结果�
 {"task":"process-…","input":["echo hello","Enter"],"waitMs":5000}
 ```
 
-- 省略 `input` 或传入 `[]`（或旧格式 `""`）时只轮询/等待新输出而不写入输入；此时可用于 Pipe 命令或 PTY 命令。
+- 省略 `input` 或传入 `[]` 时只轮询/等待新输出而不写入输入；此时可用于 Pipe 命令或 PTY 命令。
 - `input` 为 `tmux send-keys` 风格的 token 数组（元素间不自动插入空格）：
   - 精确匹配为独立元素的按键名会被编码为对应终端字节序列，区分大小写：常用键 `Enter`（`0x0d`）、`Tab`、`BTab` / `S-Tab`、`Space`、`BSpace` / `Backspace`、`Escape` / `Esc`、`Up`/`Down`/`Left`/`Right`、`Home`/`End`、`PPage`/`PageUp`、`NPage`/`PageDown`、`Insert`/`IC`、`Delete`/`DC`、`F1`–`F12`，以及 `C-` / `M-` / `S-` 修饰组合（如 `C-c`、`C-d`、`C-u`、`C-Space`、`M-b`、`M-Enter`、`C-Left`、`S-Up`）；
   - 其余字符串（包括普通命令、多行文本、以及未命中键名表的文本如 `"enter"` / `"end"` / `"echo End"` / `"C-style"`）按原始 UTF-8 字节原样写入；
   - 设置 `literal: true`（等价于 `tmux send-keys -l`）可跳过所有键名解析，把数组全部元素原样按 UTF-8 写入；
-  - Worker 内部同时向后兼容直接传入旧格式 `input: string`（原样按 UTF-8 字节写入）。
+  - 模型公开 Schema 使用字符串数组；Worker 内部仍可兼容旧 `input: string`，但客户端不应依赖这一内部兼容入口。
   - 要求目标为 `pty: true` 启动的 PTY 任务或 `task_manage` 创建的持久终端，非 PTY 的 Pipe 命令会拒绝非空输入。
 - `cursor` 为绑定到单个任务的不透明字符串，只能和返回它的任务 ID 一起使用（来自 `bash_run`、`task_manage(command="create")` 或上一次 `task_input`）。写入非空 `input` 但省略 `cursor` 时，默认从当前输出尾部开始采集，避免重放整个终端历史；纯读省略 `cursor` 时会从第 0 字节重放全部历史，因此轮询时应始终传回上次返回的 `cursor`。
-- `waitMs` 控制等待时长，默认 `5000`（5 秒）；未指定 `untilExit: true` 时在收到新输出后会短暂聚合（150ms，且总聚合延长不超过 600ms 防止持续日志流拖满 `waitMs`）以减少流式输出轮询风暴。
+- `waitMs` 控制等待时长，默认 `5000`（5 秒）；未指定 `untilExit: true` 时在收到非输入回显的新输出后会短暂聚合（150ms，且总聚合延长不超过 600ms 防止持续日志流拖满 `waitMs`）以减少流式输出轮询风暴。
 - `untilExit: true` 等待非持久任务退出（不可用于持久交互终端，因为持久终端退出会自动重启）；否则在新输出可用或达到 `waitMs` 时返回。
 - 若向已退出的 PTY 任务写入非空 `input`，会返回 `process.exited`（仍可省略 `input` 读取已保留输出）。
 - 原 `eof` 与 `timeMs` 参数已移除，返回结构同为 `BashRunOutput`。

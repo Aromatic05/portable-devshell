@@ -7,6 +7,32 @@ export type ControlMcpAuthMode = "none" | "oauth2" | "token";
 export type ControlMcpOAuth2ApprovalMode = "token" | "tui";
 export type ControlWebAuthMode = "none" | "oauth2" | "token";
 export type ControlSecurityMode = "disabled" | "workspace";
+export type ControlSecurityRemoteInput = "*" | string[];
+export const DEFAULT_REMOTE_INSTANCE_ACL = ["*"] as const;
+
+export function resolveRemoteInstanceAcl(
+    remote?: readonly string[],
+): readonly string[] {
+    return remote ?? DEFAULT_REMOTE_INSTANCE_ACL;
+}
+
+export function isRemoteInstanceAllowed(
+    entryInstance: string,
+    targetInstance: string,
+    remoteAcl?: readonly string[],
+): boolean {
+    if (targetInstance === entryInstance) return true;
+    const acl = resolveRemoteInstanceAcl(remoteAcl);
+    return acl.includes("*") || acl.includes(targetInstance);
+}
+
+export function hasRemoteInstanceAccess(remoteAcl?: readonly string[]): boolean {
+    return resolveRemoteInstanceAcl(remoteAcl).length > 0;
+}
+
+export function canCreateRemoteInstance(remoteAcl?: readonly string[]): boolean {
+    return resolveRemoteInstanceAcl(remoteAcl).includes("*");
+}
 export interface ControlInstanceLogsConfig {
     eventBufferSize?: number;
     maxBytes?: number;
@@ -52,6 +78,7 @@ export interface ControlInstanceWorkspaceConfig {
 }
 export interface ControlInstanceSecurityConfig {
     mode: ControlSecurityMode;
+    remote?: string[];
 }
 export interface ControlExecutionConfig {
     environment?: {
@@ -186,6 +213,7 @@ export interface ConfigNormalizeContext {
     defaultMcpEnabled: boolean;
     defaultModelExtensions: readonly string[];
     defaultSecurityMode: ControlSecurityMode;
+    defaultSecurityRemote?: readonly string[];
 }
 export const defaultConfigNormalizeContext: ConfigNormalizeContext = {
     containerPresets: [
@@ -198,6 +226,7 @@ export const defaultConfigNormalizeContext: ConfigNormalizeContext = {
     defaultMcpEnabled: true,
     defaultModelExtensions: ["artifact", "comment", "instance", "mcp", "recall", "secret", "skill"],
     defaultSecurityMode: "disabled",
+    defaultSecurityRemote: DEFAULT_REMOTE_INSTANCE_ACL,
 };
 export const MASKED_CONFIG_TOKEN = "********";
 export const minimumAuditStorageBytes = 1024 * 1024;
@@ -339,6 +368,7 @@ export interface ConfigInstanceDraft {
     provider: ControlProviderKind;
     security?: {
         mode?: ControlSecurityMode;
+        remote?: ControlSecurityRemoteInput;
     };
     ssh?: {
         command?: string;
@@ -420,6 +450,7 @@ export interface ConfigInstancePatch {
     provider?: ControlProviderKind;
     security?: {
         mode?: ControlSecurityMode;
+        remote?: ControlSecurityRemoteInput;
     };
     ssh?: ConfigNullable<{
         command?: string;
@@ -522,6 +553,7 @@ export type ConfigInstanceView = ControlInstanceConfig extends infer T
               security: {
                   effectiveMode: ControlSecurityMode;
                   mode: ControlSecurityMode;
+                  remote: string[];
               };
           }
         : never

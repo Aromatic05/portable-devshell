@@ -20,6 +20,20 @@ await withTestspaceControlConnection(state.runtimeDirectory, async (shared, endp
     });
 });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const textOf = result => (result?.content ?? []).filter(entry => entry.type === "text").map(entry => entry.text).join("\n");
+const parseCtxId = result => typeof result?.structuredContent?.ctxId === "string"
+    ? result.structuredContent.ctxId
+    : textOf(result).match(/^ctxId=([^\s]+)$/mu)?.[1];
+const parseBashResult = result => {
+    if (result?.structuredContent && typeof result.structuredContent.exitCode === "number") {
+        return { exitCode: result.structuredContent.exitCode, stdout: String(result.structuredContent.stdout ?? "") };
+    }
+    const text = textOf(result);
+    const exitMatch = text.match(/\bexitCode=(\d+)\b/u);
+    const exitCode = exitMatch ? Number(exitMatch[1]) : (result?.isError ? 1 : 0);
+    const stdoutMatch = text.match(/(?:^|\n)stdout[^:\n]*:\n([\s\S]*?)(?=\n(?:stderr[^:\n]*:|stdoutTruncated=|stdoutProjectionClipped=|task=|cursor=)|$)/u);
+    return { exitCode, stdout: stdoutMatch?.[1] ?? "" };
+};
 const client = new Client({ name: "browser-product", version: "1.0.0" }, { versionNegotiation: { mode: "auto" } });
 let connected = false;
 let ctxId;
@@ -30,7 +44,7 @@ for (let attempt = 0; attempt < 20; attempt++) {
             connected = true;
         }
         const environment = await client.callTool({ name: "environ_info", arguments: { workspace } });
-        ctxId = environment.structuredContent?.ctxId;
+        ctxId = parseCtxId(environment);
         if (!environment.isError && typeof ctxId === "string") break;
     } catch (error) {
         if (attempt === 19) throw error;
@@ -46,9 +60,9 @@ const browser = async (...argv) => {
     if ("waitMs" in schema) args.waitMs = 30000;
     if ("timeoutMs" in schema) args.timeoutMs = 30000;
     const result = await client.callTool({ name: "bash_run", arguments: args });
-    const data = result.structuredContent ?? {};
+    const data = parseBashResult(result);
     assert.equal(data.exitCode, 0, command + ": " + JSON.stringify(result).slice(0, 1500));
-    return String(data.stdout ?? "");
+    return data.stdout;
 };
 process.env.PLAYWRIGHT_BROWSERS_PATH = join(runtime, "browsers");
 const { chromium } = await import(pathToFileURL(join(runtime, "node_modules/playwright/index.mjs")).href);

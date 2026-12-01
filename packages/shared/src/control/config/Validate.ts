@@ -77,7 +77,27 @@ function validateInstance(
     validateApprovalPolicy(instance, base);
     validateContainer(instance, base);
     validateModelExtensions(instance, base);
+    validateSecurityRemote(instance, base);
     validateMcpAuth(instance, base);
+}
+
+function validateSecurityRemote(
+    instance: ControlInstanceConfig,
+    base: readonly (string | number)[],
+): void {
+    const remote = instance.security.remote;
+    if (remote === undefined) return;
+    for (const [index, entry] of remote.entries()) {
+        if (entry === "*") continue;
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(entry)) {
+            throw configInputError(
+                "semantic",
+                [...base, "security", "remote", index],
+                "config.security.remoteInvalid",
+                'must be "*" or a valid instance name',
+            );
+        }
+    }
 }
 
 function validateModelExtensions(

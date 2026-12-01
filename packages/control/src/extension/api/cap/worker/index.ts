@@ -10,8 +10,14 @@ import type {
     ExtensionWorkerToolDefinition,
 } from "@portable-devshell/extension/worker";
 import {
-    createToolCallIngressTransport, openToolSessionTransport,
-    type Endpoint, type JsonValue, type OwnedToolSession, type ToolCallIngressPort,
+    AutoContextSession,
+    createToolCallIngressTransport,
+    hasRemoteInstanceAccess,
+    openToolSessionTransport,
+    type Endpoint,
+    type JsonValue,
+    type OwnedToolSession,
+    type ToolCallIngressPort,
 } from "@portable-devshell/shared";
 
 import type { InstanceRegistry } from "../../../../instance/Api.js";
@@ -24,6 +30,13 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
     readonly #extensionId: string;
     readonly #instances: InstanceRegistry;
     readonly #recording: "host" | "caller";
+    readonly #ensureAutoContext?: (instance: string, workspace: string) => Promise<string>;
+    readonly #resolveAutoRemote?: (
+        ctxId: string,
+        entryInstance: string,
+        targetInstance: string,
+        signal?: AbortSignal,
+    ) => Promise<string>;
     readonly #validateContext?: (ctxId: string, instance: string, workspace: string) => Promise<void>;
     readonly #sessions = new Set<ExtensionWorkerSessionControl>();
     readonly #opening = new Set<{ instance: string; promise: Promise<ExtensionWorkerSession> }>();
@@ -37,6 +50,13 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
         extensionId: string;
         instances: InstanceRegistry;
         recording: "host" | "caller";
+        ensureAutoContext?: (instance: string, workspace: string) => Promise<string>;
+        resolveAutoRemote?: (
+            ctxId: string,
+            entryInstance: string,
+            targetInstance: string,
+            signal?: AbortSignal,
+        ) => Promise<string>;
         validateContext?: (ctxId: string, instance: string, workspace: string) => Promise<void>;
     }) {
         this.#endpoint = options.endpoint;
@@ -44,6 +64,8 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
         this.#extensionId = options.extensionId;
         this.#instances = options.instances;
         this.#recording = options.recording;
+        this.#ensureAutoContext = options.ensureAutoContext;
+        this.#resolveAutoRemote = options.resolveAutoRemote;
         this.#validateContext = options.validateContext;
     }
 
@@ -123,21 +145,35 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
 
     async #open(instance: Instance, input: ExtensionWorkerOpenInput): Promise<ExtensionWorkerSession> {
         const sessionId = randomUUID();
+        const autoManaged = input.ctxId === undefined && this.#ensureAutoContext !== undefined;
+        let effectiveCtxId = input.ctxId;
+        if (autoManaged) {
+            effectiveCtxId = await this.#ensureAutoContext!(
+                instance.config.name,
+                input.workspace,
+            );
+        }
         const opened = await openToolSessionTransport(this.#endpoint, instance.config.name, {
             generation: instance.lifecycle.generation,
             sessionId,
             context: {
                 source: "extension", extensionId: this.#extensionId, workspace: input.workspace,
-                ...(input.ctxId === undefined ? {} : { ctxId: input.ctxId }),
+                ...(effectiveCtxId === undefined ? {} : { ctxId: effectiveCtxId }),
             },
             recording: this.#recording,
         });
         const session = new ExtensionWorkerSessionControl({
-            ctxId: input.ctxId,
+            ctxId: effectiveCtxId,
+            ensureAutoContext: autoManaged ? this.#ensureAutoContext : undefined,
             extensionId: this.#extensionId,
             instance,
             opened,
             ingress: createToolCallIngressTransport(this.#endpoint, opened.binding),
+            remoteIngress:
+                this.#resolveAutoRemote === undefined
+                    ? undefined
+                    : createToolCallIngressTransport(this.#endpoint),
+            resolveAutoRemote: this.#resolveAutoRemote,
             onClosed: (closed) => this.#sessions.delete(closed),
             recording: this.#recording,
         });
@@ -165,14 +201,17 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
 class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
     readonly environment: ExtensionWorkerEnvironment;
     readonly instance: string;
+    readonly modelExtensions: readonly string[];
+    readonly remoteAccess: boolean;
     readonly workspace: string;
     readonly #instance: Instance;
     readonly #onClosed: (session: ExtensionWorkerSessionControl) => void;
-    readonly #ctxId?: string;
+    readonly #session: AutoContextSession;
     readonly #extensionId: string;
     readonly #recording: "host" | "caller";
     readonly #release: () => Promise<void>;
     readonly #ingress: ToolCallIngressPort;
+    readonly #remoteIngress?: ToolCallIngressPort;
     readonly #tools: readonly ExtensionWorkerToolDefinition[];
     readonly #controller = new AbortController();
     readonly #closedSignal: Promise<void>;
@@ -183,10 +222,18 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
 
     constructor(options: {
         ctxId?: string;
+        ensureAutoContext?: (instance: string, workspace: string) => Promise<string>;
         extensionId: string;
         instance: Instance;
         opened: OwnedToolSession & { close(): Promise<void> };
         ingress: ToolCallIngressPort;
+        remoteIngress?: ToolCallIngressPort;
+        resolveAutoRemote?: (
+            ctxId: string,
+            entryInstance: string,
+            targetInstance: string,
+            signal?: AbortSignal,
+        ) => Promise<string>;
         onClosed(session: ExtensionWorkerSessionControl): void;
         recording: "host" | "caller";
     }) {
@@ -195,15 +242,41 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
         this.#resolveClosed = () => resolveClosed();
         this.#instance = options.instance;
         this.instance = options.instance.config.name;
+        this.modelExtensions = Object.freeze([
+            ...(options.instance.config.modelExtensions ?? []),
+        ]);
+        this.remoteAccess = hasRemoteInstanceAccess(
+            options.instance.config.remoteAcl,
+        );
         this.environment = options.opened.environment;
         this.workspace = options.opened.workspace;
         this.#tools = options.opened.tools;
         this.#onClosed = options.onClosed;
-        this.#ctxId = options.ctxId;
         this.#extensionId = options.extensionId;
         this.#recording = options.recording;
         this.#release = options.opened.close;
         this.#ingress = options.ingress;
+        this.#remoteIngress = options.remoteIngress;
+        this.#session = new AutoContextSession({
+            ...(options.ensureAutoContext === undefined
+                ? {}
+                : {
+                      ensureContext: async () =>
+                          await options.ensureAutoContext!(
+                              this.instance,
+                              this.workspace,
+                          ),
+                  }),
+            ...(options.ctxId === undefined ? {} : { initialCtxId: options.ctxId }),
+            primaryInstance: this.instance,
+            primaryWorkspace: this.workspace,
+            remoteEnabled:
+                options.resolveAutoRemote !== undefined &&
+                options.remoteIngress !== undefined,
+            ...(options.resolveAutoRemote === undefined
+                ? {}
+                : { resolveRemoteWorkspace: options.resolveAutoRemote }),
+        });
     }
 
     get closed(): Promise<void> {
@@ -232,22 +305,32 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
             ? this.#controller.signal
             : AbortSignal.any([this.#controller.signal, options.signal]);
         signal.throwIfAborted();
-        const running = this.#ingress.call(
-            this.instance,
+        const running = this.#session.execute(
             toolName,
             input as JsonValue,
-            {
-                source: "extension",
-                extensionId: this.#extensionId,
-                workspace: this.workspace,
-                ...(this.#ctxId === undefined ? {} : { ctxId: this.#ctxId }),
-                ...(options.operationId === undefined ? {} : { operationId: options.operationId }),
+            async ({ ctxId, instance, isRemote, payload, workspace }) => {
+                const ingress = isRemote ? this.#remoteIngress! : this.#ingress;
+                return await ingress.call(
+                    instance,
+                    toolName,
+                    payload,
+                    {
+                        source: "extension",
+                        extensionId: this.#extensionId,
+                        workspace,
+                        ...(ctxId === undefined ? {} : { ctxId }),
+                        ...(options.operationId === undefined
+                            ? {}
+                            : { operationId: options.operationId }),
+                    },
+                    signal,
+                    undefined,
+                    undefined,
+                    options.onProgress,
+                    this.#recording,
+                );
             },
             signal,
-            undefined,
-            undefined,
-            options.onProgress,
-            this.#recording,
         );
         this.#calls.add(running);
         try {

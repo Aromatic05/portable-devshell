@@ -1,7 +1,9 @@
 import {
     bootstrapToolNamespace,
     contextErrorCodes,
+    controlErrorCodes,
     createRemoteError,
+    isRemoteInstanceAllowed,
     statelessMcpContextId,
     toolNamespace,
     type ContextTransport,
@@ -40,6 +42,7 @@ export interface McpEndpointDispatchOptions {
     context: Pick<ContextTransport, "resolve">;
     contextSelector?: McpContextSelector;
     instanceName: string;
+    remoteAcl?: readonly string[] | (() => readonly string[] | undefined);
     toolProvenance?: McpToolProvenanceRecorder;
     tools: ToolCallApi;
 }
@@ -54,6 +57,7 @@ export class McpEndpointDispatch {
     readonly #context: Pick<ContextTransport, "resolve">;
     readonly #contextSelector: McpContextSelector;
     readonly #instanceName: string;
+    readonly #remoteAcl: () => readonly string[] | undefined;
     readonly #toolProvenance?: McpToolProvenanceRecorder;
     readonly #tools: ToolCallApi;
 
@@ -63,6 +67,8 @@ export class McpEndpointDispatch {
         this.#contextSelector =
             options.contextSelector ?? createMcpContextSelector("explicit");
         this.#instanceName = options.instanceName;
+        const acl = options.remoteAcl;
+        this.#remoteAcl = typeof acl === "function" ? acl : () => acl;
         this.#toolProvenance = options.toolProvenance;
         this.#tools = options.tools;
     }
@@ -121,22 +127,42 @@ export class McpEndpointDispatch {
               );
         if (resolvedContext !== undefined) input = resolvedContext.input;
         const routed =
-            selected.scope !== "*"
+            selected.scope !== "*" && toolName !== "code_eval"
                 ? readMcpRoutedInput(
                       input,
                       snapshot.instanceRoutingEnabled,
                       this.#instanceName,
                   )
                 : { input, instance: this.#instanceName };
-        if (routed.instance !== this.#instanceName && resolvedContext !== undefined) {
-            // Validate an explicit target before entering ToolCall ingress.
-            // A missing or masked attachment must never reach a Worker.
-            await this.#context.resolve({
-                ctxId: resolvedContext.record.ctxId,
-                instance: routed.instance,
-                principal: requestContext.principal,
-                touch: false,
-            });
+        if (routed.instance !== this.#instanceName) {
+            if (
+                !isRemoteInstanceAllowed(
+                    this.#instanceName,
+                    routed.instance,
+                    this.#remoteAcl(),
+                )
+            ) {
+                throw createRemoteError({
+                    code: controlErrorCodes.invalidTarget,
+                    details: {
+                        entryInstance: this.#instanceName,
+                        instance: routed.instance,
+                    },
+                    message: `Instance ${routed.instance} is not accessible from ${this.#instanceName}.`,
+                    retryable: false,
+                });
+            }
+            if (resolvedContext !== undefined) {
+                // Validate an explicit target before entering ToolCall ingress.
+                // A missing or masked attachment must never reach a Worker.
+                await this.#context.resolve({
+                    ctxId: resolvedContext.record.ctxId,
+                    entryInstance: this.#instanceName,
+                    instance: routed.instance,
+                    principal: requestContext.principal,
+                    touch: false,
+                });
+            }
         }
         const context: ToolCallContext = resolvedContext === undefined ? {
             contextMode: "stateless",
@@ -160,6 +186,7 @@ export class McpEndpointDispatch {
                 callId,
                 finalValue,
                 toolName,
+                routed.instance,
                 requestContext,
                 provenanceInput.provenance,
             );
@@ -199,14 +226,24 @@ export class McpEndpointDispatch {
         callId: string,
         value: ToolCallHookValue,
         toolName: string,
+        routedInstance: string,
         requestContext: McpEndpointCallContext,
         provenance: ToolCallProvenance,
     ): Promise<McpAcceptedCall> {
         const { instance, ctxId } = value.context;
         if (this.#contextSelector.id === "stateless") {
-            if (instance !== this.#instanceName || value.toolName !== toolName ||
-                ctxId !== statelessMcpContextId || value.context.contextMode !== "stateless" ||
-                value.context.workspace !== undefined) {
+            if (
+                instance !== routedInstance ||
+                !isRemoteInstanceAllowed(
+                    this.#instanceName,
+                    instance,
+                    this.#remoteAcl(),
+                ) ||
+                value.toolName !== toolName ||
+                ctxId !== statelessMcpContextId ||
+                value.context.contextMode !== "stateless" ||
+                value.context.workspace !== undefined
+            ) {
                 throw createRemoteError({
                     code: contextErrorCodes.invalid,
                     message: "Stateless tool calls cannot change tool, instance, or Context.",
@@ -216,6 +253,7 @@ export class McpEndpointDispatch {
         } else {
             await this.#context.resolve({
                 ctxId: ctxId!,
+                entryInstance: this.#instanceName,
                 instance,
                 principal: requestContext.principal,
                 touch: true,
