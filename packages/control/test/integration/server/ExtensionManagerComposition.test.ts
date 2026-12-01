@@ -51,19 +51,25 @@ test("production Control Extension manager shares atomic snapshots and revisione
         await server.hello();
         return { remote: createExtensionRuntimeTransport(endpoint), server };
     }
-    async function source(version: string) {
-        const directory = join(root, `source-${version}`);
+    async function source(version: string, options?: { activation?: "eager" | "lazy"; id?: string }) {
+        const id = options?.id ?? "manager-probe";
+        const activation = options?.activation ?? "eager";
+        const directory = join(root, `source-${id}-${version}`);
         await mkdir(directory);
         await writeFile(join(directory, "devshell-extension.json"), JSON.stringify({
-            activation: "eager", apiVersion: EXTENSION_API_VERSION,
+            activation, apiVersion: EXTENSION_API_VERSION,
             schemaVersion: EXTENSION_MANIFEST_SCHEMA_VERSION,
             capabilities: [], entry: "extension.mjs", hostDependencies: {},
-            id: "manager-probe", name: "Manager probe", version,
-            extensions: { "tui.pages": [{ id: "manager-page", title: version }] },
+            id, name: `${id} probe`, version,
+            extensions: id === "manager-probe"
+                ? { "tui.pages": [{ id: "manager-page", title: version }] }
+                : {},
         }));
         await writeFile(join(directory, "extension.mjs"), `
             export function activate(context) {
-                context.register({ id: "tui.pages" }, "manager-page", async () => ({ items: [] }));
+                if (${JSON.stringify(id === "manager-probe")}) {
+                    context.register({ id: "tui.pages" }, "manager-page", async () => ({ items: [] }));
+                }
             }
         `);
         return directory;
@@ -99,9 +105,12 @@ test("production Control Extension manager shares atomic snapshots and revisione
     stream.close();
 
     // Exercise production retention without replacing/injecting a test hub.
+    // Use a lazy extension so advancing past the 128-revision retention window
+    // exercises real RPC/SQLite/EventHub publishing without spawning 65 sandboxes.
+    await remote.install(await source("1.0.0", { activation: "lazy", id: "retention-probe" }));
     for (let index = 0; index < 65; index++) {
-        await remote.enable("manager-probe");
-        await remote.disable("manager-probe");
+        await remote.disable("retention-probe");
+        await remote.enable("retention-probe");
     }
     const latest = await remote.snapshot();
     const stale = await remote.subscribe(before.revision + 1);
@@ -124,13 +133,15 @@ test("production Control Extension manager shares atomic snapshots and revisione
     const restartedStatus = await restarted.server.status();
     assert.equal("ready" in restartedStatus && restartedStatus.ready, true);
     const restored = await restarted.remote.snapshot();
-    assert.equal(restored.extensions[0]?.selectedGeneration, second.selectedGeneration);
-    assert.equal(restored.extensions[0]?.enabled, false);
+    const restoredProbe = restored.extensions.find(entry => entry.id === "manager-probe");
+    assert.equal(restoredProbe?.selectedGeneration, second.selectedGeneration);
+    assert.equal(restoredProbe?.enabled, false);
     const resumed = await restarted.remote.subscribe(restored.revision + 1);
     t.after(() => resumed.close());
     await restarted.remote.enable("manager-probe");
     const enabled = await restarted.remote.snapshot();
-    assert.equal(enabled.extensions[0]?.state, "active");
+    const enabledProbe = enabled.extensions.find(entry => entry.id === "manager-probe");
+    assert.equal(enabledProbe?.state, "active");
     assert.deepEqual(await resumed.next(), { kind: "event", event: { extensionIds: ["manager-probe"], revision: enabled.revision } });
     assert.equal(enabled.revision, restored.revision + 1);
 });
