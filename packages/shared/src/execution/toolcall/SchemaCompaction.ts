@@ -83,23 +83,9 @@ export function pruneUnusedLocalDefinitions(value: JsonValue): JsonValue {
     const definitions = value.$defs;
     const root = { ...value };
     delete root.$defs;
-    const reachable = new Set<string>();
-    collectLocalDefinitionReferences(root, reachable);
-
-    const pending = [...reachable];
-    for (let index = 0; index < pending.length; index += 1) {
-        const name = pending[index];
-        if (name === undefined) continue;
-        const definition = definitions[name];
-        if (definition === undefined) continue;
-        const nested = new Set<string>();
-        collectLocalDefinitionReferences(definition, nested);
-        for (const reference of nested) {
-            if (reachable.has(reference)) continue;
-            reachable.add(reference);
-            pending.push(reference);
-        }
-    }
+    const initial = new Set<string>();
+    visitLocalDefinitionReferences(root, (name) => initial.add(name));
+    const reachable = collectReachableDefinitions(definitions, initial);
 
     if (reachable.size === 0) return root;
     const kept = Object.fromEntries(
@@ -109,6 +95,7 @@ export function pruneUnusedLocalDefinitions(value: JsonValue): JsonValue {
 }
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const LOCAL_DEF_PREFIX = "#/$defs/";
 
 function hideModelInputProperties(
     value: JsonValue,
@@ -135,7 +122,9 @@ function hideModelInputProperties(
 function findSingleUseObjectDefs(root: JsonValue): ReadonlySet<string> {
     if (!isRecord(root) || !isRecord(root.$defs)) return EMPTY_STRING_SET;
     const counts = new Map<string, number>();
-    countLocalDefinitionReferences(root, counts, true);
+    visitLocalDefinitionReferences(root, (name) => {
+        counts.set(name, (counts.get(name) ?? 0) + 1);
+    });
     const eligible = new Set<string>();
     for (const [name, definition] of Object.entries(root.$defs)) {
         if (counts.get(name) !== 1) continue;
@@ -149,52 +138,65 @@ function findSingleUseObjectDefs(root: JsonValue): ReadonlySet<string> {
     return eligible;
 }
 
-function countLocalDefinitionReferences(
+function readLocalDefinitionName(
+    reference: JsonValue | undefined,
+): string | undefined {
+    return typeof reference === "string" &&
+        reference.startsWith(LOCAL_DEF_PREFIX)
+        ? reference.slice(LOCAL_DEF_PREFIX.length)
+        : undefined;
+}
+
+function visitLocalDefinitionReferences(
     value: JsonValue,
-    counts: Map<string, number>,
-    isRoot: boolean,
+    onReference: (name: string) => void,
 ): void {
     if (Array.isArray(value)) {
         for (const entry of value) {
-            countLocalDefinitionReferences(entry, counts, false);
+            visitLocalDefinitionReferences(entry, onReference);
         }
         return;
     }
     if (!isRecord(value)) return;
-    if (typeof value.$ref === "string" && value.$ref.startsWith("#/$defs/")) {
-        const name = value.$ref.slice("#/$defs/".length);
-        counts.set(name, (counts.get(name) ?? 0) + 1);
+    const name = readLocalDefinitionName(value.$ref);
+    if (name !== undefined) {
+        onReference(name);
     }
     for (const [key, entry] of Object.entries(value)) {
-        if (isRoot && key === "$defs") continue;
-        countLocalDefinitionReferences(entry, counts, false);
+        if (key === "$defs") continue;
+        visitLocalDefinitionReferences(entry, onReference);
     }
+}
+
+function collectReachableDefinitions(
+    definitions: Record<string, JsonValue>,
+    seeds: Iterable<string>,
+): Set<string> {
+    const reachable = new Set<string>(seeds);
+    const pending = [...reachable];
+    for (let index = 0; index < pending.length; index += 1) {
+        const name = pending[index];
+        if (name === undefined) continue;
+        const definition = definitions[name];
+        if (definition === undefined) continue;
+        visitLocalDefinitionReferences(definition, (reference) => {
+            if (reachable.has(reference)) return;
+            reachable.add(reference);
+            pending.push(reference);
+        });
+    }
+    return reachable;
 }
 
 function definitionReferencesSelf(
     target: string,
     definitions: Record<string, JsonValue>,
 ): boolean {
-    const visited = new Set<string>();
-    const stack: string[] = [];
-    const initial = new Set<string>();
     const rootDef = definitions[target];
-    if (rootDef !== undefined) {
-        collectLocalDefinitionReferences(rootDef, initial);
-    }
-    for (const ref of initial) stack.push(ref);
-    while (stack.length > 0) {
-        const current = stack.pop()!;
-        if (current === target) return true;
-        if (visited.has(current)) continue;
-        visited.add(current);
-        const def = definitions[current];
-        if (def === undefined) continue;
-        const next = new Set<string>();
-        collectLocalDefinitionReferences(def, next);
-        for (const ref of next) stack.push(ref);
-    }
-    return false;
+    if (rootDef === undefined) return false;
+    const initial = new Set<string>();
+    visitLocalDefinitionReferences(rootDef, (name) => initial.add(name));
+    return collectReachableDefinitions(definitions, initial).has(target);
 }
 
 // Inline finite scalar enums (and optionally single-use object definitions).
@@ -220,9 +222,7 @@ function inlineLocalReferences(
     }
     if (!isRecord(value)) return value;
     if (typeof value.$ref === "string" && isRecord(root)) {
-        const refName = value.$ref.startsWith("#/$defs/")
-            ? value.$ref.slice("#/$defs/".length)
-            : undefined;
+        const refName = readLocalDefinitionName(value.$ref);
         const definition = resolveLocalDefinition(root, value.$ref);
         const scalar =
             definition === undefined ? undefined : scalarEnumSchema(definition);
@@ -282,32 +282,11 @@ function inlineLocalReferences(
                   ),
         ]),
     );
-    if (
-        optional &&
-        Array.isArray(normalized.anyOf) &&
-        normalized.anyOf.length === 2 &&
-        normalized.default !== null
-    ) {
-        const alternatives = normalized.anyOf;
-        const scalar = alternatives.find(
-            (branch: JsonValue) =>
-                isRecord(branch) && scalarEnumSchema(branch) !== undefined,
-        );
-        if (
-            scalar !== undefined &&
-            alternatives.some(
-                (branch: JsonValue) =>
-                    isRecord(branch) &&
-                    Object.keys(branch).length === 1 &&
-                    branch.type === "null",
-            ) &&
-            Object.keys(normalized).every((key) =>
-                ["anyOf", "description", "default", "title"].includes(key),
-            )
-        ) {
-            const { anyOf: _alternatives, ...rest } = normalized;
-            return { ...(scalar as Record<string, JsonValue>), ...rest };
-        }
+    if (optional && normalized.default !== null) {
+        return flattenNullableAnyOf(normalized, {
+            allowedKeys: ["anyOf", "description", "default", "title"],
+            matchNonNull: (branch) => scalarEnumSchema(branch) !== undefined,
+        });
     }
     return normalized;
 }
@@ -467,35 +446,11 @@ function compactSchemaNodes(
         });
     }
 
-    let result: Record<string, JsonValue> = compacted;
-    if (
-        flattenNullables &&
-        Array.isArray(compacted.anyOf) &&
-        compacted.anyOf.length === 2
-    ) {
-        const alternatives = compacted.anyOf;
-        const nonNull = alternatives.find(
-            (branch): branch is Record<string, JsonValue> =>
-                isRecord(branch) &&
-                !(Object.keys(branch).length === 1 && branch.type === "null"),
-        );
-        const hasNull = alternatives.some(
-            (branch) =>
-                isRecord(branch) &&
-                Object.keys(branch).length === 1 &&
-                branch.type === "null",
-        );
-        if (
-            hasNull &&
-            nonNull !== undefined &&
-            Object.keys(compacted).every((key) =>
-                ["anyOf", "description", "default"].includes(key),
-            )
-        ) {
-            const { anyOf: _anyOf, ...rest } = compacted;
-            result = { ...nonNull, ...rest };
-        }
-    }
+    const result = flattenNullables
+        ? flattenNullableAnyOf(compacted, {
+              allowedKeys: ["anyOf", "description", "default"],
+          })
+        : compacted;
 
     if (context.hint !== undefined) {
         if (context.hint.length > 0) {
@@ -507,24 +462,43 @@ function compactSchemaNodes(
     return result;
 }
 
-function collectLocalDefinitionReferences(
-    value: JsonValue,
-    references: Set<string>,
-): void {
-    if (Array.isArray(value)) {
-        for (const entry of value) {
-            collectLocalDefinitionReferences(entry, references);
-        }
-        return;
+function isNullOnlySchema(value: JsonValue): boolean {
+    return (
+        isRecord(value) &&
+        Object.keys(value).length === 1 &&
+        value.type === "null"
+    );
+}
+
+function flattenNullableAnyOf(
+    schema: Record<string, JsonValue>,
+    options: {
+        readonly allowedKeys: readonly string[];
+        readonly matchNonNull?: (branch: Record<string, JsonValue>) => boolean;
+    },
+): Record<string, JsonValue> {
+    if (!Array.isArray(schema.anyOf) || schema.anyOf.length !== 2) {
+        return schema;
     }
-    if (!isRecord(value)) return;
-    if (typeof value.$ref === "string" && value.$ref.startsWith("#/$defs/")) {
-        references.add(value.$ref.slice("#/$defs/".length));
+    const alternatives = schema.anyOf;
+    if (!alternatives.some(isNullOnlySchema)) {
+        return schema;
     }
-    for (const [key, entry] of Object.entries(value)) {
-        if (key === "$defs") continue;
-        collectLocalDefinitionReferences(entry, references);
+    const nonNull = alternatives.find(
+        (branch): branch is Record<string, JsonValue> =>
+            isRecord(branch) &&
+            !isNullOnlySchema(branch) &&
+            (options.matchNonNull === undefined ||
+                options.matchNonNull(branch)),
+    );
+    if (
+        nonNull === undefined ||
+        !Object.keys(schema).every((key) => options.allowedKeys.includes(key))
+    ) {
+        return schema;
     }
+    const { anyOf: _anyOf, ...rest } = schema;
+    return { ...nonNull, ...rest };
 }
 
 function flattenRootObjectUnion(value: JsonValue): JsonValue {
@@ -552,7 +526,18 @@ function flattenRootObjectUnion(value: JsonValue): JsonValue {
         const variantProperties = isRecord(variant.properties)
             ? variant.properties
             : {};
-        Object.assign(properties, variantProperties);
+        for (const [name, field] of Object.entries(variantProperties)) {
+            const existing = properties[name];
+            if (
+                existing !== undefined &&
+                isEnumOrConstSchema(existing) &&
+                isEnumOrConstSchema(field)
+            ) {
+                properties[name] = mergeDiscriminatorValues(existing, field);
+            } else {
+                properties[name] = field;
+            }
+        }
     }
 
     const required = intersectRequired(objects);
@@ -565,6 +550,80 @@ function flattenRootObjectUnion(value: JsonValue): JsonValue {
         ...(required.length === 0 ? {} : { required }),
         type: "object",
     };
+}
+
+function isEnumOrConstSchema(
+    value: JsonValue,
+): value is Record<string, JsonValue> {
+    return (
+        isRecord(value) &&
+        (value.const !== undefined || Array.isArray(value.enum))
+    );
+}
+
+function pushUniqueJsonValue(values: JsonValue[], candidate: JsonValue): void {
+    if (!values.some((existing) => jsonValueEquals(existing, candidate))) {
+        values.push(candidate);
+    }
+}
+
+function mergeDiscriminatorValues(
+    existing: Record<string, JsonValue>,
+    incoming: Record<string, JsonValue>,
+): Record<string, JsonValue> {
+    const values: JsonValue[] = [];
+    if (existing.const !== undefined) {
+        pushUniqueJsonValue(values, existing.const);
+    }
+    if (Array.isArray(existing.enum)) {
+        for (const entry of existing.enum) {
+            pushUniqueJsonValue(values, entry);
+        }
+    }
+    if (incoming.const !== undefined) {
+        pushUniqueJsonValue(values, incoming.const);
+    }
+    if (Array.isArray(incoming.enum)) {
+        for (const entry of incoming.enum) {
+            pushUniqueJsonValue(values, entry);
+        }
+    }
+    if (values.length < 2) {
+        return existing;
+    }
+    const { const: _const, ...rest } = existing;
+    return { ...rest, enum: values };
+}
+
+function jsonValueEquals(left: JsonValue, right: JsonValue): boolean {
+    if (left === right) return true;
+    if (
+        typeof left !== typeof right ||
+        left === null ||
+        right === null ||
+        typeof left !== "object" ||
+        typeof right !== "object"
+    ) {
+        return false;
+    }
+    if (Array.isArray(left) || Array.isArray(right)) {
+        return (
+            Array.isArray(left) &&
+            Array.isArray(right) &&
+            left.length === right.length &&
+            left.every((item, index) => jsonValueEquals(item, right[index]!))
+        );
+    }
+    const leftKeys = Object.keys(left);
+    const rightKeys = Object.keys(right);
+    return (
+        leftKeys.length === rightKeys.length &&
+        leftKeys.every(
+            (key) =>
+                Object.prototype.hasOwnProperty.call(right, key) &&
+                jsonValueEquals(left[key]!, right[key]!),
+        )
+    );
 }
 
 function unsupportedModelSchemaKey(key: string): boolean {
@@ -604,11 +663,11 @@ function resolveLocalDefinition(
     root: Record<string, JsonValue>,
     reference: string,
 ): Record<string, JsonValue> | undefined {
-    const prefix = "#/$defs/";
-    if (!reference.startsWith(prefix) || !isRecord(root.$defs)) {
+    const name = readLocalDefinitionName(reference);
+    if (name === undefined || !isRecord(root.$defs)) {
         return undefined;
     }
-    const definition = root.$defs[reference.slice(prefix.length)];
+    const definition = root.$defs[name];
     return isRecord(definition) ? definition : undefined;
 }
 

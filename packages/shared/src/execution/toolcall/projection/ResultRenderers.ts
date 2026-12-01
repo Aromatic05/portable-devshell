@@ -1,0 +1,635 @@
+import type { JsonValue } from "../../../types/Json.js";
+import { compactProcessModelOutput } from "../../process/ModelOutput.js";
+import {
+    compactFields,
+    field,
+    frameModelToolResult,
+    previewText,
+    projectErrorForTaskHandles,
+    registerTaskHandleDisplay,
+    renderCompactRecord,
+    renderProcessModelToolResult,
+    renderStringWarnings,
+    renderToolResult,
+    resolveResultBudget,
+    streamLabel,
+    stringArray,
+} from "./ResultBudget.js";
+import {
+    MAX_SEMANTIC_CONTENT_CHARACTERS,
+    isRecord,
+    normalizeRemoteHandleInstance,
+    stripDevshellPrefix,
+    summarizeFileEditOperations,
+    type AgentModelToolResultProjectionOptions,
+} from "./ToolSpecs.js";
+
+type AgentModelToolResultProjector = (
+    value: Record<string, JsonValue>,
+    semanticBudget: number,
+    options: AgentModelToolResultProjectionOptions,
+) => string;
+
+const TOOL_RESULT_RENDERERS = new Map<string, AgentModelToolResultProjector>([
+    ["bash_run", renderBashModelToolResult],
+    ["code_eval", renderCodeEvalModelToolResult],
+    ["environ_info", renderEnvironInfoModelToolResult],
+    ["environ_remote", renderEnvironRemoteModelToolResult],
+    ["file_edit", renderFileEditModelToolResult],
+    ["file_glob", renderFileGlobModelToolResult],
+    ["file_grep", renderFileGrepModelToolResult],
+    ["file_read", renderFileReadModelToolResult],
+    ["task_input", renderBashModelToolResult],
+    ["task_inspect", renderTaskInspectModelToolResult],
+    ["task_manage", renderTaskManageModelToolResult],
+]);
+
+export function projectAgentModelToolResult(
+    toolName: string,
+    value: JsonValue,
+    options: AgentModelToolResultProjectionOptions = {},
+): string {
+    const { maxCharacters, semanticBudget } = resolveResultBudget(options);
+    const projectionName = stripDevshellPrefix(toolName);
+    const rendered = renderAgentModelToolResult(
+        projectionName,
+        value,
+        semanticBudget,
+        options,
+    );
+    return frameModelToolResult(
+        projectionName,
+        value,
+        rendered,
+        maxCharacters,
+        options,
+    );
+}
+
+function renderAgentModelToolResult(
+    toolName: string,
+    value: JsonValue,
+    semanticBudget: number,
+    options: AgentModelToolResultProjectionOptions,
+): string {
+    if (!isRecord(value)) return renderToolResult(value);
+    // Structured tool failures need their own path: a success projector such
+    // as bash_run or task_input otherwise renders this error as empty output.
+    if (isRecord(value.error)) {
+        return `error=${renderToolResult(projectErrorForTaskHandles(value.error, options))}`;
+    }
+    return (
+        TOOL_RESULT_RENDERERS.get(toolName)?.(
+            value,
+            semanticBudget,
+            options,
+        ) ?? renderToolResult(value)
+    );
+}
+
+function renderFileEditModelToolResult(
+    value: Record<string, JsonValue>,
+    semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
+): string {
+    const operations = value.operations;
+    if (!Array.isArray(operations)) return renderToolResult(value);
+    const errorDetailsBudget = Math.min(1_000, Math.max(128, semanticBudget));
+    const rendered = operations.map((operation) => {
+        if (!isRecord(operation)) return renderToolResult(operation);
+        const action =
+            typeof operation.action === "string" ? operation.action : "edit";
+        const path =
+            typeof operation.path === "string" ? operation.path : "<unknown>";
+        const status =
+            typeof operation.status === "string" ? operation.status : "unknown";
+        const added =
+            typeof operation.addedLines === "number"
+                ? `+${operation.addedLines}`
+                : undefined;
+        const removed =
+            typeof operation.removedLines === "number"
+                ? `-${operation.removedLines}`
+                : undefined;
+        const movedFrom =
+            typeof operation.movedFrom === "string"
+                ? `from=${operation.movedFrom}`
+                : undefined;
+        const summary = [action, path, status, added, removed, movedFrom]
+            .filter(Boolean)
+            .join(" ");
+        const errorRecord = isRecord(operation.error)
+            ? operation.error
+            : undefined;
+        const error =
+            errorRecord === undefined
+                ? undefined
+                : [
+                      typeof errorRecord.code === "string"
+                          ? errorRecord.code
+                          : "file.editFailed",
+                      typeof errorRecord.message === "string"
+                          ? errorRecord.message
+                          : undefined,
+                      errorRecord.retryable === true ? "retryable" : undefined,
+                  ]
+                      .filter(Boolean)
+                      .join(": ");
+        const errorDetails =
+            errorRecord?.details === undefined
+                ? undefined
+                : `errorDetails=${previewText(renderToolResult(errorRecord.details), errorDetailsBudget).text}`;
+        return [
+            summary,
+            error === undefined ? undefined : `error=${error}`,
+            errorDetails,
+            operation.truncated === true ? "diffTruncated=true" : undefined,
+        ]
+            .filter(Boolean)
+            .join("\n");
+    });
+    const batchSummary = summarizeFileEditOperations(operations);
+    const summary = compactFields([
+        `totalOperations=${operations.length}`,
+        `appliedOperations=${batchSummary.appliedOperations}`,
+        `failedOperations=${batchSummary.failedOperations}`,
+        `notExecutedOperations=${batchSummary.notExecutedOperations}`,
+    ]);
+    // Put failures before routine details so the final head/tail limit cannot
+    // hide the failed item in the middle of a large, stopped batch.
+    const failures = operations.flatMap((operation, index) =>
+        isRecord(operation) && operation.status === "failed"
+            ? [rendered[index]!]
+            : [],
+    );
+    const remaining = rendered.filter((_, index) => {
+        const operation = operations[index]!;
+        return !isRecord(operation) || operation.status !== "failed";
+    });
+    return [summary, ...failures, ...remaining].join("\n");
+}
+
+function renderBashModelToolResult(
+    value: Record<string, JsonValue>,
+    semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
+    options: AgentModelToolResultProjectionOptions = {},
+): string {
+    const stdout = typeof value.stdout === "string" ? value.stdout : "";
+    const stderr = typeof value.stderr === "string" ? value.stderr : "";
+    const streams = [stdout.length > 0, stderr.length > 0].filter(Boolean).length;
+    const streamBudget = Math.floor(
+        semanticBudget / Math.max(streams, 1),
+    );
+    const stdoutPreview = previewText(stdout, streamBudget);
+    const stderrPreview = previewText(stderr, streamBudget);
+    const projected = compactProcessModelOutput({
+        ...value,
+        stdout: stdoutPreview.text,
+        stderr: stderrPreview.text,
+        stdoutTruncated: stdoutPreview.clipped || value.stdoutTruncated === true,
+        stderrTruncated: stderrPreview.clipped || value.stderrTruncated === true,
+    });
+    const stdoutMissingRecovery =
+        projected.stdoutPath === undefined &&
+        projected.stdoutTruncated === true;
+    const stderrMissingRecovery =
+        projected.stderrPath === undefined &&
+        projected.stderrTruncated === true;
+    const rawTaskId =
+        typeof projected.task === "string" ? projected.task : undefined;
+    const rawCursor =
+        typeof projected.cursor === "string" ? projected.cursor : undefined;
+    const registered =
+        rawTaskId !== undefined
+            ? registerTaskHandleDisplay(rawTaskId, rawCursor, options)
+            : undefined;
+    const lines = [
+        compactFields([
+            field("termination", projected.termination),
+            field("exitCode", projected.exitCode),
+            field("termSignal", projected.termSignal),
+            field("detached", projected.detached),
+            field("durationMs", projected.durationMs),
+        ]),
+    ];
+    if (stdout.length > 0) {
+        lines.push(
+            "stdout" +
+                streamLabel(projected.stdoutBytes, value.stdoutTruncated) +
+                ":\n" +
+                stdoutPreview.text,
+        );
+    }
+    if (stdoutMissingRecovery) {
+        lines.push(
+            stdoutPreview.clipped
+                ? "stdoutProjectionClipped=true"
+                : "stdoutTruncated=true",
+        );
+    }
+    if (stderr.length > 0) {
+        lines.push(
+            "stderr" +
+                streamLabel(projected.stderrBytes, value.stderrTruncated) +
+                ":\n" +
+                stderrPreview.text,
+        );
+    }
+    if (stderrMissingRecovery) {
+        lines.push(
+            stderrPreview.clipped
+                ? "stderrProjectionClipped=true"
+                : "stderrTruncated=true",
+        );
+    }
+    if (registered?.usesHandle) {
+        lines.push(
+            registered.instance === undefined
+                ? `task=${registered.displayId}`
+                : `task=${registered.displayId} instance=${registered.instance}`,
+        );
+    } else {
+        if (rawTaskId !== undefined) lines.push("task=" + rawTaskId);
+        if (projected.cursor !== undefined) {
+            lines.push("cursor=" + JSON.stringify(projected.cursor));
+        }
+    }
+    for (const key of [
+        "humanControl",
+        "alternateScreen",
+        "waitReason",
+        "stdoutArtifactTruncated",
+        "stderrArtifactTruncated",
+    ]) {
+        const entry = field(key, projected[key]);
+        if (entry !== undefined) lines.push(entry);
+    }
+    if (isRecord(projected.waitError)) {
+        lines.push("waitError=" + JSON.stringify(projected.waitError));
+    }
+    if (typeof projected.stdoutPath === "string") {
+        lines.push("stdoutRecovery=" + projected.stdoutPath);
+    }
+    if (typeof projected.stderrPath === "string") {
+        lines.push("stderrRecovery=" + projected.stderrPath);
+    }
+    lines.push(...renderStringWarnings(projected.artifactWarnings));
+    if (stdoutMissingRecovery || stderrMissingRecovery) {
+        // Keep this at the tail with the continuation metadata, away from
+        // the middle removed by the final size limit.
+        lines.push(
+            "Output is incomplete. Do not rerun the command or resend input to recover omitted output.",
+        );
+        if (rawTaskId !== undefined && rawCursor !== undefined) {
+            lines.push(
+                registered?.usesHandle
+                    ? "Observe the existing task with task_input using its returned handle; omit input to avoid replaying side effects."
+                    : "Observe the existing task with its returned ID and cursor; omit input to avoid replaying side effects.",
+            );
+        }
+    }
+    return lines.filter((line) => line.length > 0).join("\n");
+}
+
+function renderTaskInspectModelToolResult(
+    value: Record<string, JsonValue>,
+    _semanticBudget: number,
+    options: AgentModelToolResultProjectionOptions = {},
+): string {
+    if (options.taskHandles === undefined || typeof value.task !== "string") {
+        return renderProcessModelToolResult(value);
+    }
+    const registered = registerTaskHandleDisplay(
+        value.task,
+        undefined,
+        options,
+        false,
+    );
+    return renderProcessModelToolResult({
+        ...value,
+        ...(registered.instance === undefined
+            ? {}
+            : { instance: registered.instance }),
+        task: registered.handleId ?? value.task,
+    });
+}
+
+function renderTaskManageModelToolResult(
+    value: Record<string, JsonValue>,
+    _semanticBudget: number,
+    options: AgentModelToolResultProjectionOptions = {},
+): string {
+    if (options.taskHandles === undefined) {
+        return renderProcessModelToolResult(value);
+    }
+    const handleInstance = normalizeRemoteHandleInstance(
+        options.instance,
+        options.defaultInstance,
+    );
+    const projected: Record<string, JsonValue> = { ...value };
+    if (Array.isArray(value.tasks)) {
+        projected.tasks = value.tasks.map((entry) => {
+            if (!isRecord(entry) || typeof entry.id !== "string") return entry;
+            const registered = registerTaskHandleDisplay(
+                entry.id,
+                undefined,
+                options,
+                false,
+            );
+            return { ...entry, id: registered.handleId ?? entry.id };
+        });
+    }
+    if (isRecord(value.task) && typeof value.task.id === "string") {
+        const rawCursor =
+            typeof value.cursor === "string" ? value.cursor : undefined;
+        const registered = registerTaskHandleDisplay(
+            value.task.id,
+            rawCursor,
+            options,
+        );
+        projected.task = {
+            ...value.task,
+            id: registered.handleId ?? value.task.id,
+        };
+        if (rawCursor !== undefined) {
+            delete projected.cursor;
+        }
+    }
+    if (typeof value.taskId === "string") {
+        const registered = registerTaskHandleDisplay(
+            value.taskId,
+            undefined,
+            options,
+            false,
+        );
+        projected.taskId = registered.handleId ?? value.taskId;
+    }
+    if (handleInstance !== undefined) {
+        projected.instance = handleInstance;
+    }
+    return renderProcessModelToolResult(projected);
+}
+
+function renderFileReadModelToolResult(
+    value: Record<string, JsonValue>,
+    semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
+): string {
+    const files = Array.isArray(value.files)
+        ? value.files.filter(isRecord)
+        : undefined;
+    if (files === undefined) return renderToolResult(value);
+    if (files.length === 0) return "No files returned.";
+    const contentBudget = Math.max(
+        Math.min(80, semanticBudget),
+        Math.floor(semanticBudget / files.length),
+    );
+    return files
+        .map((file) => {
+            const path =
+                typeof file.path === "string" ? file.path : "<unknown>";
+            const error = isRecord(file.error) ? file.error : undefined;
+            if (error !== undefined) {
+                const code =
+                    typeof error.code === "string"
+                        ? error.code
+                        : "file.readFailed";
+                const message =
+                    typeof error.message === "string"
+                        ? error.message
+                        : renderCompactRecord(error);
+                return `file=${path}\nerror=${code}${message.length === 0 ? "" : `: ${message}`}`;
+            }
+            const view = typeof file.view === "string" ? file.view : "unknown";
+            const header = compactFields([
+                `file=${path}`,
+                `view=${view}`,
+                field("language", file.language),
+                field("parseStatus", file.parseStatus),
+            ]);
+            if (view === "metadata" && isRecord(file.metadata)) {
+                return `${header}\nmetadata=${renderCompactRecord(file.metadata)}`;
+            }
+            const content =
+                typeof file.content === "string" ? file.content : "";
+            const preview = previewText(content, contentBudget);
+            const continuation =
+                typeof file.nextSelector === "string"
+                    ? `nextSelector=${file.nextSelector}; continue with file_read on ${path}`
+                    : preview.clipped
+                      ? `projectionClipped=true; re-read ${path} with a narrower selector`
+                      : undefined;
+            return [
+                header,
+                preview.text,
+                file.truncated === true ? "workerTruncated=true" : undefined,
+                continuation,
+            ]
+                .filter(
+                    (line): line is string =>
+                        typeof line === "string" && line.length > 0,
+                )
+                .join("\n");
+        })
+        .join("\n\n");
+}
+
+function renderFileGlobModelToolResult(
+    value: Record<string, JsonValue>,
+    semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
+): string {
+    const entries = Array.isArray(value.entries)
+        ? value.entries.filter(isRecord)
+        : undefined;
+    if (entries === undefined) return renderToolResult(value);
+    if (entries.length === 0) {
+        return typeof value.nextCursor === "string"
+            ? `No entries in this page.\nnextCursor=${value.nextCursor}; continue with file_glob cursor only`
+            : "No entries.";
+    }
+    const rendered = entries
+        .map((entry) => {
+            const path =
+                typeof entry.path === "string" ? entry.path : "<unknown>";
+            return entry.type === "directory" ? `${path}/` : path;
+        })
+        .join("\n");
+    const preview = previewText(rendered, semanticBudget);
+    const lines = [preview.text];
+    if (preview.clipped) {
+        lines.push(
+            "projectionClipped=true; rerun file_glob with narrower patterns if omitted paths are required",
+        );
+    }
+    if (typeof value.nextCursor === "string") {
+        lines.push(
+            `nextCursor=${value.nextCursor}; continue with file_glob cursor only`,
+        );
+    }
+    return lines.filter((line) => line.length > 0).join("\n");
+}
+
+function renderFileGrepModelToolResult(
+    value: Record<string, JsonValue>,
+    semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
+): string {
+    const files = Array.isArray(value.files)
+        ? value.files.filter(isRecord)
+        : undefined;
+    if (files === undefined) return renderToolResult(value);
+    if (files.length === 0) {
+        return typeof value.nextCursor === "string"
+            ? `No matches in this page.\nnextCursor=${value.nextCursor}; continue with file_grep cursor only`
+            : "No matches.";
+    }
+    const contentBudget = Math.max(
+        Math.min(80, semanticBudget),
+        Math.floor(semanticBudget / files.length),
+    );
+    const sections = files.map((file) => {
+        const path = typeof file.path === "string" ? file.path : "<unknown>";
+        const content = typeof file.content === "string" ? file.content : "";
+        const preview = previewText(content, contentBudget);
+        const continuation =
+            typeof file.nextLine === "number"
+                ? `nextLine=${file.nextLine}; continue file_grep against exact path ${path}`
+                : preview.clipped
+                  ? `projectionClipped=true; use file_read on ${path} or rerun file_grep against that exact path`
+                  : undefined;
+        return [
+            `file=${path}`,
+            preview.text,
+            file.truncated === true ? "workerTruncated=true" : undefined,
+            continuation,
+        ]
+            .filter(
+                (line): line is string =>
+                    typeof line === "string" && line.length > 0,
+            )
+            .join("\n");
+    });
+    if (typeof value.nextCursor === "string") {
+        sections.push(
+            `nextCursor=${value.nextCursor}; continue with file_grep cursor only`,
+        );
+    }
+    return sections.join("\n\n");
+}
+
+function renderEnvironInfoModelToolResult(
+    value: Record<string, JsonValue>,
+): string {
+    const lines: string[] = [];
+    if (typeof value.ctxId === "string" && value.ctxId.length > 0) {
+        lines.push(`ctxId=${value.ctxId}`);
+    }
+    const extras = Object.entries(value).filter(
+        ([key]) => key !== "ctxId" && key !== "comment",
+    );
+    for (const [key, entry] of extras) {
+        const scalar = field(key, entry);
+        if (scalar !== undefined) {
+            lines.push(scalar);
+        } else if (entry !== undefined) {
+            lines.push(`${key}=${JSON.stringify(entry)}`);
+        }
+    }
+    return lines.length === 0 ? "ok" : lines.join("\n");
+}
+
+function renderEnvironRemoteModelToolResult(
+    value: Record<string, JsonValue>,
+    semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
+): string {
+    const lines: string[] = [];
+    const header = compactFields([
+        field("command", value.command),
+        field("ctxId", value.ctxId),
+    ]);
+    if (header.length > 0) lines.push(header);
+    if (typeof value.message === "string" && value.message.length > 0) {
+        lines.push(value.message);
+    }
+    if (value.details !== undefined) {
+        const detailsText =
+            typeof value.details === "string"
+                ? value.details
+                : JSON.stringify(value.details);
+        lines.push(previewText(detailsText, semanticBudget).text);
+    }
+    return lines.length === 0 ? renderToolResult(value) : lines.join("\n");
+}
+
+function renderCodeEvalModelToolResult(
+    value: Record<string, JsonValue>,
+    semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
+): string {
+    if (value.mode === "describe") {
+        const namespaces = stringArray(value.namespaces);
+        const dts = typeof value.dts === "string" ? value.dts : "";
+        const preview = previewText(dts, semanticBudget);
+        const lines: string[] = [];
+        if (namespaces.length > 0) lines.push(`namespaces=${namespaces.join(",")}`);
+        if (preview.text.length > 0) lines.push(preview.text);
+        if (preview.clipped) lines.push("projectionClipped=true");
+        return lines.length === 0 ? "(empty)" : lines.join("\n");
+    }
+
+    if (value.mode === "eval") {
+        const meta = isRecord(value.meta) ? value.meta : undefined;
+        const header = compactFields([
+            field("durationMs", meta?.durationMs),
+            field("toolCalls", meta?.toolCalls),
+            meta?.truncatedLogs === true ? "truncatedLogs=true" : undefined,
+            meta?.truncatedValue === true ? "truncatedValue=true" : undefined,
+        ]);
+
+        const logLines = Array.isArray(value.logs)
+            ? value.logs
+                  .filter(isRecord)
+                  .map((entry) => {
+                      const level =
+                          typeof entry.level === "string" ? entry.level : "log";
+                      const text =
+                          typeof entry.text === "string" ? entry.text : "";
+                      return `[${level}] ${text}`;
+                  })
+            : [];
+
+        const hasValue = value.hasValue === true && value.value !== undefined;
+        const rawValue = !hasValue
+            ? ""
+            : typeof value.value === "string"
+              ? value.value
+              : JSON.stringify(value.value);
+
+        const logBudget = hasValue
+            ? Math.floor(semanticBudget * 0.35)
+            : semanticBudget;
+        const logText = logLines.join("\n");
+        const clippedLogs =
+            logLines.length > 0 ? previewText(logText, logBudget) : undefined;
+        const valueBudget = Math.max(
+            Math.min(512, semanticBudget),
+            semanticBudget - (clippedLogs?.text.length ?? 0),
+        );
+        const clippedValue = hasValue
+            ? previewText(rawValue, valueBudget)
+            : undefined;
+
+        const sections: string[] = [];
+        if (header.length > 0) sections.push(header);
+        const hasLogs = clippedLogs !== undefined && clippedLogs.text.length > 0;
+        if (hasLogs) {
+            sections.push(`logs:\n${clippedLogs.text}`);
+            if (clippedLogs.clipped) sections.push("logsProjectionClipped=true");
+        }
+        if (clippedValue !== undefined) {
+            sections.push(hasLogs ? `---\n${clippedValue.text}` : clippedValue.text);
+            if (clippedValue.clipped) {
+                sections.push("valueProjectionClipped=true");
+            }
+        }
+        return sections.length === 0 ? "(no output)" : sections.join("\n");
+    }
+
+    return renderToolResult(value);
+}

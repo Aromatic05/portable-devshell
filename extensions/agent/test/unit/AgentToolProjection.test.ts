@@ -115,7 +115,7 @@ test("Agent success renderers do not swallow a structured tool error", () => {
 test("256-operation Agent edit projection preserves the middle failure and batch outcomes", () => {
     const operations = Array.from({ length: 256 }, (_, index) => ({
         action: "write", path: `src/feature-${index}-${"x".repeat(60)}.ts`,
-        status: index < 127 ? "applied" : index === 127 ? "failed" : "not_executed",
+        status: index < 127 ? "applied" : index === 127 ? "failed" : "notExecuted",
         ...(index === 127 ? { error: { code: "file.writeFailed", message: "D-FAILURE-MUST-SURVIVE: Permission denied" } } : {}),
     }));
     const text = projectAgentModelToolResult("file_edit", { operations });
@@ -1076,4 +1076,140 @@ test("Agent taskHandles projection switches task parameters to integer and keeps
     const localAllBytes = JSON.stringify(localProjected).length;
     assert.ok(localCoreBytes <= 5_400, `Core 8 local projected schemas grew too large: ${localCoreBytes} chars`);
     assert.ok(localAllBytes <= 6_300, `Core 8 + code_eval local projected schemas grew too large: ${localAllBytes} chars`);
+});
+
+test("Agent model tool result renderers honor custom maxCharacters semanticBudget across all tools", () => {
+    const maxCharacters = 800;
+
+    const readText = projectAgentModelToolResult(
+        "file_read",
+        {
+            files: [
+                {
+                    path: "src/app.ts",
+                    view: "content",
+                    content: "1:" + "a".repeat(3_000),
+                },
+            ],
+        },
+        { maxCharacters },
+    );
+    assert.ok(readText.length <= maxCharacters, `file_read length=${readText.length}`);
+    assert.match(readText, /semantic preview clipped/u);
+    assert.match(readText, /projectionClipped=true/u);
+
+    const globText = projectAgentModelToolResult(
+        "file_glob",
+        {
+            entries: Array.from({ length: 120 }, (_, index) => ({
+                path: `packages/example/src/module-${index}.ts`,
+                type: "file",
+            })),
+        },
+        { maxCharacters },
+    );
+    assert.ok(globText.length <= maxCharacters, `file_glob length=${globText.length}`);
+    assert.match(globText, /semantic preview clipped/u);
+    assert.match(globText, /projectionClipped=true/u);
+
+    const grepText = projectAgentModelToolResult(
+        "file_grep",
+        {
+            files: [
+                {
+                    path: "src/search.ts",
+                    content: Array.from({ length: 100 }, (_, i) => `*${i + 1}:${"m".repeat(40)}`).join("\n"),
+                },
+            ],
+        },
+        { maxCharacters },
+    );
+    assert.ok(grepText.length <= maxCharacters, `file_grep length=${grepText.length}`);
+    assert.match(grepText, /semantic preview clipped/u);
+    assert.match(grepText, /projectionClipped=true/u);
+
+    const remoteText = projectAgentModelToolResult(
+        "environ_remote",
+        {
+            command: "list",
+            details: "d".repeat(3_000),
+            message: "Remote instances:",
+        },
+        { maxCharacters },
+    );
+    assert.ok(remoteText.length <= maxCharacters, `environ_remote length=${remoteText.length}`);
+    assert.match(remoteText, /semantic preview clipped/u);
+
+    const describeText = projectAgentModelToolResult(
+        "code_eval",
+        {
+            dts: "declare namespace devshell {\n" + "  export const x: string;\n".repeat(120) + "}",
+            mode: "describe",
+            namespaces: ["file"],
+        },
+        { maxCharacters },
+    );
+    assert.ok(describeText.length <= maxCharacters, `code_eval describe length=${describeText.length}`);
+    assert.match(describeText, /semantic preview clipped/u);
+    assert.match(describeText, /projectionClipped=true/u);
+
+    const evalText = projectAgentModelToolResult(
+        "code_eval",
+        {
+            hasValue: true,
+            logs: Array.from({ length: 40 }, (_, i) => ({
+                level: "log",
+                text: `log-entry-${i}-${"L".repeat(30)}`,
+                timestampMs: i,
+            })),
+            meta: { durationMs: 10, toolCalls: 2 },
+            mode: "eval",
+            value: "V".repeat(3_000),
+        },
+        { maxCharacters },
+    );
+    assert.ok(evalText.length <= maxCharacters, `code_eval eval length=${evalText.length}`);
+    assert.match(evalText, /logsProjectionClipped=true/u);
+    assert.match(evalText, /valueProjectionClipped=true/u);
+});
+
+test("Agent schema projection honors empty-string omission in _meta.devshell.mcp.inputHints", () => {
+    const tools = projectAgentModelTools([
+        {
+            name: "bash_run",
+            description: "Run shell command",
+            _meta: {
+                devshell: {
+                    mcp: {
+                        inputHints: {
+                            customVerboseField: "",
+                            keptHintField: "Compact hint.",
+                        },
+                    },
+                },
+            },
+            inputSchema: {
+                type: "object",
+                properties: {
+                    command: { type: "string" },
+                    customVerboseField: {
+                        description: "Verbose doc that should be omitted by empty hint",
+                        type: "string",
+                    },
+                    keptHintField: {
+                        description: "Original doc",
+                        type: "string",
+                    },
+                },
+                required: ["command"],
+            },
+        },
+    ]);
+    const props = (
+        tools[0]!.inputSchema as {
+            properties: Record<string, { description?: string }>;
+        }
+    ).properties;
+    assert.equal(props.customVerboseField?.description, undefined);
+    assert.equal(props.keptHintField?.description, "Compact hint.");
 });
