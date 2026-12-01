@@ -172,8 +172,16 @@ impl ShellCommand {
         #[cfg(unix)]
         env.entry("BASH_ENV".to_string()).or_insert(None);
         if tty {
-            env.entry("TERM".to_string())
-                .or_insert_with(|| Some("xterm-256color".to_string()));
+            let needs_default_term = match env.get("TERM") {
+                None | Some(None) => true,
+                Some(Some(value)) => {
+                    let trimmed = value.trim();
+                    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("dumb")
+                }
+            };
+            if needs_default_term {
+                env.insert("TERM".to_string(), Some("xterm-256color".to_string()));
+            }
         }
         Ok(Self { program, args, env })
     }
@@ -213,5 +221,46 @@ impl ShellCommand {
             command.env_remove(key);
         }
         command
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShellCommand;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    #[test]
+    fn tty_upgrades_missing_empty_or_dumb_term_to_xterm_256color() {
+        for initial in [
+            BTreeMap::new(),
+            BTreeMap::from([("TERM".to_string(), None)]),
+            BTreeMap::from([("TERM".to_string(), Some("".to_string()))]),
+            BTreeMap::from([("TERM".to_string(), Some("dumb".to_string()))]),
+            BTreeMap::from([("TERM".to_string(), Some("DUMB".to_string()))]),
+        ] {
+            let prepared =
+                ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), &initial, None, true)
+                    .expect("prepare tty program");
+            assert_eq!(
+                prepared.env.get("TERM"),
+                Some(&Some("xterm-256color".to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn tty_preserves_explicit_non_dumb_term_and_pipe_leaves_dumb_untouched() {
+        let custom = BTreeMap::from([("TERM".to_string(), Some("vt100".to_string()))]);
+        let prepared_tty =
+            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), &custom, None, true)
+                .expect("prepare tty program");
+        assert_eq!(prepared_tty.env.get("TERM"), Some(&Some("vt100".to_string())));
+
+        let dumb = BTreeMap::from([("TERM".to_string(), Some("dumb".to_string()))]);
+        let prepared_pipe =
+            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), &dumb, None, false)
+                .expect("prepare pipe program");
+        assert_eq!(prepared_pipe.env.get("TERM"), Some(&Some("dumb".to_string())));
     }
 }
