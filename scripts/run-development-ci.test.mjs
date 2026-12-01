@@ -18,8 +18,10 @@ import {
     writeDevTagGateProof,
 } from "./run-dev-tag-gate.mjs";
 import {
+    createCommonCiShardSteps,
     createCommonCiSteps,
     createDevelopmentCiSteps,
+    createPlatformContractCiShardSteps,
     createPlatformContractCiSteps,
     createTargetCiSteps,
     runCiSteps,
@@ -141,6 +143,66 @@ test("Unix target CI proves the native deliverable without rerunning common corr
     ]) {
         assert.equal(names.includes(commonOnly), false);
     }
+});
+
+test("common CI shards partition static/rust, non-control packages, and control tests", () => {
+    assert.deepEqual(
+        createCommonCiShardSteps("static-rust", "linux").map((step) => step.name),
+        [
+            "Compatibility expiry",
+            "Script tests",
+            "Lint",
+            "Build",
+            "Typecheck",
+            "Rust workspace tests",
+            "Worker process contract tests",
+        ],
+    );
+    const packages = createCommonCiShardSteps("packages", "linux");
+    assert.deepEqual(
+        packages.map((step) => step.name),
+        ["Build", "Prepare test Worker", "Package tests (non-control)"],
+    );
+    assert.equal(packages.at(-1)?.env?.CI, "false");
+    const control = createCommonCiShardSteps("control", "linux");
+    assert.deepEqual(
+        control.map((step) => step.name),
+        ["Build", "Prepare test Worker", "Control package tests"],
+    );
+    assert.equal(control.at(-1)?.env?.CI, "false");
+    assert.throws(
+        () => createCommonCiShardSteps("unknown", "linux"),
+        /Unknown common CI shard/u,
+    );
+});
+
+test("macOS platform contract shards partition rust, non-control packages, and control tests", () => {
+    const rust = createPlatformContractCiShardSteps("rust", "darwin");
+    assert.deepEqual(
+        rust.map((step) => step.name),
+        ["Build", "Rust workspace tests", "Worker process contract tests"],
+    );
+    assert.equal(rust[1]?.env?.RUST_TEST_NOCAPTURE, "1");
+    assert.deepEqual(
+        createPlatformContractCiShardSteps("packages", "darwin").map(
+            (step) => step.name,
+        ),
+        ["Build", "Prepare test Worker", "Package tests (non-control)"],
+    );
+    assert.deepEqual(
+        createPlatformContractCiShardSteps("control", "darwin").map(
+            (step) => step.name,
+        ),
+        ["Build", "Prepare test Worker", "Control package tests"],
+    );
+    assert.throws(
+        () => createPlatformContractCiShardSteps("rust", "win32"),
+        /requires a Unix host/u,
+    );
+    assert.throws(
+        () => createPlatformContractCiShardSteps("unknown", "darwin"),
+        /Unknown platform contract CI shard/u,
+    );
 });
 
 test("macOS platform contract retains OS-sensitive package Rust and Process Host behavior on one architecture", () => {

@@ -82,6 +82,59 @@ export function createCommonCiSteps(platform = process.platform) {
     return steps;
 }
 
+export function createCommonCiShardSteps(shard, platform = process.platform) {
+    const pnpmStep = createPnpmStepFactory(platform);
+    if (shard === "static-rust") {
+        const steps = [
+            {
+                args: ["scripts/check-compat-expiry.mjs"],
+                command: process.execPath,
+                name: "Compatibility expiry",
+            },
+            pnpmStep("Script tests", ["test:scripts"]),
+            pnpmStep("Lint", ["lint"]),
+            pnpmStep("Build", ["build"]),
+            pnpmStep("Typecheck", ["typecheck"]),
+            {
+                args: ["test", "--locked", "--workspace"],
+                command: "cargo",
+                name: "Rust workspace tests",
+            },
+        ];
+        if (platform !== "win32") {
+            steps.push(
+                pnpmStep("Worker process contract tests", [
+                    "test:worker:process",
+                ]),
+            );
+        }
+        return steps;
+    }
+    if (shard === "packages") {
+        return [
+            pnpmStep("Build", ["build"]),
+            pnpmStep("Prepare test Worker", ["test:prepare"]),
+            {
+                ...pnpmStep("Package tests (non-control)", [
+                    "test:packages:non-control",
+                ]),
+                env: { CI: "false" },
+            },
+        ];
+    }
+    if (shard === "control") {
+        return [
+            pnpmStep("Build", ["build"]),
+            pnpmStep("Prepare test Worker", ["test:prepare"]),
+            {
+                ...pnpmStep("Control package tests", ["test:packages:control"]),
+                env: { CI: "false" },
+            },
+        ];
+    }
+    throw new Error(`Unknown common CI shard: ${shard}`);
+}
+
 export function createPlatformContractCiSteps(platform = process.platform) {
     if (platform === "win32") {
         throw new Error("Platform contract CI requires a Unix host.");
@@ -102,6 +155,51 @@ export function createPlatformContractCiSteps(platform = process.platform) {
             env: { CI: "false" },
         },
     ];
+}
+
+export function createPlatformContractCiShardSteps(
+    shard,
+    platform = process.platform,
+) {
+    if (platform === "win32") {
+        throw new Error("Platform contract CI requires a Unix host.");
+    }
+    const pnpmStep = createPnpmStepFactory(platform);
+    if (shard === "rust") {
+        return [
+            pnpmStep("Build", ["build"]),
+            {
+                args: ["test", "--locked", "--workspace"],
+                command: "cargo",
+                name: "Rust workspace tests",
+                env: { RUST_TEST_NOCAPTURE: "1" },
+            },
+            pnpmStep("Worker process contract tests", ["test:worker:process"]),
+        ];
+    }
+    if (shard === "packages") {
+        return [
+            pnpmStep("Build", ["build"]),
+            pnpmStep("Prepare test Worker", ["test:prepare"]),
+            {
+                ...pnpmStep("Package tests (non-control)", [
+                    "test:packages:non-control",
+                ]),
+                env: { CI: "false" },
+            },
+        ];
+    }
+    if (shard === "control") {
+        return [
+            pnpmStep("Build", ["build"]),
+            pnpmStep("Prepare test Worker", ["test:prepare"]),
+            {
+                ...pnpmStep("Control package tests", ["test:packages:control"]),
+                env: { CI: "false" },
+            },
+        ];
+    }
+    throw new Error(`Unknown platform contract CI shard: ${shard}`);
 }
 
 export function createTargetCiSteps(target, platform = process.platform) {
@@ -236,9 +334,22 @@ export function runCommonCi(options = {}) {
     return runCiSteps(createCommonCiSteps(platform), runOptions);
 }
 
+export function runCommonCiShard(shard, options = {}) {
+    const { platform = process.platform, ...runOptions } = options;
+    return runCiSteps(createCommonCiShardSteps(shard, platform), runOptions);
+}
+
 export function runPlatformContractCi(options = {}) {
     const { platform = process.platform, ...runOptions } = options;
     return runCiSteps(createPlatformContractCiSteps(platform), runOptions);
+}
+
+export function runPlatformContractCiShard(shard, options = {}) {
+    const { platform = process.platform, ...runOptions } = options;
+    return runCiSteps(
+        createPlatformContractCiShardSteps(shard, platform),
+        runOptions,
+    );
 }
 
 export function runTargetCi(target, options = {}) {
@@ -275,8 +386,12 @@ if (
     let result;
     if (mode === "--common") {
         result = runCommonCi();
+    } else if (mode === "--common-shard") {
+        result = runCommonCiShard(target);
     } else if (mode === "--platform-contract") {
         result = runPlatformContractCi();
+    } else if (mode === "--platform-contract-shard") {
+        result = runPlatformContractCiShard(target);
     } else if (mode === "--target") {
         result = runTargetCi(target);
     } else {

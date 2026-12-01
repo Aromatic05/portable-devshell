@@ -69,13 +69,13 @@ dev* tag push
 
 CI 分为三类证明：
 
-### common-linux-x64
+### common-linux-x64-*
 
-运行通用正确性门禁，包括 Web browser 所需 Chromium 环境。
+按 `static-rust`、`packages`、`control` 三个并行分片运行通用正确性门禁；仅 `control` 分片安装 Web browser 所需 Chromium 环境。
 
-### macos-contract-arm64
+### macos-contract-arm64-*
 
-验证 macOS 平台行为契约，而不是重复执行全部平台无关测试。
+按 `rust`、`packages`、`control` 三个并行分片验证 macOS 平台行为契约，而不是重复执行全部平台无关测试。
 
 ### verify-target
 

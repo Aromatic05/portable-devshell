@@ -19,6 +19,8 @@
         "version:check": "node ./scripts/version-state.mjs check-development && node ./scripts/check-compat-expiry.mjs",
         "test": "pnpm test:scripts && pnpm test:packages",
         "test:packages": "pnpm -r --workspace-concurrency=1 --filter \"./packages/*\" --filter \"./extensions/*\" test",
+        "test:packages:control": "pnpm --filter @portable-devshell/control test",
+        "test:packages:non-control": "pnpm -r --workspace-concurrency=1 --filter \"./packages/*\" --filter \"./extensions/*\" --filter \"!@portable-devshell/control\" test",
         "typecheck": "pnpm typecheck:source && pnpm check:domain-imports && pnpm typecheck:test",
         "install:local": "node ./scripts/install-local.mjs",
         "package:app": "node ./scripts/package-app.mjs",

@@ -12,7 +12,14 @@ permissions:
 
 jobs:
     common:
-        name: common-linux-x64
+        strategy:
+            fail-fast: false
+            matrix:
+                shard:
+                    - static-rust
+                    - packages
+                    - control
+        name: common-linux-x64-${{ matrix.shard }}
         runs-on: ubuntu-24.04
         steps:
             - uses: actions/checkout@v5
@@ -36,18 +43,26 @@ jobs:
             - run: node ./scripts/version-state.mjs check-development && node ./scripts/check-compat-expiry.mjs
             - run: pnpm install --frozen-lockfile
             - name: 安装 Web 验收 Chromium
+              if: matrix.shard == 'control'
               shell: bash
               run: |
                   pnpm --filter @portable-devshell/control exec playwright install --with-deps chromium
                   chromium_path=$(pnpm --filter @portable-devshell/control exec node -e "const { chromium } = require('playwright'); process.stdout.write(chromium.executablePath())")
                   echo "PORTABLE_DEVSHELL_CHROMIUM=$chromium_path" >> "$GITHUB_ENV"
                   echo "PORTABLE_DEVSHELL_REQUIRE_CHROMIUM=1" >> "$GITHUB_ENV"
-            - name: 运行通用正确性门禁
-              timeout-minutes: 45
-              run: node ./scripts/run-development-ci.mjs --common
+            - name: 运行通用正确性门禁 (${{ matrix.shard }})
+              timeout-minutes: 30
+              run: node ./scripts/run-development-ci.mjs --common-shard "${{ matrix.shard }}"
 
     macos-contract:
-        name: macos-contract-arm64
+        strategy:
+            fail-fast: false
+            matrix:
+                shard:
+                    - rust
+                    - packages
+                    - control
+        name: macos-contract-arm64-${{ matrix.shard }}
         runs-on: macos-15
         steps:
             - uses: actions/checkout@v5
@@ -68,9 +83,9 @@ jobs:
                   rustup default stable
             - run: node ./scripts/version-state.mjs check-development && node ./scripts/check-compat-expiry.mjs
             - run: pnpm install --frozen-lockfile
-            - name: 运行 macOS 平台行为门禁
-              timeout-minutes: 45
-              run: node ./scripts/run-development-ci.mjs --platform-contract
+            - name: 运行 macOS 平台行为门禁 (${{ matrix.shard }})
+              timeout-minutes: 30
+              run: node ./scripts/run-development-ci.mjs --platform-contract-shard "${{ matrix.shard }}"
 
     verify-target:
         strategy:
