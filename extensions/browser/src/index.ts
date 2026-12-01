@@ -31,13 +31,51 @@ function result(value: ExtensionJsonValue): CliCommandResult {
     return typeof value === "string" ? { kind: "text", text: value } : { kind: "json", value };
 }
 
-function parse(args: readonly string[], instance?: string): { target: BrowserTarget; argv: string[] } {
+function requireCapability<T>(capability: T | undefined, name: string): T {
+    if (capability === undefined) {
+        throw new Error(`Browser extension requires the "${name}" capability.`);
+    }
+    return capability;
+}
+
+function parse(args: readonly string[], boundInstance?: string): { target: BrowserTarget; argv: string[] } {
     const argv = [...args];
-    if (instance === undefined && argv[0] === "--instance") { argv.shift(); instance = argv.shift(); }
+    let instance = boundInstance;
     let profile = "default";
-    if (argv[0] === "--profile") { argv.shift(); profile = argv.shift() ?? ""; }
+    let seenInstance = false;
+    let seenProfile = false;
+    while (argv.length > 0) {
+        const flag = argv[0]!;
+        if (flag === "--instance" || flag.startsWith("--instance=")) {
+            if (boundInstance !== undefined) {
+                throw new Error("The model browser command binds to its current instance; omit --instance.");
+            }
+            if (seenInstance) {
+                throw new Error("Duplicate --instance flag.");
+            }
+            seenInstance = true;
+            argv.shift();
+            instance = flag === "--instance" ? argv.shift() : flag.slice("--instance=".length);
+            if (!instance) throw new Error("Specify --instance <name>.");
+            continue;
+        }
+        if (flag === "--profile" || flag.startsWith("--profile=")) {
+            if (seenProfile) {
+                throw new Error("Duplicate --profile flag.");
+            }
+            seenProfile = true;
+            argv.shift();
+            const value = flag === "--profile" ? argv.shift() : flag.slice("--profile=".length);
+            if (!value) throw new Error("Specify --profile <name>.");
+            profile = value;
+            continue;
+        }
+        break;
+    }
     if (!instance) throw new Error("Specify --instance <name>.");
-    return { target: { instance, profile }, argv };
+    const target = { instance, profile };
+    identity(target);
+    return { target, argv };
 }
 
 function payload(value: ExtensionJsonValue | undefined): Record<string, ExtensionJsonValue> {
@@ -51,7 +89,8 @@ function string(value: ExtensionJsonValue | undefined): string {
 }
 
 export async function activate(context: ExtensionContext): Promise<void> {
-    const store = new BrowserStore(await context.capabilities.database!.open("browser"));
+    const database = requireCapability(context.capabilities.database, "database");
+    const store = new BrowserStore(await database.open("browser"));
     await store.initialize();
     const browser = runtime = new BrowserRuntime(context, store);
     context.register(nativeCommands, "browser", async (args, invocation) => {
@@ -95,6 +134,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
     context.register(modelCommands, "browser", async (args, invocation) => {
         if (isHelp(args)) return result(usage);
         const { target, argv } = parse(args, invocation.instance);
+        if (argv[0] === "runtime") throw new Error("Browser runtime management requires the local Control owner.");
         if (argv[0] === "credential" && argv[1] === "list" && argv.length === 2) return result(await browser.credentials.names(target));
         if (argv[0] === "credential") throw new Error("Credential management requires the local Control owner.");
         if (argv[0] === "profile" && argv[1] === "delete") throw new Error("Profile deletion requires the user.");
@@ -105,14 +145,18 @@ export async function activate(context: ExtensionContext): Promise<void> {
         if (invocation.peer !== "web") throw new Error("Browser Viewer requests require WebUI.");
         const body = payload(request.payload);
         if (body.op === "runtimes") {
+            const instanceObserve = requireCapability(context.capabilities.instanceObserve, "instanceObserve");
             const runtimes = await store.runtimes();
-            const instances = await context.capabilities.instanceObserve!.list();
+            const instances = await instanceObserve.list();
             return instances.filter(instance => instance.enabled).map(instance => ({
                 instance: instance.name, ready: instance.snapshot?.ready ?? false,
                 installed: runtimes.some(runtime => runtime.instance === instance.name),
             }));
         }
-        if (body.op === "bundles") return (await context.capabilities.assets!.listBundles()).map(bundle => bundle.generation);
+        if (body.op === "bundles") {
+            const assets = requireCapability(context.capabilities.assets, "assets");
+            return (await assets.listBundles()).map(bundle => bundle.generation);
+        }
         const instance = string(body.instance);
         if (body.op === "profiles") return store.profiles(instance);
         if (body.op === "runtime-use") return browser.useRuntime(instance, string(body.args), invocation.signal);
@@ -139,7 +183,9 @@ export async function activate(context: ExtensionContext): Promise<void> {
     context.register(streams, "browser-frames", async (stream, request, invocation) => {
         if (invocation.peer !== "web") throw new Error("Browser Viewer streams require WebUI.");
         const body = payload(request.payload);
-        const session = await browser.existing({ instance: string(body.instance), profile: string(body.profile) });
+        const target = { instance: string(body.instance), profile: string(body.profile) };
+        identity(target);
+        const session = await browser.existing(target);
         if (!session) throw new Error("Open the browser first.");
         for await (const frame of session.frames(invocation.signal)) await stream.write(frame);
     });
