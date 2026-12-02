@@ -77,6 +77,9 @@ enum FrameType {
     Reset = 0x05,
 }
 
+const MAX_RETAINED_FRAME_BUFFER_SIZE = 128 * 1024;
+const IDLE_RETAINED_FRAME_BUFFER_SIZE = 16 * 1024;
+
 export class FrameBuffer {
     #buffer = new Uint8Array(1024);
     #end = 0;
@@ -105,6 +108,9 @@ export class FrameBuffer {
         if (this.#start === this.#end) {
             this.#start = 0;
             this.#end = 0;
+            if (this.#buffer.byteLength > MAX_RETAINED_FRAME_BUFFER_SIZE) {
+                this.#buffer = new Uint8Array(IDLE_RETAINED_FRAME_BUFFER_SIZE);
+            }
         }
         return frames;
     }
@@ -112,13 +118,16 @@ export class FrameBuffer {
     reset(): void {
         this.#start = 0;
         this.#end = 0;
+        if (this.#buffer.byteLength > IDLE_RETAINED_FRAME_BUFFER_SIZE) {
+            this.#buffer = new Uint8Array(0);
+        }
     }
 
     #append(chunk: Uint8Array): void {
         const unread = this.#end - this.#start;
         const required = unread + chunk.byteLength;
         if (this.#buffer.byteLength < required) {
-            let capacity = this.#buffer.byteLength;
+            let capacity = Math.max(1024, this.#buffer.byteLength);
             while (capacity < required) capacity *= 2;
             const next = new Uint8Array(capacity);
             if (unread > 0)

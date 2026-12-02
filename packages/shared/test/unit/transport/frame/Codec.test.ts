@@ -118,6 +118,34 @@ test("FrameBuffer restores a highly fragmented packet without repeated-prefix as
     assert.equal(buffer.empty, true);
 });
 
+test("FrameBuffer shrinks oversized backing storage after drain and reset", () => {
+    const buffer = new FrameBuffer();
+    const batch: Uint8Array[] = [];
+    for (let index = 0; index < 4; index += 1) {
+        batch.push(
+            encodeFrame({
+                type: "data",
+                streamId: index + 1,
+                data: new Uint8Array(FRAME_MAX_DATA_SIZE).fill(index + 1),
+            }),
+        );
+    }
+    const total = batch.reduce((sum, entry) => sum + entry.byteLength, 0);
+    const combined = new Uint8Array(total);
+    let offset = 0;
+    for (const entry of batch) {
+        combined.set(entry, offset);
+        offset += entry.byteLength;
+    }
+    const decoded = buffer.push(combined);
+    assert.equal(decoded.length, 4);
+    assert.equal(buffer.empty, true);
+    buffer.reset();
+    const after = encodeFrame({ type: "fin", streamId: 9 });
+    assert.deepEqual(buffer.push(after), [{ type: "fin", streamId: 9 }]);
+    assert.equal(buffer.empty, true);
+});
+
 test("Frame v1 rejects malformed headers, reserved ids and invalid flow-control fields", () => {
     const data = encodeFrame({
         type: "data",
