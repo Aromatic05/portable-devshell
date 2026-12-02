@@ -142,13 +142,10 @@ export function isolateProcessInSystemdScope(
     const deadline = now() + settleTimeoutMs;
     while (true) {
         const cgroup = readCgroup(pid);
-        if (cgroup === undefined || cgroup.includes(unitName)) {
-            return true;
-        }
+        if (cgroup === undefined) return false;
+        if (cgroup.split(/[/\n]/u).includes(unitName)) return true;
         const remaining = deadline - now();
-        if (remaining <= 0) {
-            return true;
-        }
+        if (remaining <= 0) return false;
         sleep(Math.min(SETTLE_POLL_INTERVAL_MS, remaining));
     }
 }

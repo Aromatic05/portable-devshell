@@ -629,3 +629,28 @@ async function waitForCondition(
     }
     throw new Error("Timed out waiting for condition.");
 }
+
+
+test("systemd scope helper reports failure when migration is not confirmed", () => {
+    for (const cgroup of [
+        undefined,
+        "0::/user.slice/caller.scope\n",
+        "0::/user.slice/portable-devshell-control-4242-feedbeef.scope-other\n",
+    ]) {
+        let now = 0;
+        assert.equal(isolateProcessInSystemdScope(4242, {
+            description: "Portable DevShell Control daemon",
+            env: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+            hasUserBus: () => true,
+            platform: "linux",
+            systemdBooted: () => true,
+            unitPrefix: "portable-devshell-control",
+            unitSuffix: "feedbeef",
+            spawnSync: () => ({ status: 0 }),
+            readCgroup: () => cgroup,
+            now: () => now,
+            sleepMs: ms => { now += ms; },
+            settleTimeoutMs: 20,
+        }), false);
+    }
+});

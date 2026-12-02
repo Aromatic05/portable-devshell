@@ -23,7 +23,7 @@ devshell logs
 
 - `devshell status --memory` 输出当前 Control 进程的内存诊断快照（RSS、V8 heap used/total/limit、external/arrayBuffers 以及活跃 Extension 概况）。
 - `devshell start --no-sandbox` / `devshell restart --no-sandbox` 为完全信任的 Extension 显式开启主 Isolate 运行模式（仅对本次 Control 进程生效，不改变 Worker 沙箱或 Code Mode QuickJS 隔离；详见 [Extension ABI](../concepts/extensions.md#host-dependencies-与-sandbox)）。
-- 在支持 systemd 的 Linux 环境中，Control 与 Worker 守护进程会自动隔离到独立的 transient systemd scope 中启动，并记录终止信号，避免终端或登录会话退出时连带回收后台守护进程。
+- 在支持 systemd 的 Linux 环境中，Control 与 Worker 守护进程会自动隔离到独立的 transient systemd scope 中启动，并记录终止信号，避免终端或登录会话退出时连带回收后台守护进程。该机制为 best-effort，可通过启动环境变量 `DEVSHELL_SYSTEMD_SCOPE=0` 禁用；不能确认 cgroup 迁移时不会报告隔离成功。
 Control 默认使用 Node.js `--max-semi-space-size=8`（MiB），限制短生命周期对象的 Young Generation 高水位，不额外限制 Old Generation。启动器通过 Control 自身的命令行传递该参数，不修改工具子进程的 `NODE_OPTIONS`。若需要调整内存与吞吐量的取舍，可以在启动或重启时提供标准 Node.js 参数，例如 `NODE_OPTIONS="--max-semi-space-size=32" devshell restart`。已明确设置的 `--max-semi-space-size` 或 `--max-heap-size` 优先于默认值；该调整仅在下一次启动 Control 时生效。
 
 ## Operational overview

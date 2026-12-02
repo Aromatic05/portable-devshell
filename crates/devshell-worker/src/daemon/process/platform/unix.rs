@@ -292,12 +292,12 @@ pub fn isolate_daemon_in_systemd_scope(pid: u32, role: &str, instance: &str) -> 
         let settle_deadline = Instant::now() + Duration::from_millis(250);
         while Instant::now() < settle_deadline {
             match std::fs::read_to_string(&cgroup_path) {
-                Ok(cgroup) if cgroup.contains(&unit_name) => return true,
+                Ok(cgroup) if cgroup.split(['/', '\n']).any(|part| part == unit_name) => return true,
                 Ok(_) => std::thread::sleep(Duration::from_millis(5)),
-                Err(_) => return true,
+                Err(_) => return false,
             }
         }
-        true
+        false
     }
 }
 
