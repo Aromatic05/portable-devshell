@@ -51,8 +51,10 @@ export async function startExplicitMcpShimHttp(
     options: { host?: string; path?: string; port?: number } = {},
 ): Promise<ExplicitMcpShimHttpHandle> {
     const host = options.host ?? "127.0.0.1";
+    const requestBaseOrigin = `http://${formatHostForUrl(host)}`;
     const requestedPort = options.port ?? 0;
     const path = normalizeRoutePath(options.path ?? "/mcp");
+    let allowedHostnames = buildAllowedHostnames(host);
     const bus = new InMemoryServerEventBus();
     const nodeHandler = toNodeHandler(
         createMcpHandler(() => shim.createDownstreamServer(), {
@@ -64,10 +66,33 @@ export async function startExplicitMcpShimHttp(
     );
 
     const http = createServer((request, response) => {
-        const pathname = new URL(
-            request.url ?? "/",
-            `http://${host}`,
-        ).pathname;
+        if (!isAllowedHostHeader(request.headers.host, allowedHostnames)) {
+            response.writeHead(403, {
+                "content-type": "application/json; charset=utf-8",
+            });
+            response.end(JSON.stringify({ error: "Forbidden host header" }));
+            return;
+        }
+        if (!isAllowedOriginHeader(request.headers.origin, allowedHostnames)) {
+            response.writeHead(403, {
+                "content-type": "application/json; charset=utf-8",
+            });
+            response.end(JSON.stringify({ error: "Forbidden origin header" }));
+            return;
+        }
+        let pathname: string;
+        try {
+            pathname = new URL(
+                request.url ?? "/",
+                requestBaseOrigin,
+            ).pathname;
+        } catch {
+            response.writeHead(400, {
+                "content-type": "application/json; charset=utf-8",
+            });
+            response.end(JSON.stringify({ error: "Invalid request URL" }));
+            return;
+        }
         if (pathname !== path) {
             response.writeHead(404, {
                 "content-type": "application/json; charset=utf-8",
@@ -107,6 +132,7 @@ export async function startExplicitMcpShimHttp(
             "DevShell MCP shim HTTP server did not obtain a TCP port.",
         );
     }
+    allowedHostnames = buildAllowedHostnames(host, address.address);
     const urlHost =
         address.family === "IPv6" ? `[${address.address}]` : address.address;
     let closed = false;
@@ -216,4 +242,89 @@ async function closeHttpServer(server: HttpServer): Promise<void> {
             error === undefined ? resolve() : reject(error),
         );
     });
+}
+
+function formatHostForUrl(host: string): string {
+    const trimmed = host.trim();
+    if (trimmed.includes(":") && !trimmed.startsWith("[")) {
+        return `[${trimmed}]`;
+    }
+    return trimmed;
+}
+
+function stripBrackets(hostname: string): string {
+    const normalized = hostname.trim().toLowerCase();
+    return normalized.startsWith("[") && normalized.endsWith("]")
+        ? normalized.slice(1, -1)
+        : normalized;
+}
+
+function isLoopbackHost(hostname: string): boolean {
+    const normalized = stripBrackets(hostname);
+    return (
+        normalized === "127.0.0.1" ||
+        normalized === "::1" ||
+        normalized === "localhost"
+    );
+}
+
+function buildAllowedHostnames(
+    configuredHost: string,
+    boundAddress?: string,
+): ReadonlySet<string> | undefined {
+    const normalizedConfigured = stripBrackets(configuredHost);
+    const normalizedBound =
+        boundAddress === undefined ? undefined : stripBrackets(boundAddress);
+    // Wildcard binds allow any Host header; loopback/explicit binds restrict strictly.
+    if (
+        normalizedConfigured === "0.0.0.0" ||
+        normalizedConfigured === "::" ||
+        normalizedBound === "0.0.0.0" ||
+        normalizedBound === "::"
+    ) {
+        return undefined;
+    }
+    const allowed = new Set<string>();
+    for (const candidate of [normalizedConfigured, normalizedBound]) {
+        if (candidate === undefined || candidate.length === 0) continue;
+        allowed.add(candidate);
+        if (isLoopbackHost(candidate)) {
+            allowed.add("127.0.0.1");
+            allowed.add("::1");
+            allowed.add("localhost");
+        }
+    }
+    return allowed;
+}
+
+function isAllowedHostHeader(
+    rawHost: string | undefined,
+    allowedHostnames: ReadonlySet<string> | undefined,
+): boolean {
+    if (allowedHostnames === undefined) return true;
+    if (typeof rawHost !== "string" || rawHost.trim().length === 0) return false;
+    try {
+        const parsed = new URL(`http://${rawHost.trim()}`);
+        return allowedHostnames.has(stripBrackets(parsed.hostname));
+    } catch {
+        return false;
+    }
+}
+
+function isAllowedOriginHeader(
+    rawOrigin: string | string[] | undefined,
+    allowedHostnames: ReadonlySet<string> | undefined,
+): boolean {
+    const origin = Array.isArray(rawOrigin) ? rawOrigin[0] : rawOrigin;
+    if (origin === undefined || origin.trim().length === 0) return true;
+    if (allowedHostnames === undefined) return true;
+    try {
+        const parsed = new URL(origin.trim());
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+            return false;
+        }
+        return allowedHostnames.has(stripBrackets(parsed.hostname));
+    } catch {
+        return false;
+    }
 }

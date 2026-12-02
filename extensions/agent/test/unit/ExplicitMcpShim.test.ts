@@ -435,3 +435,92 @@ test("ExplicitMcpShim.createForClient preserves upstream _meta inputHints on pro
         "Hint propagated from upstream _meta.",
     );
 });
+
+test("ExplicitMcpShim HTTP transport rejects spoofed Host/Origin headers and handles IPv6 loopback", async () => {
+    const { startExplicitMcpShimHttp } = await import(
+        "../../src/provider/mcp/ShimTransports.js"
+    );
+    const { request } = await import("node:http");
+    const client: UpstreamMcpClientLike = {
+        async listTools() {
+            return [];
+        },
+        async callTool(name) {
+            if (name === "environ_info") {
+                return { content: [{ text: "ctxId=ctx-http", type: "text" }] };
+            }
+            return { content: [{ text: "ok", type: "text" }] };
+        },
+    };
+    const shim = await ExplicitMcpShim.createForClient(client, {
+        workspace: "/work/http",
+    });
+    const handle = await startExplicitMcpShimHttp(shim, {
+        host: "127.0.0.1",
+        port: 0,
+    });
+    try {
+        const send = (headers: Record<string, string>) =>
+            new Promise<number>((resolve, reject) => {
+                const req = request(
+                    {
+                        headers,
+                        host: "127.0.0.1",
+                        method: "POST",
+                        path: "/mcp",
+                        port: handle.port,
+                    },
+                    (res) => {
+                        res.resume();
+                        resolve(res.statusCode ?? 0);
+                    },
+                );
+                req.on("error", reject);
+                req.end("{}");
+            });
+
+        assert.equal(await send({ host: "evil.example" }), 403);
+        assert.equal(
+            await send({
+                host: `127.0.0.1:${handle.port}`,
+                origin: "https://evil.example",
+            }),
+            403,
+        );
+    } finally {
+        await handle.close();
+    }
+
+    // Verify IPv6 loopback bind does not crash URL parsing.
+    let ipv6Handle: Awaited<ReturnType<typeof startExplicitMcpShimHttp>> | undefined;
+    try {
+        ipv6Handle = await startExplicitMcpShimHttp(shim, {
+            host: "::1",
+            port: 0,
+        });
+        const status = await new Promise<number>((resolve, reject) => {
+            const req = request(
+                {
+                    host: "::1",
+                    method: "GET",
+                    path: "/not-found",
+                    port: ipv6Handle!.port,
+                },
+                (res) => {
+                    res.resume();
+                    resolve(res.statusCode ?? 0);
+                },
+            );
+            req.on("error", reject);
+            req.end();
+        });
+        assert.equal(status, 404);
+    } catch (error) {
+        // Skip IPv6 assertion only if host lacks IPv6 loopback.
+        if (!(error instanceof Error && /EADDRNOTAVAIL|EAFNOSUPPORT/u.test(error.message))) {
+            throw error;
+        }
+    } finally {
+        await ipv6Handle?.close();
+    }
+});

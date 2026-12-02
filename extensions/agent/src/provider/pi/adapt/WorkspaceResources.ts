@@ -110,13 +110,19 @@ export async function loadDevshellPiWorkspaceResources(
         const promptPaths = [
             ...new Set(paths.filter(isProjectPromptPath)),
         ].sort();
-        let readIndex = 0;
-        for (const path of skillPaths) {
-            const content = await readCompleteTextFile(
-                path,
-                callTool,
-                `pi-resource-read-${++readIndex}`,
-            );
+        const skillContents = await mapWithConcurrency(
+            skillPaths,
+            RESOURCE_READ_CONCURRENCY,
+            (path, index) =>
+                readCompleteTextFile(
+                    path,
+                    callTool,
+                    `pi-resource-read-${index + 1}`,
+                ),
+        );
+        for (let index = 0; index < skillPaths.length; index += 1) {
+            const path = skillPaths[index]!;
+            const content = skillContents[index]!;
             const skill = toProjectSkill(target, path, content, options);
             if (
                 skill !== undefined &&
@@ -126,12 +132,19 @@ export async function loadDevshellPiWorkspaceResources(
                 skills.push(skill);
             }
         }
-        for (const path of promptPaths) {
-            const content = await readCompleteTextFile(
-                path,
-                callTool,
-                `pi-resource-read-${++readIndex}`,
-            );
+        const promptContents = await mapWithConcurrency(
+            promptPaths,
+            RESOURCE_READ_CONCURRENCY,
+            (path, index) =>
+                readCompleteTextFile(
+                    path,
+                    callTool,
+                    `pi-resource-read-${skillPaths.length + index + 1}`,
+                ),
+        );
+        for (let index = 0; index < promptPaths.length; index += 1) {
+            const path = promptPaths[index]!;
+            const content = promptContents[index]!;
             const prompt = toProjectPrompt(target, path, content);
             if (prompt !== undefined) prompts.push(prompt);
         }
@@ -254,4 +267,25 @@ function contextFileName(
     const normalized = path.replaceAll("\\", "/");
     const basename = normalized.slice(normalized.lastIndexOf("/") + 1);
     return PI_CONTEXT_FILE_NAMES.find((candidate) => candidate === basename);
+}
+
+const RESOURCE_READ_CONCURRENCY = 6;
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+    const results = new Array<R>(items.length);
+    let nextIndex = 0;
+    const workerCount = Math.min(Math.max(1, concurrency), items.length);
+    await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+            while (nextIndex < items.length) {
+                const current = nextIndex++;
+                results[current] = await worker(items[current]!, current);
+            }
+        }),
+    );
+    return results;
 }
