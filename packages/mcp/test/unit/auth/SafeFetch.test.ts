@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+    DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS,
     fetchPublicOAuthDocument,
     isPublicOAuthAddress,
 } from "../../../src/oauth/provider/SafeFetch.ts";
@@ -38,4 +39,5 @@ test("OAuth metadata fetch rejects loopback socket and non-HTTPS URL before dial
         fetchPublicOAuthDocument("https://user:secret@example.com/client.json"),
         /credentials/u,
     );
+    assert.ok(DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS > 0 && DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS <= 30_000);
 });

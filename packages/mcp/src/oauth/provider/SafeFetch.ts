@@ -3,6 +3,7 @@ import { request } from "node:https";
 import { BlockList, isIP } from "node:net";
 
 const MAX_OAUTH_DOCUMENT_BYTES = 1024 * 1024;
+export const DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS = 15_000;
 
 // Reject special-use addresses before opening a socket. This covers both
 // literal-IP client IDs and DNS responses, including DNS rebinding: the same
@@ -60,12 +61,18 @@ export const fetchPublicOAuthDocument: typeof fetch = async (input, init) => {
         !Buffer.isBuffer(body) && !(body instanceof Uint8Array)) {
         throw new TypeError("Unsupported outbound OAuth document request body");
     }
+    const timeoutSignal = AbortSignal.timeout(DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS);
+    const requestSignal =
+        init?.signal !== undefined && init.signal !== null
+            ? AbortSignal.any([init.signal, timeoutSignal])
+            : timeoutSignal;
     return await new Promise<Response>((resolve, reject) => {
         const outgoing = request(url, {
                 agent: false,
                 headers: Object.fromEntries(headers),
                 method,
-                signal: init?.signal ?? undefined,
+                signal: requestSignal,
+                timeout: DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS,
                 // No second DNS lookup is allowed: the chosen socket address
                 // comes solely from the vetted results above.
                 lookup: (_host, options, callback) => {
@@ -104,6 +111,11 @@ export const fetchPublicOAuthDocument: typeof fetch = async (input, init) => {
                 })().catch(reject);
             });
         outgoing.on("error", reject);
+        outgoing.on("timeout", () => {
+            outgoing.destroy(
+                new Error("OAuth document request timed out"),
+            );
+        });
         if (body !== undefined && body !== null) outgoing.write(body.toString());
         outgoing.end();
     });

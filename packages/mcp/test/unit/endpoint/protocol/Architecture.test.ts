@@ -124,6 +124,8 @@ test("catalog caches adapted listTools across calls until revision or flags chan
     const second = catalog.listTools();
     assert.equal(listCalls, 1);
     assert.deepEqual(second, first);
+    assert.equal(Object.isFrozen(first[0]), true);
+    assert.equal(Object.isFrozen(first[0]?.inputSchema), true);
     routingEnabled = true;
     const routed = catalog.listTools();
     assert.equal(listCalls, 2);
