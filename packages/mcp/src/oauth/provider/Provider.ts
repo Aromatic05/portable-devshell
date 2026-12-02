@@ -15,8 +15,7 @@ import {
 } from "@modelcontextprotocol/express";
 import type { OAuthTokenVerifier } from "@modelcontextprotocol/express";
 import type { Request, RequestHandler, Response } from "express";
-import { exportJWK, generateKeyPair } from "jose";
-import Provider from "oidc-provider";
+import type Provider from "oidc-provider";
 
 const ACCESS_TOKEN_TTL_SECONDS = 60 * 60;
 const ID_TOKEN_TTL_SECONDS = 60 * 60;
@@ -26,7 +25,6 @@ const REVOCATION_POLL_INTERVAL_MS = 1_000;
 
 import type { McpOAuth2Config } from "../Config.js";
 import { McpOAuthApprovalService } from "../interaction/Approval.js";
-import { createMcpOAuthOidcAdapterFactory } from "./Adapter.js";
 import { fetchPublicOAuthDocument } from "./SafeFetch.js";
 import {
     createMcpOAuthStorageSecurity,
@@ -77,6 +75,7 @@ export class McpOAuthProviderRuntime {
     readonly #storageSecurity: McpOAuthStorageSecurity;
     readonly #trustProxy: boolean;
     #provider?: Provider;
+    #preparation?: Promise<void>;
     #refreshProvider?: () => void;
     #observeRevocations?: () => void;
     #revocationTimer?: ReturnType<typeof setInterval>;
@@ -187,6 +186,7 @@ export class McpOAuthProviderRuntime {
             scope,
             token_endpoint_auth_method: "none" as const,
         };
+        const { createMcpOAuthOidcAdapterFactory } = await import("./Adapter.js");
         const adapter = createMcpOAuthOidcAdapterFactory(
             join(this.#storageDir, "adapter"),
             async (path) => await this.#storageSecurity.secureStorage(path),
@@ -212,17 +212,32 @@ export class McpOAuthProviderRuntime {
         );
     }
 
-    async warmup(): Promise<void> {
-        if (this.#provider !== undefined) {
-            return;
-        }
-
+    /** Approval management remains available before the OIDC engine is needed. */
+    async prepareApprovals(): Promise<void> {
         await mkdir(this.#storageDir, { mode: 0o700, recursive: true });
         if (process.platform !== "win32") {
             await chmod(this.#storageDir, 0o700);
         }
         await this.#storageSecurity.secureStorage(this.#storageDir);
         await this.#approvals.warmup();
+    }
+
+    async warmup(): Promise<void> {
+        if (this.#provider !== undefined) return;
+        const preparation = this.#preparation ??= this.#initialize();
+        try {
+            await preparation;
+        } finally {
+            if (this.#preparation === preparation) this.#preparation = undefined;
+        }
+    }
+
+    async #initialize(): Promise<void> {
+        const [{ default: OidcProvider }, { createMcpOAuthOidcAdapterFactory }] = await Promise.all([
+            import("oidc-provider"),
+            import("./Adapter.js"),
+        ]);
+        await this.prepareApprovals();
         const jwks = await readOrCreateJwks(this.#storageDir);
         await this.#storageSecurity.secureStorage(this.#storageDir);
         const adapter = createMcpOAuthOidcAdapterFactory(
@@ -241,7 +256,7 @@ export class McpOAuthProviderRuntime {
             }
         };
         const buildProvider = () => {
-            const provider = new Provider(
+            const provider = new OidcProvider(
                 stripTrailingSlash(this.#issuerUrl.href),
                 {
                     adapter,
@@ -432,7 +447,7 @@ export class McpOAuthProviderRuntime {
             resourceMetadataUrl:
                 getOAuthProtectedResourceMetadataUrl(resourceServerUrl),
             verifier: new McpOAuthResourceVerifier(
-                this.provider,
+                () => this.#readyProvider(),
                 resourceServerUrl,
                 config.requiredScopes,
             ),
@@ -448,7 +463,7 @@ export class McpOAuthProviderRuntime {
                 resourceUrlFromServerUrl(resourceServerUrl).href,
             )?.at(-1)?.config ?? this.#config;
         const verified = await new McpOAuthResourceVerifier(
-            this.provider,
+            () => this.#readyProvider(),
             resourceServerUrl,
             config.requiredScopes,
         ).verifyAccessToken(token);
@@ -458,6 +473,11 @@ export class McpOAuthProviderRuntime {
             grantId: verified.grantId,
             scopes: [...verified.scopes],
         };
+    }
+
+    async #readyProvider(): Promise<Provider> {
+        await this.warmup();
+        return this.provider;
     }
 
     #checkRevocations(): void {
@@ -484,11 +504,11 @@ export class McpOAuthProviderRuntime {
 
 class McpOAuthResourceVerifier implements OAuthTokenVerifier {
     readonly #expectedResourceUrl: URL;
-    readonly #provider: Provider;
+    readonly #provider: () => Promise<Provider>;
     readonly #requiredScopes: readonly string[];
 
     constructor(
-        provider: Provider,
+        provider: () => Promise<Provider>,
         expectedResourceUrl: URL,
         requiredScopes: readonly string[],
     ) {
@@ -499,7 +519,8 @@ class McpOAuthResourceVerifier implements OAuthTokenVerifier {
     }
 
     async verifyAccessToken(token: string) {
-        const accessToken = await this.#provider.AccessToken.find(token);
+        const provider = await this.#provider();
+        const accessToken = await provider.AccessToken.find(token);
         if (accessToken === undefined || accessToken.isValid !== true) {
             throw new OAuthError(
                 OAuthErrorCode.InvalidToken,
@@ -652,6 +673,7 @@ async function readOrCreateJwks(
         }
     }
 
+    const { exportJWK, generateKeyPair } = await import("jose");
     const { privateKey } = await generateKeyPair("RS256", {
         extractable: true,
     });

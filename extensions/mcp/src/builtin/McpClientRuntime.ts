@@ -1,8 +1,3 @@
-import {
-    Client,
-    StreamableHTTPClientTransport,
-} from "@modelcontextprotocol/client";
-
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 
 import type { McpProfile } from "./McpProfileStore.js";
@@ -32,6 +27,10 @@ export class McpHttpClientFactory implements McpClientFactory {
         profile: McpProfile,
         signal: AbortSignal,
     ): Promise<McpClientPort> {
+        signal.throwIfAborted();
+        // Profile management and static Code declarations do not need the SDK.
+        const { Client, StreamableHTTPClientTransport } = await import("@modelcontextprotocol/client");
+        signal.throwIfAborted();
         const client = new Client({
             name: "portable-devshell",
             version: this.#version,

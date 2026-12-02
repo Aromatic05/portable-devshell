@@ -1,6 +1,4 @@
-import { RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
-
-import type { McpExtension } from "../protocol/extension/Contract.js";
+import { MCP_APPS_RESOURCE_MIME_TYPE, type McpExtension } from "../protocol/extension/Contract.js";
 import {
     mcpAppHtmlForPublicBaseUrl,
     mcpAppLegacyResourceUris,
@@ -48,7 +46,7 @@ export function createMcpAppMcpExtension(
                 ],
                 app: true,
                 matchesUri: mcpAppIsHashedWorkspaceResourceUri,
-                mimeType: RESOURCE_MIME_TYPE,
+                mimeType: MCP_APPS_RESOURCE_MIME_TYPE,
                 name: "portable-devshell MCP App",
                 read: () => ({
                     _meta: workspaceMeta,
@@ -60,7 +58,7 @@ export function createMcpAppMcpExtension(
                 aliases: [mcpAppInteractionStableResourceUri],
                 app: true,
                 matchesUri: mcpAppIsHashedInteractionResourceUri,
-                mimeType: RESOURCE_MIME_TYPE,
+                mimeType: MCP_APPS_RESOURCE_MIME_TYPE,
                 name: "portable-devshell MCP App Interaction",
                 read: () => ({
                     _meta: interactionMeta,
@@ -72,7 +70,7 @@ export function createMcpAppMcpExtension(
                 aliases: [mcpAppToolCallStableResourceUri],
                 app: true,
                 matchesUri: mcpAppIsToolCallResourceUri,
-                mimeType: RESOURCE_MIME_TYPE,
+                mimeType: MCP_APPS_RESOURCE_MIME_TYPE,
                 name: "portable-devshell ToolCall Inline",
                 read: (uri: string) => ({
                     _meta: toolCallMeta,

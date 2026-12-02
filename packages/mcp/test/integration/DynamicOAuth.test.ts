@@ -10,7 +10,7 @@ function port(address: { port: number } | string | null): number {
 }
 
 test("enabling OAuth on a running MCP Host installs authorization routes and disables dynamic registration", async () => {
-    const { mkdir, mkdtemp, rm, writeFile } = await import("node:fs/promises");
+    const { access, mkdir, mkdtemp, rm, writeFile } = await import("node:fs/promises");
     const { join } = await import("node:path");
     const { tmpdir } = await import("node:os");
     const storage = await mkdtemp(join(tmpdir(), "mcp-dynamic-oauth-http-"));
@@ -46,6 +46,8 @@ test("enabling OAuth on a running MCP Host installs authorization routes and dis
     try {
         await runtime.contexts.initialize();
         await host.start();
+        const jwksFile = join(storage, "jwks.json");
+        await assert.rejects(access(jwksFile), { code: "ENOENT" });
         const origin = `http://127.0.0.1:${port(host.server.address)}`;
         const authorize = () => fetch(`${origin}/authorize`, { signal: AbortSignal.timeout(5_000), redirect: "manual" });
         const metadata = () => fetch(`${origin}/.well-known/oauth-protected-resource/demo/mcp`, { signal: AbortSignal.timeout(5_000) });
@@ -57,7 +59,10 @@ test("enabling OAuth on a running MCP Host installs authorization routes and dis
         } });
         assert.equal(host.status().authMode, "oauth2");
         assert.equal((await metadata()).status, 200);
+        // Resource discovery is static; no signing engine is needed yet.
+        await assert.rejects(access(jwksFile), { code: "ENOENT" });
         assert.notEqual((await authorize()).status, 404);
+        await access(jwksFile);
 
         // Dynamic client registration is retired: the endpoint must be gone.
         const registered = await fetch(`${origin}/register`, {

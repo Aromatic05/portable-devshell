@@ -109,7 +109,8 @@ export class McpHost {
                 return false;
             },
         );
-        await this.#oauth?.warmup();
+        if (this.#requiresOAuth()) await this.#oauth?.warmup();
+        else await this.#oauth?.prepareApprovals();
         try {
             this.#protocol.start();
             if (this.#oauth !== undefined && this.#requiresOAuth())

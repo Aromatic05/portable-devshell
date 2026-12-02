@@ -201,7 +201,7 @@ importers:
         version: link:../../extensions/comment
       '@portable-devshell/control':
         specifier: workspace:*
-        version: file:packages/control(react@18.3.1)
+        version: link:../control
       '@portable-devshell/direnv-extension':
         specifier: workspace:*
         version: link:../../extensions/direnv
@@ -243,7 +243,7 @@ importers:
         version: link:../extension
       '@portable-devshell/mcp':
         specifier: workspace:*
-        version: file:packages/mcp(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
+        version: link:../mcp
       '@portable-devshell/shared':
         specifier: workspace:*
         version: link:../shared
@@ -308,15 +308,9 @@ importers:
       '@modelcontextprotocol/express':
         specifier: 2.0.0
         version: 2.0.0(@modelcontextprotocol/server@2.0.0)(express@5.2.1)
-      '@modelcontextprotocol/ext-apps':
-        specifier: 1.7.5
-        version: 1.7.5(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(zod@3.25.76)
       '@modelcontextprotocol/node':
         specifier: 2.0.0
         version: 2.0.0(@modelcontextprotocol/server@2.0.0)(hono@4.13.7)
-      '@modelcontextprotocol/sdk':
-        specifier: 1.30.0
-        version: 1.30.0(zod@3.25.76)
       '@modelcontextprotocol/server':
         specifier: 2.0.0
         version: 2.0.0
@@ -338,9 +332,6 @@ importers:
       oidc-provider:
         specifier: 9.12.2
         version: 9.12.2
-      zod:
-        specifier: 3.25.76
-        version: 3.25.76
     devDependencies:
       '@modelcontextprotocol/client':
         specifier: 2.0.0
@@ -350,7 +341,7 @@ importers:
         version: link:../../extensions/comment
       '@portable-devshell/mcpapp':
         specifier: workspace:*
-        version: file:packages/mcpapp(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(zod@3.25.76)
+        version: link:../mcpapp
       '@types/express':
         specifier: ^5.0.6
         version: 5.0.6
@@ -1021,29 +1012,11 @@ packages:
   '@oxc-project/types@0.149.0':
     resolution: {integrity: sha512-Efcc+iF0j3Bf67YjEqIqWXbX5XddXoK/Mw4K1/JuXwRCZ8N16VR7iT23nlCc9XrveFVh/E5Rqs2StT0V8v9LdA==}
 
-  '@portable-devshell/control@file:packages/control':
-    resolution: {directory: packages/control, type: directory}
-
-  '@portable-devshell/core@file:packages/core':
-    resolution: {directory: packages/core, type: directory}
-
-  '@portable-devshell/extension@file:packages/extension':
-    resolution: {directory: packages/extension, type: directory}
-
-  '@portable-devshell/mcp@file:packages/mcp':
-    resolution: {directory: packages/mcp, type: directory}
-
-  '@portable-devshell/mcpapp@file:packages/mcpapp':
-    resolution: {directory: packages/mcpapp, type: directory}
-
   '@portable-devshell/shared@file:packages/shared':
     resolution: {directory: packages/shared, type: directory}
 
   '@portable-devshell/tui@file:packages/tui':
     resolution: {directory: packages/tui, type: directory}
-
-  '@portable-devshell/web@file:packages/web':
-    resolution: {directory: packages/web, type: directory}
 
   '@protobufjs/aspromise@1.1.2':
     resolution: {integrity: sha512-j+gKExEuLmKwvz3OgROXtrJ2UG2x8Ch2YZUxahh+s1F2HZ+wAceUNLkvy6zKCPVRkU++ZWQrdxsUeQXmcg4uoQ==}
@@ -2659,11 +2632,6 @@ packages:
     peerDependencies:
       react: ^18.3.1
 
-  react-dom@19.3.0:
-    resolution: {integrity: sha512-JDk8dgif51OjFoDE70+OT9ICyYr+69HlmihNwp1+Nsfbna3t5sIiCa9ZJktDmQ4/1b/rn26hIAR2uYXDMr5r0Q==}
-    peerDependencies:
-      react: ^19.3.0
-
   react-is@17.0.2:
     resolution: {integrity: sha512-w2GsyukL62IJnlaff/nRegPQR94C/XXamvMWmSHRJ4y7Ts/4ocGRmTHvOs8PSE6pB3dWOrD/nueuU5sduBsQ4w==}
 
@@ -2675,10 +2643,6 @@ packages:
 
   react@18.3.1:
     resolution: {integrity: sha512-wS+hAgJShR0KhEvPJArfuPVN1+Hz1t0Y6n5jLrGQbkb4urgPE/0Rve+1kMB1v/oWgHgm4WIcV+i7F2pTVj+2iQ==}
-    engines: {node: '>=0.10.0'}
-
-  react@19.3.0:
-    resolution: {integrity: sha512-E8LUcbtBWt20bbl2YoHfx4ZDBdxVTfOKtCZn9cDSJ4l6/nuoApcpIBcj47t2wZoVX8g2ZHuMHbiShgCR1T5Sog==}
     engines: {node: '>=0.10.0'}
 
   redent@3.0.0:
@@ -2722,9 +2686,6 @@ packages:
 
   scheduler@0.23.2:
     resolution: {integrity: sha512-UOShsPwz7NrMUqhR6t0hWjFduvOzbtv7toDH1/hIrfRNIDBnnBWd0CwJTGvTpngVlmwGCdP9/Zl/tVrDqcuYzQ==}
-
-  scheduler@0.28.0:
-    resolution: {integrity: sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==}
 
   semver@7.8.5:
     resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
@@ -3118,9 +3079,6 @@ packages:
     resolution: {integrity: sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA==}
     peerDependencies:
       zod: ^3.25.28 || ^4
-
-  zod@3.25.76:
-    resolution: {integrity: sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==}
 
   zod@4.6.2:
     resolution: {integrity: sha512-lh5RCAGFa1Cm2hjtNwLQhSs/AsqdWnTQaBER9fEwN/88pSh7KOtJavtBx/0VlkN/uFd61SwYmljLMDAsHlvzBQ==}
@@ -3712,32 +3670,6 @@ snapshots:
       cors: 2.8.6
       express: 5.2.1
 
-  '@modelcontextprotocol/ext-apps@1.7.5(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(zod@3.25.76)':
-    dependencies:
-      '@modelcontextprotocol/sdk': 1.30.0(zod@3.25.76)
-      '@standard-schema/spec': 1.1.0
-      zod: 3.25.76
-    optionalDependencies:
-      react: 18.3.1
-      react-dom: 18.3.1(react@18.3.1)
-
-  '@modelcontextprotocol/ext-apps@1.7.5(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@3.25.76)':
-    dependencies:
-      '@modelcontextprotocol/sdk': 1.30.0(zod@3.25.76)
-      '@standard-schema/spec': 1.1.0
-      zod: 3.25.76
-    optionalDependencies:
-      react: 19.3.0
-      react-dom: 19.3.0(react@19.3.0)
-
-  '@modelcontextprotocol/ext-apps@1.7.5(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(react@18.3.1)(zod@3.25.76)':
-    dependencies:
-      '@modelcontextprotocol/sdk': 1.30.0(zod@3.25.76)
-      '@standard-schema/spec': 1.1.0
-      zod: 3.25.76
-    optionalDependencies:
-      react: 18.3.1
-
   '@modelcontextprotocol/ext-apps@1.7.5(@modelcontextprotocol/sdk@1.30.0(zod@4.6.2))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(zod@4.6.2)':
     dependencies:
       '@modelcontextprotocol/sdk': 1.30.0(zod@4.6.2)
@@ -3753,28 +3685,6 @@ snapshots:
       '@modelcontextprotocol/server': 2.0.0
     optionalDependencies:
       hono: 4.13.7
-
-  '@modelcontextprotocol/sdk@1.30.0(zod@3.25.76)':
-    dependencies:
-      '@hono/node-server': 2.1.1(hono@4.13.7)
-      ajv: 8.20.0
-      ajv-formats: 3.0.1(ajv@8.20.0)
-      content-type: 1.0.5
-      cors: 2.8.6
-      cross-spawn: 7.0.6
-      eventsource: 3.0.7
-      eventsource-parser: 3.1.1
-      express: 5.2.1
-      express-rate-limit: 8.7.0(express@5.2.1)
-      hono: 4.13.7
-      jose: 6.2.12
-      json-schema-typed: 8.0.2
-      pkce-challenge: 5.0.1
-      raw-body: 3.0.2
-      zod: 3.25.76
-      zod-to-json-schema: 3.25.2(zod@3.25.76)
-    transitivePeerDependencies:
-      - supports-color
 
   '@modelcontextprotocol/sdk@1.30.0(zod@4.6.2)':
     dependencies:
@@ -3805,95 +3715,6 @@ snapshots:
 
   '@oxc-project/types@0.149.0': {}
 
-  '@portable-devshell/control@file:packages/control(react@18.3.1)':
-    dependencies:
-      '@jitl/quickjs-ng-wasmfile-release-sync': 0.32.0
-      '@portable-devshell/core': file:packages/core
-      '@portable-devshell/extension': file:packages/extension
-      '@portable-devshell/mcp': file:packages/mcp(react@18.3.1)
-      '@portable-devshell/shared': file:packages/shared
-      '@portable-devshell/web': file:packages/web
-      hash-wasm: 4.12.0
-      quickjs-emscripten: 0.32.0
-      smol-toml: 1.8.0
-      tar-stream: 3.2.0
-      typebox: 1.3.30
-      ws: 8.21.3
-    transitivePeerDependencies:
-      - '@cfworker/json-schema'
-      - bare-abort-controller
-      - bare-buffer
-      - bufferutil
-      - react
-      - react-dom
-      - react-native-b4a
-      - supports-color
-      - utf-8-validate
-
-  '@portable-devshell/core@file:packages/core':
-    dependencies:
-      '@portable-devshell/shared': file:packages/shared
-      string-argv: 0.3.2
-      tar-stream: 3.2.0
-      ws: 8.21.3
-    transitivePeerDependencies:
-      - bare-abort-controller
-      - bare-buffer
-      - bufferutil
-      - react-native-b4a
-      - utf-8-validate
-
-  '@portable-devshell/extension@file:packages/extension': {}
-
-  '@portable-devshell/mcp@file:packages/mcp(react-dom@19.3.0(react@19.3.0))(react@19.3.0)':
-    dependencies:
-      '@modelcontextprotocol/express': 2.0.0(@modelcontextprotocol/server@2.0.0)(express@5.2.1)
-      '@modelcontextprotocol/ext-apps': 1.7.5(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@3.25.76)
-      '@modelcontextprotocol/node': 2.0.0(@modelcontextprotocol/server@2.0.0)(hono@4.13.7)
-      '@modelcontextprotocol/sdk': 1.30.0(zod@3.25.76)
-      '@modelcontextprotocol/server': 2.0.0
-      '@portable-devshell/shared': file:packages/shared
-      '@types/oidc-provider': 9.12.1
-      express: 5.2.1
-      hono: 4.13.7
-      jose: 6.2.12
-      oidc-provider: 9.12.2
-      zod: 3.25.76
-    transitivePeerDependencies:
-      - '@cfworker/json-schema'
-      - react
-      - react-dom
-      - supports-color
-
-  '@portable-devshell/mcp@file:packages/mcp(react@18.3.1)':
-    dependencies:
-      '@modelcontextprotocol/express': 2.0.0(@modelcontextprotocol/server@2.0.0)(express@5.2.1)
-      '@modelcontextprotocol/ext-apps': 1.7.5(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(react@18.3.1)(zod@3.25.76)
-      '@modelcontextprotocol/node': 2.0.0(@modelcontextprotocol/server@2.0.0)(hono@4.13.7)
-      '@modelcontextprotocol/sdk': 1.30.0(zod@3.25.76)
-      '@modelcontextprotocol/server': 2.0.0
-      '@portable-devshell/shared': file:packages/shared
-      '@types/oidc-provider': 9.12.1
-      express: 5.2.1
-      hono: 4.13.7
-      jose: 6.2.12
-      oidc-provider: 9.12.2
-      zod: 3.25.76
-    transitivePeerDependencies:
-      - '@cfworker/json-schema'
-      - react
-      - react-dom
-      - supports-color
-
-  '@portable-devshell/mcpapp@file:packages/mcpapp(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(zod@3.25.76)':
-    dependencies:
-      '@modelcontextprotocol/ext-apps': 1.7.5(@modelcontextprotocol/sdk@1.30.0(zod@3.25.76))(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(zod@3.25.76)
-      react: 18.3.1
-      react-dom: 18.3.1(react@18.3.1)
-    transitivePeerDependencies:
-      - '@modelcontextprotocol/sdk'
-      - zod
-
   '@portable-devshell/shared@file:packages/shared':
     dependencies:
       protobufjs: 7.6.6
@@ -3910,8 +3731,6 @@ snapshots:
       - bufferutil
       - react-devtools-core
       - utf-8-validate
-
-  '@portable-devshell/web@file:packages/web': {}
 
   '@protobufjs/aspromise@1.1.2': {}
 
@@ -5525,12 +5344,6 @@ snapshots:
       react: 18.3.1
       scheduler: 0.23.2
 
-  react-dom@19.3.0(react@19.3.0):
-    dependencies:
-      react: 19.3.0
-      scheduler: 0.28.0
-    optional: true
-
   react-is@17.0.2: {}
 
   react-reconciler@0.29.2(react@18.3.1):
@@ -5542,9 +5355,6 @@ snapshots:
   react@18.3.1:
     dependencies:
       loose-envify: 1.4.0
-
-  react@19.3.0:
-    optional: true
 
   redent@3.0.0:
     dependencies:
@@ -5604,9 +5414,6 @@ snapshots:
   scheduler@0.23.2:
     dependencies:
       loose-envify: 1.4.0
-
-  scheduler@0.28.0:
-    optional: true
 
   semver@7.8.5: {}
 
@@ -5949,14 +5756,8 @@ snapshots:
 
   yoga-layout@3.2.1: {}
 
-  zod-to-json-schema@3.25.2(zod@3.25.76):
-    dependencies:
-      zod: 3.25.76
-
   zod-to-json-schema@3.25.2(zod@4.6.2):
     dependencies:
       zod: 4.6.2
-
-  zod@3.25.76: {}
 
   zod@4.6.2: {}

@@ -495,6 +495,30 @@ import { McpOAuthProviderRuntime } from "../../../src/oauth/provider/Provider.ts
         assert.deepEqual(runtime.registeredResources, []);
     });
 
+    test("OIDC preparation is lazy and concurrent first use shares one initialization", async (t) => {
+        const storageDir = await createTestTempDirectory("mcp-oauth-lazy-provider");
+        try {
+            const approvals = new McpOAuthApprovalService(storageDir);
+            const warmup = t.mock.method(approvals, "warmup");
+            const runtime = new McpOAuthProviderRuntime({ approvals, config, publicBaseUrl: "https://mcp.example.test/", storageDir });
+            await runtime.prepareApprovals();
+            assert.equal(warmup.mock.callCount(), 1);
+            assert.throws(() => runtime.provider, /not initialized/u);
+            await assert.rejects(access(join(storageDir, "jwks.json")), { code: "ENOENT" });
+            const providers = await Promise.all(Array.from({ length: 4 }, async () => {
+                await runtime.warmup();
+                return runtime.provider;
+            }));
+            assert.equal(warmup.mock.callCount(), 2);
+            assert.ok(providers.every((provider) => provider === providers[0]));
+            await access(join(storageDir, "jwks.json"));
+            await runtime.warmup();
+            assert.equal(warmup.mock.callCount(), 2);
+        } finally {
+            await rm(storageDir, { force: true, recursive: true });
+        }
+    });
+
     test("McpOAuthProviderRuntime owns provider lifecycle, resources, metadata, and durable signing keys", async () => {
         const storageDir = await createTestTempDirectory(
             "mcp-oauth-provider-runtime",

@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
 import express, { type Express, type Request, type Response } from "express";
-import Provider from "oidc-provider";
+import type Provider from "oidc-provider";
 import type { OAuthApprovalRequest } from "@portable-devshell/shared";
 
 import type { McpOAuthApprovalConfig } from "../Config.js";
@@ -39,7 +39,7 @@ export interface McpOAuthInteractionOptions {
     approval: McpOAuthApprovalConfig;
     approvals: McpOAuthApprovalService;
     basePath: string;
-    provider: () => Provider;
+    provider: () => Provider | Promise<Provider>;
 }
 
 export class McpOAuthInteraction {
@@ -47,7 +47,7 @@ export class McpOAuthInteraction {
     readonly #approval: McpOAuthApprovalConfig;
     readonly #approvals: McpOAuthApprovalService;
     readonly #basePath: string;
-    readonly #provider: () => Provider;
+    readonly #provider: () => Provider | Promise<Provider>;
 
     constructor(options: McpOAuthInteractionOptions) {
         this.#accountId = options.accountId;
@@ -213,7 +213,7 @@ export class McpOAuthInteraction {
         request: Request,
         response: Response,
     ): Promise<void> {
-        const provider = this.#provider();
+        const provider = await this.#provider();
         const details = await provider.interactionDetails(request, response);
         const promptName = details.prompt.name;
         if (promptName !== "login" && promptName !== "consent") {
@@ -257,7 +257,7 @@ export class McpOAuthInteraction {
         request: Request,
         response: Response,
     ): Promise<void> {
-        const provider = this.#provider();
+        const provider = await this.#provider();
         const interaction = await provider.interactionDetails(request, response);
         const {
             prompt: { details, name },

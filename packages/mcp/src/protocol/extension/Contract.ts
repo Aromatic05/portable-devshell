@@ -1,3 +1,8 @@
+// MCP Apps wire constants (SEP-1865). The server only needs these identifiers,
+// not the legacy SDK and application runtime behind ext-apps/server.
+export const MCP_APPS_EXTENSION_ID = "io.modelcontextprotocol/ui";
+export const MCP_APPS_RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
+
 export interface McpExtensionResourceContent {
     readonly _meta?: Record<string, unknown>;
     readonly text: string;

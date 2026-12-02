@@ -1,6 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import { EXTENSION_ID } from "@modelcontextprotocol/ext-apps/server";
 import {
     toNodeHandler,
     type NodeMcpRequestHandler,
@@ -23,6 +22,7 @@ import {
 } from "@portable-devshell/shared";
 
 import { McpToolSchemaUnavailableError } from "./tool/Schema.js";
+import { MCP_APPS_EXTENSION_ID } from "./extension/Contract.js";
 import { McpEndpoint } from "./Endpoint.js";
 import { getMcpModePolicy } from "./ModePolicy.js";
 import { McpNativeToolResult, type McpEndpointResult } from "./call/Boundary.js";
@@ -117,7 +117,7 @@ export class McpEndpointBinding {
                 instructions: modePolicy.instructions,
                 capabilities: {
                     ...(appResources
-                        ? { extensions: { [EXTENSION_ID]: {} } }
+                        ? { extensions: { [MCP_APPS_EXTENSION_ID]: {} } }
                         : {}),
                     ...(resources.length > 0 ? { resources: {} } : {}),
                     tools: {},

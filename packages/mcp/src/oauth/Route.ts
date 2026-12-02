@@ -41,7 +41,10 @@ export class McpOAuthProtectedResource {
             approval: options.approval ?? { mode: "tui" },
             approvals: this.#approvals,
             basePath: this.#runtime.basePath,
-            provider: () => this.#runtime.provider,
+            provider: async () => {
+                await this.#runtime.warmup();
+                return this.#runtime.provider;
+            },
         });
     }
 
@@ -80,6 +83,10 @@ export class McpOAuthProtectedResource {
 
     async warmup(): Promise<void> {
         await this.#runtime.warmup();
+    }
+
+    async prepareApprovals(): Promise<void> {
+        await this.#runtime.prepareApprovals();
     }
 
     install(app: Express): void {
@@ -124,13 +131,14 @@ export class McpOAuthProtectedResource {
     }
 
     #installProvider(app: Express): void {
-        app.use((request, response, next) => {
+        app.use(async (request, response, next) => {
             if (!this.#shouldHandleRequest(request.url)) {
                 next();
                 return;
             }
+            await this.#runtime.warmup();
             this.#ensureOfflineConsent(request);
-            this.#runtime.provider.callback()(request, response);
+            await this.#runtime.provider.callback()(request, response);
         });
     }
 
