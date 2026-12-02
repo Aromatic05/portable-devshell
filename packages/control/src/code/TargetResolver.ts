@@ -103,20 +103,22 @@ export class TargetResolver {
                 return requested;
             }
             if (principal.ctxId !== undefined && this.#contexts !== undefined) {
+                let resolved: string | undefined;
                 try {
-                    const resolved =
-                        await this.#contexts.registry.resolveRemoteInstanceHandle(
-                            principal.ctxId,
-                            requested,
-                        );
+                    resolved = await this.#contexts.registry.resolveRemoteInstanceHandle(
+                        principal.ctxId,
+                        requested,
+                    );
+                } catch {
+                    // Requested target is not an opaque handle in this Context.
+                }
+                if (resolved !== undefined) {
                     this.assertRemoteAllowed(activeInstance, resolved);
                     await this.#contexts.registry.assertInstanceAvailable(
                         principal.ctxId,
                         resolved,
                     );
                     return resolved;
-                } catch {
-                    // Fall through to ACL / unknown target check below.
                 }
             }
             this.assertRemoteAllowed(activeInstance, requested);

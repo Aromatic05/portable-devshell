@@ -841,3 +841,56 @@ test("instance.list outputSchema matches emitted fields for both model non-autoR
 
     endpoint.close();
 });
+
+test("TargetResolver preserves ACL and availability errors for resolved opaque handles in autoRemote mode", async () => {
+    const { TargetResolver } = await import("../../../src/code/TargetResolver.js");
+    const maskedError = new Error("Instance masked-box is masked in this Context.");
+    const resolver = new TargetResolver({
+        config: () => {
+            const base = createDefaultControlConfig();
+            base.instances.push(
+                normalizeConfigInstanceDraft({
+                    name: "entry-box",
+                    provider: "local",
+                    security: { remote: ["allowed-box", "masked-box"] },
+                }),
+                normalizeConfigInstanceDraft({ name: "denied-box", provider: "local" }),
+                normalizeConfigInstanceDraft({ name: "masked-box", provider: "local" }),
+            );
+            return base;
+        },
+        contexts: {
+            environment: {} as never,
+            registry: {
+                async assertInstanceAvailable(_ctxId: string, instance: string) {
+                    if (instance === "masked-box") throw maskedError;
+                },
+                async resolveRemoteInstanceHandle(_ctxId: string, handle: string) {
+                    if (handle === "h_denied") return "denied-box";
+                    if (handle === "h_masked") return "masked-box";
+                    throw new Error("unknown handle");
+                },
+            } as never,
+        } as never,
+    });
+
+    const principal = {
+        allowedExtensions: ["instance"],
+        audience: "model" as const,
+        autoRemote: true,
+        ctxId: "ctx-1",
+        instance: "entry-box",
+        localOwner: false,
+        requestId: "req-1",
+        workspace: "/repo",
+    };
+
+    await assert.rejects(
+        resolver.resolveTargetInstance(principal, "entry-box", "h_denied"),
+        /Instance denied-box is not accessible from entry-box/u,
+    );
+    await assert.rejects(
+        resolver.resolveTargetInstance(principal, "entry-box", "h_masked"),
+        /Instance masked-box is masked in this Context/u,
+    );
+});

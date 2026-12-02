@@ -5,7 +5,7 @@ import type { CodeObjectDescriptor } from "../Api.js";
  * (no PCRE lookahead, compatible with OpenAI llguidance / Rust regex-automata).
  */
 const OTHER_IDENT_REGEX =
-    "/(?:[A-CE-Za-ce-z_$][A-Za-z0-9_$]*|d(?:[A-DF-Za-df-z0-9_$][A-Za-z0-9_$]*)?|de(?:[A-UW-Za-uw-z0-9_$][A-Za-z0-9_$]*)?|dev(?:[A-RT-Za-rt-z0-9_$][A-Za-z0-9_$]*)?|devs(?:[A-GI-Za-gi-z0-9_$][A-Za-z0-9_$]*)?|devsh(?:[A-DF-Za-df-z0-9_$][A-Za-z0-9_$]*)?|devshe(?:[A-KM-Za-km-z0-9_$][A-Za-z0-9_$]*)?|devshel(?:[A-KM-Za-km-z0-9_$][A-Za-z0-9_$]*)?|devshell[A-Za-z0-9_$]+)/";
+    "/(?:[A-Za-ce-z_$][A-Za-z0-9_$]*|d(?:[A-Za-df-z0-9_$][A-Za-z0-9_$]*)?|de(?:[A-Za-uw-z0-9_$][A-Za-z0-9_$]*)?|dev(?:[A-Za-rt-z0-9_$][A-Za-z0-9_$]*)?|devs(?:[A-Za-gi-z0-9_$][A-Za-z0-9_$]*)?|devsh(?:[A-Za-df-z0-9_$][A-Za-z0-9_$]*)?|devshe(?:[A-Za-km-z0-9_$][A-Za-z0-9_$]*)?|devshel(?:[A-Za-km-z0-9_$][A-Za-z0-9_$]*)?|devshell[A-Za-z0-9_$]+)/";
 
 function quote(literal: string): string {
     return JSON.stringify(literal);
