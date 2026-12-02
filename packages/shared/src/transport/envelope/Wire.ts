@@ -22,16 +22,12 @@ export class EnvelopeSizeError extends Error {
 }
 
 const decoder = new TextDecoder("utf-8", { fatal: true });
-const encoder = new TextEncoder();
 
 export function encodeWireEnvelope(envelope: Envelope): Uint8Array {
-    const message = encodeEnvelope(
-        protobuf.Writer.create(),
-        envelope,
-    ).finish();
-    if (message.byteLength > ENVELOPE_MAX_SIZE)
-        throw new EnvelopeSizeError(message.byteLength);
-    return protobuf.Writer.create().bytes(message).finish();
+    const writer = encodeEnvelope(protobuf.Writer.create().fork(), envelope);
+    if (writer.len > ENVELOPE_MAX_SIZE)
+        throw new EnvelopeSizeError(writer.len);
+    return writer.ldelim().finish();
 }
 
 export function decodeWireEnvelope(
@@ -96,7 +92,9 @@ function encodePacket(writer: protobuf.Writer, value: Packet): protobuf.Writer {
     }
     const json = JSON.stringify(value);
     if (json === undefined) throw new Error("Packet is not JSON serializable.");
-    writer.uint32(10).bytes(encoder.encode(json));
+    // Strings and bytes have the same protobuf length-delimited representation.
+    // Write UTF-8 directly into the final output instead of an intermediate array.
+    writer.uint32(10).string(json);
     return writer;
 }
 

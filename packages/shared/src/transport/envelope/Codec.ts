@@ -9,6 +9,12 @@ import {
 
 export { ENVELOPE_MAX_SIZE, type Envelope } from "./Wire.js";
 
+// Keep enough space for ordinary Frame chunks without retaining the high-water
+// allocation of a large Envelope for the lifetime of a connection.
+const MAX_RETAINED_BUFFER_SIZE = 128 * 1024;
+const IDLE_RETAINED_BUFFER_SIZE = 4 * 1024;
+const LARGE_BUFFER_REUSE_MS = 250;
+
 export class EnvelopeCodec {
     readonly #channel: Channel;
     readonly #listeners = new Set<(envelope: Envelope) => void>();
@@ -16,6 +22,7 @@ export class EnvelopeCodec {
     #buffer = new Uint8Array(1024);
     #end = 0;
     #start = 0;
+    #releaseTimer?: ReturnType<typeof setTimeout>;
 
     constructor(channel: Channel) {
         this.#channel = channel;
@@ -32,6 +39,13 @@ export class EnvelopeCodec {
             }
         });
         channel.onClose((error) => {
+            if (this.#releaseTimer !== undefined) {
+                clearTimeout(this.#releaseTimer);
+                this.#releaseTimer = undefined;
+            }
+            this.#buffer = new Uint8Array(0);
+            this.#start = 0;
+            this.#end = 0;
             for (const listener of this.#closeListeners) listener(error);
         });
     }
@@ -75,7 +89,7 @@ export class EnvelopeCodec {
     }
 
     #accept(chunk: Uint8Array): void {
-        if (chunk.byteLength === 0) return;
+        if (this.#channel.closed || chunk.byteLength === 0) return;
         this.#append(chunk);
         while (this.#start < this.#end) {
             const decoded = decodeWireEnvelope(
@@ -83,12 +97,40 @@ export class EnvelopeCodec {
             );
             if (decoded === undefined) break;
             for (const listener of this.#listeners) listener(decoded.envelope);
+            if (this.#channel.closed) return;
             this.#start += decoded.bytesRead;
         }
         if (this.#start === this.#end) {
             this.#start = 0;
             this.#end = 0;
         }
+        this.#scheduleBufferRelease();
+    }
+
+    #scheduleBufferRelease(): void {
+        if (
+            this.#releaseTimer !== undefined ||
+            this.#buffer.byteLength <= MAX_RETAINED_BUFFER_SIZE ||
+            this.#end - this.#start > MAX_RETAINED_BUFFER_SIZE
+        ) return;
+        // Amortize large-buffer reuse during bursts rather than reallocating it
+        // for every large Envelope. At most one release is pending per link.
+        this.#releaseTimer = setTimeout(() => {
+            this.#releaseTimer = undefined;
+            if (
+                this.#channel.closed ||
+                this.#buffer.byteLength <= MAX_RETAINED_BUFFER_SIZE ||
+                this.#end - this.#start > MAX_RETAINED_BUFFER_SIZE
+            ) return;
+            const unread = this.#buffer.subarray(this.#start, this.#end);
+            let capacity = IDLE_RETAINED_BUFFER_SIZE;
+            while (capacity < unread.byteLength) capacity *= 2;
+            this.#buffer = new Uint8Array(capacity);
+            this.#buffer.set(unread);
+            this.#start = 0;
+            this.#end = unread.byteLength;
+        }, LARGE_BUFFER_REUSE_MS);
+        this.#releaseTimer.unref?.();
     }
 
     #append(chunk: Uint8Array): void {

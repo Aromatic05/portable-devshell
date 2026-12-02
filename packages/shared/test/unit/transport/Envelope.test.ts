@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { type Channel } from "@portable-devshell/shared";
 import { EnvelopeCodec, type Envelope } from "@portable-devshell/shared/testing";
+import { encodeWireEnvelope } from "../../../src/transport/envelope/Wire.js";
 
 class FragmentChannel implements Channel {
     readonly #closeListeners = new Set<(error?: Error) => void>();
@@ -100,6 +101,46 @@ test("EnvelopeCodec preserves raw Stream DATA bytes", async () => {
     };
     await sender.send(envelope);
     assert.deepEqual(await received, envelope);
+});
+
+test("Envelope encoding preserves the length-delimited UTF-8 wire representation", () => {
+    const encoded = encodeWireEnvelope({
+        source: { host: "a", port: "tool" },
+        dest: { host: "b", port: "tool" },
+        packet: { protocol: "event", name: "progress", message: { text: "\u4e2d\u6587\ud83d\ude00\ud800" } },
+    });
+    assert.equal(Buffer.from(encoded).toString("hex"), "660a090a01611204746f6f6c12090a01621204746f6f6c1a4e0a4c7b2270726f746f636f6c223a226576656e74222c226e616d65223a2270726f6772657373222c226d657373616765223a7b2274657874223a22e4b8ade69687f09f98805c7564383030227d7d");
+});
+
+test("EnvelopeCodec preserves an unread tail after releasing an oversized receive buffer", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const channel = new FragmentChannel();
+    const codec = new EnvelopeCodec(channel);
+    const received: Envelope[] = [];
+    codec.onEnvelope((envelope) => received.push(envelope));
+    const large: Envelope = {
+        source: { host: "a", port: "process" },
+        dest: { host: "b", port: "process" },
+        packet: { protocol: "stream", type: "data", id: "stream-1", seq: 1, bytes: new Uint8Array(512 * 1024).fill(42) },
+    };
+    const small: Envelope = {
+        source: large.source,
+        dest: large.dest,
+        packet: { protocol: "event", name: "progress", message: { value: 2 } },
+    };
+    const encoded = encodeWireEnvelope(large);
+    const tail = encodeWireEnvelope(small);
+    const combined = new Uint8Array(encoded.byteLength + 2);
+    combined.set(encoded);
+    combined.set(tail.subarray(0, 2), encoded.byteLength);
+    for (let offset = 0; offset < combined.byteLength; offset += 64 * 1024)
+        channel.inject(combined.subarray(offset, offset + 64 * 1024));
+    assert.deepEqual(received, [large]);
+    t.mock.timers.tick(250);
+    channel.inject(tail.subarray(2));
+    channel.inject(tail);
+    assert.deepEqual(received, [large, small, small]);
+    assert.equal(channel.closed, false);
 });
 
 test("EnvelopeCodec closes malformed wire envelopes", async () => {

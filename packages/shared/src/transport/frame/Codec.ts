@@ -168,15 +168,14 @@ export function encodeFrame(frame: Frame): Uint8Array {
         }
     }
 
-    const body = new Uint8Array(FRAME_HEADER_SIZE + payload.byteLength);
-    body[0] = FRAME_WIRE_FORMAT_VERSION;
-    body[1] = typeCode(frame.type);
-    writeU32(body, 2, frame.streamId);
-    body.set(payload, FRAME_HEADER_SIZE);
-    assertFrameSize(body.byteLength);
-    const encoded = new Uint8Array(LENGTH_SIZE + body.byteLength);
-    writeU32(encoded, 0, body.byteLength);
-    encoded.set(body, LENGTH_SIZE);
+    const bodyLength = FRAME_HEADER_SIZE + payload.byteLength;
+    assertFrameSize(bodyLength);
+    const encoded = new Uint8Array(LENGTH_SIZE + bodyLength);
+    writeU32(encoded, 0, bodyLength);
+    encoded[LENGTH_SIZE] = FRAME_WIRE_FORMAT_VERSION;
+    encoded[LENGTH_SIZE + 1] = typeCode(frame.type);
+    writeU32(encoded, LENGTH_SIZE + 2, frame.streamId);
+    encoded.set(payload, LENGTH_SIZE + FRAME_HEADER_SIZE);
     return encoded;
 }
 
