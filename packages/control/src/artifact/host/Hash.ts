@@ -1,9 +1,13 @@
 import { open } from "node:fs/promises";
 
-import { createBLAKE3 } from "hash-wasm";
+import type { createBLAKE3 } from "hash-wasm";
+
+async function loadBlake3() {
+    return (await import("hash-wasm")).createBLAKE3;
+}
 
 export async function artifactBlake3(bytes: Uint8Array): Promise<string> {
-    const hasher = await createBLAKE3();
+    const hasher = await (await loadBlake3())();
     hasher.init();
     hasher.update(bytes);
     return hasher.digest("hex");
@@ -14,7 +18,7 @@ export async function artifactHashFile(
 ): Promise<{ blake3: string; bytes: number }> {
     const file = await open(path, "r");
     try {
-        const hasher = await createBLAKE3();
+        const hasher = await (await loadBlake3())();
         hasher.init();
         const buffer = Buffer.allocUnsafe(64 * 1024);
         let bytes = 0;
@@ -38,7 +42,7 @@ export async function artifactHashFile(
 }
 
 export async function createArtifactHasher() {
-    const hasher = await createBLAKE3();
+    const hasher = await (await loadBlake3())();
     hasher.init();
     return hasher;
 }

@@ -6,8 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
 import { createZstdCompress, createZstdDecompress } from "node:zlib";
 
-import { createBLAKE3 } from "hash-wasm";
-import { extract, pack, type Headers, type Pack } from "tar-stream";
+import type { Extract, Headers, Pack } from "tar-stream";
 
 import { createRemoteError } from "@portable-devshell/shared";
 
@@ -40,6 +39,7 @@ export async function createArtifactDirectoryArchive(
     targetPath: string,
 ): Promise<ArtifactDirectoryManifestResult> {
     const entries = await collectEntries(sourcePath);
+    const { pack } = await import("tar-stream");
     const archive = pack();
     const output = pipeline(
         archive,
@@ -82,6 +82,7 @@ export async function extractArtifactDirectoryArchive(
     targetDirectory: string,
     limits: ArtifactDirectoryArchiveLimits = {},
 ): Promise<ArtifactDirectoryManifestResult> {
+    const { extract } = await import("tar-stream");
     const parser = extract();
     const manifestEntries: ManifestEntry[] = [];
     const seen = new Set<string>();
@@ -305,8 +306,7 @@ async function appendFile(archive: Pack, entry: SourceEntry): Promise<string> {
             `Directory member changed: ${entry.relativePath}`,
         );
     }
-    const hasher = await createBLAKE3();
-    hasher.init();
+    const hasher = await createArtifactHasher();
     let position = 0;
     let complete!: () => void;
     let fail!: (error: Error) => void;
@@ -423,8 +423,7 @@ async function extractEntry(
     }
 
     await mkdir(dirname(outputPath), { recursive: true, mode: 0o700 });
-    const hasher = await createBLAKE3();
-    hasher.init();
+    const hasher = await createArtifactHasher();
     let size = 0;
     const hashing = new Transform({
         transform(chunk: Buffer, _encoding, callback) {
@@ -489,7 +488,7 @@ async function drain(stream: Readable): Promise<void> {
 
 function abortArchiveEntry(
     stream: Readable,
-    parser: ReturnType<typeof extract>,
+    parser: Extract,
     error: Error,
 ): void {
     // tar-stream exposes the current member as a child stream. Destroy it

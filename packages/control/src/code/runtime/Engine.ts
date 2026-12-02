@@ -7,11 +7,10 @@ import {
     controlErrorCodes,
     createRemoteError,
 } from "@portable-devshell/shared";
-import {
-    EvalFlags,
-    type QuickJSContext,
-    type QuickJSHandle,
-    type QuickJSRuntime,
+import type {
+    QuickJSContext,
+    QuickJSHandle,
+    QuickJSRuntime,
 } from "quickjs-emscripten";
 
 import type { QuickJsEngineLimits } from "../Api.js";
@@ -63,6 +62,8 @@ export interface QuickJsEvalOutput {
     readonly value?: JsonValue;
 }
 
+const JS_EVAL_TYPE_GLOBAL = 0;
+const JS_EVAL_FLAG_STRICT = 1 << 3;
 const moduleCache = new QuickJsModuleCache();
 
 export class QuickJsEngine {
@@ -173,7 +174,7 @@ export class QuickJsEngine {
             const bootResult = vm.evalCode(
                 bootstrap,
                 "<devshell-bootstrap>.js",
-                EvalFlags.JS_EVAL_TYPE_GLOBAL | EvalFlags.JS_EVAL_FLAG_STRICT,
+                JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT,
             );
             if (bootResult.error !== undefined) {
                 const detail = formatQuickJsError(vm, bootResult.error);

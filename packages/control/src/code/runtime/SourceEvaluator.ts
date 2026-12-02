@@ -1,9 +1,11 @@
-import {
-    EvalFlags,
-    type QuickJSContext,
-    type QuickJSHandle,
+import type {
+    QuickJSContext,
+    QuickJSHandle,
 } from "quickjs-emscripten";
 
+const JS_EVAL_TYPE_GLOBAL = 0;
+const JS_EVAL_FLAG_STRICT = 1 << 3;
+const JS_EVAL_FLAG_COMPILE_ONLY = 1 << 5;
 const JS_EVAL_FLAG_ASYNC = 1 << 7; // QuickJS-NG native top-level await + completion value
 
 export type SourceEvaluationResult =
@@ -20,7 +22,7 @@ export function evaluateUserSource(
         const empty = vm.evalCode(
             "Promise.resolve(undefined)",
             filename,
-            EvalFlags.JS_EVAL_TYPE_GLOBAL | EvalFlags.JS_EVAL_FLAG_STRICT,
+            JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT,
         );
         return empty.error !== undefined
             ? { error: empty.error }
@@ -28,15 +30,15 @@ export function evaluateUserSource(
     }
 
     const asyncFlags =
-        EvalFlags.JS_EVAL_TYPE_GLOBAL |
-        EvalFlags.JS_EVAL_FLAG_STRICT |
+        JS_EVAL_TYPE_GLOBAL |
+        JS_EVAL_FLAG_STRICT |
         JS_EVAL_FLAG_ASYNC;
 
     // 1. Single object/expression literal (e.g. `{ ok: true }` or `await devshell.instance.list()`)
     const exprCheck = vm.evalCode(
         `(${source})`,
         filename,
-        asyncFlags | EvalFlags.JS_EVAL_FLAG_COMPILE_ONLY,
+        asyncFlags | JS_EVAL_FLAG_COMPILE_ONLY,
     );
     if (exprCheck.error === undefined) {
         exprCheck.value.dispose();
@@ -51,7 +53,7 @@ export function evaluateUserSource(
     const scriptCheck = vm.evalCode(
         source,
         filename,
-        asyncFlags | EvalFlags.JS_EVAL_FLAG_COMPILE_ONLY,
+        asyncFlags | JS_EVAL_FLAG_COMPILE_ONLY,
     );
     if (scriptCheck.error === undefined) {
         scriptCheck.value.dispose();
@@ -67,7 +69,7 @@ export function evaluateUserSource(
     const evaluated = vm.evalCode(
         wrapped,
         filename,
-        EvalFlags.JS_EVAL_TYPE_GLOBAL | EvalFlags.JS_EVAL_FLAG_STRICT,
+        JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT,
     );
     return evaluated.error !== undefined
         ? { error: evaluated.error }

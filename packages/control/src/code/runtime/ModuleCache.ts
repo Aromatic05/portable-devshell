@@ -1,7 +1,4 @@
-import {
-    newQuickJSWASMModuleFromVariant,
-    type QuickJSWASMModule,
-} from "quickjs-emscripten";
+import type { QuickJSWASMModule } from "quickjs-emscripten";
 
 interface ModuleGeneration {
     readonly ready: Promise<{ module: QuickJSWASMModule; initialBytes: number }>;
@@ -14,8 +11,9 @@ export interface QuickJsModuleLease {
     release(discard?: boolean): void;
 }
 
-function createModule(): Promise<QuickJSWASMModule> {
-    return newQuickJSWASMModuleFromVariant(
+async function createModule(): Promise<QuickJSWASMModule> {
+    const { newQuickJSWASMModuleFromVariant } = await import("quickjs-emscripten");
+    return await newQuickJSWASMModuleFromVariant(
         import("@jitl/quickjs-ng-wasmfile-release-sync") as never,
     );
 }
