@@ -8,7 +8,7 @@ import type {
 } from "./ExtensionCore.js";
 
 export const EXTENSION_API_VERSION = "5.0.0";
-export const EXTENSION_MANIFEST_SCHEMA_VERSION = "1.1.0";
+export const EXTENSION_MANIFEST_SCHEMA_VERSION = "1.2.0";
 
 export type ExtensionCoreConfigAccess = "read" | "read-write";
 
@@ -31,6 +31,8 @@ export interface ExtensionManifest {
     /** Bare package roots and compatible versions accepted from the host's shared dependency tree. */
     hostDependencies: Readonly<Record<string, string>>;
     id: string;
+    /** Opt-in lazy runtime eviction. Only use for reactivatable Extensions with no unleased background state. */
+    idleTimeoutMs?: number;
     name: string;
     schemaVersion: string;
     version: string;
@@ -60,6 +62,7 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
         "extensions",
         "hostDependencies",
         "id",
+        "idleTimeoutMs",
         "name",
         "schemaVersion",
         "version",
@@ -68,6 +71,13 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
     const apiVersion = readCompatibilityVersion(value.apiVersion, "apiVersion");
     assertCompatibleVersion(apiVersion, EXTENSION_API_VERSION, "apiVersion");
     const activation = readActivationPolicy(value.activation);
+    const idleTimeoutMs = value.idleTimeoutMs;
+    if (idleTimeoutMs !== undefined && (
+        activation !== "lazy" || typeof idleTimeoutMs !== "number" ||
+        !Number.isSafeInteger(idleTimeoutMs) || idleTimeoutMs < 1 || idleTimeoutMs > 0x7fff_ffff
+    )) throw new TypeError("Extension manifest idleTimeoutMs requires lazy activation and a positive timer interval in milliseconds.");
+    if (idleTimeoutMs !== undefined && compareSemVer(parseSemVer(schemaVersion, "schemaVersion"), parseSemVer("1.2.0", "schemaVersion")) < 0)
+        throw new TypeError("Extension manifest idleTimeoutMs requires schemaVersion 1.2.0 or newer.");
     const id = readLocalId(value.id, "id");
     const entry = readString(value.entry, "entry");
     if (
@@ -116,6 +126,7 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
         extensions: readExtensions(value.extensions),
         hostDependencies: readHostDependencies(value.hostDependencies),
         id,
+        ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
         name: readString(value.name, "name"),
         schemaVersion,
         version: readString(value.version, "version"),

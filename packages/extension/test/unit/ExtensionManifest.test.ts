@@ -228,6 +228,16 @@ test("Extension manifest always requires activation regardless of schema version
     );
 });
 
+test("lazy manifest idle eviction is explicit and requires the compatible schema", () => {
+    assert.equal(parseExtensionManifest({ ...base, activation: "lazy", idleTimeoutMs: 5000 }).idleTimeoutMs, 5000);
+    assert.equal(parseExtensionManifest(base).idleTimeoutMs, undefined);
+    for (const idleTimeoutMs of [0, -1, 1.5, Infinity, 0x8000_0000, "5000"]) {
+        assert.throws(() => parseExtensionManifest({ ...base, activation: "lazy", idleTimeoutMs }), /idleTimeoutMs/u);
+    }
+    assert.throws(() => parseExtensionManifest({ ...base, activation: "eager", idleTimeoutMs: 5000 }), /idleTimeoutMs/u);
+    assert.throws(() => parseExtensionManifest({ ...base, schemaVersion: "1.1.0", activation: "lazy", idleTimeoutMs: 5000 }), /schemaVersion/u);
+});
+
 test("Extension manifest does not preserve the unreleased v2 or contribution-as-capability ABI", () => {
     assert.throws(
         () => parseExtensionManifest({ ...base, apiVersion: 2 }),
@@ -358,7 +368,7 @@ test("Extension manifest rejects unknown fields and unsupported schema versions"
         () =>
             parseExtensionManifest({
                 ...base,
-                schemaVersion: "1.2.0",
+                schemaVersion: "1.3.0",
             }),
         /schemaVersion/u,
     );

@@ -18,6 +18,10 @@
             "types": "./dist/transport/frame/Protocol.d.ts",
             "default": "./dist/transport/frame/Protocol.js"
         },
+        "./transport/error": {
+            "types": "./dist/transport/Error.d.ts",
+            "default": "./dist/transport/Error.js"
+        },
         "./config": {
             "types": "./dist/control/config/Type.d.ts",
             "default": "./dist/control/config/Type.js"

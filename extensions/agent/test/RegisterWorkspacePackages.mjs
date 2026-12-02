@@ -57,6 +57,13 @@ const workspacePackages = new Map([
             import.meta.url,
         ).href,
     ],
+    [
+        "@portable-devshell/shared/transport/error",
+        new URL(
+            "../../../packages/shared/src/transport/Error.ts",
+            import.meta.url,
+        ).href,
+    ],
 ]);
 
 registerHooks({

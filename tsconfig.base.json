@@ -14,6 +14,9 @@
             "@portable-devshell/shared/transport/frame": [
                 "./packages/shared/dist/transport/frame/Protocol.d.ts"
             ],
+            "@portable-devshell/shared/transport/error": [
+                "./packages/shared/dist/transport/Error.d.ts"
+            ],
             "@portable-devshell/shared/config": [
                 "./packages/shared/dist/control/config/Type.d.ts"
             ],

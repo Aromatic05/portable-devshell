@@ -52,7 +52,7 @@ import {
     createRemoteError,
     toRemoteErrorBody,
     type RemoteErrorBody,
-} from "@portable-devshell/shared";
+} from "@portable-devshell/shared/transport/error";
 export {
     EXTENSION_SANDBOX_MAX_MESSAGE_BYTES,
     assertExtensionSandboxMessage,

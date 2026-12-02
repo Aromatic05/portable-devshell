@@ -60,6 +60,15 @@ export class ExtensionRetirementTracker {
         return (this.#retired.get(id)?.size ?? 0) > 0;
     }
 
+    hasFailedIdleDisposal(id: string, generation: string): boolean {
+        return [...(this.#retired.get(id) ?? [])].some(
+            (entry) =>
+                entry.generation === generation &&
+                entry.state === "dispose-failed" &&
+                entry.manifest.idleTimeoutMs !== undefined,
+        );
+    }
+
     list(id: string): ExtensionRetiredGenerationRecord[] {
         return [...(this.#retired.get(id) ?? [])].map((generation) => ({
             generation: generation.generation,
@@ -68,8 +77,10 @@ export class ExtensionRetirementTracker {
         }));
     }
 
-    async waitForDrain(id: string): Promise<void> {
-        const retired = [...(this.#retired.get(id) ?? [])];
+    async waitForDrain(id: string, generation?: string): Promise<void> {
+        const retired = [...(this.#retired.get(id) ?? [])].filter(
+            (entry) => generation === undefined || entry.generation === generation,
+        );
         const settled = await Promise.allSettled(
             retired.map((generation) => this.#retire(id, generation)),
         );

@@ -15,6 +15,10 @@ export default defineConfig({
                 import.meta.dirname,
                 "../shared/src/transport/frame/Protocol.ts",
             ),
+            "@portable-devshell/shared/transport/error": resolve(
+                import.meta.dirname,
+                "../shared/src/transport/Error.ts",
+            ),
             "@portable-devshell/shared": resolve(
                 import.meta.dirname,
                 "../shared/src/index.ts",

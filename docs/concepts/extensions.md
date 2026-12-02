@@ -2,7 +2,7 @@
 
 portable-devshell 的 Extension 运行在 **Control**。Worker 不加载 Extension，也不存在 native Worker plugin ABI。
 
-当前 public Extension API version 为 `5.0.0`，manifest schema version 为 `1.1.0`。Builtin Extension 与独立安装的 Extension 使用同一套 ABI；builtin 身份不绕过 capability、registration、sandbox 或 generation ownership。
+当前 public Extension API version 为 `5.0.0`，manifest schema version 为 `1.2.0`。Builtin Extension 与独立安装的 Extension 使用同一套 ABI；builtin 身份不绕过 capability、registration、sandbox 或 generation ownership。
 
 ## 核心模型
 
@@ -119,6 +119,8 @@ CLI/Web request
 Install/update 都保留强验证：新的 immutable generation 会实际执行一次 activation、binding/resource validation，然后立即 retire 这次 validation runtime。`lazy` generation 随后提交 selected / last-known-good generation 和静态 catalog，保持 `installed`，第一次真实调用再创建独立 runtime；enabled `eager` generation 则会再创建一个全新的 steady-state activation，并与 registry/catalog 一起原子发布。Validation runtime 永远不会被直接复用为 steady-state runtime。`devshell extension update <bundle-or-directory>` 是已安装 Extension 更新 generation 的显式用户入口，与 install 复用同一个原子验证/切换事务；重复提交当前已经选择且健康的同一 content generation 是幂等操作。
 
 显式 `reload` 与 `update` 不同：`reload` 只要求立即重新 activation **当前 selected generation**，不会读取新的 bundle；`update` 会验证、安装并选择新的 generation，但不会改变 Extension 已有的 `enabled` 状态。`enable` 对 `lazy` Extension 只恢复并校验静态 catalog，对 `eager` Extension 还会立即建立 live activation；`disable` 立即撤销静态路由，并让已经存在的 generation leases 按正常 retirement 语义 drain。
+
+Manifest schema 1.2.0 允许 `lazy` Extension 显式声明 `idleTimeoutMs`。最后一个 generation lease 释放并持续空闲指定时间后，Control retire 该 sandbox，但保留 enabled 状态、selected generation、Config domain 与 static catalog；下次 binding acquisition 重新 activation。未声明该字段的 Extension 保持现有生命周期。只有可重复 activation、且不依赖 lease 之外常驻状态或后台任务的 Extension 才能选择该策略。
 
 `comment` 是唯一禁止 disable 的 required builtin；启动安装时会将遗留的 disabled Comment 状态恢复为 enabled。它拥有 Conversation、queue、preferences、ToolCall Review，以及 Memory/Mailing 协调。
 

@@ -88,6 +88,10 @@ const workspacePackages = new Map([
             .href,
     ],
     [
+        "@portable-devshell/shared/transport/error",
+        new URL("../../shared/src/transport/Error.ts", import.meta.url).href,
+    ],
+    [
         "@portable-devshell/shared/config",
         new URL("../../shared/src/control/config/Type.ts", import.meta.url).href,
     ],

@@ -57,6 +57,9 @@
             "@portable-devshell/shared/transport/frame": [
                 "./packages/shared/src/transport/frame/Protocol.ts"
             ],
+            "@portable-devshell/shared/transport/error": [
+                "./packages/shared/src/transport/Error.ts"
+            ],
             "@portable-devshell/shared/config": [
                 "./packages/shared/src/control/config/Type.ts"
             ],

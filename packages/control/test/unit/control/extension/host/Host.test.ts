@@ -7,7 +7,7 @@ import {
     type ExtensionManifest,
 } from "@portable-devshell/extension";
 
-import { ExtensionGeneration } from "../../../../../src/extension/registration/Generation.ts";
+import { ExtensionGeneration, type ExtensionGenerationLease } from "../../../../../src/extension/registration/Generation.ts";
 import { ExtensionRegistrationSet } from "../../../../../src/extension/registration/Registration.ts";
 import { cliNativeCommandsExtensionPointDefinition } from "../../../../../src/extension/api/point/cli/Declaration.ts";
 import { ExtensionPointRegistry } from "../../../../../src/extension/registration/PointRegistry.ts";
@@ -529,6 +529,144 @@ test("Extension host eagerly activates only generations whose manifest requests 
     assert.equal(await commandText(host, "lazy", "lazy-first-use"), "lazy:b");
     assert.deepEqual(loaded, ["eager:a", "lazy:b"]);
     await host.stop();
+});
+
+test("opt-in lazy generation retires only after the last lease is idle and reactivates without changing its catalog", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const registry = new MemoryRegistry({ extensions: { example: { enabled: true, selectedGeneration: "a" } }, schemaVersion: 1 });
+    const declared = { ...manifest("example", "a"), idleTimeoutMs: 100 };
+    const changeHub = new ExtensionChangeHub();
+    let loaded = 0;
+    let disposed = 0;
+    const host = new ExtensionHost({
+        registry, changeHub,
+        loader: createLoader(async () => {
+            loaded++;
+            return new ExtensionGeneration({
+                generation: "a", manifest: declared,
+                registrations: new ExtensionRegistrationSet([{ binding: () => "ready", declaration: { id: "example", title: "example" }, id: "example", pointId: "cli.native-commands" }]),
+                dispose: async () => { disposed++; },
+            });
+        }, async () => declared),
+    });
+    const leases: ExtensionGenerationLease[] = [];
+    const acquire = async () => {
+        const result = await host.acquireRegistration("cli.native-commands", "example");
+        leases.push(result.lease);
+        return result;
+    };
+    try {
+        await host.start();
+        const first = await acquire();
+        const second = await acquire();
+        first.lease.release();
+        t.mock.timers.tick(1000);
+        assert.equal(disposed, 0);
+        assert.equal(second.lease.retirementSignal.aborted, false);
+        second.lease.release();
+        t.mock.timers.tick(99);
+        const third = await acquire();
+        third.lease.release();
+        t.mock.timers.tick(1);
+        assert.equal(disposed, 0);
+        t.mock.timers.tick(99);
+        const publicState = await host.readPublicState((state) => state);
+        assert.equal(disposed, 1);
+        assert.equal(loaded, 1);
+        assert.equal(publicState.extensions[0]?.state, "installed");
+        assert.equal(host.listDeclarations("cli.native-commands").length, 1);
+        assert.equal(registry.value.extensions.example?.selectedGeneration, "a");
+        assert.equal(registry.value.extensions.example?.enabled, true);
+        const fresh = await acquire();
+        assert.notEqual(fresh.lease.retirementSignal, second.lease.retirementSignal);
+        assert.equal(fresh.lease.retirementSignal.aborted, false);
+        assert.equal(loaded, 2);
+    } finally {
+        for (const lease of leases) lease.release();
+        await host.stop();
+    }
+    assert.equal(disposed, 2);
+});
+
+test("idle retirement failure is drained before loading the same generation again", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const warning = t.mock.method(console, "warn", () => undefined);
+    const registry = new MemoryRegistry({ extensions: { example: { enabled: true, selectedGeneration: "a" } }, schemaVersion: 1 });
+    const declared = { ...manifest("example", "a"), idleTimeoutMs: 100 };
+    let loaded = 0;
+    let disposed = 0;
+    const host = new ExtensionHost({
+        registry, changeHub: new ExtensionChangeHub(),
+        loader: createLoader(async () => {
+            loaded++;
+            if (loaded === 2) assert.equal(disposed, 2);
+            return new ExtensionGeneration({
+                generation: "a", manifest: declared,
+                registrations: new ExtensionRegistrationSet([{ binding: () => "ready", declaration: { id: "example", title: "example" }, id: "example", pointId: "cli.native-commands" }]),
+                dispose: async () => {
+                    disposed++;
+                    if (disposed === 1) throw new Error("fixture retirement failure");
+                },
+            });
+        }, async () => declared),
+    });
+    try {
+        await host.start();
+        const first = await host.acquireRegistration("cli.native-commands", "example");
+        first.lease.release();
+        t.mock.timers.tick(100);
+        await host.readPublicState((state) => state);
+        assert.equal(disposed, 1);
+        assert.equal((await host.list())[0]?.retired[0]?.state, "dispose-failed");
+        const fresh = await host.acquireRegistration("cli.native-commands", "example");
+        fresh.lease.release();
+        assert.equal(loaded, 2);
+        assert.equal(disposed, 2);
+        assert.deepEqual((await host.list())[0]?.retired, []);
+        assert.equal(warning.mock.callCount(), 1);
+    } finally {
+        await host.stop();
+    }
+});
+
+test("idle retirement failure is still drained before same-generation reactivation after disable removes the catalog", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    t.mock.method(console, "warn", () => undefined);
+    const registry = new MemoryRegistry({ extensions: { example: { enabled: true, selectedGeneration: "a" } }, schemaVersion: 1 });
+    const declared = { ...manifest("example", "a"), idleTimeoutMs: 100 };
+    let loaded = 0;
+    let disposed = 0;
+    const host = new ExtensionHost({
+        registry, changeHub: new ExtensionChangeHub(),
+        loader: createLoader(async () => {
+            loaded++;
+            if (loaded === 2) assert.equal(disposed, 2);
+            return new ExtensionGeneration({
+                generation: "a", manifest: declared,
+                registrations: new ExtensionRegistrationSet([{ binding: () => "ready", declaration: { id: "example", title: "example" }, id: "example", pointId: "cli.native-commands" }]),
+                dispose: async () => {
+                    disposed++;
+                    if (disposed === 1) throw new Error("fixture retirement failure");
+                },
+            });
+        }, async () => declared),
+    });
+    try {
+        await host.start();
+        const first = await host.acquireRegistration("cli.native-commands", "example");
+        first.lease.release();
+        t.mock.timers.tick(100);
+        await host.readPublicState((state) => state);
+        assert.equal((await host.list())[0]?.retired[0]?.state, "dispose-failed");
+        await host.disable("example");
+        assert.equal(host.listDeclarations("cli.native-commands").length, 0);
+        await host.activateGeneration("example", "a");
+        assert.equal(loaded, 2);
+        assert.equal(disposed, 2);
+        assert.deepEqual((await host.list())[0]?.retired, []);
+    } finally {
+        await host.stop();
+    }
 });
 
 test("Extension eager startup fallback honors a lazy last-known-good activation policy", async () => {

@@ -785,6 +785,11 @@ export class ExtensionHost {
         id: string,
         generation: string,
     ): Promise<ExtensionGeneration> {
+        // A failed idle disposal must be reclaimed before reusing the same
+        // generation-owned paths, even if the extension was disabled in between.
+        if (this.#retirement.hasFailedIdleDisposal(id, generation)) {
+            await this.#retirement.waitForDrain(id, generation);
+        }
         const candidate = await this.#loader.load(id, generation);
         if (candidate.manifest.id !== id) {
             const failure = new Error(
@@ -900,6 +905,22 @@ export class ExtensionHost {
         }
         const previous = this.#active.get(id);
         this.#active.set(id, candidate);
+        candidate.onIdle((stillIdle) => {
+            void this.#exclusive(async () => {
+                if (this.#stopping || this.#active.get(id) !== candidate || !stillIdle()) return;
+                this.#active.delete(id);
+                // Keep the catalog and config published. Await disposal before
+                // a subsequent invocation can reactivate this same generation.
+                await this.#retirement.retire(id, candidate);
+            }).catch((error: unknown) => {
+                console.warn("Extension idle retirement failed", {
+                    extensionId: id,
+                    generation: candidate.generation,
+                    errorCode: error instanceof Error && "code" in error
+                        ? String(error.code) : "extension.retirementFailed",
+                });
+            });
+        });
         candidate.onFault(() => {
             if (this.#active.get(id) !== candidate) return;
             this.#recordFailure(

@@ -45,6 +45,9 @@ export class ExtensionGeneration {
     #faultError?: unknown;
     #disposeStarted = false;
     #inFlight = 0;
+    #idleTimer?: ReturnType<typeof setTimeout>;
+    #idleRevision = 0;
+    #onIdle?: (stillIdle: () => boolean) => void;
     #rejectRetirement!: (error: unknown) => void;
     #resolveRetirement!: () => void;
     #state: ExtensionGenerationState = "ready";
@@ -115,6 +118,7 @@ export class ExtensionGeneration {
     }
 
     #acquireLease(): ExtensionGenerationLease {
+        if (this.#onIdle !== undefined) this.#cancelIdleTimer();
         this.#inFlight += 1;
         let released = false;
         return {
@@ -127,8 +131,34 @@ export class ExtensionGeneration {
                 released = true;
                 this.#inFlight -= 1;
                 this.#maybeDispose();
+                this.#scheduleIdleTimer();
             },
         };
+    }
+
+    /** Host installs this only after publishing a live generation. */
+    onIdle(listener: (stillIdle: () => boolean) => void): void {
+        if (this.manifest.idleTimeoutMs === undefined) return;
+        this.#onIdle = listener;
+        this.#scheduleIdleTimer();
+    }
+
+    #cancelIdleTimer(): void {
+        this.#idleRevision++;
+        clearTimeout(this.#idleTimer);
+        this.#idleTimer = undefined;
+    }
+
+    #scheduleIdleTimer(): void {
+        if (this.#state !== "active" || this.#inFlight !== 0 ||
+            this.#onIdle === undefined || this.#idleTimer !== undefined) return;
+        const revision = ++this.#idleRevision;
+        this.#idleTimer = setTimeout(() => {
+            this.#idleTimer = undefined;
+            this.#onIdle?.(() => this.#idleRevision === revision &&
+                this.#state === "active" && this.#inFlight === 0);
+        }, this.manifest.idleTimeoutMs);
+        this.#idleTimer.unref?.();
     }
 
     async contextEnvironmentRetired(
@@ -149,6 +179,7 @@ export class ExtensionGeneration {
 
     fault(error: unknown): void {
         if (this.#state !== "ready" && this.#state !== "active") return;
+        this.#cancelIdleTimer();
         this.#faultError = error;
         this.#state = "faulted";
         for (const listener of this.#faultListeners) listener();
@@ -161,6 +192,8 @@ export class ExtensionGeneration {
 
     retire(): Promise<void> {
         this.#faultListeners.clear();
+        this.#cancelIdleTimer();
+        this.#onIdle = undefined;
         if (this.#state === "dispose-failed") {
             this.#retirement = this.#createRetirement();
             this.#disposeStarted = false;

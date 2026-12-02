@@ -169,6 +169,10 @@ const workspacePackages = new Map([
             .href,
     ],
     [
+        "@portable-devshell/shared/transport/error",
+        new URL("../../shared/src/transport/Error.ts", import.meta.url).href,
+    ],
+    [
         "@portable-devshell/skill-extension",
         new URL("../../../extensions/skill/src/index.ts", import.meta.url).href,
     ],

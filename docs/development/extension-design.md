@@ -2,7 +2,7 @@
 
 > 状态：设计推导与现行实现并存的记录。以下明确写“历史”或“提案”的部分不构成当前可用 API；当前契约以 [Extension ABI](../concepts/extensions.md) 和 HEAD 源码为准。
 >
-> 已实现 API **5.0.0**、manifest schema **1.1.0**：十二项 capabilities（`artifacts / assets / config.core / context.observe / database / instance.events.publish / instance.manage / instance.observe / processes / toolcall.history / worker.delegate / worker.execute`）；十二个 points（`cli.native-commands / cli.model-commands / control.routes / control.streams / execution.environment / execution.sandbox / mcp.tools / toolcall.review / toolcall.rewrite / web.applications / web.pages / tui.pages`）；generation-owned resources/registrations、static catalog、lazy/eager activation、`activate/deactivate` 与两个精确 terminal notifications。
+> 已实现 API **5.0.0**、manifest schema **1.2.0**：十二项 capabilities（`artifacts / assets / config.core / context.observe / database / instance.events.publish / instance.manage / instance.observe / processes / toolcall.history / worker.delegate / worker.execute`）；十二个 points（`cli.native-commands / cli.model-commands / control.routes / control.streams / execution.environment / execution.sandbox / mcp.tools / toolcall.review / toolcall.rewrite / web.applications / web.pages / tui.pages`）；generation-owned resources/registrations、static catalog、lazy/eager activation、`activate/deactivate` 与两个精确 terminal notifications。
 >
 > 历史第一阶段范围见第 21–22 节；`agent.providers`、Extension-owned points、`/agent` 和 `/tools` exports 仍为提案。ToolCall 实际顺序与 KNOWN 安全偏差见 [Extension ABI](../concepts/extensions.md#executionmcp-与-toolcall-points)，不能用下文设计原则代替当前执行保证。
 
@@ -1211,7 +1211,7 @@ generation fault
 
 Static Extension Point declaration 允许 Control 建立 catalog，而不立即执行 Extension code。
 
-> 实现状态：已落地。Manifest schema 1.1.0 使用必填的 `activation: "lazy" | "eager"` 描述 steady-state policy。Control startup 先完成所有 enabled Extension 的 manifest-backed static catalog，再激活 `eager` Extension；`lazy` Extension 仍在首次 binding acquisition 时按需 activation。
+> 实现状态：已落地。Manifest schema 1.2.0 使用必填的 `activation: "lazy" | "eager"` 描述 steady-state policy。Control startup 先完成所有 enabled Extension 的 manifest-backed static catalog，再激活 `eager` Extension；`lazy` Extension 仍在首次 binding acquisition 时按需 activation，并可显式声明 `idleTimeoutMs`。
 
 `lazy` steady-state 模型：
 
@@ -1263,7 +1263,7 @@ install new immutable generation
 - hot replacement 后旧 generation 仍可按已有 lease drain；
 - last-known-good 只指向通过完整 candidate validation 的 generation。
 
-需要后台常驻的 Extension 使用显式 `activation: "eager"`；普通按需 Extension 使用 `activation: "lazy"`。Activation policy 不引入万能 `onStart` lifecycle hook，Extension 公共生命周期为 `activate()`、可选 `deactivate()`，以及用于 Extension-owned state 的两个精确 terminal notification；它们不负责 Host resource reclamation。
+需要后台常驻的 Extension 使用显式 `activation: "eager"`；普通按需 Extension 使用 `activation: "lazy"`。仅可重复 activation 且无 lease 之外常驻资源的 lazy Extension 可选择 `idleTimeoutMs`（正整数毫秒）；最后一个 lease 释放后开始计时，新 lease 取消旧计时，超时在 Host mutation transaction 内重新检查 generation 身份和 lease 状态，复用现有 retirement 释放 runtime。该操作不撤销静态目录、配置或 selected generation。未声明时不自动卸载。Activation policy 不引入万能 `onStart` lifecycle hook，Extension 公共生命周期为 `activate()`、可选 `deactivate()`，以及用于 Extension-owned state 的两个精确 terminal notification；它们不负责 Host resource reclamation。
 
 ## 19. Error 与 Fault Boundary
 
