@@ -244,6 +244,45 @@ describe("ComputerStore", () => {
 });
 
 describe("ComputerSession takeover, revision, and on-demand screencast", () => {
+    it("blocks writes and takeover while a cancelled dispatched write is unconfirmed", async () => {
+        let writeId: number | undefined;
+        let notifyDispatched!: () => void;
+        const dispatched = new Promise<void>(resolve => { notifyDispatched = resolve; });
+        const helper = new FakeHelperProcess((req, push) => {
+            if (req.op === "click") {
+                writeId = req.id;
+                notifyDispatched();
+                return;
+            }
+            push(encodeMessage({ id: req.id, result: null }));
+        });
+        const session = new ComputerSession(helper, () => {});
+        try {
+            const local = new AbortController();
+            const unsent = session.request("never-sent", null, { write: true, signal: local.signal });
+            local.abort(new Error("cancelled locally"));
+            await assert.rejects(unsent, /cancelled locally/);
+
+            const controller = new AbortController();
+            const pending = session.request("click", null, { write: true, signal: controller.signal });
+            await dispatched;
+            controller.abort();
+            await assert.rejects(pending, /outcome is unconfirmed/);
+            assert.equal(helper.received.some(req => req.op === "never-sent"), false);
+            assert.throws(() => session.assertWritesSettled(), { code: "computer.write_unconfirmed" });
+            assert.throws(() => session.assertWriteAllowed({ actor: "model" }), { code: "computer.write_unconfirmed" });
+            const revision = session.revision;
+
+            helper.push(encodeMessage({ id: writeId, result: null }));
+            await session.request("status");
+            session.assertWritesSettled();
+            session.assertWriteAllowed({ actor: "model" });
+            assert.ok(session.revision > revision);
+        } finally {
+            await session.close();
+        }
+    });
+
     it("enforces human takeover, expectedRevision, and toggles cast only while viewers are attached", async () => {
         const helper = new FakeHelperProcess((req, push) => {
             if (req.op === "cast") {

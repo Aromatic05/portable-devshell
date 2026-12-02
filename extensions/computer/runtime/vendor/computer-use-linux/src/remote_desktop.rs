@@ -758,6 +758,46 @@ pub fn keysyms_for_text(text: &str) -> Result<Vec<i32>> {
         .collect()
 }
 
+/// Raw viewer input preserves the button state across separate requests.
+pub(crate) async fn viewer_pointer_event(
+    session: &PortalPointerSession,
+    point: Option<(i32, i32)>,
+    button: Option<(PointerButton, bool)>,
+) -> Result<()> {
+    let _guard = Arc::clone(&session.input_lock).lock_owned().await;
+    if point.is_some() {
+        session.ensure_current_layout().await?;
+    } else {
+        session.ensure_valid()?;
+    }
+    let proxy = input_proxy(&session.connection, session.ei.clone(), session.streams.clone()).await?;
+    if let Some((x, y)) = point {
+        let (stream, x, y) = session.map_absolute_point(x, y)?;
+        notify_pointer_motion_absolute(&proxy, &session.session_handle, stream, x, y).await?;
+    }
+    if let Some((button, pressed)) = button {
+        notify_pointer_button(
+            &proxy, &session.session_handle, button.evdev_code(),
+            if pressed { POINTER_BUTTON_PRESSED } else { POINTER_BUTTON_RELEASED },
+        ).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn viewer_key_event(
+    session: &PortalKeyboardSession,
+    keycode: i32,
+    pressed: bool,
+) -> Result<()> {
+    let _guard = Arc::clone(&session.input_lock).lock_owned().await;
+    session.ensure_valid()?;
+    let proxy = input_proxy(&session.connection, session.ei.clone(), Vec::new()).await?;
+    notify_keyboard_keycode(
+        &proxy, &session.session_handle, keycode,
+        if pressed { KEY_PRESSED } else { KEY_RELEASED },
+    ).await
+}
+
 pub(crate) async fn click(
     session: &PortalPointerSession,
     x: i32,

@@ -42,11 +42,11 @@ const frameView = new FrameView(canvas, (error) => {
     report(`Frame decode error: ${error instanceof Error ? error.message : String(error)}`);
 });
 
-new DesktopInput(
+const desktopInput = new DesktopInput(
     canvas,
     () => frameView.dimensions,
     async (payload) => {
-        if (!activeInstance) return;
+        if (!activeInstance || !connectBtn.disabled) return;
         try {
             await remote.request("input", { args: payload, instance: activeInstance });
         } catch (error) {
@@ -114,7 +114,9 @@ connectBtn.addEventListener("click", () => {
         });
 });
 
-disconnectBtn.addEventListener("click", () => {
+disconnectBtn.addEventListener("click", async () => {
+    canvas.blur();
+    await desktopInput.release();
     remote.stop();
     stopStatusPoll();
     setConnectedUi(false);

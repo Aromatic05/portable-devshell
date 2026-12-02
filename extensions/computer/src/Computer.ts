@@ -221,6 +221,15 @@ export class ComputerRuntime {
         actor: "human" | "cli",
     ): Promise<ExtensionJsonValue> {
         return await this.#serializeWrite(instance, async () => {
+            const previous = await this.existing(instance);
+            previous?.assertWritesSettled();
+            if (previous && mode === "agent" && previous.controlMode !== "agent") {
+                await previous.request("input", { type: "releaseAll" }, { write: true }).catch((error: unknown) => {
+                    // Older independent runtimes used stateless clicks and key
+                    // presses and therefore have no held input to release.
+                    if (!(error instanceof Error) || error.message !== "unsupported viewer input type: releaseAll") throw error;
+                });
+            }
             await this.store.setControlMode(instance, mode);
             const session = await this.existing(instance);
             const revision = session ? session.setControlMode(mode) : 1;
@@ -273,6 +282,7 @@ export class ComputerRuntime {
 
         try {
             const result = await session.request(op, args, {
+                write: isWrite,
                 ...(options.signal === undefined ? {} : { signal: options.signal }),
             });
             const revision = isWrite ? session.bumpRevision() : session.revision;
@@ -375,12 +385,14 @@ export class ComputerRuntime {
                     retryable: true,
                 });
             }
+            session.assertWritesSettled();
             const log = record.type !== "move";
             try {
                 const result = await session.request("input", record, {
+                    write: true,
                     ...(signal === undefined ? {} : { signal }),
                 });
-                const revision = log ? session.bumpRevision() : session.revision;
+                const revision = session.bumpRevision();
                 if (log) {
                     await this.store.recordAction({
                         action: `viewer:${record.type}`,
@@ -404,13 +416,11 @@ export class ComputerRuntime {
                 throw error;
             }
         };
-        return record.type === "move"
-            ? await execute()
-            : await this.#serializeWrite(instance, execute);
+        return await this.#serializeWrite(instance, execute);
     }
 
     close(instance: string): Promise<void> {
-        return this.#transition(instance, () => this.#close(instance));
+        return this.#serializeWrite(instance, () => this.#transition(instance, () => this.#close(instance)));
     }
 
     async #close(instance: string): Promise<void> {

@@ -33,6 +33,8 @@ struct WireRequest {
 struct HelperState {
     #[cfg(target_os = "linux")]
     backend: computer_use_linux::bridge::LinuxBackend,
+    #[cfg(target_os = "linux")]
+    viewer_input: Mutex<computer_use_linux::bridge::ViewerInput>,
     artifact_dir: PathBuf,
     shot_seq: AtomicU64,
     casting: Arc<AtomicBool>,
@@ -49,11 +51,22 @@ impl HelperState {
         Ok(Self {
             #[cfg(target_os = "linux")]
             backend: computer_use_linux::bridge::LinuxBackend::default(),
+            #[cfg(target_os = "linux")]
+            viewer_input: Mutex::new(computer_use_linux::bridge::ViewerInput::default()),
             artifact_dir,
             shot_seq: AtomicU64::new(1),
             casting: Arc::new(AtomicBool::new(false)),
             cast_task: Mutex::new(None),
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn release_viewer_input(&self) -> Result<(), String> {
+        self.backend.viewer_input(
+            &mut *self.viewer_input.lock().await,
+            &json!({"type": "releaseAll"}),
+        ).await?;
+        Ok(())
     }
 
     async fn stop_cast(&self) {
@@ -382,14 +395,24 @@ async fn dispatch_op(
     args: Value,
 ) -> Result<Value, String> {
     let obj = as_obj(&args);
+    // In shared mode do not inject a model action in the middle of a human
+    // drag or held keyboard chord.
+    if matches!(op, "act" | "click" | "drag" | "focus" | "key" | "scroll" | "type" | "clipboard")
+        && (op != "clipboard" || obj.get("op").and_then(Value::as_str) == Some("set"))
+        && state.viewer_input.lock().await.has_held_input()
+    {
+        return Err("Release the viewer's held input before performing a desktop write.".into());
+    }
     match op {
         "probe" => Ok(json!({
             "backend": "linux",
             "helperVersion": env!("CARGO_PKG_VERSION"),
             "vendor": "computer-use-linux@0.7.66",
+            "rawViewerInput": true,
         })),
         "close" => {
             state.stop_cast().await;
+            state.release_viewer_input().await?;
             state.backend.shutdown();
             Ok(json!({ "ok": true }))
         }
@@ -767,14 +790,8 @@ async fn dispatch_op(
                 .and_then(Value::as_str)
                 .ok_or_else(|| "input requires type".to_string())?;
             match kind {
-                "down" => {
-                    let x = coord_i32(obj.get("x")).unwrap_or(0);
-                    let y = coord_i32(obj.get("y")).unwrap_or(0);
-                    let button = obj.get("button").and_then(Value::as_str).unwrap_or("left");
-                    state
-                        .backend
-                        .dispatch("click", json!({ "x": x, "y": y, "button": button }))
-                        .await
+                "move" | "down" | "up" | "keyDown" | "keyUp" | "releaseAll" => {
+                    state.backend.viewer_input(&mut *state.viewer_input.lock().await, &args).await
                 }
                 "wheel" => {
                     let dy = obj.get("dy").and_then(Value::as_f64).unwrap_or(0.0);
@@ -798,20 +815,6 @@ async fn dispatch_op(
                     params.insert("key".to_string(), json!(combo));
                     press_key_with_fallback(state, params, combo).await
                 }
-                "keyDown" => {
-                    if let Some(key) = obj.get("key").and_then(Value::as_str) {
-                        if key.chars().count() == 1 {
-                            let mut params = Map::new();
-                            params.insert("text".to_string(), json!(key));
-                            return type_text_with_fallback(state, params, key).await;
-                        }
-                        let mut params = Map::new();
-                        params.insert("key".to_string(), json!(key));
-                        return press_key_with_fallback(state, params, key).await;
-                    }
-                    Ok(json!({ "ok": true }))
-                }
-                "move" | "up" | "keyUp" => Ok(json!({ "ok": true })),
                 other => Err(format!("unsupported viewer input type: {other}")),
             }
         }
@@ -819,6 +822,7 @@ async fn dispatch_op(
             let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(false);
             if !enabled {
                 state.stop_cast().await;
+                state.release_viewer_input().await?;
                 return Ok(json!({ "enabled": false }));
             }
             if state.casting.swap(true, Ordering::SeqCst) {
@@ -879,38 +883,46 @@ async fn main() -> Result<()> {
     let mut reader = stdin();
     let writer = Arc::new(Mutex::new(stdout()));
 
-    while let Some(record) = read_record(&mut reader).await? {
-        if record.kind != WIRE_KIND_MESSAGE {
-            continue;
-        }
-        let req: WireRequest = match serde_json::from_slice(&record.data) {
-            Ok(r) => r,
-            Err(err) => {
-                let pkt = encode_message(&json!({ "error": format!("invalid request: {err}") }))?;
-                let mut locked = writer.lock().await;
-                write_packet(&mut *locked, &pkt).await?;
+    let result: Result<()> = async {
+        while let Some(record) = read_record(&mut reader).await? {
+            if record.kind != WIRE_KIND_MESSAGE {
                 continue;
             }
-        };
-        let is_close = req.op == "close";
-        let response = match dispatch_op(&state, &writer, &req.op, req.args).await {
-            Ok(result) => json!({ "id": req.id, "result": result }),
-            Err(error) => json!({ "id": req.id, "error": error }),
-        };
-        let pkt = encode_message(&response)?;
-        {
-            let mut locked = writer.lock().await;
-            write_packet(&mut *locked, &pkt).await?;
+            let req: WireRequest = match serde_json::from_slice(&record.data) {
+                Ok(r) => r,
+                Err(err) => {
+                    let pkt = encode_message(&json!({ "error": format!("invalid request: {err}") }))?;
+                    let mut locked = writer.lock().await;
+                    write_packet(&mut *locked, &pkt).await?;
+                    continue;
+                }
+            };
+            let is_close = req.op == "close";
+            let response = match dispatch_op(&state, &writer, &req.op, req.args).await {
+                Ok(result) => json!({ "id": req.id, "result": result }),
+                Err(error) => json!({ "id": req.id, "error": error }),
+            };
+            let pkt = encode_message(&response)?;
+            {
+                let mut locked = writer.lock().await;
+                write_packet(&mut *locked, &pkt).await?;
+            }
+            if is_close {
+                break;
+            }
         }
-        if is_close {
-            break;
-        }
-    }
+        Ok(())
+    }.await;
 
     state.stop_cast().await;
     #[cfg(target_os = "linux")]
-    state.backend.shutdown();
-    Ok(())
+    {
+        if let Err(error) = state.release_viewer_input().await {
+            eprintln!("Failed to release viewer input on exit: {error}");
+        }
+        state.backend.shutdown();
+    }
+    result
 }
 
 #[cfg(test)]

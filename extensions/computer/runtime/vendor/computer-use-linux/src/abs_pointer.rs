@@ -349,6 +349,14 @@ impl AbsPointer {
         })
     }
 
+    pub(crate) fn button_event(&mut self, button: PointerButton, pressed: bool) -> Result<()> {
+        if pressed {
+            self.press_button(button.key_code())
+        } else {
+            self.release_button(button.key_code())
+        }
+    }
+
     fn press_button(&mut self, code: u16) -> Result<()> {
         self.device
             .emit(&[InputEvent::new_now(EventType::KEY.0, code, 1)])

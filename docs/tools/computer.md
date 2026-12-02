@@ -67,6 +67,8 @@ devshell computer runtime list
 WebUI 提供低延迟 Screencast Canvas 视图，复用现有 `control.routes` 与 `control.streams`，支持：
 
 - **控制权仲裁**：`shared`、`human`（人工接管）与 `agent` 三种模式。人工接管期间模型写操作返回 `computer.human_takeover`，只读 `status()` / `observe()` 仍可用；用户释放控制权后模型可继续操作。
+- **真实输入事件**：WebUI 的移动、按下、释放与键盘物理按键保持独立语义，支持悬停、拖拽与组合键；事件按序发送，失焦、断开或切换至 Agent Focus 时释放已按下的输入。X11 使用现有 XTEST 路由，Wayland 指针依赖可用的绝对指针设备或 RemoteDesktop portal，键盘依赖 portal、ydotool 或可用的 uinput。无法提供相应原始输入的后端会返回错误而不是报告虚假成功。更新 Computer Extension 后需同步更新 Worker runtime。
+- **控制权边界**：已发往 Helper 的写入若被取消或超时，结果尚未确认时拒绝新的写入及控制权切换，直到收到 Helper 回执或关闭该 Computer session。取消不代表已执行动作被撤销。
 - **一致性校验**：每次 `observe()` 返回递增 `revision`；写操作携带 `expectedRevision`，避免窗口焦点变化或人工介入后误点过时元素。
 
 ## 使用建议

@@ -80,6 +80,7 @@ pub async fn run_cli_from_env() -> anyhow::Result<()> {
 /// Minimal in-process bridge used by `devshell-computer-helper`.
 pub mod bridge {
     use serde_json::Value;
+    pub use crate::server::viewer_input::ViewerInput;
 
     #[derive(Clone, Default)]
     pub struct LinuxBackend {
@@ -110,6 +111,14 @@ pub mod bridge {
                 });
             }
             serde_json::from_str(&text).or_else(|_| Ok(Value::String(text)))
+        }
+
+        pub async fn viewer_input(
+            &self,
+            input: &mut ViewerInput,
+            args: &Value,
+        ) -> Result<Value, String> {
+            input.dispatch(&self.inner, args).await
         }
 
         pub fn shutdown(&self) {

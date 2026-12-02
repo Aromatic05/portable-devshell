@@ -11,6 +11,8 @@ export interface ComputerSessionOptions {
 export interface ComputerRequestOptions {
     signal?: AbortSignal;
     timeoutMs?: number;
+    /** A dispatched write may outlive the caller; retain its confirmation. */
+    write?: boolean;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
@@ -46,6 +48,7 @@ function abortError(signal: AbortSignal): Error {
  */
 export class ComputerSession {
     readonly #pending = new Map<number, Pending>();
+    readonly #unconfirmedWrites = new Set<number>();
     readonly #waiters = new Set<() => void>();
     readonly #requestTimeoutMs: number;
     readonly #reader: Promise<void>;
@@ -116,10 +119,21 @@ export class ComputerSession {
         return this.#revision;
     }
 
+    assertWritesSettled(): void {
+        if (this.#unconfirmedWrites.size !== 0) {
+            throw new ExtensionError({
+                code: "computer.write_unconfirmed",
+                message: "A previous desktop write has not been confirmed by the Worker. Wait for its reply or close the computer session before changing control or writing again.",
+                retryable: true,
+            });
+        }
+    }
+
     assertWriteAllowed(options: {
         actor: "model" | "human" | "cli";
         expectedRevision?: number;
     }): void {
+        this.assertWritesSettled();
         if (options.actor === "model" && this.#controlMode === "human") {
             throw new ExtensionError({
                 code: "computer.human_takeover",
@@ -157,7 +171,9 @@ export class ComputerSession {
         const signal = options?.signal;
         if (signal?.aborted) return Promise.reject(abortError(signal));
         const timeoutMs = options?.timeoutMs ?? this.#requestTimeoutMs;
+        if (options?.write) this.assertWritesSettled();
         const id = ++this.#id;
+        let dispatched = false;
         const result = new Promise<ExtensionJsonValue>((resolve, reject) => {
             let timer: ReturnType<typeof setTimeout> | undefined;
             const cleanup = () => {
@@ -172,29 +188,47 @@ export class ComputerSession {
                 cleanup();
                 finish();
             };
-            const onAbort = () => settle(() => reject(abortError(signal!)));
+            const abandon = (reason: Error) => {
+                if (options?.write && dispatched && this.#pending.has(id)) {
+                    // Keep the request until the Helper replies. Control must not
+                    // grant takeover or issue another write while its outcome is unknown.
+                    cleanup();
+                    this.#unconfirmedWrites.add(id);
+                    this.bumpRevision();
+                    reject(new Error(`${reason.message} Desktop write outcome is unconfirmed; do not retry until the Worker replies.`, { cause: reason }));
+                } else {
+                    settle(() => reject(reason));
+                }
+            };
+            const confirm = () => {
+                cleanup();
+                if (this.#unconfirmedWrites.delete(id)) this.bumpRevision();
+            };
+            const onAbort = () => abandon(abortError(signal!));
             this.#pending.set(id, {
                 resolve: (value) => {
-                    cleanup();
+                    confirm();
                     resolve(value);
                 },
                 reject: (reason) => {
-                    cleanup();
+                    confirm();
                     reject(reason);
                 },
             });
             if (Number.isFinite(timeoutMs)) {
                 timer = setTimeout(() => {
-                    settle(() =>
-                        reject(new Error(`Computer request "${op}" timed out after ${timeoutMs}ms.`)),
-                    );
+                    abandon(new Error(`Computer request "${op}" timed out after ${timeoutMs}ms.`));
                 }, timeoutMs);
             }
             signal?.addEventListener("abort", onAbort, { once: true });
         });
         const packet = encodeMessage({ args, id, op });
         this.#writes = this.#writes
-            .then(() => this.process.write(packet))
+            .then(async () => {
+                if (!this.#pending.has(id) || this.#closed) return;
+                dispatched = true;
+                await this.process.write(packet);
+            })
             .catch((error) => {
                 this.#end(error instanceof Error ? error : new Error(String(error)));
             });
