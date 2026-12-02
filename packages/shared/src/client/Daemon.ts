@@ -115,7 +115,7 @@ export class ControlDaemonLauncher {
             child = spawnFunction(
                 process.execPath,
                 [
-                    ...collectNodeBootstrapArgs(process.execArgv),
+                    ...collectNodeLaunchArgs(process.execArgv, env.NODE_OPTIONS),
                     options.daemonModulePath,
                 ],
                 {
@@ -625,24 +625,42 @@ function createSocketControlLifecycleRpcClient(
     };
 }
 
-function collectNodeBootstrapArgs(execArgv: readonly string[]): string[] {
+// Bound the nursery rather than the live Old Generation. Control mostly
+// handles short-lived RPC, JSON and audit allocations; a workstation-sized
+// default nursery delays their collection and retains native backing stores.
+const DEFAULT_CONTROL_SEMI_SPACE_SIZE_MIB = 8;
+
+function collectNodeLaunchArgs(
+    execArgv: readonly string[],
+    nodeOptions: string | undefined,
+): string[] {
     const args: string[] = [];
+    const heapSizeFlag = /^--(?:max[-_]semi[-_]space[-_]size|max[-_]heap[-_]size)(?:=|$)/u;
     for (let index = 0; index < execArgv.length; index += 1) {
         const current = execArgv[index]!;
         if (
-            (current === "--import" || current === "--loader") &&
+            (current === "--import" || current === "--loader" ||
+                (heapSizeFlag.test(current) && !current.includes("="))) &&
             execArgv[index + 1] !== undefined
         ) {
             args.push(current, execArgv[index + 1]!);
             index += 1;
         } else if (
             current.startsWith("--import=") ||
-            current.startsWith("--loader=")
+            current.startsWith("--loader=") ||
+            heapSizeFlag.test(current)
         ) {
             args.push(current);
         } else if (current === "--experimental-transform-types") {
             args.push(current);
         }
+    }
+    // NODE_OPTIONS is inherited unchanged. Do not override an explicit
+    // semispace or combined heap limit with a command-line default.
+    const environmentHeapSize = /(?:^|[\s"'])--(?:max[-_]semi[-_]space[-_]size|max[-_]heap[-_]size)(?=$|[=\s"'])/u;
+    if (!args.some((argument) => heapSizeFlag.test(argument)) &&
+        !environmentHeapSize.test(nodeOptions ?? "")) {
+        args.push(`--max-semi-space-size=${DEFAULT_CONTROL_SEMI_SPACE_SIZE_MIB}`);
     }
     return args;
 }

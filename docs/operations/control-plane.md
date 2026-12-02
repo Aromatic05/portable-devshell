@@ -21,6 +21,8 @@ devshell logs
 
 `restart` 与简单的 `stop && start` 语义不同：它会记录当前由 Control 管理的运行中 instance，并在 Control 恢复后重新启动应恢复的 managed instance。self-managed Reverse instance 不由 Control 强制启动。
 
+Control 默认使用 Node.js `--max-semi-space-size=8`（MiB），限制短生命周期对象的 Young Generation 高水位，不额外限制 Old Generation。启动器通过 Control 自身的命令行传递该参数，不修改工具子进程的 `NODE_OPTIONS`。若需要调整内存与吞吐量的取舍，可以在启动或重启时提供标准 Node.js 参数，例如 `NODE_OPTIONS="--max-semi-space-size=32" devshell restart`。已明确设置的 `--max-semi-space-size` 或 `--max-heap-size` 优先于默认值；该调整仅在下一次启动 Control 时生效。
+
 ## Operational overview
 
 ```bash

@@ -53,6 +53,7 @@ test("control daemon launcher preserves bootstrap loaders and captures this star
         const child = ControlDaemonLauncher.spawnDetached({
             daemonModulePath: "/app/ControlDaemon.js",
             env: {
+                NODE_OPTIONS: undefined,
                 NODE_TEST_CONTEXT: "child-v8",
                 PORTABLE_DEVSHELL_TEST: "yes",
             },
@@ -82,6 +83,7 @@ test("control daemon launcher preserves bootstrap loaders and captures this star
         assert.equal(await readFile(startupLogPath, "utf8"), "");
 
         const bootstrap = recorded?.args.slice(0, -1) ?? [];
+        assert.ok(bootstrap.includes("--max-semi-space-size=8"));
         assert.equal(
             bootstrap.includes("--experimental-transform-types"),
             process.execArgv.includes("--experimental-transform-types"),
@@ -89,12 +91,40 @@ test("control daemon launcher preserves bootstrap loaders and captures this star
         for (const argument of bootstrap) {
             assert.match(
                 argument,
-                /^(--experimental-transform-types|--import|--loader)(=|$)|^\.\/?|^file:|^[A-Za-z@][A-Za-z0-9@/._+-]*$/u,
+                /^(--experimental-transform-types|--import|--loader|--max-semi-space-size)(=|$)|^\.\/?|^file:|^[A-Za-z@][A-Za-z0-9@/._+-]*$/u,
             );
         }
     } finally {
         await rm(root, { force: true, recursive: true });
     }
+});
+
+test("control daemon launcher preserves explicit heap sizing in NODE_OPTIONS", async () => {
+    const root = await createTestTempDirectory("shared-control-heap-launcher");
+    try {
+        for (const nodeOptions of [
+            "--max-semi-space-size=32",
+            '"--max_semi_space_size=16"',
+            "--max-heap-size=512",
+            "--enable-source-maps",
+        ]) {
+            let args: string[] = [];
+            let environment: NodeJS.ProcessEnv | undefined;
+            ControlDaemonLauncher.spawnDetached({
+                daemonModulePath: "/app/ControlDaemon.js",
+                env: { NODE_OPTIONS: nodeOptions },
+                startupLogPath: resolve(root, "control.startup.log"),
+                spawnFunction(_command, launchArgs, options) {
+                    args = launchArgs;
+                    environment = options.env;
+                    return Object.assign(new EventEmitter(), { unref() {} }) as never;
+                },
+            });
+            assert.equal(environment?.NODE_OPTIONS, nodeOptions);
+            assert.equal(args.includes("--max-semi-space-size=8"), nodeOptions === "--enable-source-maps");
+            assert.equal(args.at(-1), "/app/ControlDaemon.js");
+        }
+    } finally { await rm(root, { force: true, recursive: true }); }
 });
 
 test("control lifecycle start is idempotent and stop tolerates the shutdown socket race", async () => {
