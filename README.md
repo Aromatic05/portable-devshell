@@ -13,11 +13,12 @@
 - 统一的 Process Host：Pipe / 自研 PTY、持久终端、人机接管与 durable Wait，不再依赖 tmux。
 - Code Mode：基于 QuickJS-NG 的 `devshell code` / `code_eval`，通过原生对象组合工具调用。
 - 可选 Agent Extension：Pi 原生接入、精简模型工具投影、task handle、Freeform / Lark grammar 及 MCP Shim。
-- 可选 Browser Extension：真实 Chrome/Edge 接入、独立 Headless Chromium profile、Screencast 和 WebUI 人机协作（独立产品目录分发）。
+- 可选 Browser Extension：真实 Chrome/Edge 接入、独立 Headless Chromium profile、`devshell.browser` Code Mode、Screencast 和 WebUI 人机协作（独立产品目录分发）。
+- 可选 Computer Use Extension：面向 Linux X11 / Wayland（含 niri）的图形桌面操作，遵循 Accessibility First（AT-SPI2）+ Screenshot Fallback，提供 `devshell.computer`、QuickJS CLI 与 WebUI 人机接管。
 - MCP TypeScript SDK v2；支持 2026-07-28 语义，拒绝 legacy 协议请求。
 - request-scoped SSE keepalive，使长时间 `tools/call` 不因 HTTP idle timeout 被提前切断。
-- OAuth、Artifact 分享与跨实例传输、分层 Agent Skills、Secret 扫描、运行时 Debug Patch。
-- 全屏 TUI 与完整 Control CLI。
+- 多来源 OAuth、Artifact 分享与跨实例传输、分层 Agent Skills（支持内置同步与按标签批量推送）、Secret 扫描、运行时 Debug Patch。
+- 全屏 TUI、WebUI（含 xterm.js WebGL2 终端接管）与完整 Control CLI。
 
 ## 安装
 
@@ -103,7 +104,7 @@ MCP `tools/list` 合并 Worker schema、Control runtime primitive 和 Extension 
 enabled = true
 
 [extensions]
-model = ["artifact", "comment", "instance", "mcp", "secret", "skill"]
+model = ["artifact", "comment", "instance", "mcp", "recall", "secret", "skill"]
 ```
 
 跨 instance Context attachment 使用固定 MCP runtime primitive `environ_remote`。模型先通过
@@ -137,9 +138,9 @@ devshell code -i demo-local -w /absolute/path/to/project 'await devshell.file.gl
 
 脚本在 Control 的 QuickJS-NG runtime 中执行，工具方法仍走原有执行边界。通过 `devshell.help()` 或 `--dts` 获取实际对象声明；MCP 模型通过 `code_eval` 使用受 Context 约束的对象。详见 [Code Mode](docs/tools/code.md)。
 
-安装 Agent Extension 后可管理 Pi Provider。在目标工作目录执行 `pi`，即可通过 DevShell 的 Pi adapter 使用其工具；按需设置 `DEVSHELL_AGENT_CODE_MODE=1`。详见 [Agent 接入](docs/getting-started/agent.md) 和 [Agent 安装](docs/getting-started/installation.md#安装-agent-extension)。
+安装 Agent Extension 后可管理 Pi Provider。在目标工作目录执行 `pi`，即可通过 DevShell 的 Pi adapter 使用其工具（默认启用 Code Mode 与跨机路由，按需用 `DEVSHELL_AGENT_CODE_MODE=0` 关闭）。详见 [Agent 接入](docs/getting-started/agent.md) 和 [Agent 安装](docs/getting-started/installation.md#安装-agent-extension)。
 
-Browser Use 独立安装 Extension 与目标 Worker 对应的 Browser runtime，不会随核心安装自动启用。详见 [Browser Use](docs/tools/browser.md)。
+Browser Use 与 Computer Use 均需独立安装 Extension 与目标 Worker 对应的平台 runtime，不会随核心安装自动启用。详见 [Browser Use](docs/tools/browser.md) 和 [Computer Use](docs/tools/computer.md)。
 
 ## 公网与 OAuth
 
@@ -173,6 +174,7 @@ instance 再独立选择 `auth = "oauth2"`。fresh `devshell init` 默认生成 
 - [Code Mode](docs/tools/code.md)
 - [Agent 接入](docs/getting-started/agent.md)
 - [Browser Use](docs/tools/browser.md)
+- [Computer Use](docs/tools/computer.md)
 - [1.1.0 版本说明](docs/releases/v1.1.0.md)
 - [Agent Skills](docs/tools/skills.md)
 - [验收与发布门禁](docs/development/acceptance.md)

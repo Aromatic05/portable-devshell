@@ -1,6 +1,6 @@
 # Browser Use
 
-Browser Extension 将浏览器操作接入 DevShell 的 command extension 与 WebUI。模型使用 `devshell browser`（底层 Playwright CLI），用户通过 Screencast 操作同一浏览器会话。它不新增 MCP 工具、独立 Browser HTTP API Server 或系统服务。
+Browser Extension 将浏览器操作接入 DevShell 的 command extension、Code Mode（`devshell.browser`）与 WebUI。模型在 Code Mode 中使用注入的 `devshell.browser` 原生对象（或 `devshell.browser("<profile>")` profile handle），非 Code Mode 场景使用 `devshell browser`（底层 Playwright CLI）；用户通过 Screencast 操作同一浏览器会话。它不新增 MCP 工具、独立 Browser HTTP API Server 或系统服务。
 
 ## 安装与分发边界
 
@@ -24,7 +24,7 @@ devshell extension install ./extension
 devshell browser runtime install demo-local ./runtime
 ```
 
-通过现有 Instance 配置 UI 将 browser 加入目标 Instance 的 model extension list。Runtime install 将 bundle 导入 Extension Assets、投影到 Worker 并验证 Chromium 启动。其他 Worker 可通过 Browser 管理页面投影已导入的 bundle。
+通过现有 Instance 配置 UI 将 `browser` 加入目标 Instance 的 `[extensions].model` allowlist。Runtime install 将 bundle 导入 Extension Assets、投影到 Worker 并验证 Chromium 启动。其他 Worker 可通过 Browser 管理页面投影已导入的 bundle。Browser Extension 同时通过 `skill.entries` 注册内置 Skill `devshell-browser`，同步至 Control 主机的 `~/.devshell/skills/devshell-browser/`。
 
 ## Managed 浏览器
 

@@ -112,6 +112,15 @@ enabled = false
 listenHost = "127.0.0.1"
 listenPort = 17890
 publicBaseUrl = "http://127.0.0.1:17890"
+# 可选：除 publicBaseUrl 与本机监听 origin 外额外允许的 OAuth resource 来源
+# additionalBaseUrls = ["https://devshell.tailnet.ts.net"]
+
+# 可选：覆盖轻量 MCP 端点的模型输出 token 预算
+# [mcp.modelOutput]
+# defaultTokens = 8192
+# maxTokens = 32768
+# [mcp.modelOutput.byTool]
+# file_read = 16384
 
 [web]
 enabled = false
@@ -129,6 +138,8 @@ Web 的默认 `listenHost` / `listenPort` 继承 MCP listener，因此两者默�
 - Web patch 省略时保留现值；显式 `null` 会回到基于当前 `listenHost` / `listenPort` 推导的本地基址。
 
 这对于临时撤掉反向代理/公网域名很重要，不需要为了“恢复默认”伪造一个 loopback URL 覆盖旧公网值。
+
+`[mcp].additionalBaseUrls` 用于声明除 `publicBaseUrl` 与当前本地监听 origin 之外、额外受信任的 OAuth resource 来源（详见 [OAuth 与公网暴露](oauth.md)）。`[mcp.modelOutput]` 用于调整轻量 MCP 端点的模型输出预算（`defaultTokens`、`maxTokens` 及按工具名覆盖的 `byTool`）。
 
 Web 认证支持 `none`、`token` 和 `oauth2`。`token` 模式直接在 `[web]` 中配置至少 32 字节的随机 token：
 
@@ -202,6 +213,8 @@ Token 以明文保存在权限为 `0600` 的用户配置文件中。配置视图
 ```toml
 version = 4
 name = "demo-local"
+# description = "Primary Linux workstation"
+# tags = ["local", "workstation"]
 enabled = true
 provider = "local"
 
@@ -235,6 +248,7 @@ timeoutMs = 5000
 
 - `version`：全局配置当前为 `2`，实例配置当前为 `4`；
 - `name`：必须包含连字符；
+- `description` / `tags`：可选的实例说明与标签数组，用于 `devshell instance list --tag <tag>` 筛选、`devshell skill push --tag <tag>` 批量推送及 Web/TUI 资产展示；
 - `provider`：`local`、`ssh`、`docker`、`podman`、`reverse`；
 - instance 配置不包含持久化默认 workspace path。worker 启动与实例生命周期不绑定项目目录；MCP Context 通过 `environ_info` 选择 primary instance 的绝对 workspace。其他 managed instance 由 model-facing `devshell instance list/status` 返回 Context-scoped opaque handle，再通过固定 MCP `environ_remote(command="attach", handle=..., workspace=...)` 附加；`mask` 会在当前 Context 中永久屏蔽该 remote instance，直到 Context 结束；
 - `[workspace].enabled`：是否启用该 instance 的 Workspace App、Goal/Approval/Wait 交互与自动 re-entry。fresh instance 默认 `false`；旧 version 2/3 instance 迁移时为保持历史行为写成 `true`。设为 `false` 会 retire 已存在的 Workspace presentation/recovery state，但不会关闭 MCP endpoint、停止 Worker 或移除 bash/file/task/terminal runtime primitive；

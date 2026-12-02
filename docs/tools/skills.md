@@ -2,7 +2,7 @@
 
 portable-devshell 的 Skill 功能由 builtin **Skill Extension** 提供。Extension 运行在 Control：负责 native 本机 discovery、model Worker workspace discovery、catalog、内容快照与显式传输；Worker 不实现 Skill 协议，也不会在 provider 生命周期里自动同步 Skill。
 
-各 Extension 可通过静态扩展点 `skill.entries` 声明内置 Skill（例如 `instance` 提供 `devshell-remote`，`browser` 提供 `devshell-browser`）。Control 启动或扩展变更时，会在不激活 lazy Extension 的前提下把内置 Skill 同步到 Control 主机的 `~/.devshell/skills/<name>/`，并在 `~/.devshell/control/skills/builtin-manifest.json` 记录内容哈希与访问策略（用户未修改的内置 Skill 随扩展升级自动更新，用户自定义修改过的 Skill 不会被覆盖）。
+各 Extension 可通过静态扩展点 `skill.entries` 声明内置 Skill（例如 `instance` 提供 `devshell-remote`，`browser` 提供 `devshell-browser`，`computer` 提供 `devshell-computer`）。Control 启动或扩展变更时，会在不激活 lazy Extension 的前提下把内置 Skill 同步到 Control 主机的 `~/.devshell/skills/<name>/`，并在 `~/.devshell/control/skills/builtin-manifest.json` 记录内容哈希与访问策略（用户未修改的内置 Skill 随扩展升级自动更新，用户自定义修改过的 Skill 不会被覆盖）。
 
 Skill 到达目标 Worker 后只是普通文件（位于目标机的 `~/.devshell/skills/<name>/`）。Agent 可直接用 `file_read` / `file_grep` / `bash_run` 读取或调用已到达目标机的 Skill，也可通过 model `devshell skill load/read` 或 Code Mode `devshell.skill.load/read` 按需读取 Control catalog 内容。
 
@@ -44,7 +44,8 @@ devshell skill search <query> [--workspace <directory>]
 devshell skill load <name> [--workspace <directory>]
 devshell skill inspect <name> [--workspace <directory>]
 devshell skill read <name> <path> [--workspace <directory>]
-devshell skill push <name|--all> <instance> [--workspace <local-directory>]
+devshell skill push <name|--all> <instance...> [--workspace <local-directory>]
+devshell skill push <name|--all> --tag <tag> [--workspace <local-directory>]
 devshell skill get <name> <instance> [--workspace <local-directory>]
 ```
 
@@ -99,7 +100,11 @@ devshell skill read my-skill scripts/check.sh --workspace /project
 ```bash
 devshell skill push my-skill remote-dev --workspace /local/project
 devshell skill push --all remote-dev --workspace /local/project
+devshell skill push my-skill build-1 build-2 --workspace /local/project
+devshell skill push --all --tag prod --workspace /local/project
 ```
+
+`push` 支持一次指定多个目标 Instance，或通过 `--tag <tag>` 批量推送到所有已启用且包含该标签的 Instance；多机推送按主机独立容错，单台失败不会阻断其余目标。
 
 流程是：
 
@@ -131,7 +136,7 @@ devshell skill read <name> <path>
 - 不支持 `push` / `get`、`--workspace` 或任意目标 instance；
 - 从当前 Context 注入权威 `instance` 与 `workspace`，通过 Worker `file_glob/file_read`（`view: "raw"` + 分页续读）读取当前 workspace 的 `.agents/skills`；
 - 与 Control 的 managed/global catalog（`~/.devshell/skills` 与 `$XDG_CONFIG_HOME/agents/skills`）合并，project 同名优先；
-- 按当前实例的 `modelExtensions` 与入口实例 `security.remote` ACL 自动过滤内置 Skill（例如 `security.remote = []` 时隐藏 `devshell-remote`，未启用 `browser` 时隐藏 `devshell-browser`），并隐藏 `disable-model-invocation: true` 的 Skill；
+- 按当前实例的 `modelExtensions` 与入口实例 `security.remote` ACL 自动过滤内置 Skill（例如 `security.remote = []` 时隐藏 `devshell-remote`，未启用 `browser`/`computer` 时分别隐藏 `devshell-browser`/`devshell-computer`），并隐藏 `disable-model-invocation: true` 的 Skill；
 - 结果去掉 Control `sourcePath`。
 
 ## Pi 插件与外部 Agent

@@ -13,7 +13,7 @@ Process Host 是每个 Instance 内独立于 Worker 请求生命周期的进程�
 - `waitMs` 控制本次调用同步等待多久，默认 `10000`（10 秒）；等待结束不终止进程。为 `0` 时立即返回运行中的任务。
 - 启动后台常驻服务时不要用 `&`（shell 退出时会清理整个进程组），请前台运行并传入较短的 `waitMs`，通过返回的 `task` 与 `task_manage(command="close")` 管理生命周期。
 - 若 `bash_run` 在首次返回任务 ID 前被显式取消（cancel），Worker 会终止对应进程组以避免遗留孤儿进程。
-- `pty` 为可选布尔值（默认 `false`）：普通命令默认使用 Pipe（非交互式）；需要真实终端或后续通过 `task_input` 发送交互输入时设置 `pty: true`（默认尺寸 `120×36`）。
+- `pty` 为可选布尔值（默认 `false`）：普通命令默认使用 Pipe（非交互式）；需要真实终端或后续通过 `task_input` 发送交互输入时设置 `pty: true`（默认尺寸 `120×36`；当继承环境 `TERM` 为空或 `dumb` 时默认设为 `xterm-256color`）。
 - `cwd` 与 `env` 保留 shell 执行契约。
 - `timeoutMs`、`maxCaptureBytes`、`stdin`、`keepStdin`、`tty` 已从 `bash_run` 契约移除。
 
@@ -101,6 +101,7 @@ Attach 会话快捷键与行为：
 - 遇到输出突增触发 `stream.gap` 时自动重连并恢复屏幕快照。
 - `devshell terminal` 与 TUI `Sessions` 同样展示非 PTY（`[pipe]`）后台任务，并支持只读观察实时输出与关闭终止（不支持接管输入与屏幕快照）。
 - TUI `Sessions` 面板通过 Terminal Stream 使用同一 PTY，常用快捷键：`Enter` 进入接管控制、`o` 进入只读观察、`t` 在观察模式内接管控制、`Alt+o` 在 `[CONTROL]` 模式下就地释放控制权退回 `[OBSERVE]`、`n` 打开名称输入提示并创建持久终端、`x` 关闭任务/终端、`r` 刷新列表。原始 PTY 字节流在连接时的状态恢复之后继续传输。
+- WebUI 提供独立的 **Terminal** 页面（基于 xterm.js + WebGL2 渲染，支持 Nerd Font、TrueColor 与全宽布局），同时展示 **Shells**（持久终端）与 **Sessions**（运行中任务），支持在浏览器中直接只读观察、人机接管控制与释放控制权。
 
 ## 生命周期与作用域
 

@@ -50,7 +50,7 @@ cat workflow.js | devshell code -i demo-local -w /repo -
 
 `describe` 与 `source` 互斥；`describe:""` 查看总览，可配合 `filter` 缩小声明。MCP 还支持可选 `timeoutMs`（默认 120000，最大 600000）。实际输出由 endpoint 投影：结构化结果包括 eval/describe 模式、值、日志和元信息；轻量 endpoint 使用精简文本。不要把模型输出的截断提示当作完整值。
 
-Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模型可直接提交原始 JS（JSON function calling 降级路径仍使用 `{"source":"..."}`）。`code_eval` 不在工具外层暴露 `instance` 参数，脚本内跨机操作通过 `devshell.instance(...)` 完成并受入口 `[security].remote` ACL 校验：自动管理端点按 Instance 名直连且省略 `workspace` 时自动附着远程 `homeDirectory`，手动管理端点则继续使用 Context opaque handle 隔离。见 [Agent 接入](../getting-started/agent.md)。
+Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模型可直接提交原始 JS（JSON function calling 降级路径仍使用 `{"source":"..."}`）。针对支持 Lark CFG 约束解码的 Provider，Control 会按当前实例启用的扩展动态生成 `devshell.*` island Lark 语法。`code_eval` 不在工具外层暴露 `instance` 参数，脚本内跨机操作通过 `devshell.instance(...)` 完成并受入口 `[security].remote` ACL 校验：自动管理端点按 Instance 名直连且省略 `workspace` 时自动附着远程 `homeDirectory`，手动管理端点则继续使用 Context opaque handle 隔离。见 [Agent 接入](../getting-started/agent.md)。
 
 ## 对象模型
 
@@ -62,6 +62,7 @@ Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模�
 | `devshell.task` | 当前作用域内的任务操作 |
 | `devshell.instance` | 在权限允许时发现和访问 Instance |
 | `devshell.mcp(profile).<tool>(args)` | 已配置外部 MCP profile 的原生工具调用 |
+| `devshell.browser` / `devshell.computer` | 已安装并授权的 Browser / Computer Extension 原生对象，支持 callable 作用域 handle（如 `devshell.browser("work")`、`devshell.computer({ windowId })`） |
 | 其他 Extension 对象 | 由安装的 Extension 通过 `code.objects` 声明，实际名称和方法使用自省获取 |
 
 方法参数与底层工具契约相对应，例如 `file.glob` 返回 `entries`，`file.read` 返回 `files`，而 `bash.run` 返回执行结果。外部 MCP 方法可返回 content、structuredContent 等 MCP 数据。命名空间是否可用取决于当前 audience、Instance、Context 与 Extension；不能假设管理端全部对象对模型开放。
@@ -73,6 +74,6 @@ Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模�
 - QuickJS runtime 提供受限的 JavaScript 与 DevShell 对象，不是 Node.js 进程；不能用 `require`、Node 文件系统或任意宿主 API 绕过工具权限。
 - 模型执行绑定原 Context，原生对象方法仍受对应的 ToolCall、ACL、Review/Rewrite、执行与审计约束；CLI 管理端的权限范围不能等同于模型。
 - 调用有执行时间、内存、结果大小与队列等护栏。Promise 并发不构成跨工具事务，脚本失败不会自动回滚已经完成的操作。
-- Extension `code.objects` 使用 generation-scoped 对象及 handle；通过自省查看声明，无需靠猜测方法名。关于 ABI、对象注册和原生方法投影，见 [设计文档](../development/code-mode-design.md)。
+- Extension `code.objects` 使用统一的 generation-scoped 对象及 handle ABI；通过自省查看声明，无需靠猜测方法名。关于 ABI、对象注册和原生方法投影，见 [Code Mode 设计文档](../development/code-mode-design.md) 与 [Extension Code Mode 统一 ABI 设计](../development/extension-code-mode-unified-design.md)。
 
 运行时的 `.d.ts` 为对象 API 的权威参考；本文不复制完整动态目录。

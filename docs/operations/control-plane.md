@@ -12,15 +12,18 @@ devshell <command> --help
 ## 生命周期
 
 ```bash
-devshell status
-devshell start
-devshell restart
+devshell status [--memory]
+devshell start [--no-sandbox]
+devshell restart [--no-sandbox]
 devshell stop
 devshell logs
 ```
 
 `restart` 与简单的 `stop && start` 语义不同：它会记录当前由 Control 管理的运行中 instance，并在 Control 恢复后重新启动应恢复的 managed instance。self-managed Reverse instance 不由 Control 强制启动。
 
+- `devshell status --memory` 输出当前 Control 进程的内存诊断快照（RSS、V8 heap used/total/limit、external/arrayBuffers 以及活跃 Extension 概况）。
+- `devshell start --no-sandbox` / `devshell restart --no-sandbox` 为完全信任的 Extension 显式开启主 Isolate 运行模式（仅对本次 Control 进程生效，不改变 Worker 沙箱或 Code Mode QuickJS 隔离；详见 [Extension ABI](../concepts/extensions.md#host-dependencies-与-sandbox)）。
+- 在支持 systemd 的 Linux 环境中，Control 与 Worker 守护进程会自动隔离到独立的 transient systemd scope 中启动，并记录终止信号，避免终端或登录会话退出时连带回收后台守护进程。
 Control 默认使用 Node.js `--max-semi-space-size=8`（MiB），限制短生命周期对象的 Young Generation 高水位，不额外限制 Old Generation。启动器通过 Control 自身的命令行传递该参数，不修改工具子进程的 `NODE_OPTIONS`。若需要调整内存与吞吐量的取舍，可以在启动或重启时提供标准 Node.js 参数，例如 `NODE_OPTIONS="--max-semi-space-size=32" devshell restart`。已明确设置的 `--max-semi-space-size` 或 `--max-heap-size` 优先于默认值；该调整仅在下一次启动 Control 时生效。
 
 ## Operational overview
@@ -68,7 +71,7 @@ devshell config web patch <jsonPatch>
 
 ```bash
 devshell instance create
-devshell instance list
+devshell instance list [--tag <tag>]
 devshell instance status <instance>
 devshell instance start <instance>
 devshell instance stop <instance>
@@ -177,10 +180,10 @@ devshell tui
 
 TUI 是同一 Control RPC 的交互式前端，适合：
 
-- instance 配置/状态；
+- instance 配置/状态（支持 `description`、`tags`、`security.remote` 与全局 `mcp.modelOutput` 配置编辑）；
 - tool approval；
 - OAuth approval；
-- audit/log；
+- audit/log（含 stateless scope 视图，并自动排除扩展内部 worker 调用）；
 - Workspace Goal 与 Artifact 状态；
 - 长时间观察。
 
@@ -203,6 +206,8 @@ Control 是物理 Listener owner，按 host:port 共享监听；MCP/Web/Artifact
 
 Web 支持 `none`、`token`、`oauth2`。公网部署同样应由部署者明确选择认证和反向代理边界；Control 不根据公网/内网自动替换你的安全策略。
 
+WebUI 提供与 TUI 对齐的实例/全局配置编辑（含 `description`、`tags`、`security.remote`、`mcp.modelOutput`）、stateless scope 审计查看，以及内置 **Terminal** 页面（基于 xterm.js + WebGL2、Nerd Font 与 TrueColor 渲染），支持在浏览器中查看和接管 **Shells**（持久终端）与 **Sessions**（运行中任务）。
+
 ## Debug / Secret / Skill
 
 Debug 是受保护的 local-owner 管理能力；Secret/Skill 还提供 Context-bound shell model command，其授权由 instance model Extension ACL 决定，不能统称为 owner-only：
@@ -220,3 +225,4 @@ devshell skill ...
 - [运行时 Debug Patch](../tools/debug.md)
 - [安全、审批与 Secret 扫描](security.md)
 - [Agent Skills](../tools/skills.md)
+`instance list --tag <tag>` 按实例配置中的 `tags` 过滤；搭配 `description` 用于多机资产检索，并可与 `devshell skill push --tag <tag>` 配合进行批量 Skill 推送。

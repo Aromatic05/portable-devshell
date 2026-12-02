@@ -1,0 +1,76 @@
+# Computer Use
+
+Computer Extension（`extensions/computer`）为 `portable-devshell` 提供独立的跨平台图形桌面操作能力，遵循 **Accessibility First（AT-SPI2），Screenshot Fallback** 原则。它不新增独立 HTTP API Server 或 VNC 服务，通过现有 Control RPC/Stream 与 Worker 通信。
+
+首批支持目标为 **Linux X11** 与 **Linux Wayland**（包括 niri、Hyprland、Sway、GNOME、KWin、COSMIC），底层由 Rust `devshell-computer-helper`（内置裁剪版 `computer-use-linux` 后端）执行桌面观测与输入。
+
+## 安装与分发边界
+
+Computer Extension 与平台 runtime 独立分发，不随 Core Release 自动包含或启用。
+
+从源码构建并准备目标平台 runtime：
+
+```bash
+pnpm --filter @portable-devshell/computer-extension build
+pnpm --filter @portable-devshell/computer-extension prepare-runtime ./dist/runtime
+```
+
+在 Control 主机安装 Extension，并将匹配的 runtime bundle 部署到目标 Worker：
+
+```bash
+devshell extension install ./extensions/computer/dist
+devshell computer runtime install <instance> ./extensions/computer/dist/runtime
+```
+
+如需对模型开放，在目标 Instance 配置中将 `computer` 加入 `[extensions].model` allowlist。Computer Extension 同时通过 `skill.entries` 注册内置 Skill `devshell-computer`，同步至 Control 主机的 `~/.devshell/skills/devshell-computer/`（仅对启用了 `computer` 的实例可见）。
+
+## Code Mode：`devshell.computer`
+
+在 `code_eval` 或 `devshell code` 中，Computer Extension 通过 `code.objects` 注入原生对象 `devshell.computer`（`scopeLevel: "instance"`、`requiresWorkspace: false`、`callable: true`），支持动态 `devshell.*` island Lark CFG：
+
+```js
+const wins = await devshell.computer.windows();
+const target = wins.find((w) => w.title.includes("Settings"));
+const win = devshell.computer({ windowId: target.id });
+const snap = await win.observe({ maxDepth: 6 });
+const btn = snap.nodes.find((n) => n.role === "push-button" && n.name === "Apply");
+if (btn) {
+  await win.act({ ref: btn.ref, action: "click", expectedRevision: snap.revision });
+} else {
+  await win.screenshot({ out: "./desktop-fallback.png" });
+}
+```
+
+使用 `devshell.computer({ windowId })` 或显示器作用域 handle 可将观测与操作限定在目标窗口或显示器。
+
+## CLI 与非 Code Mode 编排
+
+Native CLI 与模型命令提供单步子命令和受限 QuickJS 脚本入口：
+
+```bash
+devshell computer doctor
+devshell computer displays
+devshell computer windows
+devshell computer observe
+devshell computer act <ref> click --revision <n>
+devshell computer screenshot
+devshell computer status
+devshell computer takeover
+devshell computer release
+devshell computer runtime list
+```
+
+在非 Code Mode 场景下，可通过 `devshell computer run '<js>'` 在受限 QuickJS 环境中执行单轮多步编排（注入同名 `computer` 对象、`console` 与 `sleep`）。
+
+## WebUI 与人机接管
+
+WebUI 提供低延迟 Screencast Canvas 视图，复用现有 `control.routes` 与 `control.streams`，支持：
+
+- **控制权仲裁**：`shared`、`human`（人工接管）与 `agent` 三种模式。人工接管期间模型写操作返回 `computer.human_takeover`，只读 `status()` / `observe()` 仍可用；用户释放控制权后模型可继续操作。
+- **一致性校验**：每次 `observe()` 返回递增 `revision`；写操作携带 `expectedRevision`，避免窗口焦点变化或人工介入后误点过时元素。
+
+## 使用建议
+
+- 优先调用 `observe()` 读取 AT-SPI2 语义树与元素 `ref`，仅在自绘 Canvas 或无障碍树缺失时回退到 `screenshot()`。
+- 网页自动化仍优先使用 [Browser Use](browser.md)（`devshell.browser` / `devshell browser`）；Computer Use 面向原生桌面应用、窗口焦点与跨应用 GUI 工作流。
+- 详细架构与协议设计见 [Computer Use 设计方案](../development/computer-use-design.md) 与 [Computer Extension README](../../extensions/computer/README.md)。

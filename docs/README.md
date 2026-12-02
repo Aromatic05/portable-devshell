@@ -22,6 +22,7 @@
 - [Process 与终端工具](tools/process.md)：统一 Pipe / PTY task、持久终端、人机接管、阻塞等待和 durable handoff。
 - [Code Mode](tools/code.md)：QuickJS-NG、CLI、模型入口、对象发现与程序化编排。
 - [Browser Use](tools/browser.md)：独立浏览器扩展、runtime、profile、Screencast 和人机操作。
+- [Computer Use](tools/computer.md)：独立图形桌面操作扩展（Linux X11 / Wayland），AT-SPI2 无障碍优先、Screenshot 回退与 WebUI 人机接管。
 - [Artifact](tools/artifacts.md)：Artifact 读取、图片、分享与跨实例传输。
 - [运行时 Debug Patch](tools/debug.md)：本地 owner-only、Context-scoped、可回滚运行时补丁。
 - [Agent Skills](tools/skills.md)：project / managed / global 三层 catalog 与 lazy loading。
@@ -49,6 +50,8 @@
 - [Extension 架构与 ABI 设计](development/extension-design.md)：Capability、Extension Point、generation ownership，以及各 domain 的 public Extension API 边界。
 - [Extension Database Capability](development/extension-database.md)：由 Host 持有的 SQLite 连接、事务租约、数据库路径隔离与 Generation 退役。
 - [DevShell Code Mode 设计与实施方案](development/code-mode-design.md)：基于 QuickJS-NG 的统一程序化交互接口（`devshell code`）、对象模型、`code.objects` Extension Point 与历史实施阶段。
+- [Extension Code Mode 统一 ABI 设计](development/extension-code-mode-unified-design.md)：统一扩展 `code.objects` 声明与调用 ABI、callable handle 与动态 `devshell.*` island Lark CFG。
+- [Computer Use 设计方案](development/computer-use-design.md)：跨平台桌面操作扩展架构、AT-SPI2 + Screenshot 观测循环、控制权仲裁与 `devshell-computer-helper`。
 - [端点 Remote 支持、多租户 ACL 与默认 Code Mode 设计方案](development/endpoint-remote-design.md)：`environ_info`/`environ_remote` 成对契约、跨 Instance ACL（`security.remote`）、自动端点远程默认 `homeDirectory`、Control 底层透传分层与 Pi `file_edit` Freeform 首行 `instance:` 规范。
 - [Transport 通信协议](development/transport-protocol.md)：当前 Provider / Carrier → Channel → Frame `envelope` service → Endpoint/Route → Envelope → Rpc/Event/Stream Packet、流控与 Reverse 边界。
 
