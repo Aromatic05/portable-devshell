@@ -9,7 +9,7 @@ import {
     writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -35,8 +35,21 @@ const packageJson = JSON.parse(
     await readFile(resolve(repoRoot, "package.json"), "utf8"),
 );
 const version = requireString(packageJson.version, "package.json version");
-const stagingRoot = await mkdtemp(join(tmpdir(), "portable-devshell-app-"));
+// pnpm 10 legacy deploy's hoisted linker needs a relative target on Windows.
+// A different volume cannot be expressed relative to the workspace, so use
+// the repository's ignored staging namespace only in that case.
+const temporaryDirectory = tmpdir();
+const stagingPrefix =
+    process.platform === "win32" &&
+    isAbsolute(relative(repoRoot, temporaryDirectory))
+        ? join(repoRoot, ".portable-devshell-app-")
+        : join(temporaryDirectory, "portable-devshell-app-");
+const stagingRoot = await mkdtemp(stagingPrefix);
 const appDirectory = resolve(stagingRoot, "app");
+const deployDirectory =
+    process.platform === "win32"
+        ? relative(repoRoot, appDirectory)
+        : appDirectory;
 const assetName = `portable-devshell-app-${target}.tar.gz`;
 const assetPath = resolve(outputDirectory, assetName);
 
@@ -48,7 +61,7 @@ try {
         "--prod",
         "deploy",
         "--legacy",
-        appDirectory,
+        deployDirectory,
     ]);
     await writePortableApplicationManifest(appDirectory, {
         minimumNodeMajor: 24,
