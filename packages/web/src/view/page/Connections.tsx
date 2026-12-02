@@ -78,16 +78,35 @@ export function Connections({
     const [approvalToken, setApprovalToken] = useState<string>();
     const [confirm, setConfirm] = useState<"revoke">();
     const [restartingControl, setRestartingControl] = useState(false);
+    const [additionalBaseUrlsText, setAdditionalBaseUrlsText] = useState(() =>
+        Array.isArray(base.mcp.additionalBaseUrls)
+            ? base.mcp.additionalBaseUrls.join(", ")
+            : "",
+    );
 
     useEffect(() => {
         setEditor({ baseline: baseText, drafts: base });
+        setAdditionalBaseUrlsText(
+            Array.isArray(base.mcp.additionalBaseUrls)
+                ? base.mcp.additionalBaseUrls.join(", ")
+                : "",
+        );
         setFeedback(undefined);
         setEnrollment(undefined);
         setCopyFeedback(undefined);
     }, [selectedName]);
     useEffect(() => {
-        setEditor((current) => JSON.stringify(current.drafts) === current.baseline
-            ? { baseline: baseText, drafts: base } : current);
+        setEditor((current) => {
+            if (JSON.stringify(current.drafts) !== current.baseline) {
+                return current;
+            }
+            setAdditionalBaseUrlsText(
+                Array.isArray(base.mcp.additionalBaseUrls)
+                    ? base.mcp.additionalBaseUrls.join(", ")
+                    : "",
+            );
+            return { baseline: baseText, drafts: base };
+        });
     }, [baseText]);
 
     const selectedEntry = instances.find(
@@ -207,6 +226,12 @@ export function Connections({
             ) {
                 mcp.modelOutput = null;
             }
+            if (
+                baseline.mcp.additionalBaseUrls !== undefined &&
+                drafts.mcp.additionalBaseUrls === undefined
+            ) {
+                mcp.additionalBaseUrls = null;
+            }
             const web = changedConnectionFields(baseline.web, drafts.web);
             const succeeded = await store.updateConfig({
                 ...(selectedName === undefined || Object.keys(instanceMcp).length === 0
@@ -282,6 +307,13 @@ export function Connections({
                                 ? "Select an instance"
                                 : publicMcpEndpoint(base)}
                         </dd>
+                        {Array.isArray(base.mcp.additionalBaseUrls) &&
+                        base.mcp.additionalBaseUrls.length > 0 ? (
+                            <>
+                                <dt>Additional OAuth origins</dt>
+                                <dd>{base.mcp.additionalBaseUrls.join(", ")}</dd>
+                            </>
+                        ) : null}
                         {selectedName === undefined ? null : ([
                             ["Explicit", "/explicit"],
                             ["AGY", "/agy-session"],
@@ -435,6 +467,34 @@ export function Connections({
                                     }))
                                 }
                                 value={String(drafts.mcp.publicBaseUrl ?? "")}
+                            />
+                        </Field>
+                        <Field label="Additional base URLs (comma-separated)">
+                            <input
+                                onChange={(event) => {
+                                    const raw = event.target.value;
+                                    setAdditionalBaseUrlsText(raw);
+                                    const urls = parseBaseUrlList(raw);
+                                    setDrafts((current) => {
+                                        const {
+                                            additionalBaseUrls: _prev,
+                                            ...rest
+                                        } = current.mcp;
+                                        return {
+                                            ...current,
+                                            mcp:
+                                                urls === undefined
+                                                    ? rest
+                                                    : {
+                                                          ...rest,
+                                                          additionalBaseUrls:
+                                                              urls,
+                                                      },
+                                        };
+                                    });
+                                }}
+                                placeholder="https://devshell.tailnet.ts.net, http://10.0.0.5:17890"
+                                value={additionalBaseUrlsText}
                             />
                         </Field>
                         <Field label="Model output default tokens">
@@ -1017,7 +1077,16 @@ function globalOAuthApproval(configView: ConfigView | undefined): {
 function configMcpPatch(value: unknown): ConfigMcpPatch {
     const record = asRecord(value);
     const modelOutput = normalizeMcpModelOutput(record?.modelOutput);
+    const additionalBaseUrls = Array.isArray(record?.additionalBaseUrls)
+        ? record.additionalBaseUrls.filter(
+              (entry): entry is string =>
+                  typeof entry === "string" && entry.trim().length > 0,
+          )
+        : undefined;
     return {
+        ...(additionalBaseUrls !== undefined && additionalBaseUrls.length > 0
+            ? { additionalBaseUrls }
+            : {}),
         enabled: record?.enabled !== false,
         listenHost:
             typeof record?.listenHost === "string"
@@ -1031,6 +1100,18 @@ function configMcpPatch(value: unknown): ConfigMcpPatch {
                 ? record.publicBaseUrl
                 : "",
     };
+}
+
+function parseBaseUrlList(value: string): string[] | undefined {
+    const items = Array.from(
+        new Set(
+            value
+                .split(/[,\n]/u)
+                .map((entry) => entry.trim())
+                .filter((entry) => entry.length > 0),
+        ),
+    );
+    return items.length === 0 ? undefined : items;
 }
 
 function configWebPatch(value: unknown): ConfigWebPatch {

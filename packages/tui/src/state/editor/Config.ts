@@ -147,6 +147,15 @@ function coerceRecord(
             result[key] = budget;
             continue;
         }
+        if (
+            (parentKey === undefined || parentKey === "mcp") &&
+            key === "additionalBaseUrls"
+        ) {
+            const urls = coerceTagList(entry);
+            if (urls === undefined) continue;
+            result[key] = urls;
+            continue;
+        }
         result[key] = coerceValue(key, entry);
     }
     return result;

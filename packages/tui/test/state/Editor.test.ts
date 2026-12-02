@@ -446,3 +446,32 @@ test("global MCP editor coerces and patches mcp.modelOutput budgets and clears w
     );
     assert.equal(appliedClear?.modelOutput, undefined);
 });
+
+test("changedTuiConfigFields coerces and clears mcp.additionalBaseUrls", () => {
+    const baseMcp = createDefaultControlConfig().mcp;
+    const baseRecord: Record<string, JsonValue> = {
+        enabled: true,
+        listenHost: "127.0.0.1",
+        listenPort: 17890,
+    };
+    const edited: Record<string, JsonValue> = {
+        ...baseRecord,
+        additionalBaseUrls: "https://a.example, http://10.0.0.5:17890, https://a.example",
+    };
+    const updateFields = changedTuiConfigFields(baseRecord, edited, "mcp");
+    assert.deepEqual(updateFields, {
+        additionalBaseUrls: ["https://a.example", "http://10.0.0.5:17890"],
+    });
+    const applied = applyConfigMcpPatch(baseMcp, parseTuiMcpPatch(updateFields));
+    assert.deepEqual(applied?.additionalBaseUrls, [
+        "https://a.example",
+        "http://10.0.0.5:17890",
+    ]);
+
+    const clearFields = changedTuiConfigFields(
+        { ...baseRecord, additionalBaseUrls: ["https://a.example"] },
+        { ...baseRecord, additionalBaseUrls: "" },
+        "mcp",
+    );
+    assert.deepEqual(clearFields, { additionalBaseUrls: null });
+});

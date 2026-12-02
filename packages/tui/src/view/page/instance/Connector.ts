@@ -220,6 +220,11 @@ export function buildConnectorPageBoxes(
                     readPath(mcpDraft, "publicBaseUrl"),
                 ),
                 fieldLine(
+                    "additionalBaseUrls",
+                    "additionalBaseUrls",
+                    readPath(mcpDraft, "additionalBaseUrls") ?? [],
+                ),
+                fieldLine(
                     "modelOutput.defaultTokens",
                     "defaultTokens",
                     readPath(mcpDraft, "modelOutput.defaultTokens"),
@@ -233,6 +238,7 @@ export function buildConnectorPageBoxes(
                     "listenHost",
                     "listenPort",
                     "publicBaseUrl",
+                    "additionalBaseUrls",
                     "modelOutput",
                 ]),
             ],

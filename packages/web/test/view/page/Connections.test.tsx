@@ -475,3 +475,29 @@ it("uses unknown runtime and OAuth state until status is available", () => {
     act(() => domains.setMcp({ approvals: [], status: { running: false, authMode: "none" } }));
     expect(oauth).toHaveTextContent("provider=none · runtime=stopped · pending=0");
 });
+
+it("edits and clears global mcp.additionalBaseUrls", async () => {
+    const { domains, store } = setup();
+    const updates: unknown[] = [];
+    const originalUpdate = store.updateConfig.bind(store);
+    store.updateConfig = async (payload) => {
+        updates.push(payload);
+        return await originalUpdate(payload);
+    };
+    renderConnections(store, domains, "reverse-one");
+    const listener = screen.getByRole("heading", { name: "[Global] MCP listener" }).closest("article")!;
+    const input = within(listener).getByLabelText("Additional base URLs (comma-separated)");
+    fireEvent.change(input, {
+        target: { value: "https://devshell.tailnet.ts.net, http://10.0.0.5:17890" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(updates.length).toBe(1));
+    expect(updates[0]).toMatchObject({
+        mcp: {
+            additionalBaseUrls: [
+                "https://devshell.tailnet.ts.net",
+                "http://10.0.0.5:17890",
+            ],
+        },
+    });
+});
