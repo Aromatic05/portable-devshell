@@ -499,4 +499,47 @@ describe("TerminalPage", () => {
         expect(harness.openCalls[1]?.persistent).toBeUndefined();
         expect(harness.openCalls[1]?.workspace).toBe("/home/dev");
     });
+
+    it("requires two-step confirmation before killing a running session", async () => {
+        const harness = setupHarness([
+            makeSession({
+                command: "cargo test",
+                name: "build-job",
+                terminalId: "term-build-1",
+            }),
+        ]);
+        render(
+            withWebDomains(
+                harness.domains,
+                <TerminalPage
+                    navigate={() => {}}
+                    route={{
+                        instance: "alpha",
+                        page: "terminal",
+                        tab: "sessions",
+                    }}
+                />,
+            ),
+        );
+
+        const closeButton = await screen.findByRole("button", { name: "Close" });
+        fireEvent.click(closeButton);
+        expect(harness.killCalls).toHaveLength(0);
+        expect(
+            screen.getByRole("button", { name: "Confirm close" }),
+        ).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        expect(harness.killCalls).toHaveLength(0);
+        expect(
+            screen.getByRole("button", { name: "Close" }),
+        ).toBeInTheDocument();
+
+        fireEvent.click(screen.getByRole("button", { name: "Close" }));
+        fireEvent.click(screen.getByRole("button", { name: "Confirm close" }));
+        await waitFor(() => expect(harness.killCalls).toHaveLength(1));
+        expect(harness.killCalls[0]).toMatchObject({
+            terminalId: "term-build-1",
+        });
+    });
 });

@@ -1777,6 +1777,21 @@ main.page-terminal > .global-feedback:empty {
     height: 18px;
     background: #2c3b52;
 }
+@media (max-width: 759px) {
+    .terminal-bar {
+        gap: 0.35rem;
+        padding: 0.3rem 0.5rem;
+    }
+    .terminal-bar button,
+    .terminal-compact-select {
+        min-height: 28px;
+        padding: 0.2rem 0.5rem;
+        font-size: 0.78rem;
+    }
+    .terminal-bar-divider {
+        display: none;
+    }
+}
 .terminal-active-meta {
     display: flex;
     align-items: center;

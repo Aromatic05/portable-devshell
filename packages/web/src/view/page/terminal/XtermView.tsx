@@ -179,6 +179,16 @@ export const XtermView = forwardRef<XtermViewHandle, XtermViewProps>(
                 fallbackActiveRef.current = false;
                 setFallbackText(undefined);
 
+                let lastCols = -1;
+                let lastRows = -1;
+                const reportResize = (cols: number, rows: number) => {
+                    if (cols < 2 || rows < 2) return;
+                    if (cols === lastCols && rows === lastRows) return;
+                    lastCols = cols;
+                    lastRows = rows;
+                    onResizeRef.current(cols, rows);
+                };
+
                 const syncSize = () => {
                     if (!active || term === undefined) return;
                     try {
@@ -186,9 +196,7 @@ export const XtermView = forwardRef<XtermViewHandle, XtermViewProps>(
                     } catch {
                         // Ignore fit errors when container is hidden or zero-sized.
                     }
-                    if (term.cols >= 2 && term.rows >= 2) {
-                        onResizeRef.current(term.cols, term.rows);
-                    }
+                    reportResize(term.cols, term.rows);
                 };
                 syncSize();
                 rafId = window.requestAnimationFrame(() => syncSize());
@@ -211,9 +219,7 @@ export const XtermView = forwardRef<XtermViewHandle, XtermViewProps>(
                     }
                 });
                 const resizeDisposable = term.onResize(({ cols, rows }) => {
-                    if (cols >= 2 && rows >= 2) {
-                        onResizeRef.current(cols, rows);
-                    }
+                    reportResize(cols, rows);
                 });
 
                 if (typeof ResizeObserver !== "undefined") {

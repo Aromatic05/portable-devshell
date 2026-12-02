@@ -16,6 +16,7 @@ import {
     type WebTerminalConnectionState,
     type WebTerminalMode,
 } from "./Connection.js";
+import { TerminalSessionList } from "./SessionList.js";
 import { XtermView, type XtermViewHandle } from "./XtermView.js";
 
 const SESSION_POLL_INTERVAL_MS = 5_000;
@@ -63,6 +64,7 @@ export function TerminalPage({
     const [creating, setCreating] = useState(false);
     const [newShellName, setNewShellName] = useState("");
     const [closingId, setClosingId] = useState<string>();
+    const [confirmCloseId, setConfirmCloseId] = useState<string>();
     const [controlBusy, setControlBusy] = useState(false);
     const [fontSize, setFontSize] = useState(DEFAULT_FONT_SIZE);
 
@@ -350,6 +352,7 @@ export function TerminalPage({
 
     const handleKillSession = async (session: TerminalSessionDescriptor) => {
         if (!interactive || selectedInstance === undefined) return;
+        setConfirmCloseId(undefined);
         setClosingId(session.terminalId);
         setActionError(undefined);
         const transport = domains.terminalTransport(selectedInstance);
@@ -618,28 +621,74 @@ export function TerminalPage({
                                     ) : null}
                                     {activeSession !== undefined &&
                                     activeSession.state === "running" ? (
-                                        <button
-                                            className="danger"
-                                            disabled={
-                                                !interactive ||
-                                                closingId ===
+                                        confirmCloseId ===
+                                        activeSession.terminalId ? (
+                                            <>
+                                                <button
+                                                    className="danger"
+                                                    disabled={
+                                                        !interactive ||
+                                                        closingId ===
+                                                            activeSession.terminalId
+                                                    }
+                                                    onClick={() =>
+                                                        void handleKillSession(
+                                                            activeSession,
+                                                        )
+                                                    }
+                                                    type="button"
+                                                >
+                                                    {closingId ===
                                                     activeSession.terminalId
-                                            }
-                                            onClick={() =>
-                                                void handleKillSession(
-                                                    activeSession,
-                                                )
-                                            }
-                                            type="button"
-                                        >
-                                            {closingId ===
-                                            activeSession.terminalId
-                                                ? "Closing…"
-                                                : "Close session"}
-                                        </button>
+                                                        ? "Closing…"
+                                                        : "Confirm close"}
+                                                </button>
+                                                <button
+                                                    disabled={
+                                                        closingId ===
+                                                        activeSession.terminalId
+                                                    }
+                                                    onClick={() =>
+                                                        setConfirmCloseId(
+                                                            undefined,
+                                                        )
+                                                    }
+                                                    type="button"
+                                                >
+                                                    Cancel
+                                                </button>
+                                            </>
+                                        ) : (
+                                            <button
+                                                className="danger"
+                                                disabled={
+                                                    !interactive ||
+                                                    closingId ===
+                                                        activeSession.terminalId
+                                                }
+                                                onClick={() =>
+                                                    setConfirmCloseId(
+                                                        activeSession.terminalId,
+                                                    )
+                                                }
+                                                type="button"
+                                            >
+                                                {closingId ===
+                                                activeSession.terminalId
+                                                    ? "Closing…"
+                                                    : "Close session"}
+                                            </button>
+                                        )
                                     ) : null}
+                                    <span
+                                        aria-hidden="true"
+                                        className="terminal-bar-divider"
+                                    />
                                     <button
-                                        onClick={detachSession}
+                                        onClick={() => {
+                                            setConfirmCloseId(undefined);
+                                            detachSession();
+                                        }}
                                         type="button"
                                     >
                                         Back to sessions
@@ -725,164 +774,32 @@ export function TerminalPage({
                         </p>
                     </div>
                 ) : !showViewport ? (
-                    <div className="terminal-sessions-pane">
-                        <form
-                            className="terminal-create-form"
-                            onSubmit={(event) =>
-                                void handleCreatePersistentShell(event)
-                            }
-                        >
-                            <input
-                                aria-label="New persistent shell name"
-                                disabled={!interactive || creating}
-                                maxLength={64}
-                                onChange={(event) =>
-                                    setNewShellName(event.target.value)
-                                }
-                                placeholder="Optional persistent shell name (e.g. build-shell)"
-                                type="text"
-                                value={newShellName}
-                            />
-                            <button
-                                className="primary"
-                                disabled={!interactive || creating}
-                                type="submit"
-                            >
-                                {creating
-                                    ? "Creating…"
-                                    : "New persistent shell"}
-                            </button>
-                        </form>
-
-                        {sessionsError === undefined ? null : (
-                            <p className="error" role="alert">
-                                Could not load sessions for {selectedInstance}:{" "}
-                                {sessionsError}
-                            </p>
-                        )}
-
-                        {sessionsLoading && sessions.length === 0 ? (
-                            <p className="empty">Loading sessions…</p>
-                        ) : sessions.length === 0 ? (
-                            <p className="empty">
-                                No running terminal or task sessions on{" "}
-                                {selectedInstance}. Start a bash/task session or
-                                create a persistent shell above.
-                            </p>
-                        ) : (
-                            <ol className="terminal-session-list">
-                                {sessions.map((session) => {
-                                    const pipe = session.pty === false;
-                                    const closing =
-                                        closingId === session.terminalId;
-                                    return (
-                                        <li
-                                            className="card terminal-session-row"
-                                            key={session.terminalId}
-                                        >
-                                            <div className="terminal-session-meta">
-                                                <div className="terminal-session-title">
-                                                    <strong>
-                                                        {sessionLabel(session)}
-                                                    </strong>
-                                                    <span
-                                                        className={`terminal-badge ${pipe ? "pipe" : "pty"}`}
-                                                    >
-                                                        {pipe ? "PIPE" : "PTY"}
-                                                    </span>
-                                                    {session.persistent ? (
-                                                        <span className="terminal-badge persistent">
-                                                            persistent
-                                                        </span>
-                                                    ) : null}
-                                                    {session.humanControl ? (
-                                                        <span className="terminal-badge control">
-                                                            CONTROL
-                                                        </span>
-                                                    ) : null}
-                                                </div>
-                                                <p className="hint terminal-session-detail">
-                                                    {formatSessionDetail(
-                                                        session,
-                                                    )}
-                                                </p>
-                                            </div>
-                                            <div className="actions">
-                                                {pipe ? (
-                                                    <button
-                                                        className="primary"
-                                                        disabled={
-                                                            !interactive ||
-                                                            closing
-                                                        }
-                                                        onClick={() =>
-                                                            attachSession(
-                                                                session,
-                                                                "observe",
-                                                            )
-                                                        }
-                                                        type="button"
-                                                    >
-                                                        View log
-                                                    </button>
-                                                ) : (
-                                                    <>
-                                                        <button
-                                                            className="primary"
-                                                            disabled={
-                                                                !interactive ||
-                                                                closing
-                                                            }
-                                                            onClick={() =>
-                                                                attachSession(
-                                                                    session,
-                                                                    "control",
-                                                                )
-                                                            }
-                                                            type="button"
-                                                        >
-                                                            Take control
-                                                        </button>
-                                                        <button
-                                                            disabled={
-                                                                !interactive ||
-                                                                closing
-                                                            }
-                                                            onClick={() =>
-                                                                attachSession(
-                                                                    session,
-                                                                    "observe",
-                                                                )
-                                                            }
-                                                            type="button"
-                                                        >
-                                                            Observe
-                                                        </button>
-                                                    </>
-                                                )}
-                                                <button
-                                                    className="danger"
-                                                    disabled={
-                                                        !interactive || closing
-                                                    }
-                                                    onClick={() =>
-                                                        void handleKillSession(
-                                                            session,
-                                                        )
-                                                    }
-                                                    type="button"
-                                                >
-                                                    {closing
-                                                        ? "Closing…"
-                                                        : "Close"}
-                                                </button>
-                                            </div>
-                                        </li>
-                                    );
-                                })}
-                            </ol>
-                        )}
-                    </div>
+                    <TerminalSessionList
+                        closingId={closingId}
+                        confirmCloseId={confirmCloseId}
+                        creating={creating}
+                        formatSessionDetail={formatSessionDetail}
+                        interactive={interactive}
+                        newShellName={newShellName}
+                        onAttachSession={(session, mode) => {
+                            setConfirmCloseId(undefined);
+                            attachSession(session, mode);
+                        }}
+                        onCancelClose={() => setConfirmCloseId(undefined)}
+                        onCreatePersistentShell={(event) =>
+                            void handleCreatePersistentShell(event)
+                        }
+                        onKillSession={(session) =>
+                            void handleKillSession(session)
+                        }
+                        onNewShellNameChange={setNewShellName}
+                        onRequestClose={setConfirmCloseId}
+                        selectedInstance={selectedInstance}
+                        sessionLabel={sessionLabel}
+                        sessions={sessions}
+                        sessionsError={sessionsError}
+                        sessionsLoading={sessionsLoading}
+                    />
                 ) : (
                     <div className={`terminal-canvas-host mode-${modeClass}`}>
                         <XtermView
