@@ -17,7 +17,7 @@ import type { OAuthTokenVerifier } from "@modelcontextprotocol/express";
 import type { Request, RequestHandler, Response } from "express";
 import type Provider from "oidc-provider";
 
-const ACCESS_TOKEN_TTL_SECONDS = 60 * 60;
+const ACCESS_TOKEN_TTL_SECONDS = 24 * 60 * 60;
 const ID_TOKEN_TTL_SECONDS = 60 * 60;
 const INTERACTION_TTL_SECONDS = 10 * 60;
 const LONG_LIVED_TTL_SECONDS = 90 * 24 * 60 * 60;
