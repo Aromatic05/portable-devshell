@@ -35,6 +35,14 @@ const environment = {
         "",
     ),
 };
+// Model an external terminal only inside the fresh, private install fixture.
+// The production installer must still reject Worker-owned self-upgrades.
+delete environment.DEVSHELL_WORKER_TOOL;
+delete environment.DEVSHELL_MODEL_CTX_ID;
+delete environment.DEVSHELL_MODEL_PARENT_CALL_ID;
+delete environment.PORTABLE_DEVSHELL_CONTROL_URL;
+delete environment.PORTABLE_DEVSHELL_CONTROL_TOKEN;
+delete environment.PORTABLE_DEVSHELL_BUILTIN_EXTENSION_SOURCES;
 let controlStarted = false;
 
 try {
