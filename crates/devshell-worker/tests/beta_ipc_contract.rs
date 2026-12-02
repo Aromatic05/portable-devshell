@@ -380,6 +380,7 @@ fn terminal_high_output_resumes_after_transport_disconnect_without_duplicate_seq
     fs::write(
         env.workspace().join("output.sh"),
         concat!(
+            "printf 'FIRST-BEGIN\\n'\n",
             "head -c 262144 /dev/zero | tr '\\000' x\n",
             "printf 'FIRST-DONE\\n'\n",
             "while test ! -f release; do sleep 0.02; done\n",
@@ -402,7 +403,21 @@ fn terminal_high_output_resumes_after_transport_disconnect_without_duplicate_seq
     assert_eq!(opened["type"], "reply", "{opened}");
     let session = &opened["message"];
     let (cursor, first) = replay_until(&env, instance, session, 0, b"FIRST-DONE\r\n");
-    assert_eq!(first.iter().filter(|byte| **byte == b'x').count(), 262144);
+    // Login shell startup output may contain arbitrary bytes, including the
+    // workspace path in OSC metadata and the prompt. Compare the complete
+    // scripted payload rather than counting bytes in the startup output.
+    let marker = b"FIRST-BEGIN\r\n";
+    let start = first
+        .windows(marker.len())
+        .position(|window| window == marker)
+        .expect("missing first PTY payload start marker");
+    let mut expected_first = marker.to_vec();
+    expected_first.resize(marker.len() + 262144, b'x');
+    expected_first.extend_from_slice(b"FIRST-DONE\r\n");
+    assert!(
+        first[start..] == expected_first,
+        "first PTY payload was corrupted or duplicated"
+    );
     // No transport is connected while the second burst is produced.
     fs::write(env.workspace().join("release"), b"release").unwrap();
     let (latest, second) = replay_until(&env, instance, session, cursor, b"SECOND-DONE\r\n");
