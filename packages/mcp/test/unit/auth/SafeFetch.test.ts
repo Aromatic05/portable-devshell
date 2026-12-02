@@ -5,6 +5,7 @@ import {
     DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS,
     fetchPublicOAuthDocument,
     isPublicOAuthAddress,
+    resolvePublicOAuthAddresses,
 } from "../../../src/oauth/provider/SafeFetch.ts";
 
 test("OAuth metadata fetch excludes IPv4/IPv6 special-use and mapped destinations", () => {
@@ -40,4 +41,19 @@ test("OAuth metadata fetch rejects loopback socket and non-HTTPS URL before dial
         /credentials/u,
     );
     assert.ok(DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS > 0 && DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS <= 30_000);
+});
+
+
+test("OAuth metadata deadline includes pending DNS and honors an aborted Request", async () => {
+    const controller = new AbortController();
+    let finish!: (value: { address: string; family: number }[]) => void;
+    const pending = resolvePublicOAuthAddresses("example.invalid", controller.signal,
+        () => new Promise(resolve => { finish = resolve; }));
+    controller.abort(new DOMException("deadline", "TimeoutError"));
+    await assert.rejects(pending, { name: "TimeoutError" });
+    finish([{ address: "8.8.8.8", family: 4 }]);
+    await assert.rejects(
+        fetchPublicOAuthDocument(new Request("https://example.invalid", { signal: controller.signal })),
+        { name: "TimeoutError" },
+    );
 });

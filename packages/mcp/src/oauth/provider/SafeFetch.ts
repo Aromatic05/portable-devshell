@@ -32,6 +32,41 @@ export function isPublicOAuthAddress(address: string): boolean {
     return family !== 0 && !denied.check(address, family === 4 ? "ipv4" : "ipv6");
 }
 
+/** Bound the caller's wait even though getaddrinfo itself cannot be cancelled. */
+async function withAbort<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
+    let onAbort!: () => void;
+    const aborted = new Promise<never>((_resolve, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+    });
+    try {
+        return await Promise.race([operation, aborted]);
+    } finally {
+        signal.removeEventListener("abort", onAbort);
+    }
+}
+
+type LookupAll = (hostname: string, options: { all: true; verbatim: true }) =>
+    Promise<{ address: string; family: number }[]>;
+
+export async function resolvePublicOAuthAddresses(
+    hostname: string,
+    signal: AbortSignal,
+    lookup: LookupAll = dnsLookup,
+): Promise<{ address: string; family: number }[]> {
+    signal.throwIfAborted();
+    const literalFamily = isIP(hostname);
+    const addresses = literalFamily === 0
+        ? await withAbort(lookup(hostname, { all: true, verbatim: true }), signal)
+        : [{ address: hostname, family: literalFamily }];
+    signal.throwIfAborted();
+    if (addresses.length === 0 || addresses.some(({ address }) => !isPublicOAuthAddress(address))) {
+        throw new Error("OAuth document hostname resolves to a special-use IP address (SSRF blocked)");
+    }
+    return addresses;
+}
+
 /**
  * Outbound OIDC fetch with a verified, pinned TLS destination. oidc-provider's
  * undici Agent 'connect' event guard does not intercept all HTTPS sockets on
@@ -45,13 +80,11 @@ export const fetchPublicOAuthDocument: typeof fetch = async (input, init) => {
     const hostname = url.hostname.startsWith("[")
         ? url.hostname.slice(1, -1)
         : url.hostname;
-    const literalFamily = isIP(hostname);
-    const addresses = literalFamily === 0
-        ? await dnsLookup(hostname, { all: true, verbatim: true })
-        : [{ address: hostname, family: literalFamily }];
-    if (addresses.length === 0 || addresses.some(({ address }) => !isPublicOAuthAddress(address))) {
-        throw new Error("OAuth document hostname resolves to a special-use IP address (SSRF blocked)");
-    }
+    const timeoutSignal = AbortSignal.timeout(DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS);
+    const callerSignal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const requestSignal = callerSignal === undefined
+        ? timeoutSignal : AbortSignal.any([callerSignal, timeoutSignal]);
+    const addresses = await resolvePublicOAuthAddresses(hostname, requestSignal);
 
     const method = init?.method ?? (input instanceof Request ? input.method : "GET");
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
@@ -61,11 +94,6 @@ export const fetchPublicOAuthDocument: typeof fetch = async (input, init) => {
         !Buffer.isBuffer(body) && !(body instanceof Uint8Array)) {
         throw new TypeError("Unsupported outbound OAuth document request body");
     }
-    const timeoutSignal = AbortSignal.timeout(DEFAULT_OAUTH_DOCUMENT_TIMEOUT_MS);
-    const requestSignal =
-        init?.signal !== undefined && init.signal !== null
-            ? AbortSignal.any([init.signal, timeoutSignal])
-            : timeoutSignal;
     return await new Promise<Response>((resolve, reject) => {
         const outgoing = request(url, {
                 agent: false,
