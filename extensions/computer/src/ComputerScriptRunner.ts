@@ -1,9 +1,7 @@
-import {
-    EvalFlags,
-    newQuickJSWASMModuleFromVariant,
-    type QuickJSDeferredPromise,
-    type QuickJSHandle,
-    type QuickJSWASMModule,
+import type {
+    QuickJSDeferredPromise,
+    QuickJSHandle,
+    QuickJSWASMModule,
 } from "quickjs-emscripten";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type { CodeObjectBinding } from "@portable-devshell/extension/code";
@@ -31,18 +29,38 @@ const COMPUTER_METHODS = [
     "status",
 ] as const;
 
-let cachedModule: Promise<QuickJSWASMModule> | undefined;
+interface LoadedQuickJs {
+    readonly evalFlags: {
+        readonly JS_EVAL_FLAG_STRICT: number;
+        readonly JS_EVAL_TYPE_GLOBAL: number;
+    };
+    readonly module: QuickJSWASMModule;
+}
 
-function loadQuickJs(): Promise<QuickJSWASMModule> {
-    if (cachedModule === undefined) {
-        cachedModule = newQuickJSWASMModuleFromVariant(
-            import("@jitl/quickjs-ng-wasmfile-release-sync") as never,
-        ).catch((error: unknown) => {
-            cachedModule = undefined;
+let cachedQuickJs: Promise<LoadedQuickJs> | undefined;
+
+function loadQuickJs(): Promise<LoadedQuickJs> {
+    if (cachedQuickJs === undefined) {
+        cachedQuickJs = (async () => {
+            const { EvalFlags, newQuickJSWASMModuleFromVariant } = await import(
+                "quickjs-emscripten"
+            );
+            const module = await newQuickJSWASMModuleFromVariant(
+                import("@jitl/quickjs-ng-wasmfile-release-sync") as never,
+            );
+            return { evalFlags: EvalFlags, module };
+        })().catch((error: unknown) => {
+            cachedQuickJs = undefined;
             throw error;
         });
     }
-    return cachedModule;
+    return cachedQuickJs;
+}
+
+function retireQuickJs(loaded: Promise<LoadedQuickJs>): void {
+    if (cachedQuickJs === loaded) {
+        cachedQuickJs = undefined;
+    }
 }
 
 export interface ComputerScriptResult {
@@ -74,7 +92,8 @@ export async function runComputerScript(options: {
         timeoutMs,
     );
 
-    const mod = await loadQuickJs();
+    const loadedPromise = loadQuickJs();
+    const { evalFlags, module: mod } = await loadedPromise;
     const runtime = mod.newRuntime();
     runtime.setMemoryLimit(MEMORY_LIMIT_BYTES);
     runtime.setMaxStackSize(STACK_LIMIT_BYTES);
@@ -219,7 +238,7 @@ export async function runComputerScript(options: {
         vm.unwrapResult(vm.evalCode(bootstrap, "<computer-bootstrap>")).dispose();
         const trimmed = options.source.trim();
         const asyncFlags =
-            EvalFlags.JS_EVAL_TYPE_GLOBAL | EvalFlags.JS_EVAL_FLAG_STRICT | JS_EVAL_FLAG_ASYNC;
+            evalFlags.JS_EVAL_TYPE_GLOBAL | evalFlags.JS_EVAL_FLAG_STRICT | JS_EVAL_FLAG_ASYNC;
         const wrapped = trimmed.includes("return ")
             ? `await (async () => {\n${trimmed}\n})()`
             : trimmed;
@@ -268,9 +287,25 @@ export async function runComputerScript(options: {
                 Object.keys(raw as Record<string, unknown>).length === 1
                     ? (raw as { value: unknown }).value
                     : raw;
-            const value = (
-                unwrapped === undefined ? null : JSON.parse(JSON.stringify(unwrapped))
-            ) as ExtensionJsonValue;
+            let value: ExtensionJsonValue;
+            if (unwrapped === undefined) {
+                value = null;
+            } else {
+                let serialized: string | undefined;
+                try {
+                    serialized = JSON.stringify(unwrapped);
+                } catch (error) {
+                    throw new TypeError(
+                        `Computer script return value is not JSON-serializable: ${error instanceof Error ? error.message : String(error)}`,
+                    );
+                }
+                if (serialized === undefined) {
+                    throw new TypeError(
+                        "Computer script return value must be JSON-serializable (functions and symbols are not supported).",
+                    );
+                }
+                value = JSON.parse(serialized) as ExtensionJsonValue;
+            }
             return { logs, value };
         } finally {
             promiseHandle.dispose();
@@ -281,12 +316,28 @@ export async function runComputerScript(options: {
         options.signal.removeEventListener("abort", onParentAbort);
         for (const t of activeTimers) clearTimeout(t);
         activeTimers.clear();
+        let cleanupFailed = false;
         for (const deferred of activeDeferreds) {
-            deferred.dispose();
+            try {
+                deferred.dispose();
+            } catch {
+                cleanupFailed = true;
+            }
         }
         activeDeferreds.clear();
-        jsonParseHandle.dispose();
-        vm.dispose();
-        runtime.dispose();
+        for (const disposeStep of [
+            () => jsonParseHandle.dispose(),
+            () => vm.dispose(),
+            () => runtime.dispose(),
+        ]) {
+            try {
+                disposeStep();
+            } catch {
+                cleanupFailed = true;
+            }
+        }
+        if (cleanupFailed) {
+            retireQuickJs(loadedPromise);
+        }
     }
 }

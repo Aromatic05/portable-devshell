@@ -1,10 +1,16 @@
 import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
-import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
+import { ExtensionError, type ExtensionContext, type ExtensionJsonValue } from "@portable-devshell/extension";
 import { ComputerSession } from "./Session.js";
 import { ComputerStore, type ComputerControlMode } from "./Store.js";
 
 const WRITE_OPERATIONS = new Set(["act", "click", "drag", "focus", "key", "scroll", "type"]);
+
+function isWriteOperation(op: string, args: Record<string, ExtensionJsonValue>): boolean {
+    if (WRITE_OPERATIONS.has(op)) return true;
+    if (op === "clipboard" && args.op === "set") return true;
+    return false;
+}
 
 function requireCapability<T>(capability: T | undefined, name: string): T {
     if (capability === undefined) {
@@ -38,6 +44,7 @@ function normalizeRelativeExportPath(destination: string): string {
 export class ComputerRuntime {
     readonly #sessions = new Map<string, Promise<ComputerSession>>();
     readonly #transitions = new Map<string, Promise<unknown>>();
+    readonly #writeQueues = new Map<string, Promise<unknown>>();
 
     constructor(
         private readonly context: ExtensionContext,
@@ -140,6 +147,19 @@ export class ComputerRuntime {
         }
     }
 
+    async #serializeWrite<T>(instance: string, operation: () => Promise<T>): Promise<T> {
+        const previous = this.#writeQueues.get(instance) ?? Promise.resolve();
+        const pending = previous.catch(() => undefined).then(operation);
+        this.#writeQueues.set(instance, pending);
+        try {
+            return await pending;
+        } finally {
+            if (this.#writeQueues.get(instance) === pending) {
+                this.#writeQueues.delete(instance);
+            }
+        }
+    }
+
     session(instance: string): Promise<ComputerSession> {
         return this.#transition(instance, () => this.#session(instance));
     }
@@ -200,19 +220,21 @@ export class ComputerRuntime {
         mode: ComputerControlMode,
         actor: "human" | "cli",
     ): Promise<ExtensionJsonValue> {
-        await this.store.setControlMode(instance, mode);
-        const session = await this.existing(instance);
-        const revision = session ? session.setControlMode(mode) : 1;
-        await this.store.recordAction({
-            action: `control:${mode}`,
-            actor,
-            instance,
-            ok: true,
-            revision,
+        return await this.#serializeWrite(instance, async () => {
+            await this.store.setControlMode(instance, mode);
+            const session = await this.existing(instance);
+            const revision = session ? session.setControlMode(mode) : 1;
+            await this.store.recordAction({
+                action: `control:${mode}`,
+                actor,
+                instance,
+                ok: true,
+                revision,
+            });
+            return session
+                ? session.status()
+                : { controlMode: mode, revision, viewers: 0 };
         });
-        return session
-            ? session.status()
-            : { controlMode: mode, revision, viewers: 0 };
     }
 
     async status(instance: string): Promise<ExtensionJsonValue> {
@@ -236,8 +258,9 @@ export class ComputerRuntime {
             return await this.status(instance);
         }
         const args = asRecord(rawArgs);
-        const session = await this.session(instance);
-        const isWrite = WRITE_OPERATIONS.has(op);
+        const isWrite = isWriteOperation(op, args);
+        const execute = async (): Promise<ExtensionJsonValue> => {
+            const session = await this.session(instance);
         const expectedRevision =
             typeof args.expectedRevision === "number" ? args.expectedRevision : undefined;
 
@@ -325,6 +348,8 @@ export class ComputerRuntime {
             });
             throw error;
         }
+        };
+        return isWrite ? await this.#serializeWrite(instance, execute) : await execute();
     }
 
     async input(
@@ -336,35 +361,52 @@ export class ComputerRuntime {
         if (typeof record.type !== "string" || record.type.length === 0) {
             throw new Error("Invalid computer viewer input.");
         }
-        const session = await this.session(instance);
-        const log = record.type !== "move";
-        try {
-            const result = await session.request("input", record, {
-                ...(signal === undefined ? {} : { signal }),
-            });
-            const revision = log ? session.bumpRevision() : session.revision;
-            if (log) {
-                await this.store.recordAction({
-                    action: `viewer:${record.type}`,
-                    actor: "human",
-                    instance,
-                    ok: true,
-                    revision,
+        const execute = async (): Promise<ExtensionJsonValue> => {
+            const session = await this.session(instance);
+            if (session.controlMode === "agent") {
+                throw new ExtensionError({
+                    code: "computer.agent_focus",
+                    details: {
+                        controlMode: session.controlMode,
+                        currentRevision: session.revision,
+                    },
+                    message:
+                        "Desktop control is in Agent Focus mode. Switch to Shared or Human Takeover before sending viewer input.",
+                    retryable: true,
                 });
             }
-            return result;
-        } catch (error) {
-            if (log) {
-                await this.store.recordAction({
-                    action: `viewer:${record.type}`,
-                    actor: "human",
-                    instance,
-                    ok: false,
-                    revision: session.revision,
+            const log = record.type !== "move";
+            try {
+                const result = await session.request("input", record, {
+                    ...(signal === undefined ? {} : { signal }),
                 });
+                const revision = log ? session.bumpRevision() : session.revision;
+                if (log) {
+                    await this.store.recordAction({
+                        action: `viewer:${record.type}`,
+                        actor: "human",
+                        instance,
+                        ok: true,
+                        revision,
+                    });
+                }
+                return result;
+            } catch (error) {
+                if (log) {
+                    await this.store.recordAction({
+                        action: `viewer:${record.type}`,
+                        actor: "human",
+                        instance,
+                        ok: false,
+                        revision: session.revision,
+                    });
+                }
+                throw error;
             }
-            throw error;
-        }
+        };
+        return record.type === "move"
+            ? await execute()
+            : await this.#serializeWrite(instance, execute);
     }
 
     close(instance: string): Promise<void> {

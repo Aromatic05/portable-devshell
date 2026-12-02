@@ -152,7 +152,9 @@ async fn read_displays_linux() -> Value {
 
     // Prefer native niri JSON output when running inside a niri Wayland session.
     if !x11_fallback::is_native_x11() && std::env::var_os("NIRI_SOCKET").is_some() {
-        if let Ok(out) = Command::new("niri").args(["msg", "-j", "outputs"]).output().await {
+        let mut cmd = Command::new("niri");
+        cmd.args(["msg", "-j", "outputs"]).kill_on_drop(true);
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
             if out.status.success() {
                 if let Ok(parsed) = serde_json::from_slice::<Value>(&out.stdout) {
                     if let Some(map) = parsed.as_object() {
@@ -227,19 +229,20 @@ async fn handle_clipboard_linux(args: &Map<String, Value>) -> Result<Value, Stri
     let is_wayland = !x11_fallback::is_native_x11() && std::env::var_os("WAYLAND_DISPLAY").is_some();
     match op {
         "get" => {
-            let output = if is_wayland {
-                Command::new("wl-paste")
-                    .arg("--no-newline")
-                    .output()
-                    .await
-                    .map_err(|e| format!("wl-paste failed: {e}"))?
+            let mut cmd = if is_wayland {
+                let mut c = Command::new("wl-paste");
+                c.arg("--no-newline");
+                c
             } else {
-                Command::new("xclip")
-                    .args(["-o", "-selection", "clipboard"])
-                    .output()
-                    .await
-                    .map_err(|e| format!("xclip failed: {e}"))?
+                let mut c = Command::new("xclip");
+                c.args(["-o", "-selection", "clipboard"]);
+                c
             };
+            cmd.kill_on_drop(true);
+            let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+                .await
+                .map_err(|_| "clipboard get timed out".to_string())?
+                .map_err(|e| format!("clipboard get failed: {e}"))?;
             if !output.status.success() {
                 return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
             }
@@ -255,6 +258,7 @@ async fn handle_clipboard_linux(args: &Map<String, Value>) -> Result<Value, Stri
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
+                    .kill_on_drop(true)
                     .spawn()
                     .map_err(|e| format!("wl-copy failed: {e}"))?
             } else {
@@ -263,19 +267,20 @@ async fn handle_clipboard_linux(args: &Map<String, Value>) -> Result<Value, Stri
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
+                    .kill_on_drop(true)
                     .spawn()
                     .map_err(|e| format!("xclip failed: {e}"))?
             };
             if let Some(mut stdin) = child.stdin.take() {
                 use tokio::io::AsyncWriteExt;
-                stdin
-                    .write_all(text.as_bytes())
+                tokio::time::timeout(Duration::from_secs(5), stdin.write_all(text.as_bytes()))
                     .await
+                    .map_err(|_| "clipboard write timed out".to_string())?
                     .map_err(|e| format!("clipboard write failed: {e}"))?;
             }
-            let status = child
-                .wait()
+            let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
                 .await
+                .map_err(|_| "clipboard set timed out".to_string())?
                 .map_err(|e| format!("clipboard wait failed: {e}"))?;
             if !status.success() {
                 return Err("clipboard set exited non-zero".to_string());
@@ -307,10 +312,9 @@ async fn capture_cast_jpeg_linux() -> Option<(u32, u32, Vec<u8>)> {
     // Fast path on wlroots/niri Wayland: grim encodes JPEG directly in C (libjpeg-turbo),
     // skipping PNG encoding and Rust decode/re-encode completely.
     if !x11_fallback::is_native_x11() && std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        if let Ok(output) = Command::new("grim")
-            .args(["-t", "jpeg", "-q", "70", "-"])
-            .output()
-            .await
+        let mut cmd = Command::new("grim");
+        cmd.args(["-t", "jpeg", "-q", "70", "-"]).kill_on_drop(true);
+        if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await
         {
             if output.status.success() {
                 if let Some((w, h)) = parse_jpeg_dimensions(&output.stdout) {

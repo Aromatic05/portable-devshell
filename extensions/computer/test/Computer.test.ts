@@ -13,6 +13,7 @@ import type {
 } from "@portable-devshell/extension";
 import { modelCommands, nativeCommands } from "@portable-devshell/extension/cli";
 import { objects as codeObjects, type CodeObjectBinding } from "@portable-devshell/extension/code";
+import { routes } from "@portable-devshell/extension/control";
 import type {
     ExtensionDatabaseConnection,
     ExtensionSqlRow,
@@ -433,6 +434,66 @@ describe("Computer extension code.objects and CLI run JS sandbox", () => {
             (err: unknown) =>
                 err instanceof Error &&
                 (err as { code?: string }).code === "computer.human_takeover",
+        );
+
+        // Clipboard write is also guarded by human takeover.
+        await assert.rejects(
+            Promise.resolve(
+                binding.invoke("clipboard", { op: "set", text: "blocked" }, codeCtx),
+            ),
+            (err: unknown) =>
+                err instanceof Error &&
+                (err as { code?: string }).code === "computer.human_takeover",
+        );
+
+        // Release back to shared and verify concurrent writes with same expectedRevision serialize cleanly.
+        await nativeCli(["--instance", "niri-box", "release"], {
+            localOwner: true,
+            requestId: "req-release",
+            signal,
+        });
+        const currentStatus = (await binding.invoke("status", {}, codeCtx)) as { revision: number };
+        const results = await Promise.allSettled([
+            binding.invoke(
+                "act",
+                { action: "click", expectedRevision: currentStatus.revision, ref: "e12" },
+                codeCtx,
+            ),
+            binding.invoke(
+                "act",
+                { action: "click", expectedRevision: currentStatus.revision, ref: "e12" },
+                codeCtx,
+            ),
+        ]);
+        assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+        const rejected = results.find((r) => r.status === "rejected");
+        assert.ok(rejected && rejected.status === "rejected");
+        assert.equal((rejected.reason as { code?: string }).code, "computer.stale_observation");
+
+        // Agent Focus mode rejects viewer input via control route.
+        const routeHandler = getBinding<
+            (req: { payload: Record<string, unknown> }, inv: { peer: string; signal: AbortSignal }) => Promise<unknown>
+        >(routes, "computer-request");
+        assert.ok(routeHandler);
+        await nativeCli(["--instance", "niri-box", "mode", "agent"], {
+            localOwner: true,
+            requestId: "req-agent-mode",
+            signal,
+        });
+        await assert.rejects(
+            routeHandler(
+                {
+                    payload: {
+                        args: { button: "left", type: "down", x: 10, y: 10 },
+                        instance: "niri-box",
+                        op: "input",
+                    },
+                },
+                { peer: "web", signal },
+            ),
+            (err: unknown) =>
+                err instanceof Error &&
+                (err as { code?: string }).code === "computer.agent_focus",
         );
     });
 });
