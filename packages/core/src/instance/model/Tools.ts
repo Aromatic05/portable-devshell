@@ -70,6 +70,14 @@ export class InstanceToolCatalog {
         return definitions;
     }
 
+    get(toolName: string): ToolDefinition | undefined {
+        for (const registration of this.#registrations.values()) {
+            const definition = registration.definitions.get(toolName);
+            if (definition !== undefined) return definition;
+        }
+        return undefined;
+    }
+
     #notify(): void {
         for (const listener of [...this.#listeners]) listener();
     }

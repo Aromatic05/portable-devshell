@@ -101,6 +101,38 @@ test("dispatch resolves one current tool without listing the full catalog", asyn
     assert.deepEqual(calls, ["environ_info"]);
 });
 
+test("catalog caches adapted listTools across calls until revision or flags change", () => {
+    const source = new TestToolSource();
+    source.register("*", [bootstrapTool]);
+    source.register("alpha", [workerTool]);
+    let listCalls = 0;
+    let rev = 1;
+    let routingEnabled = false;
+    const catalog = new McpEndpointCatalog({
+        instanceName: "alpha",
+        instanceRoutingEnabled: () => routingEnabled,
+        source: {
+            list(instance) {
+                listCalls += 1;
+                return source.list(instance);
+            },
+            get: (instance, name) => source.get(instance, name),
+            revision: () => String(rev),
+        },
+    });
+    const first = catalog.listTools();
+    const second = catalog.listTools();
+    assert.equal(listCalls, 1);
+    assert.deepEqual(second, first);
+    routingEnabled = true;
+    const routed = catalog.listTools();
+    assert.equal(listCalls, 2);
+    assert.ok(routed.some((tool) => tool.name === "bash_run"));
+    rev = 2;
+    catalog.listTools();
+    assert.equal(listCalls, 3);
+});
+
 test("bootstrap calls use the shared ToolCall API without resolving Context", async () => {
     const source = new TestToolSource();
     source.register("*", [bootstrapTool]);

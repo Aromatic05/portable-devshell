@@ -20,6 +20,8 @@ export interface InstanceToolCatalogSource {
     readonly toolDefinitions: {
         register(definitions: readonly ToolDefinition[]): ToolCallDefinitionRegistration;
         list(): readonly ToolDefinition[];
+        get?(toolName: string): ToolDefinition | undefined;
+        onChange?(listener: () => void): () => void;
     };
 }
 
@@ -43,4 +45,5 @@ export interface ToolCallRegistry extends ToolCallRegistration {
         instance: string,
         toolName: string,
     ): ToolCallDefinitionEntry | undefined;
+    revision(instance: string): string;
 }

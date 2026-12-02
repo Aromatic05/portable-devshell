@@ -68,6 +68,8 @@ export class McpEndpointCatalog {
     readonly #source: McpToolSource;
     readonly #appEnabled: () => boolean;
     readonly #schemaAdapter = new McpToolSchemaAdapter();
+    #cachedToolsKey?: string;
+    #cachedTools?: readonly McpTool[];
 
     constructor(options: McpEndpointCatalogOptions) {
         this.#auth = options.auth ?? { enabled: false, provider: "none" };
@@ -102,12 +104,27 @@ export class McpEndpointCatalog {
     }
 
     listTools(): McpTool[] {
-        const snapshot = this.snapshot();
-        return snapshot.entries.map((entry) =>
-            this.adapt(
-                this.#withRoutingTarget(entry, snapshot.instanceRoutingEnabled),
-            ),
+        const revision = this.#source.revision?.(this.#instanceName);
+        const routingEnabled = this.#instanceRoutingEnabled();
+        const appEnabled = this.#appEnabled();
+        const cacheKey =
+            revision === undefined
+                ? undefined
+                : `${revision}|${routingEnabled ? 1 : 0}|${appEnabled ? 1 : 0}`;
+        if (cacheKey !== undefined && this.#cachedToolsKey === cacheKey && this.#cachedTools !== undefined) {
+            return [...this.#cachedTools];
+        }
+        const entries = this.#source
+            .list(this.#instanceName)
+            .filter((entry) => this.#allowsEntry(entry));
+        const adapted = entries.map((entry) =>
+            this.adapt(this.#withRoutingTarget(entry, routingEnabled)),
         );
+        if (cacheKey !== undefined) {
+            this.#cachedToolsKey = cacheKey;
+            this.#cachedTools = adapted;
+        }
+        return [...adapted];
     }
 
     getTool(
