@@ -229,14 +229,27 @@ describe("BrowserSession", () => {
         await session.close();
     });
 
-    it("supports AbortSignal cancellation before and during a request", async () => {
+    it("cancels unsent and queued requests without claiming active actions were undone", async () => {
         const proc = new MockWorkerProcess();
-        let slowId = 0;
-        const slowSent = deferred<void>();
+        let queuedId = 0;
+        let activeId = 0;
+        const queuedSent = deferred<void>();
+        const activeSent = deferred<void>();
+        const activeCancel = deferred<void>();
         proc.onWrite = message => {
-            if (message.op === "slow") {
-                slowId = message.id;
-                slowSent.resolve();
+            if (message.op === "queued") {
+                queuedId = message.id;
+                queuedSent.resolve();
+            } else if (message.op === "active") {
+                activeId = message.id;
+                activeSent.resolve();
+            } else if (message.op === "cancel") {
+                const id = (message.args as { id: number }).id;
+                if (id === queuedId) {
+                    proc.pushMessage({ id, error: "Browser request cancelled before execution." });
+                } else if (id === activeId) {
+                    activeCancel.resolve();
+                }
             } else if (message.op === "ping") {
                 proc.pushMessage({ id: message.id, result: "pong" });
             } else if (message.op === "close") {
@@ -245,25 +258,30 @@ describe("BrowserSession", () => {
         };
 
         const session = new BrowserSession(proc, async () => {}, () => {});
+        try {
+            const local = new AbortController();
+            const dropped = session.request("never-sent", null, { signal: local.signal });
+            local.abort(new Error("cancelled locally"));
+            await assert.rejects(dropped, /cancelled locally/);
+            assert.equal(await session.request("ping"), "pong");
+            assert.equal(proc.sent.some(m => m.op === "never-sent"), false);
 
-        const preAborted = new AbortController();
-        preAborted.abort(new Error("already aborted"));
-        await assert.rejects(
-            session.request("never-sent", null, { signal: preAborted.signal }),
-            /already aborted/,
-        );
-        assert.equal(proc.sent.some(m => m.op === "never-sent"), false);
+            const queued = new AbortController();
+            const pending = session.request("queued", null, { signal: queued.signal });
+            await queuedSent.promise;
+            queued.abort();
+            await assert.rejects(pending, /cancelled before execution/);
 
-        const controller = new AbortController();
-        const pending = session.request("slow", null, { signal: controller.signal });
-        await slowSent.promise;
-        controller.abort(new Error("cancelled mid-flight"));
-        await assert.rejects(pending, /cancelled mid-flight/);
-
-        // Late reply for aborted request must not interfere with subsequent calls.
-        proc.pushMessage({ id: slowId, result: "late" });
-        assert.equal(await session.request("ping"), "pong");
-        await session.close();
+            const active = new AbortController();
+            const running = session.request("active", null, { signal: active.signal });
+            await activeSent.promise;
+            active.abort();
+            await activeCancel.promise;
+            proc.pushMessage({ id: activeId, result: "completed" });
+            assert.equal(await running, "completed");
+        } finally {
+            await session.close();
+        }
     });
 
     it("preserves original error when cast(true) fails without sending cast(false)", async () => {

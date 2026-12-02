@@ -92,6 +92,18 @@ export class BrowserSession {
             return Promise.reject(new RangeError("Browser request timeout must be a non-negative number."));
         }
         const id = ++this.#id;
+        let dispatched = false;
+        let cancellationSent = false;
+        const cancelRemote = () => {
+            if (cancellationSent || this.#closed) return;
+            cancellationSent = true;
+            const packet = encodeMessage({ id: ++this.#id, op: "cancel", args: { id } });
+            this.#writes = this.#writes.then(async () => {
+                if (!this.#closed) await this.process.write(packet);
+            }).catch(error => {
+                this.#end(error instanceof Error ? error : new Error(String(error)));
+            });
+        };
         const result = new Promise<ExtensionJsonValue>((resolve, reject) => {
             let timer: ReturnType<typeof setTimeout> | undefined;
             const cleanup = () => {
@@ -107,7 +119,13 @@ export class BrowserSession {
                 finish();
             };
             const onAbort = () => {
-                settle(() => reject(abortError(signal!)));
+                if (!dispatched) {
+                    settle(() => reject(abortError(signal!)));
+                } else {
+                    // A queued Worker request can be cancelled; a started CLI
+                    // command must report its actual outcome, not a false rollback.
+                    cancelRemote();
+                }
             };
             this.#pending.set(id, {
                 resolve: value => {
@@ -121,13 +139,19 @@ export class BrowserSession {
             });
             if (Number.isFinite(timeoutMs)) {
                 timer = setTimeout(() => {
-                    settle(() => reject(new Error(`Browser request "${op}" timed out after ${timeoutMs}ms.`)));
+                    if (dispatched) cancelRemote();
+                    const uncertainty = dispatched ? " Worker outcome is unconfirmed; do not blindly retry." : "";
+                    settle(() => reject(new Error(`Browser request "${op}" timed out after ${timeoutMs}ms.${uncertainty}`)));
                 }, timeoutMs);
             }
             signal?.addEventListener("abort", onAbort, { once: true });
         });
         const packet = encodeMessage({ id, op, args });
-        this.#writes = this.#writes.then(() => this.process.write(packet)).catch(error => {
+        this.#writes = this.#writes.then(async () => {
+            if (!this.#pending.has(id) || this.#closed) return;
+            dispatched = true;
+            await this.process.write(packet);
+        }).catch(error => {
             this.#end(error instanceof Error ? error : new Error(String(error)));
         });
         return result;

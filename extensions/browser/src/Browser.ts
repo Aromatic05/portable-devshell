@@ -83,20 +83,21 @@ export class BrowserRuntime {
         finally { if (this.#transitions.get(key) === pending) this.#transitions.delete(key); }
     }
 
-    session(target: BrowserTarget): Promise<BrowserSession> {
-        return this.#transition(target, () => this.#session(target));
+    session(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
+        return this.#transition(target, () => this.#session(target, signal));
     }
 
-    async #session(target: BrowserTarget): Promise<BrowserSession> {
+    async #session(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
+        signal?.throwIfAborted();
         const key = identity(target);
         let pending = this.#sessions.get(key);
         if (pending !== undefined) {
             const existing = await pending;
             if (!existing.closed) return existing;
             if (this.#sessions.get(key) === pending) this.#sessions.delete(key);
-            return this.#session(target);
+            return this.#session(target, signal);
         }
-        pending = this.#start(target);
+        pending = this.#start(target, signal);
         this.#sessions.set(key, pending);
         try { return await pending; }
         catch (error) {
@@ -112,7 +113,8 @@ export class BrowserRuntime {
         return session.closed ? undefined : session;
     }
 
-    async #helper(target: BrowserTarget): Promise<BrowserSession> {
+    async #helper(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
+        signal?.throwIfAborted();
         const runtime = await this.store.runtime(target.instance);
         if (runtime === undefined) throw new Error("Install a Browser runtime for this instance first.");
         const root = { collection: "runtime", key: runtime.generation };
@@ -121,23 +123,27 @@ export class BrowserRuntime {
             instance: target.instance,
             executable: { ...root, path: runtime.executable },
             args: [{ ...root, path: "helper.mjs" }, { collection: "profiles", key: target.profile }],
-        });
+        }, signal);
         return new BrowserSession(process,
             event => this.store.request(target, event),
             error => this.context.logger.error("Browser process failed: " + String(error)));
     }
 
-    async #start(target: BrowserTarget): Promise<BrowserSession> {
+    async #start(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
+        signal?.throwIfAborted();
         await this.store.ensureProfile(target);
         const source = await this.store.profileSource(target);
-        const session = await this.#helper(target);
+        const session = await this.#helper(target, signal);
         try {
             if (source.kind === "extension") {
-                const capabilities = await session.request("capabilities").catch(() => null);
+                const capabilities = await session.request("capabilities", null, { signal }).catch(() => {
+                    signal?.throwIfAborted();
+                    return null;
+                });
                 if (!Array.isArray(capabilities) || !capabilities.includes("extension"))
                     throw new Error("Install a Browser runtime that supports attached browsers.");
             }
-            await session.request("open", { source, credentials: await this.credentials.read(target) });
+            await session.request("open", { source, credentials: await this.credentials.read(target) }, { signal });
             return session;
         }
         catch (error) { await session.close().catch(() => undefined); throw error; }
@@ -160,14 +166,14 @@ export class BrowserRuntime {
         identity(target);
         signal?.throwIfAborted();
         if (argv[0] === "files") {
-            if (argv.length === 1 || argv[1] === "list") return (await this.files(target)).entries;
-            if (argv[1] === "export" && argv.length === 4 && workspace) return this.exportFile(target, argv[2]!, workspace, argv[3]!);
+            if (argv.length === 1 || argv[1] === "list") return (await this.files(target, signal)).entries;
+            if (argv[1] === "export" && argv.length === 4 && workspace) return this.exportFile(target, argv[2]!, workspace, argv[3]!, signal);
             throw new Error("Usage: files list | files export <file> <workspace destination> (model command)");
         }
         const command = argv[0];
         if (command === undefined || command === "help") return "Use open [url], close, snapshot, click, fill, goto, screenshot or other Playwright CLI commands.";
         if (command === "close") {
-            await this.close(target);
+            await this.close(target, signal);
             await this.store.action(target, command, true);
             return (await this.store.profileSource(target)).kind === "extension" ? "Browser disconnected." : "Browser closed.";
         }
@@ -181,7 +187,7 @@ export class BrowserRuntime {
             identity(created); await this.store.ensureProfile(created); return created.profile;
         }
         try {
-            const session = command === "open" ? await this.session(target) : await this.existing(target);
+            const session = command === "open" ? await this.session(target, signal) : await this.existing(target);
             if (session === undefined) throw new Error("Open the browser first.");
             const reqOptions = signal === undefined ? undefined : { signal };
             const result = command === "open"
@@ -214,8 +220,11 @@ export class BrowserRuntime {
         }
     }
 
-    close(target: BrowserTarget): Promise<void> {
-        return this.#transition(target, () => this.#close(target));
+    close(target: BrowserTarget, signal?: AbortSignal): Promise<void> {
+        return this.#transition(target, () => {
+            signal?.throwIfAborted();
+            return this.#close(target);
+        });
     }
 
     async #close(target: BrowserTarget): Promise<void> {
@@ -237,27 +246,30 @@ export class BrowserRuntime {
         });
     }
 
-    async files(target: BrowserTarget): Promise<{ directory: string; entries: { path: string; bytes: number }[] }> {
+    async files(target: BrowserTarget, signal?: AbortSignal): Promise<{ directory: string; entries: { path: string; bytes: number }[] }> {
         return this.#transition(target, async () => {
+            signal?.throwIfAborted();
             const current = await this.existing(target);
-            const helper = current ?? await this.#helper(target);
-            try { return await helper.request("files") as { directory: string; entries: { path: string; bytes: number }[] }; }
+            const helper = current ?? await this.#helper(target, signal);
+            try { return await helper.request("files", null, { signal }) as { directory: string; entries: { path: string; bytes: number }[] }; }
             finally { if (!current) await helper.close(); }
         });
     }
 
-    async #source(target: BrowserTarget, name: string) {
-        const files = await this.files(target);
+    async #source(target: BrowserTarget, name: string, signal?: AbortSignal) {
+        const files = await this.files(target, signal);
         if (!files.entries.some(file => file.path === name)) throw new Error("Browser output file not found.");
         return { instance: target.instance, workspace: files.directory, path: './' + name };
     }
 
-    async exportFile(target: BrowserTarget, name: string, workspace: string, destination: string): Promise<ExtensionJsonValue> {
+    async exportFile(target: BrowserTarget, name: string, workspace: string, destination: string, signal?: AbortSignal): Promise<ExtensionJsonValue> {
         if (!destination || destination.startsWith("/") || destination.includes("\\") || destination.split("/").some(part => part === "..") || posix.isAbsolute(destination))
             throw new Error("Destination must be a relative path in the model workspace.");
         const artifacts = requireCapability(this.context.capabilities.artifacts, "artifacts");
+        const source = await this.#source(target, name, signal);
+        signal?.throwIfAborted();
         const transfer = await artifacts.startTransfer({
-            authorityInstance: target.instance, source: await this.#source(target, name),
+            authorityInstance: target.instance, source,
             target: { instance: target.instance, workspace, path: './' + destination.replace(/^\.\//, '') },
         });
         const completed = await artifacts.waitForTransfer(transfer.transfer.transferId);

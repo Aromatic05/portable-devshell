@@ -58,3 +58,7 @@ Browser 的 profile、凭据和请求记录由扩展管理；不会为了浏览�
 Browser 文件保存在对应 profile 的独立输出目录，可通过 `files list` 查看、`files export <file> ./output.png` 使用现有 Artifact 服务导出至授权工作区。导出不会覆盖已有目标文件。
 
 扩展的 helper 持有 managed Chromium，或连接真实浏览器 relay；Worker process byte stream 传输控制与 JPEG frame，WebUI 使用现有 Control RPC/Stream。具体架构、独立打包和 opt-in 验收说明见 [扩展 README](../../extensions/browser/README.md)。
+
+### 请求取消
+
+Code Mode 取消会阻止尚未发送或仍在 Helper 队列中的请求。已开始执行的 Playwright 操作不能保证回滚，仍以实际回执为准；超过等待期限且未收到回执时，操作结果未确认，应先重新观察页面而不是盲目重试。更新 Extension 后需同步更新 Browser runtime 才能使用远端排队取消。

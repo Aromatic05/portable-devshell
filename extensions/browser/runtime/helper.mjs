@@ -63,19 +63,30 @@ async function dispatch({ id, op, args }) {
 // Human pointer/keyboard actions must remain usable while Playwright is waiting
 // for a page operation. Only commands that manipulate CLI tab state share its lane.
 const lanes = { cli: Promise.resolve(), input: Promise.resolve(), view: Promise.resolve() };
+const queued = new Map();
 function enqueue(request) {
     const lane = request.op === "cli" || (request.op === "input" &&
         ["tab", "newTab", "closeTab"].includes(request.args?.type)) ? "cli"
         : request.op === "input" ? "input" : "view";
-    lanes[lane] = lanes[lane].then(() => closed ? undefined : dispatch(request))
-        .catch(error => { console.error(error.message); });
+    queued.set(request.id, request);
+    lanes[lane] = lanes[lane].then(() => {
+        if (!queued.delete(request.id) || closed) return;
+        return dispatch(request);
+    }).catch(error => { console.error(error.message); });
 }
 
 try {
     for await (const chunk of process.stdin) {
         for (const record of decoder.push(chunk)) {
             const request = decodeMessage(record);
-            if (request.op === "open" || request.op === "close") {
+            if (request.op === "cancel") {
+                const id = request.args?.id;
+                if (queued.delete(id)) {
+                    await send(encodeMessage({ id, error: "Browser request cancelled before execution." }));
+                }
+                // Once dispatched, Playwright owns the operation. Its ordinary
+                // reply is authoritative; cancelling the CLI client cannot undo it.
+            } else if (request.op === "open" || request.op === "close") {
                 await dispatch(request);
             } else {
                 enqueue(request);
