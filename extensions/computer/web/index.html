@@ -10,9 +10,9 @@
     <header class="toolbar">
         <div class="group">
             <span class="brand">Computer</span>
-            <select id="instance-select"></select>
+            <select id="instance-select" aria-label="Target instance"></select>
             <button id="connect-btn" type="button">Connect</button>
-            <button id="disconnect-btn" type="button">Detach</button>
+            <button id="disconnect-btn" type="button" disabled>Detach</button>
         </div>
         <div class="group">
             <label for="mode-select">Control:</label>
@@ -32,10 +32,14 @@
         </div>
     </header>
     <main class="stage">
-        <canvas id="desktop-canvas"></canvas>
+        <canvas
+            id="desktop-canvas"
+            role="application"
+            aria-label="Remote desktop screencast. Press Shift+Escape to release keyboard focus."
+        ></canvas>
     </main>
     <footer class="statusbar">
-        <span id="status-text">Select an instance and click Connect.</span>
+        <span id="status-text" aria-live="polite">Select an instance and click Connect.</span>
     </footer>
     <script type="module" src="./index.ts"></script>
 </body>

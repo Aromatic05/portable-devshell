@@ -37,6 +37,11 @@ export class DesktopInput {
             { passive: false },
         );
         this.canvas.addEventListener("keydown", (e) => {
+            if (e.shiftKey && e.key === "Escape") {
+                e.preventDefault();
+                this.canvas.blur();
+                return;
+            }
             e.preventDefault();
             void this.send({ key: e.key, type: "keyDown" });
         });

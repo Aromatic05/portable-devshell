@@ -12,6 +12,27 @@ const statusText = document.getElementById("status-text") as HTMLSpanElement;
 const revBadge = document.getElementById("rev-badge") as HTMLSpanElement;
 
 let activeInstance = "";
+let statusPollTimer: number | undefined;
+
+function setConnectedUi(connected: boolean): void {
+    connectBtn.disabled = connected;
+    disconnectBtn.disabled = !connected;
+    instanceSelect.disabled = connected;
+}
+
+function stopStatusPoll(): void {
+    if (statusPollTimer !== undefined) {
+        window.clearInterval(statusPollTimer);
+        statusPollTimer = undefined;
+    }
+}
+
+function startStatusPoll(): void {
+    stopStatusPoll();
+    statusPollTimer = window.setInterval(() => {
+        void refreshStatus();
+    }, 3000);
+}
 
 function report(message: string): void {
     statusText.textContent = message;
@@ -72,21 +93,31 @@ async function refreshStatus(): Promise<void> {
 connectBtn.addEventListener("click", () => {
     const selected = instanceSelect.value;
     if (!selected) return;
+    remote.stop();
+    stopStatusPoll();
     activeInstance = selected;
+    setConnectedUi(true);
     report(`Connecting screencast for ${selected}...`);
     void refreshStatus();
+    startStatusPoll();
     void remote
         .watch(selected, (frame) => {
             frameView.push(frame);
-            report(`Streaming ${selected} (${frame.width}x${frame.height} @ ${frame.scale}x)`);
+            report(`Streaming ${selected} (${frame.width}x${frame.height} @ ${frame.scale}x) — Shift+Esc releases canvas focus`);
         })
         .catch((error) => {
             report(`Stream ended: ${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => {
+            stopStatusPoll();
+            setConnectedUi(false);
         });
 });
 
 disconnectBtn.addEventListener("click", () => {
     remote.stop();
+    stopStatusPoll();
+    setConnectedUi(false);
     frameView.clear();
     report("Detached viewer (desktop session unchanged).");
 });
