@@ -50,6 +50,8 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
         const database = new DatabaseSync(file, { timeout: 5_000 });
         const handle: Handle = { allowTransaction: false, database };
         try {
+            // Bound SQLite's native page cache per extension DB connection.
+            database.exec("PRAGMA cache_size = -512");
             // Both enforcement APIs are required; older Node 24 runtimes
             // must not silently execute SQL without the requested isolation.
             if (

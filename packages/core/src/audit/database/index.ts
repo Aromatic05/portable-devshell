@@ -554,6 +554,7 @@ export class AuditDatabase {
     }
 
     #initializeSchema(): void {
+        this.#database.exec("PRAGMA cache_size = -512");
         this.#database.exec("PRAGMA journal_mode = WAL");
         this.#database.exec("PRAGMA synchronous = NORMAL");
         this.#database.exec(
@@ -907,6 +908,7 @@ export class AuditDatabase {
         database.exec(
             `PRAGMA wal_checkpoint(${truncate ? "TRUNCATE" : "PASSIVE"})`,
         );
+        database.exec("PRAGMA shrink_memory");
         if (database === this.#databaseHandle) this.#walPendingBytes = 0;
     }
 

@@ -28,7 +28,7 @@ const RECORD_VERSION = 1;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const DEFAULT_HOT_MAX_BYTES = 8 * 1024 * 1024;
+const DEFAULT_HOT_MAX_BYTES = 1 * 1024 * 1024;
 
 const DEFAULT_COLD_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -305,19 +305,63 @@ export interface StoredToolCallProvenance extends ToolCallProvenanceRecord {
 
 interface ArchiveEntry {
     bytes: number;
-    keys: Set<string>;
+    filter: ArchiveKeyFilter;
     newestAtMs: number;
     oldestAtMs: number;
     path: string;
+    sequence: number;
+}
+
+class ArchiveKeyFilter {
+    readonly #bits: Uint8Array;
+    readonly #bitMask: number;
+
+    constructor(recordCount: number) {
+        let bitCount = 1024;
+        const target = Math.max(1024, recordCount * 10);
+        while (bitCount < target) bitCount *= 2;
+        this.#bits = new Uint8Array(bitCount >>> 3);
+        this.#bitMask = bitCount - 1;
+    }
+
+    add(key: string): void {
+        const [h1, h2] = hashArchiveKey(key);
+        for (let probe = 0; probe < 4; probe += 1) {
+            const bit = (h1 + probe * h2) & this.#bitMask;
+            this.#bits[bit >>> 3]! |= 1 << (bit & 7);
+        }
+    }
+
+    mightContain(key: string): boolean {
+        const [h1, h2] = hashArchiveKey(key);
+        for (let probe = 0; probe < 4; probe += 1) {
+            const bit = (h1 + probe * h2) & this.#bitMask;
+            if ((this.#bits[bit >>> 3]! & (1 << (bit & 7))) === 0) return false;
+        }
+        return true;
+    }
+}
+
+function hashArchiveKey(key: string): [number, number] {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x9e3779b1;
+    for (let index = 0; index < key.length; index += 1) {
+        const code = key.charCodeAt(index);
+        h1 = Math.imul(h1 ^ code, 0x01000193);
+        h2 = Math.imul(h2 ^ (code + index), 0x85ebca6b);
+    }
+    h1 ^= h1 >>> 16;
+    h2 ^= h2 >>> 15;
+    return [h1 >>> 0, (h2 | 1) >>> 0];
 }
 
 export class ToolCallProvenanceArchive {
     readonly #archiveDirectory: string;
     readonly #coldMaxBytes: number;
-    readonly #index = new Map<string, string>();
     readonly #entries = new Map<string, ArchiveEntry>();
     readonly #retentionMs: number;
     readonly #now: () => number;
+    #nextSequence = 0;
 
     constructor(options: {
         archiveDirectory: string;
@@ -375,22 +419,34 @@ export class ToolCallProvenanceArchive {
     async lookup(
         keys: readonly string[],
     ): Promise<Map<string, StoredToolCallProvenance>> {
-        const cutoff = this.#now() - this.#retentionMs;
-        const byArchive = new Map<string, Set<string>>();
-        for (const key of keys) {
-            const path = this.#index.get(key);
-            if (path === undefined) continue;
-            const wanted = byArchive.get(path) ?? new Set<string>();
-            wanted.add(key);
-            byArchive.set(path, wanted);
-        }
-
+        const remaining = new Set(keys);
         const found = new Map<string, StoredToolCallProvenance>();
-        for (const [path, wanted] of byArchive) {
-            for (const record of await readArchive(path)) {
+        if (remaining.size === 0 || this.#entries.size === 0) return found;
+        const cutoff = this.#now() - this.#retentionMs;
+        // Scan newest archives first so later writes win and older archives
+        // are skipped once all requested keys are resolved.
+        const candidates = [...this.#entries.values()]
+            .filter((entry) => entry.newestAtMs >= cutoff)
+            .sort((a, b) => b.sequence - a.sequence);
+        for (const entry of candidates) {
+            if (remaining.size === 0) break;
+            let maybePresent = false;
+            for (const key of remaining) {
+                if (entry.filter.mightContain(key)) {
+                    maybePresent = true;
+                    break;
+                }
+            }
+            if (!maybePresent) continue;
+            const matchedInArchive = new Map<string, StoredToolCallProvenance>();
+            for (const record of await readArchive(entry.path)) {
                 if (Date.parse(record.recordedAt) < cutoff) continue;
                 const key = provenanceKey(record.instance, record.callId);
-                if (wanted.has(key)) found.set(key, record);
+                if (remaining.has(key)) matchedInArchive.set(key, record);
+            }
+            for (const [key, record] of matchedInArchive) {
+                found.set(key, record);
+                remaining.delete(key);
             }
         }
         return found;
@@ -399,14 +455,13 @@ export class ToolCallProvenanceArchive {
     async #indexArchive(
         path: string,
         records: readonly StoredToolCallProvenance[],
+        sequence = this.#nextSequence++,
     ): Promise<void> {
-        const keys = new Set<string>();
+        const filter = new ArchiveKeyFilter(records.length);
         let newestAtMs = 0;
         let oldestAtMs = Number.POSITIVE_INFINITY;
         for (const record of records) {
-            const key = provenanceKey(record.instance, record.callId);
-            keys.add(key);
-            this.#index.set(key, path);
+            filter.add(provenanceKey(record.instance, record.callId));
             const recordedAtMs = Date.parse(record.recordedAt);
             newestAtMs = Math.max(newestAtMs, recordedAtMs);
             oldestAtMs = Math.min(oldestAtMs, recordedAtMs);
@@ -414,10 +469,11 @@ export class ToolCallProvenanceArchive {
         const file = await stat(path);
         this.#entries.set(path, {
             bytes: file.size,
-            keys,
+            filter,
             newestAtMs,
             oldestAtMs,
             path,
+            sequence,
         });
     }
 
@@ -431,13 +487,10 @@ export class ToolCallProvenanceArchive {
                     if (!isEnoent(error)) throw error;
                 });
                 this.#entries.delete(entry.path);
-                this.#dropIndex(entry);
                 continue;
             }
             await writeArchive(entry.path, records);
-            this.#dropIndex(entry);
-            this.#entries.delete(entry.path);
-            await this.#indexArchive(entry.path, records);
+            await this.#indexArchive(entry.path, records, entry.sequence);
         }
     }
 
@@ -457,14 +510,7 @@ export class ToolCallProvenanceArchive {
                 if (!isEnoent(error)) throw error;
             });
             this.#entries.delete(entry.path);
-            this.#dropIndex(entry);
             bytes -= entry.bytes;
-        }
-    }
-
-    #dropIndex(entry: ArchiveEntry): void {
-        for (const key of entry.keys) {
-            if (this.#index.get(key) === entry.path) this.#index.delete(key);
         }
     }
 

@@ -16,6 +16,7 @@ export class ContextIdentityArchive {
         this.#database = new DatabaseSync(path);
         chmodSync(path, 0o600);
         this.#database.exec([
+            "PRAGMA cache_size = -512;",
             "PRAGMA foreign_keys = ON;",
             "CREATE TABLE IF NOT EXISTS context_identity (",
             "ctx_id TEXT PRIMARY KEY, principal TEXT NOT NULL, record TEXT NOT NULL);",

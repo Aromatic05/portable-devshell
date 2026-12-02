@@ -183,6 +183,7 @@ export class McpOAuthOidcDatabase {
 
 function connect(path: string): DatabaseSync {
     const database = new DatabaseSync(path, { timeout: 5_000 });
+    database.exec("PRAGMA cache_size = -512");
     database.exec("PRAGMA synchronous = FULL");
     return database;
 }
