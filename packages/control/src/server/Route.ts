@@ -1,3 +1,5 @@
+import v8 from "node:v8";
+
 import type { InstanceRegistry } from "../instance/Api.js";
 import { routeModule, mergeControlPortsByName, type ControlHostDefinition, type ControlPortDefinition, type ToolCallProvenanceApi, JsonValue, } from "@portable-devshell/shared";
 
@@ -42,6 +44,7 @@ import {
 } from "./web/extension/application/Route.js";
 
 export interface ServerRouteModuleOptions {
+    activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
     degradedServices?: () => readonly string[] | Promise<readonly string[]>;
     instanceCount(): number;
     ready(): boolean;
@@ -60,12 +63,21 @@ export function createServerRouteModule(
                 context.peer,
             ) as unknown as JsonValue,
         ping: () => ({ pong: true }),
-        status: async () => {
+        status: async (request) => {
             const degradedServices = [...(await options.degradedServices?.() ?? [])];
+            const includeMemory =
+                typeof request.payload === "object" &&
+                request.payload !== null &&
+                !Array.isArray(request.payload) &&
+                (request.payload as Record<string, unknown>).includeMemory === true;
+            const memory = includeMemory
+                ? await collectServerMemory(options.activeExtensions)
+                : undefined;
             return {
                 degraded: degradedServices.length > 0,
                 degradedServices,
                 instanceCount: options.instanceCount(),
+                ...(memory === undefined ? {} : { memory }),
                 ok: true,
                 pid: process.pid,
                 ready: options.ready(),
@@ -107,6 +119,7 @@ export interface ControlRouteRegistryOptions {
      */
     controlReady?: () => boolean;
     controlDegradedServices?: () => readonly string[] | Promise<readonly string[]>;
+    activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
     debug?: DebugApi;
     extension?: ExtensionControlPort;
     extensionState?: Parameters<typeof createExtensionRouteModule>[1];
@@ -179,6 +192,7 @@ export class ControlRouteRegistry {
                 host: "@control",
                 ports: mergeControlPortsByName([
                     createServerRouteModule({
+                        activeExtensions: this.#options.activeExtensions,
                         degradedServices: this.#options.controlDegradedServices,
                         instanceCount: () =>
                             this.#options.instances.list().length,
@@ -265,4 +279,25 @@ export class ControlRouteRegistry {
 
         return definitions;
     }
+}
+
+async function collectServerMemory(
+    activeExtensions?: () => readonly string[] | Promise<readonly string[]>,
+): Promise<JsonValue> {
+    const usage = process.memoryUsage();
+    const heap = v8.getHeapStatistics();
+    const active =
+        activeExtensions === undefined
+            ? undefined
+            : [...(await activeExtensions())].sort();
+    return {
+        ...(active === undefined ? {} : { activeExtensions: active }),
+        arrayBuffersBytes: usage.arrayBuffers,
+        externalBytes: usage.external,
+        heapSizeLimitBytes: heap.heap_size_limit,
+        heapTotalBytes: usage.heapTotal,
+        heapUsedBytes: usage.heapUsed,
+        mallocedMemoryBytes: heap.malloced_memory,
+        rssBytes: usage.rss,
+    };
 }

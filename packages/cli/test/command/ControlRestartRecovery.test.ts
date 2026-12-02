@@ -61,6 +61,24 @@ test("renderControlStatus shows sandbox disabled only when Control runs without 
         }),
         "control: running\npid: 42\ninstances: 1\nsandbox: disabled\n",
     );
+    const rendered = renderControlStatus({
+        instanceCount: 2,
+        memory: {
+            activeExtensions: ["comment"],
+            arrayBuffersBytes: 2 * 1024 * 1024,
+            externalBytes: 6 * 1024 * 1024,
+            heapSizeLimitBytes: 4096 * 1024 * 1024,
+            heapTotalBytes: 64 * 1024 * 1024,
+            heapUsedBytes: 32 * 1024 * 1024,
+            mallocedMemoryBytes: 4 * 1024 * 1024,
+            rssBytes: 128 * 1024 * 1024,
+        },
+        pid: 42,
+        running: true,
+    });
+    assert.match(rendered, /memory\.rss: 128\.0 MiB/u);
+    assert.match(rendered, /memory\.heap: 32\.0 MiB \/ 64\.0 MiB/u);
+    assert.match(rendered, /extensions\.active: comment/u);
 });
 
 test("restart preserves unrelated negotiation failures", async () => {

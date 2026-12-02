@@ -14,7 +14,7 @@ export interface ServerTransport {
     ping(): Promise<{ pong: boolean }>;
     restart(signal?: AbortSignal): Promise<Record<string, JsonValue>>;
     shutdown(): Promise<Record<string, JsonValue>>;
-    status(): Promise<ControlServerStatus>;
+    status(options?: { includeMemory?: boolean }): Promise<ControlServerStatus>;
 }
 
 export function createServerTransport(
@@ -31,6 +31,12 @@ export function createServerTransport(
         ping: () => port.request<{ pong: boolean }>("ping"),
         restart: (signal) => port.request<Record<string, JsonValue>>("restart", undefined, signal),
         shutdown: () => port.request<Record<string, JsonValue>>("shutdown"),
-        status: () => port.request<ControlServerStatus>("status"),
+        status: (requestOptions) =>
+            port.request<ControlServerStatus>(
+                "status",
+                requestOptions?.includeMemory === true
+                    ? { includeMemory: true }
+                    : undefined,
+            ),
     };
 }

@@ -1,10 +1,26 @@
 import { CliRenderError } from "../../../app/Failure.js";
 
+export interface CliRenderedControlMemory {
+    activeExtensions?: readonly string[];
+    arrayBuffersBytes: number;
+    externalBytes: number;
+    heapSizeLimitBytes: number;
+    heapTotalBytes: number;
+    heapUsedBytes: number;
+    mallocedMemoryBytes: number;
+    rssBytes: number;
+}
+
 export interface CliRenderedControlStatus {
     instanceCount: number;
+    memory?: CliRenderedControlMemory;
     pid?: number;
     running: boolean;
     sandboxEnabled?: boolean;
+}
+
+function formatMiB(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
 export function renderControlStatus(status: CliRenderedControlStatus): string {
@@ -22,6 +38,21 @@ export function renderControlStatus(status: CliRenderedControlStatus): string {
     if (status.sandboxEnabled === false) {
         lines.push("sandbox: disabled");
     }
+    if (status.memory !== undefined) {
+        const mem = status.memory;
+        lines.push(`memory.rss: ${formatMiB(mem.rssBytes)}`);
+        lines.push(
+            `memory.heap: ${formatMiB(mem.heapUsedBytes)} / ${formatMiB(mem.heapTotalBytes)} (limit ${formatMiB(mem.heapSizeLimitBytes)})`,
+        );
+        lines.push(
+            `memory.external: ${formatMiB(mem.externalBytes)} (arrayBuffers ${formatMiB(mem.arrayBuffersBytes)})`,
+        );
+        if (mem.activeExtensions !== undefined) {
+            lines.push(
+                `extensions.active: ${mem.activeExtensions.length === 0 ? "none" : mem.activeExtensions.join(", ")}`,
+            );
+        }
+    }
     return `${lines.join("\n")}\n`;
 }
 
@@ -35,7 +66,7 @@ import type { CliDispatchContext } from "../../Dispatch.js";
 export interface CliLifecycleManagerLike {
     logs(): Promise<string>;
     start(options?: { noSandbox?: boolean }): Promise<CliRenderedControlStatus>;
-    status(): Promise<CliRenderedControlStatus>;
+    status(options?: { includeMemory?: boolean }): Promise<CliRenderedControlStatus>;
     stop(): Promise<CliRenderedControlStatus>;
 }
 
@@ -56,7 +87,10 @@ export async function executeControlLifecycle(
             return true;
         }
         case "control.status": {
-            const status = await (await context.lifecycle()).status();
+            const lifecycle = await context.lifecycle();
+            const status = await lifecycle.status(
+                command.memory === true ? { includeMemory: true } : undefined,
+            );
             context.writeValue(status, renderControlStatus(status));
             return true;
         }

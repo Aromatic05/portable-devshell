@@ -32,6 +32,7 @@ test("core status reports degraded Hosts separately from Control readiness", asy
 
 test("core status explicitly reports disabled extension sandbox", async () => {
     const routes = new ControlRouteRegistry({
+        activeExtensions: () => ["comment"],
         instances: new InstanceRegistry([]),
         overview: createTestOverview(),
         sandboxEnabled: false,
@@ -42,6 +43,21 @@ test("core status explicitly reports disabled extension sandbox", async () => {
         .operations.find((entry) => entry.name === "status")!.handle;
     const result = await status({ id: "status", name: "status", payload: {} }, createContext("@control"));
     assert.equal((result as { sandboxEnabled?: boolean }).sandboxEnabled, false);
+    assert.equal("memory" in (result as Record<string, unknown>), false);
+    const withMemory = (await status(
+        { id: "status-mem", name: "status", payload: { includeMemory: true } },
+        createContext("@control"),
+    )) as {
+        memory?: {
+            activeExtensions?: string[];
+            heapUsedBytes: number;
+            rssBytes: number;
+        };
+    };
+    assert.ok(withMemory.memory !== undefined);
+    assert.ok(withMemory.memory.rssBytes > 0);
+    assert.ok(withMemory.memory.heapUsedBytes > 0);
+    assert.deepEqual(withMemory.memory.activeExtensions, ["comment"]);
 });
 
 test("artifact.startTransfer accepts an explicit source instance", async () => {

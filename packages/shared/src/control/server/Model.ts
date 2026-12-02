@@ -20,8 +20,20 @@ export interface ControlProtocolHelloResponse {
     protocolVersion: string;
 }
 
+export interface ControlServerMemorySnapshot {
+    activeExtensions?: string[];
+    arrayBuffersBytes: number;
+    externalBytes: number;
+    heapSizeLimitBytes: number;
+    heapTotalBytes: number;
+    heapUsedBytes: number;
+    mallocedMemoryBytes: number;
+    rssBytes: number;
+}
+
 export interface ControlServerStatus {
     instanceCount: number;
+    memory?: ControlServerMemorySnapshot;
     ok: boolean;
     pid?: number;
     sandboxEnabled?: boolean;

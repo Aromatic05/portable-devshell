@@ -24,7 +24,7 @@ export function renderCliUsage(
         "  init                           Initialize a local DevShell",
         "  migrate                        Migrate persistent DevShell state",
         "  update [version]               Update DevShell through the release installer",
-        "  status                         Show Control status (default)",
+        "  status [--memory]              Show Control status (default)",
         "  start [--no-sandbox]           Start Control",
         "  restart [--no-sandbox]         Restart Control and restore running instances",
         "                                 --no-sandbox: run trusted extensions in Control",

@@ -26,6 +26,7 @@ test("CliParser accepts explicit no-sandbox launch mode only for start and resta
     assert.deepEqual(parser.parse(["restart", "--no-sandbox"]), { kind: "control.restart", noSandbox: true });
     assert.deepEqual(parser.parse(["start"]), { kind: "control.start" });
     assert.deepEqual(parser.parse(["restart"]), { kind: "control.restart" });
+    assert.deepEqual(parser.parse(["status", "--memory"]), { kind: "control.status", memory: true });
     assert.throws(() => parser.parse(["stop", "--no-sandbox"]));
 });
 

@@ -77,7 +77,7 @@ export type CliParsedCommand =
     | { kind: "control.logs" }
     | { kind: "control.restart"; noSandbox?: true }
     | { kind: "control.start"; noSandbox?: true }
-    | { kind: "control.status" }
+    | { kind: "control.status"; memory?: true }
     | { kind: "control.stop" }
     | { kind: "tui" }
     | { kind: "extension.help" }
@@ -141,6 +141,8 @@ export class CliParser {
             case "stop":
                 return expectNoExtra(argv, { kind: "control.stop" });
             case "status":
+                if (argv.length === 2 && argv[1] === "--memory")
+                    return { kind: "control.status", memory: true };
                 return expectNoExtra(argv, { kind: "control.status" });
             case "logs":
                 return expectNoExtra(argv, { kind: "control.logs" });

@@ -119,6 +119,10 @@ export class ControlServer {
                 : { configuredInstances: () => options.config!().instances }),
             controlPorts: [createContextRouteModule(options.contexts.api)],
             controlReady: () => this.#ready,
+            activeExtensions: async () =>
+                (await options.extensions.control.list())
+                    .filter((entry) => entry.state === "active")
+                    .map((entry) => entry.id),
             controlDegradedServices: async () => {
                 const issues = [...this.#startupFailures];
                 const mcp = options.mcp.status();

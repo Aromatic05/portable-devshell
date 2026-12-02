@@ -21,6 +21,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { Endpoint } from "../transport/endpoint/Endpoint.js";
 import { LocalChannel } from "../transport/endpoint/channel/Local.js";
 import { createServerTransport } from "../control/server/Transport.js";
+import type { ControlServerMemorySnapshot } from "../control/server/Model.js";
 import {
     ControlPathHome,
     ControlSocketFile,
@@ -43,6 +44,7 @@ export interface ControlDaemonLaunchOptions {
 
 interface ControlLifecycleStatus {
     instanceCount: number;
+    memory?: ControlServerMemorySnapshot;
     pid?: number;
     /**
      * True once Control finished `startHosts` + `state.reconcile`. `running`
@@ -63,7 +65,10 @@ interface ControlLifecycleProbe {
 }
 
 export interface ControlLifecycleRpcClient {
-    request(operation: "shutdown" | "status"): Promise<unknown>;
+    request(
+        operation: "shutdown" | "status",
+        options?: { includeMemory?: boolean },
+    ): Promise<unknown>;
 }
 
 export interface ControlLoggerPort {
@@ -400,14 +405,16 @@ export class ControlLifecycleManager {
         });
     }
 
-    async status(): Promise<ControlLifecycleStatus> {
-        return (await this.#probeStatus()).status;
+    async status(options?: { includeMemory?: boolean }): Promise<ControlLifecycleStatus> {
+        return (await this.#probeStatus(options)).status;
     }
 
-    async #probeStatus(): Promise<ControlLifecycleProbe> {
+    async #probeStatus(
+        options?: { includeMemory?: boolean },
+    ): Promise<ControlLifecycleProbe> {
         const recordedPid = await this.#pidFile.read();
         try {
-            const result = await this.#rpcClient.request("status");
+            const result = await this.#rpcClient.request("status", options);
             if (
                 !isJsonRecord(result) ||
                 typeof result.instanceCount !== "number"
@@ -417,9 +424,11 @@ export class ControlLifecycleManager {
             const reportedPid = isPositiveInteger(result.pid)
                 ? result.pid
                 : undefined;
+            const memory = readMemorySnapshot(result.memory);
             return {
                 status: {
                     instanceCount: result.instanceCount,
+                    ...(memory === undefined ? {} : { memory }),
                     pid: reportedPid ?? recordedPid,
                     ready: readReady(result),
                     running: true,
@@ -605,7 +614,7 @@ function createSocketControlLifecycleRpcClient(
     requestTimeoutMs: number,
 ): ControlLifecycleRpcClient {
     return {
-        request: async (operation) => {
+        request: async (operation, options) => {
             const endpoint = new Endpoint({
                 connectChannel: async (signal) =>
                     await LocalChannel.connect(socketPath, {
@@ -628,7 +637,9 @@ function createSocketControlLifecycleRpcClient(
                     clientKind: "cli",
                 });
                 await server.hello();
-                return await server[operation]();
+                return operation === "status"
+                    ? await server.status(options)
+                    : await server.shutdown();
             } finally {
                 endpoint.close();
             }
@@ -733,6 +744,40 @@ function readReady(result: Record<string, unknown>): boolean {
     // Legacy Control daemons predate the readiness field; treat a missing or
     // non-boolean value as ready so a newer CLI can still start them.
     return typeof result.ready === "boolean" ? result.ready : true;
+}
+
+function readMemorySnapshot(
+    value: unknown,
+): ControlServerMemorySnapshot | undefined {
+    if (!isJsonRecord(value)) return undefined;
+    const fields = [
+        "rssBytes",
+        "heapUsedBytes",
+        "heapTotalBytes",
+        "externalBytes",
+        "arrayBuffersBytes",
+        "heapSizeLimitBytes",
+        "mallocedMemoryBytes",
+    ] as const;
+    for (const field of fields) {
+        if (typeof value[field] !== "number" || !Number.isFinite(value[field]))
+            return undefined;
+    }
+    const activeExtensions =
+        Array.isArray(value.activeExtensions) &&
+        value.activeExtensions.every((entry) => typeof entry === "string")
+            ? [...value.activeExtensions]
+            : undefined;
+    return {
+        ...(activeExtensions === undefined ? {} : { activeExtensions }),
+        arrayBuffersBytes: value.arrayBuffersBytes as number,
+        externalBytes: value.externalBytes as number,
+        heapSizeLimitBytes: value.heapSizeLimitBytes as number,
+        heapTotalBytes: value.heapTotalBytes as number,
+        heapUsedBytes: value.heapUsedBytes as number,
+        mallocedMemoryBytes: value.mallocedMemoryBytes as number,
+        rssBytes: value.rssBytes as number,
+    };
 }
 
 function processIsRunning(pid: number): boolean {
