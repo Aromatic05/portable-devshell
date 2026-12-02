@@ -1,5 +1,5 @@
 {
-    "schemaVersion": "1.1.0",
+    "schemaVersion": "1.2.0",
     "apiVersion": "5.0.0",
     "activation": "eager",
     "id": "access",
