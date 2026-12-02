@@ -418,6 +418,24 @@ describe("Browser extension index.ts handlers", () => {
             /browser\.exportFile requires a bound workspace\./u,
         );
 
+        for (const badName of ["../escape.png", "/tmp/a.png", "a\\b.png", "--evil"]) {
+            await assert.rejects(
+                Promise.resolve(
+                    binding.invokeHandle?.(handleId, "screenshot", { filename: badName }, baseCtx),
+                ),
+                /safe file name/u,
+            );
+        }
+
+        const aborted = new AbortController();
+        aborted.abort(new Error("cancelled"));
+        await assert.rejects(
+            Promise.resolve(
+                binding.invoke("profiles", {}, { ...baseCtx, signal: aborted.signal }),
+            ),
+            /cancelled/u,
+        );
+
         await binding.closeHandle?.(handleId);
         await assert.rejects(
             Promise.resolve(binding.invokeHandle?.(handleId, "source", {}, baseCtx)),

@@ -151,8 +151,14 @@ export class BrowserRuntime {
         });
     }
 
-    async command(target: BrowserTarget, argv: readonly string[], workspace?: string): Promise<ExtensionJsonValue> {
+    async command(
+        target: BrowserTarget,
+        argv: readonly string[],
+        workspace?: string,
+        signal?: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
         identity(target);
+        signal?.throwIfAborted();
         if (argv[0] === "files") {
             if (argv.length === 1 || argv[1] === "list") return (await this.files(target)).entries;
             if (argv[1] === "export" && argv.length === 4 && workspace) return this.exportFile(target, argv[2]!, workspace, argv[3]!);
@@ -177,9 +183,12 @@ export class BrowserRuntime {
         try {
             const session = command === "open" ? await this.session(target) : await this.existing(target);
             if (session === undefined) throw new Error("Open the browser first.");
+            const reqOptions = signal === undefined ? undefined : { signal };
             const result = command === "open"
-                ? (argv[1] === undefined ? await session.request("state") : await session.request("cli", ["goto", argv[1]]))
-                : await session.request("cli", [...argv]);
+                ? (argv[1] === undefined
+                    ? await session.request("state", null, reqOptions)
+                    : await session.request("cli", ["goto", argv[1]], reqOptions))
+                : await session.request("cli", [...argv], reqOptions);
             await this.store.action(target, command, true);
             return result;
         } catch (error) {

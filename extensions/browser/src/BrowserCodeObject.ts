@@ -36,6 +36,23 @@ function optionalString(args: Record<string, ExtensionJsonValue>, key: string): 
     return value;
 }
 
+function validateSafeFilename(filename: string): string {
+    if (
+        filename.includes("/") ||
+        filename.includes("\\") ||
+        filename.includes("\0") ||
+        filename.startsWith("-") ||
+        filename === "." ||
+        filename === ".." ||
+        filename.includes("..")
+    ) {
+        throw new TypeError(
+            'Browser option "filename" must be a safe file name without path separators or leading "-".',
+        );
+    }
+    return filename;
+}
+
 function requireInstance(context: CodeObjectInvocationContext): string {
     if (typeof context.instance !== "string" || context.instance.length === 0) {
         throw new Error("Browser code object requires a bound instance.");
@@ -70,58 +87,70 @@ async function dispatchProfileMethod(
     switch (method) {
         case "open": {
             const url = optionalString(args, "url");
-            return await browser.command(target, url === undefined ? ["open"] : ["open", url], context.workspace);
+            return await browser.command(
+                target,
+                url === undefined ? ["open"] : ["open", url],
+                context.workspace,
+                context.signal,
+            );
         }
         case "close":
-            return await browser.command(target, ["close"], context.workspace);
+            return await browser.command(target, ["close"], context.workspace, context.signal);
         case "state": {
             const session = await browser.existing(target);
             if (session === undefined) throw new Error("Open the browser first.");
             return await session.request("state", null, { signal: context.signal });
         }
         case "snapshot":
-            return await browser.command(target, ["snapshot"], context.workspace);
+            return await browser.command(target, ["snapshot"], context.workspace, context.signal);
         case "goto": {
             const url = requireString(args, "url");
-            return await browser.command(target, ["goto", url], context.workspace);
+            return await browser.command(target, ["goto", url], context.workspace, context.signal);
         }
         case "click": {
             const ref = requireString(args, "ref");
-            return await browser.command(target, ["click", ref], context.workspace);
+            return await browser.command(target, ["click", ref], context.workspace, context.signal);
         }
         case "fill": {
             const ref = requireString(args, "ref");
             const text = requireString(args, "text");
-            return await browser.command(target, ["fill", ref, text], context.workspace);
+            return await browser.command(target, ["fill", ref, text], context.workspace, context.signal);
         }
         case "press": {
             const key = requireString(args, "key");
-            return await browser.command(target, ["press", key], context.workspace);
+            return await browser.command(target, ["press", key], context.workspace, context.signal);
         }
         case "screenshot": {
             const filename = optionalString(args, "filename");
+            const safeFilename = filename === undefined ? undefined : validateSafeFilename(filename);
             return await browser.command(
                 target,
-                filename === undefined ? ["screenshot"] : ["screenshot", `--filename=${filename}`],
+                safeFilename === undefined ? ["screenshot"] : ["screenshot", `--filename=${safeFilename}`],
                 context.workspace,
+                context.signal,
             );
         }
         case "eval": {
             const expression = requireString(args, "expression");
-            return await browser.command(target, ["eval", expression], context.workspace);
+            return await browser.command(target, ["eval", expression], context.workspace, context.signal);
         }
         case "files":
-            return await browser.command(target, ["files", "list"], context.workspace);
+            return await browser.command(target, ["files", "list"], context.workspace, context.signal);
         case "exportFile": {
             const file = requireString(args, "file");
             const destination = requireString(args, "destination");
             if (typeof context.workspace !== "string" || context.workspace.length === 0) {
                 throw new Error("browser.exportFile requires a bound workspace.");
             }
-            return await browser.command(target, ["files", "export", file, destination], context.workspace);
+            return await browser.command(
+                target,
+                ["files", "export", file, destination],
+                context.workspace,
+                context.signal,
+            );
         }
         case "source":
-            return await browser.command(target, ["profile", "source"], context.workspace);
+            return await browser.command(target, ["profile", "source"], context.workspace, context.signal);
         case "credentials":
             return await browser.credentials.names(target);
         default:
@@ -142,11 +171,21 @@ export function createBrowserCodeObject(browser: BrowserRuntime): CodeObjectBind
             const instance = requireInstance(context);
             const args = asRecord(input);
             if (method === "profiles") {
-                return await browser.command({ instance, profile: "default" }, ["profile", "list"], context.workspace);
+                return await browser.command(
+                    { instance, profile: "default" },
+                    ["profile", "list"],
+                    context.workspace,
+                    context.signal,
+                );
             }
             if (method === "createProfile") {
                 const name = requireString(args, "name");
-                return await browser.command({ instance, profile: "default" }, ["profile", "create", name], context.workspace);
+                return await browser.command(
+                    { instance, profile: "default" },
+                    ["profile", "create", name],
+                    context.workspace,
+                    context.signal,
+                );
             }
             const profile = optionalString(args, "profile") ?? "default";
             return await dispatchProfileMethod(browser, { instance, profile }, method, args, context);
