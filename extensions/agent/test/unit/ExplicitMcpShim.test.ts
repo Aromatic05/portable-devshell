@@ -437,11 +437,9 @@ test("ExplicitMcpShim.createForClient preserves upstream _meta inputHints on pro
 });
 
 test("ExplicitMcpShim HTTP transport rejects spoofed Host/Origin headers and handles IPv6 loopback", async () => {
-    const { startExplicitMcpShimHttp } = await import(
-        "../../src/provider/mcp/ShimTransports.js"
-    );
     const { request } = await import("node:http");
-    const client: UpstreamMcpClientLike = {
+    const client: ExplicitMcpClientLike = {
+        async initialize() {},
         async listTools() {
             return [];
         },
