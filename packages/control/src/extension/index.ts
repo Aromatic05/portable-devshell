@@ -1,3 +1,6 @@
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+
 import type {
     ExtensionControlPort,
     ExtensionRuntime,
@@ -50,6 +53,9 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
             configRegistry,
             loader,
             registry: new ExtensionRegistryStore(paths.registryFile),
+            shouldActivateEager: async (id) =>
+                id !== "access" ||
+                (await hasEnabledAccessEndpoints(paths.stateDirectory(id))),
         });
         this.changes = changes;
         this.#paths = paths;
@@ -83,4 +89,40 @@ export function createExtensionRuntime(
     options: ExtensionRuntimeOptions,
 ): ExtensionRuntime {
     return new ExtensionRuntimeState(options);
+}
+
+/**
+ * Avoid spawning the Access Extension runtime on Control startup when no
+ * tunnel endpoints are enabled. Invalid or unreadable state fails open so
+ * Access still activates and surfaces any configuration problem normally.
+ */
+async function hasEnabledAccessEndpoints(
+    stateDirectory: string,
+): Promise<boolean> {
+    let source: string;
+    try {
+        source = await readFile(join(stateDirectory, "config.json"), "utf8");
+    } catch (error) {
+        if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "ENOENT"
+        ) {
+            return false;
+        }
+        return true;
+    }
+    try {
+        const parsed = JSON.parse(source) as { endpoints?: unknown };
+        if (!Array.isArray(parsed?.endpoints)) return true;
+        return parsed.endpoints.some(
+            (entry) =>
+                typeof entry !== "object" ||
+                entry === null ||
+                (entry as { enabled?: unknown }).enabled === true,
+        );
+    } catch {
+        return true;
+    }
 }

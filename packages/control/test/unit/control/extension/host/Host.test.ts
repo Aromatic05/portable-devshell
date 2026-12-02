@@ -669,6 +669,48 @@ test("idle retirement failure is still drained before same-generation reactivati
     }
 });
 
+test("Extension host can defer eager startup activation when shouldActivateEager returns false", async () => {
+    const registry = new MemoryRegistry({
+        extensions: { access: { enabled: true, selectedGeneration: "a" } },
+        schemaVersion: 1,
+    });
+    const declared = { ...manifest("access", "a"), activation: "eager" as const };
+    let loaded = 0;
+    const host = new ExtensionHost({
+        registry,
+        shouldActivateEager: () => false,
+        loader: createLoader(
+            async () => {
+                loaded += 1;
+                return new ExtensionGeneration({
+                    generation: "a",
+                    manifest: declared,
+                    registrations: new ExtensionRegistrationSet([
+                        {
+                            binding: () => "ready",
+                            declaration: { id: "access", title: "access" },
+                            id: "access",
+                            pointId: "cli.native-commands",
+                        },
+                    ]),
+                    dispose: async () => {},
+                });
+            },
+            async () => declared,
+        ),
+    });
+    try {
+        await host.start();
+        assert.equal(loaded, 0);
+        assert.equal(host.listDeclarations("cli.native-commands").length, 1);
+        const leased = await host.acquireRegistration("cli.native-commands", "access");
+        leased.lease.release();
+        assert.equal(loaded, 1);
+    } finally {
+        await host.stop();
+    }
+});
+
 test("Extension eager startup fallback honors a lazy last-known-good activation policy", async () => {
     const registry = new MemoryRegistry({
         extensions: {

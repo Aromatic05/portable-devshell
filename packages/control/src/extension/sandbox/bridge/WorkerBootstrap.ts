@@ -3,7 +3,7 @@ import type { ResourceLimits } from "node:worker_threads";
 export const DEFAULT_EXTENSION_SANDBOX_RESOURCE_LIMITS: Readonly<ResourceLimits> =
     Object.freeze({
         maxOldGenerationSizeMb: 128,
-        maxYoungGenerationSizeMb: 32,
+        maxYoungGenerationSizeMb: 16,
         stackSizeMb: 4,
     });
 

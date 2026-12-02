@@ -54,6 +54,10 @@ export interface ExtensionHostOptions {
     configRegistry?: ConfigRegistry;
     loader: ExtensionGenerationLoader;
     registry: ExtensionRegistryPort;
+    shouldActivateEager?: (
+        id: string,
+        manifest: ExtensionManifest,
+    ) => boolean | Promise<boolean>;
 }
 
 export class ExtensionHost {
@@ -69,6 +73,7 @@ export class ExtensionHost {
     readonly #loader: ExtensionGenerationLoader;
     readonly #registry: ExtensionRegistryPort;
     readonly #retirement: ExtensionRetirementTracker;
+    readonly #shouldActivateEager?: ExtensionHostOptions["shouldActivateEager"];
     #mutationTail: Promise<void> = Promise.resolve();
     #registrySnapshot?: ExtensionRegistrySnapshot;
     #started = false;
@@ -80,6 +85,7 @@ export class ExtensionHost {
         this.#config = new ExtensionConfigPublisher(options.configRegistry);
         this.#loader = options.loader;
         this.#registry = options.registry;
+        this.#shouldActivateEager = options.shouldActivateEager;
         this.#retirement = new ExtensionRetirementTracker(
             (id, generation, error) =>
                 this.#recordFailure(id, generation, error, true),
@@ -103,7 +109,8 @@ export class ExtensionHost {
             for (const [id, entry] of entries) {
                 if (!entry.enabled) continue;
                 const catalog = this.#catalog.getExtension(id);
-                if (catalog?.manifest.activation !== "eager") continue;
+                if (catalog === undefined || !(await this.#wantsEagerActivation(id, catalog.manifest)))
+                    continue;
                 await this.#activateCatalogEntry(id, "eager").catch(
                     (error: unknown) => {
                         if (!this.#failures.has(id))
@@ -346,7 +353,7 @@ export class ExtensionHost {
                 lastKnownGoodGeneration: generation,
                 selectedGeneration: generation,
             };
-            if (enabled && candidate.manifest.activation === "eager") {
+            if (enabled && (await this.#wantsEagerActivation(id, candidate.manifest))) {
                 let runtime: ExtensionGeneration;
                 try {
                     runtime = await this.#loadCandidate(id, generation);
@@ -436,8 +443,10 @@ export class ExtensionHost {
             const entry = snapshot.extensions[id];
             if (entry === undefined) throw extensionNotFound(id);
             await this.#catalogEntry(id, { ...entry, enabled: true }, true);
+            const enabledCatalog = this.#catalog.getExtension(id);
             if (
-                this.#catalog.getExtension(id)?.manifest.activation === "eager"
+                enabledCatalog !== undefined &&
+                (await this.#wantsEagerActivation(id, enabledCatalog.manifest))
             ) {
                 await this.#activateCatalogEntry(id, "eager");
             }
@@ -1025,6 +1034,15 @@ export class ExtensionHost {
         };
         this.#failures.set(id, failure);
         if (!retirement) this.#runtimeFailures.set(id, failure);
+    }
+
+    async #wantsEagerActivation(
+        id: string,
+        manifest: ExtensionManifest,
+    ): Promise<boolean> {
+        if (manifest.activation !== "eager") return false;
+        if (this.#shouldActivateEager === undefined) return true;
+        return await this.#shouldActivateEager(id, manifest);
     }
 
     #requireRegistry(): ExtensionRegistrySnapshot {
