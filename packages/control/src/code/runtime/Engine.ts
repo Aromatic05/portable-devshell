@@ -9,9 +9,9 @@ import {
 } from "@portable-devshell/shared";
 import {
     EvalFlags,
-    newQuickJSWASMModuleFromVariant,
+    type QuickJSContext,
     type QuickJSHandle,
-    type QuickJSWASMModule,
+    type QuickJSRuntime,
 } from "quickjs-emscripten";
 
 import type { QuickJsEngineLimits } from "../Api.js";
@@ -22,6 +22,7 @@ import {
     resolveCodeEvalTimeoutMs,
 } from "../Timeout.js";
 import { AsyncScheduler } from "./AsyncScheduler.js";
+import { QuickJsModuleCache, type QuickJsModuleLease } from "./ModuleCache.js";
 import {
     installHostPrimitives,
     type QuickJsHostBridge,
@@ -62,19 +63,7 @@ export interface QuickJsEvalOutput {
     readonly value?: JsonValue;
 }
 
-let cachedModulePromise: Promise<QuickJSWASMModule> | undefined;
-
-async function loadQuickJsModule(): Promise<QuickJSWASMModule> {
-    if (cachedModulePromise === undefined) {
-        cachedModulePromise = newQuickJSWASMModuleFromVariant(
-            import("@jitl/quickjs-ng-wasmfile-release-sync") as never,
-        ).catch((error: unknown) => {
-            cachedModulePromise = undefined;
-            throw error;
-        });
-    }
-    return await cachedModulePromise;
-}
+const moduleCache = new QuickJsModuleCache();
 
 export class QuickJsEngine {
     readonly #limits: QuickJsEngineLimits;
@@ -119,19 +108,9 @@ export class QuickJsEngine {
         }, timeoutMs);
         timer.unref?.();
 
-        const module = await loadQuickJsModule();
-        const runtime = module.newRuntime();
-        runtime.setMemoryLimit(limits.maxMemoryBytes);
-        runtime.setMaxStackSize(limits.maxStackBytes);
-        runtime.setInterruptHandler(() => {
-            if (Date.now() >= deadlineMs) {
-                timedOut = true;
-                return true;
-            }
-            return timedOut || cancelled;
-        });
-
-        const vm = runtime.newContext();
+        let lease: QuickJsModuleLease | undefined;
+        let runtimeForCleanup: QuickJSRuntime | undefined;
+        let contextForCleanup: QuickJSContext | undefined;
         let jsonParseHandle: QuickJSHandle | undefined;
         let scheduler: AsyncScheduler | undefined;
         const logs: CodeLogEntry[] = [];
@@ -155,6 +134,18 @@ export class QuickJsEngine {
         };
 
         try {
+            lease = await moduleCache.acquire();
+            const runtime = runtimeForCleanup = lease.module.newRuntime();
+            runtime.setMemoryLimit(limits.maxMemoryBytes);
+            runtime.setMaxStackSize(limits.maxStackBytes);
+            runtime.setInterruptHandler(() => {
+                if (Date.now() >= deadlineMs) {
+                    timedOut = true;
+                    return true;
+                }
+                return timedOut || cancelled;
+            });
+            const vm = contextForCleanup = runtime.newContext();
             const jsonGlobal = vm.getProp(vm.global, "JSON");
             try {
                 jsonParseHandle = vm.getProp(jsonGlobal, "parse");
@@ -305,10 +296,25 @@ export class QuickJsEngine {
                     new Error("Code execution finished."),
                 );
             }
-            scheduler?.dispose();
-            if (jsonParseHandle?.alive) jsonParseHandle.dispose();
-            vm.dispose();
-            runtime.dispose();
+            let clean = false;
+            try {
+                try {
+                    scheduler?.dispose();
+                } finally {
+                    try {
+                        if (jsonParseHandle?.alive) jsonParseHandle.dispose();
+                    } finally {
+                        try {
+                            contextForCleanup?.dispose();
+                        } finally {
+                            runtimeForCleanup?.dispose();
+                        }
+                    }
+                }
+                clean = true;
+            } finally {
+                lease?.release(!clean);
+            }
         }
     }
 }
