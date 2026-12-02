@@ -27,6 +27,21 @@ test("core status reports degraded Hosts separately from Control readiness", asy
     assert.equal((result as { ready: boolean }).ready, true);
     assert.equal((result as { degraded: boolean }).degraded, true);
     assert.deepEqual((result as { degradedServices: string[] }).degradedServices, ["mcpapp", "web", "extension:comment"]);
+    assert.equal("sandboxEnabled" in (result as Record<string, unknown>), false);
+});
+
+test("core status explicitly reports disabled extension sandbox", async () => {
+    const routes = new ControlRouteRegistry({
+        instances: new InstanceRegistry([]),
+        overview: createTestOverview(),
+        sandboxEnabled: false,
+        shutdown() {},
+    });
+    const control = routes.hosts().find((host) => host.host === "@control")!;
+    const status = control.ports.find((port) => port.name === "server")!
+        .operations.find((entry) => entry.name === "status")!.handle;
+    const result = await status({ id: "status", name: "status", payload: {} }, createContext("@control"));
+    assert.equal((result as { sandboxEnabled?: boolean }).sandboxEnabled, false);
 });
 
 test("artifact.startTransfer accepts an explicit source instance", async () => {

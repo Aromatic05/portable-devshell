@@ -7,9 +7,11 @@ import {
 } from "@portable-devshell/shared";
 
 import { Control } from "../Control.js";
+import { ControlFactory } from "../Factory.js";
 
 export interface ControlDaemonOptions {
     homeDirectory?: string;
+    noSandbox?: boolean;
     logger?: ControlLogger;
     pidFile?: ControlPidFile;
     control?: Control;
@@ -33,6 +35,7 @@ export class ControlDaemon {
         this.#control =
             options.control ??
             new Control({
+                ...(options.noSandbox === true ? { factory: new ControlFactory({ extensionSandbox: false }) } : {}),
                 homeDirectory: options.homeDirectory,
                 startupDiagnostic: writeStartupDiagnostic,
                 xdgRuntimeDir: options.xdgRuntimeDir,
@@ -115,7 +118,12 @@ export function controlDaemonModulePath(): string {
 }
 
 async function main(): Promise<void> {
-    const daemon = new ControlDaemon();
+    const args = process.argv.slice(2);
+    if (args.length !== 0 && !(args.length === 1 && args[0] === "--no-sandbox"))
+        throw new Error("Unknown Control daemon arguments.");
+    const noSandbox = args[0] === "--no-sandbox";
+    if (noSandbox) console.warn("Extension Sandbox disabled: extensions execute with Control process privileges.");
+    const daemon = new ControlDaemon({ noSandbox });
     const stopAndExit = () => {
         void daemon.stop().then(
             () => process.exit(0),

@@ -58,11 +58,13 @@ import { ReverseIngress } from "./server/reverse/Ingress.js";
 export interface ControlFactoryOptions {
     builtinExtensionSources?: readonly BuiltinExtensionSource[];
     mcpFactory?: McpRuntimeFactory;
+    extensionSandbox?: boolean;
 }
 
 export class ControlFactory {
     readonly #builtinExtensionSources: readonly BuiltinExtensionSource[];
     readonly #mcpFactory: McpRuntimeFactory;
+    readonly #extensionSandbox: boolean;
 
     constructor(options: ControlFactoryOptions = {}) {
         this.#builtinExtensionSources = Object.freeze([
@@ -70,6 +72,7 @@ export class ControlFactory {
                 readBuiltinExtensionSources()),
         ]);
         this.#mcpFactory = options.mcpFactory ?? new McpRuntimeFactory();
+        this.#extensionSandbox = options.extensionSandbox !== false;
     }
 
     async create(options: {
@@ -229,6 +232,7 @@ export class ControlFactory {
                 }
             };
             const extensions = createExtensionRuntime({
+                sandboxEnabled: this.#extensionSandbox,
                 configRegistry: options.config.registry,
                 pathOptions: {
                     homeDirectory: options.homeDirectory,
@@ -502,6 +506,7 @@ export class ControlFactory {
                 configEditor,
                 contexts: state.contexts,
                 debug: state.debug,
+                extensionSandbox: this.#extensionSandbox,
                 extensions: state.extensions,
                 instanceCreate,
                 instanceEditor,

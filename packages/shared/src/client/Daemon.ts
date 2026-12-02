@@ -31,6 +31,7 @@ export interface ControlDaemonLaunchOptions {
     daemonModulePath: string;
     env?: NodeJS.ProcessEnv;
     homeDirectory?: string;
+    noSandbox?: boolean;
     spawnFunction?: (
         command: string,
         args: string[],
@@ -51,6 +52,7 @@ interface ControlLifecycleStatus {
      */
     ready: boolean;
     running: boolean;
+    sandboxEnabled?: boolean;
 }
 
 export type ControlProcessIdentity = "control" | "other" | "unknown";
@@ -117,6 +119,7 @@ export class ControlDaemonLauncher {
                 [
                     ...collectNodeLaunchArgs(process.execArgv, env.NODE_OPTIONS),
                     options.daemonModulePath,
+                    ...(options.noSandbox === true ? ["--no-sandbox"] : []),
                 ],
                 {
                     detached: true,
@@ -252,6 +255,7 @@ export class ControlLifecycleManager {
             daemonModulePath: options.daemonModulePath,
             env: options.env,
             homeDirectory: options.homeDirectory,
+            noSandbox: options.noSandbox,
             spawnFunction: options.spawnFunction,
             startupLogPath: this.#startupLogPath,
             xdgRuntimeDir: options.xdgRuntimeDir,
@@ -272,9 +276,12 @@ export class ControlLifecycleManager {
         );
     }
 
-    async start(): Promise<ControlLifecycleStatus> {
+    async start(options: { noSandbox?: boolean } = {}): Promise<ControlLifecycleStatus> {
         return await this.#lifecycleLock.runExclusive(async () => {
             const current = (await this.#probeStatus()).status;
+            const noSandbox = options.noSandbox ?? this.#launchOptions.noSandbox ?? false;
+            if (current.running && noSandbox)
+                throw new Error("Control is already running. Use devshell restart --no-sandbox to change its launch mode.");
             if (current.running && current.ready) {
                 return current;
             }
@@ -307,6 +314,7 @@ export class ControlLifecycleManager {
             const child = ControlDaemonLauncher.spawnDetached({
                 ...this.#launchOptions,
                 daemonModulePath,
+                noSandbox,
             });
             const pid = child.pid;
             if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 0) {
@@ -415,6 +423,9 @@ export class ControlLifecycleManager {
                     pid: reportedPid ?? recordedPid,
                     ready: readReady(result),
                     running: true,
+                    ...(result.sandboxEnabled === false
+                        ? { sandboxEnabled: false }
+                        : {}),
                 },
                 verifiedPid: reportedPid,
             };

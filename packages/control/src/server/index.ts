@@ -49,6 +49,7 @@ export interface ControlServerOptions {
     configEditor: ConfigEditorCoordinator;
     contexts: ContextRuntime;
     debug: DebugRuntime;
+    extensionSandbox?: boolean;
     extensions: ExtensionRuntime;
     instanceCreate: InstanceCreateCoordinator;
     instanceEditor: InstanceEditorCoordinator;
@@ -167,6 +168,7 @@ export class ControlServer {
             }),
             restart: options.restart,
             reverse: this.#reverseCredentials,
+            ...(options.extensionSandbox === false ? { sandboxEnabled: false } : {}),
             shutdown: options.shutdown,
             tuiPages,
             webApplications,

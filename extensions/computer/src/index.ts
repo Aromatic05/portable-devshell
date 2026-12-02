@@ -434,6 +434,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
 }
 
 export async function deactivate(): Promise<void> {
-    await runtime?.retire();
+    const computer = runtime;
     runtime = undefined;
+    await computer?.retire();
 }

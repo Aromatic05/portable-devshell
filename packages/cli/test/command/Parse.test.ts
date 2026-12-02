@@ -20,6 +20,15 @@ test("CliParser parses Task 11 command fixture", async () => {
     }
 });
 
+test("CliParser accepts explicit no-sandbox launch mode only for start and restart", () => {
+    const parser = new CliParser();
+    assert.deepEqual(parser.parse(["start", "--no-sandbox"]), { kind: "control.start", noSandbox: true });
+    assert.deepEqual(parser.parse(["restart", "--no-sandbox"]), { kind: "control.restart", noSandbox: true });
+    assert.deepEqual(parser.parse(["start"]), { kind: "control.start" });
+    assert.deepEqual(parser.parse(["restart"]), { kind: "control.restart" });
+    assert.throws(() => parser.parse(["stop", "--no-sandbox"]));
+});
+
 test("CliParser parses init as a built-in first-run command", () => {
     const parser = new CliParser();
     assert.deepEqual(parser.parse(["init"]), { kind: "init" });

@@ -46,6 +46,7 @@ export interface ServerRouteModuleOptions {
     instanceCount(): number;
     ready(): boolean;
     restart?: () => Promise<void> | void;
+    sandboxEnabled?: boolean;
     shutdown(): Promise<void> | void;
 }
 
@@ -68,6 +69,9 @@ export function createServerRouteModule(
                 ok: true,
                 pid: process.pid,
                 ready: options.ready(),
+                ...(options.sandboxEnabled === false
+                    ? { sandboxEnabled: false }
+                    : {}),
             };
         },
         shutdown: (_request, context) => {
@@ -117,6 +121,7 @@ export interface ControlRouteRegistryOptions {
     overview: OperationalOverviewApi;
     restart?: () => Promise<void> | void;
     reverse?: ReverseCredentials;
+    sandboxEnabled?: boolean;
     shutdown(): Promise<void> | void;
     tuiPages?: TuiPagePort;
     webApplications?: WebApplicationCatalogPort;
@@ -179,6 +184,7 @@ export class ControlRouteRegistry {
                             this.#options.instances.list().length,
                         ready: this.#options.controlReady ?? (() => true),
                         restart: this.#options.restart,
+                        sandboxEnabled: this.#options.sandboxEnabled,
                         shutdown: this.#options.shutdown,
                     }),
                     ...(this.#options.debug === undefined

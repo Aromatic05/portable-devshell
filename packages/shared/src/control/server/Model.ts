@@ -24,4 +24,5 @@ export interface ControlServerStatus {
     instanceCount: number;
     ok: boolean;
     pid?: number;
+    sandboxEnabled?: boolean;
 }

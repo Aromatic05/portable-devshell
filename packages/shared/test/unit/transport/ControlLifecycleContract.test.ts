@@ -127,6 +127,23 @@ test("control daemon launcher preserves explicit heap sizing in NODE_OPTIONS", a
     } finally { await rm(root, { force: true, recursive: true }); }
 });
 
+test("control daemon launcher forwards the explicit no-sandbox option after the module path", async () => {
+    const root = await createTestTempDirectory("shared-no-sandbox-launcher");
+    try {
+        let args: string[] = [];
+        ControlDaemonLauncher.spawnDetached({
+            daemonModulePath: "/app/ControlDaemon.js",
+            noSandbox: true,
+            startupLogPath: resolve(root, "control.startup.log"),
+            spawnFunction(_command, launchArgs) {
+                args = launchArgs;
+                return Object.assign(new EventEmitter(), { unref() {} }) as never;
+            },
+        });
+        assert.deepEqual(args.slice(-2), ["/app/ControlDaemon.js", "--no-sandbox"]);
+    } finally { await rm(root, { force: true, recursive: true }); }
+});
+
 test("control lifecycle start is idempotent and stop tolerates the shutdown socket race", async () => {
     let running = false;
     let spawnCount = 0;

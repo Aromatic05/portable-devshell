@@ -37,6 +37,7 @@ export interface ExtensionGenerationActivatorOptions {
     hostModuleResolver?: ExtensionHostModuleResolver;
     importer?: (url: string) => Promise<unknown>;
     points: ExtensionPointRegistry;
+    sandboxEnabled?: boolean;
     sandboxFactory?: (
         options: ExtensionSandboxHostOptions,
     ) => ExtensionSandboxHost;
@@ -68,7 +69,9 @@ export class ExtensionGenerationActivator {
     constructor(options: ExtensionGenerationActivatorOptions) {
         this.#hostModuleResolver =
             options.hostModuleResolver ?? sharedExtensionHostModuleResolver();
-        this.#importer = options.importer;
+        this.#importer = options.importer ?? (options.sandboxEnabled === false
+            ? (url) => import(url)
+            : undefined);
         this.#points = options.points;
         this.#sandboxFactory =
             options.sandboxFactory ??

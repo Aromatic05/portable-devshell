@@ -44,6 +44,7 @@ import type { ExtensionRegistrationLease } from "../Api.js";
 
 export interface ExtensionGenerationLoader {
     readonly points: ExtensionPointRegistry;
+    readonly sandboxEnabled?: boolean;
     load(id: string, generation: string): Promise<ExtensionGeneration>;
     readManifest(id: string, generation: string): Promise<ExtensionManifest>;
 }
@@ -785,6 +786,21 @@ export class ExtensionHost {
         id: string,
         generation: string,
     ): Promise<ExtensionGeneration> {
+        if (this.#loader.sandboxEnabled === false) {
+            // Native ESM module instances are shared for an immutable code
+            // directory. Never overlap two activations of the same module.
+            const active = this.#active.get(id);
+            const retired = this.#retirement.list(id).filter((entry) => entry.generation === generation);
+            if ((active?.generation === generation && active.inFlight !== 0) ||
+                retired.some((entry) => entry.inFlight !== 0)) {
+                throw new Error(`Extension ${id} generation ${generation} is still in use; retry after its leases are released in no-sandbox mode.`);
+            }
+            if (active?.generation === generation) {
+                this.#active.delete(id);
+                await this.#retirement.retire(id, active);
+            }
+            if (retired.length !== 0) await this.#retirement.waitForDrain(id, generation);
+        }
         // A failed idle disposal must be reclaimed before reusing the same
         // generation-owned paths, even if the extension was disabled in between.
         if (this.#retirement.hasFailedIdleDisposal(id, generation)) {

@@ -503,6 +503,10 @@ ExtensionActivation contribution object
 
 ## Host dependencies 与 sandbox
 
+默认使用独立 Worker Sandbox。对完全信任的 Extension，可以在启动 Control 时显式使用 `devshell start --no-sandbox` 或 `devshell restart --no-sandbox`，让 Extension 在 Control 主 Isolate 中执行，复用 Node.js 模块并直接调用 binding。该选项只作用于本次 Control 进程；下次不带选项启动或重启时恢复默认 Sandbox。已运行的 Control 不会因 `start --no-sandbox` 被隐式切换。
+
+此模式不提供 Extension Worker 的权限限制、独立内存限制、强制终止和故障隔离。Capability、registration、generation-owned resource 与 lease 生命周期保持有效，但不能作为进程内不受信任代码的安全边界。Node.js 的原生 ESM 缓存会保留已导入的模块；相同 generation 的 reload 必须先完成旧 runtime 的退役，存在 lease 时拒绝重载并允许稍后重试，而不是让共享模块状态的两个 runtime 并存。若旧 runtime 退役后重新激活失败，该 Extension 会保持未激活状态直至后续重试或激活成功。模块级状态是否恢复由 Extension 的 `deactivate`/`activate` 契约决定；若需彻底清除模块缓存，应重启 Control。该开关不改变目标 Worker 的 `execution.sandbox` 或 Code Mode 的 QuickJS 隔离。
+
 `hostDependencies` 是共享宿主 dependency tree 的显式 bare-package contract。Extension 先从自己的 immutable generation 解析模块；只有显式声明的 package root 才允许回落到宿主共享依赖。
 
 `@portable-devshell/extension` 及其公开 domain subpath 是 Host 提供的 public SDK。其他 `@portable-devshell/*` internal package 不通过 `hostDependencies` 暴露；`.dsext` 也不能携带私有 `node_modules` 来建立第二套 package tree。

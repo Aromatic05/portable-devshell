@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CliRenderError } from "../../src/app/Failure.js";
-import { executeControlLifecycle } from "../../src/command/control/server/Lifecycle.js";
+import {
+    executeControlLifecycle,
+    renderControlStatus,
+} from "../../src/command/control/server/Lifecycle.js";
 
 test("restart of incompatible running Control offers recovery without stopping services", async () => {
     const calls: string[] = [];
@@ -23,6 +26,41 @@ test("restart of incompatible running Control offers recovery without stopping s
         return true;
     });
     assert.deepEqual(calls, ["status"]);
+});
+
+test("explicit no-sandbox is passed to the Control launch for start and restart", async () => {
+    for (const kind of ["control.start", "control.restart"] as const) {
+        const launches: unknown[] = [];
+        const status = { running: false, instanceCount: 0 };
+        await executeControlLifecycle({ kind, noSandbox: true }, {
+            async lifecycle() { return {
+                async status() { return status; },
+                async stop() { return status; },
+                async start(options: unknown) {
+                    launches.push(options);
+                    return { ...status, running: true };
+                },
+            }; },
+            writeValue() {},
+        } as never);
+        assert.deepEqual(launches, [{ noSandbox: true }]);
+    }
+});
+
+test("renderControlStatus shows sandbox disabled only when Control runs without sandbox", () => {
+    assert.equal(
+        renderControlStatus({ instanceCount: 1, pid: 42, running: true }),
+        "control: running\npid: 42\ninstances: 1\n",
+    );
+    assert.equal(
+        renderControlStatus({
+            instanceCount: 1,
+            pid: 42,
+            running: true,
+            sandboxEnabled: false,
+        }),
+        "control: running\npid: 42\ninstances: 1\nsandbox: disabled\n",
+    );
 });
 
 test("restart preserves unrelated negotiation failures", async () => {

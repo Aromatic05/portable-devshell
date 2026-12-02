@@ -4,6 +4,7 @@ export interface CliRenderedControlStatus {
     instanceCount: number;
     pid?: number;
     running: boolean;
+    sandboxEnabled?: boolean;
 }
 
 export function renderControlStatus(status: CliRenderedControlStatus): string {
@@ -18,6 +19,9 @@ export function renderControlStatus(status: CliRenderedControlStatus): string {
     }
 
     lines.push(`instances: ${status.instanceCount}`);
+    if (status.sandboxEnabled === false) {
+        lines.push("sandbox: disabled");
+    }
     return `${lines.join("\n")}\n`;
 }
 
@@ -30,13 +34,9 @@ import type { CliDispatchContext } from "../../Dispatch.js";
 
 export interface CliLifecycleManagerLike {
     logs(): Promise<string>;
-    start(): Promise<{ instanceCount: number; pid?: number; running: boolean }>;
-    status(): Promise<{
-        instanceCount: number;
-        pid?: number;
-        running: boolean;
-    }>;
-    stop(): Promise<{ instanceCount: number; pid?: number; running: boolean }>;
+    start(options?: { noSandbox?: boolean }): Promise<CliRenderedControlStatus>;
+    status(): Promise<CliRenderedControlStatus>;
+    stop(): Promise<CliRenderedControlStatus>;
 }
 
 export async function executeControlLifecycle(
@@ -45,7 +45,8 @@ export async function executeControlLifecycle(
 ): Promise<boolean> {
     switch (command.kind) {
         case "control.start": {
-            const status = await (await context.lifecycle()).start();
+            const lifecycle = await context.lifecycle();
+            const status = await lifecycle.start(command.noSandbox === true ? { noSandbox: true } : undefined);
             context.writeValue(status, renderControlStatus(status));
             return true;
         }
@@ -93,7 +94,7 @@ export async function executeControlLifecycle(
                 )
                 : [];
             await lifecycle.stop();
-            const status = await lifecycle.start();
+            const status = await lifecycle.start(command.noSandbox === true ? { noSandbox: true } : undefined);
             if (restore.length > 0) {
                 await context.clients.reconnect?.();
                 await context.negotiate();

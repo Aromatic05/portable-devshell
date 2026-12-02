@@ -45,9 +45,11 @@ export class ExtensionLoader {
     ) => ExtensionLogger;
     readonly #paths: ExtensionPathLayout;
     readonly points: ExtensionPointRegistry;
+    readonly sandboxEnabled: boolean;
     readonly #runtimeRoots = new Map<string, Promise<void>>();
 
     constructor(options: ExtensionLoaderOptions) {
+        this.sandboxEnabled = options.sandboxEnabled !== false;
         this.#activator = new ExtensionGenerationActivator(options);
         this.#capabilities = new ExtensionCapabilityAssembler(options);
         this.#loggerFactory =

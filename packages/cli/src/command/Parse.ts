@@ -75,8 +75,8 @@ export type CliParsedCommand =
     | { kind: "debug.release"; patchId: string }
     | { kind: "debug.unload"; patchId: string }
     | { kind: "control.logs" }
-    | { kind: "control.restart" }
-    | { kind: "control.start" }
+    | { kind: "control.restart"; noSandbox?: true }
+    | { kind: "control.start"; noSandbox?: true }
     | { kind: "control.status" }
     | { kind: "control.stop" }
     | { kind: "tui" }
@@ -131,8 +131,12 @@ export class CliParser {
             case "-h":
                 return expectNoExtra(argv, { kind: "help" });
             case "start":
+                if (argv.length === 2 && argv[1] === "--no-sandbox")
+                    return { kind: "control.start", noSandbox: true };
                 return expectNoExtra(argv, { kind: "control.start" });
             case "restart":
+                if (argv.length === 2 && argv[1] === "--no-sandbox")
+                    return { kind: "control.restart", noSandbox: true };
                 return expectNoExtra(argv, { kind: "control.restart" });
             case "stop":
                 return expectNoExtra(argv, { kind: "control.stop" });

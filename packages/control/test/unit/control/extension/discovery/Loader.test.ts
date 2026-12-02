@@ -25,6 +25,8 @@ import {
 } from "../../../../../src/extension/discovery/Loader.ts";
 import type { ExtensionWorkerRuntime } from "../../../../../src/extension/api/cap/index.ts";
 import { ExtensionPathLayout } from "../../../../../src/extension/state/Layout.ts";
+import { ExtensionRegistryStore } from "../../../../../src/extension/state/Store.ts";
+import { ExtensionHost } from "../../../../../src/extension/host/index.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
 
 const testInstanceRuntime: InstanceRuntimeTransport = {
@@ -170,6 +172,56 @@ test("Extension loader reads and validates a generation manifest without activat
     );
     await assert.rejects(access(harness.paths.dataDirectory(id)));
     await assert.rejects(access(harness.paths.stateDirectory(id)));
+});
+
+test("explicit no-sandbox runs native ESM on the main thread and retires before same-generation reactivation", async (t) => {
+    const harness = await createHarness();
+    t.after(harness.cleanup);
+    const { id, generation } = await harness.writeGeneration({
+        extensions: { "cli.native-commands": [{ id: "example", title: "Example" }] },
+    });
+    await writeFile(join(harness.paths.generationDirectory(id, generation), "extension.mjs"), `
+        import { isMainThread } from "node:worker_threads";
+        import { nativeCommands } from "@portable-devshell/extension/cli";
+        let active = false;
+        let activations = 0;
+        export function activate(context) {
+            if (active) throw new Error("overlapping activation");
+            active = true;
+            activations++;
+            context.register(nativeCommands, "example", async () => ({kind: "json", value: {isMainThread, activations}}));
+        }
+        export function deactivate() { active = false; }
+    `);
+    const loader = new ExtensionLoader({
+        readToolCalls: async () => [],
+        sandboxEnabled: false,
+        sandboxFactory: () => { throw new Error("sandbox must not be constructed"); },
+        instanceRuntime: () => testInstanceRuntime,
+        instances: new InstanceRegistry([]),
+        paths: harness.paths,
+        points: createControlExtensionPointRegistry(),
+    });
+    const registry = new ExtensionRegistryStore(harness.paths.registryFile);
+    await registry.write({ extensions: { [id]: { enabled: true, selectedGeneration: generation } }, schemaVersion: 1 });
+    const host = new ExtensionHost({ loader, registry });
+    await host.start();
+    const call = async (registration: { binding: unknown }) =>
+        await (registration.binding as () => Promise<unknown>)();
+    try {
+        const first = await host.acquireRegistration("cli.native-commands", id);
+        try {
+            assert.deepEqual(await call(first.registration), { kind: "json", value: { isMainThread: true, activations: 1 } });
+            await assert.rejects(host.reload(id), /still in use/u);
+            assert.equal(first.lease.retirementSignal.aborted, false);
+        } finally { first.lease.release(); }
+        await host.reload(id);
+        const second = await host.acquireRegistration("cli.native-commands", id);
+        try {
+            assert.deepEqual(await call(second.registration), { kind: "json", value: { isMainThread: true, activations: 2 } });
+            assert.equal(first.lease.retirementSignal.aborted, true);
+        } finally { second.lease.release(); }
+    } finally { await host.stop(); }
 });
 
 test("Extension loader returns a ready invisible candidate with narrow immutable Extension context", async (t) => {
