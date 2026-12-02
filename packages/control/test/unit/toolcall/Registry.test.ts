@@ -67,6 +67,43 @@ test("ToolCallRegistry validates namespace groups", () => {
     );
 });
 
+test("ToolCallRegistry point lookup preserves scope, catalog visibility and snapshot isolation", () => {
+    const registry = createToolCallRegistry();
+    const global = registry.registerAll([environInfo]);
+    const scoped = registry.register("local", [bashRun]);
+    const source = catalogSource("local");
+    const changes = changeHub();
+    const stop = installInstanceToolDefinitions({
+        changes,
+        hooks: registry,
+        instances: existingInstances(() => [source.instance]),
+    });
+    const worker = source.toolDefinitions.register([fileRead]);
+    try {
+        for (const instance of ["local", "remote"])
+            for (const name of [environInfo.name, bashRun.name, fileRead.name, "file_missing"])
+                assert.deepEqual(registry.get(instance, name), registry.list(instance).find((entry) => entry.definition.name === name));
+        const result = registry.get("local", "environ_info")!;
+        result.definition.description = "changed";
+        assert.equal(registry.get("local", "environ_info")?.definition.description, environInfo.description);
+        const fallback = registry.get("local", "file_read")!;
+        fallback.definition.description = "changed";
+        assert.equal(registry.get("local", "file_read")?.definition.description, fileRead.description);
+        source.setMcpEnabled(false);
+        assert.equal(registry.get("local", "file_read"), undefined);
+        assert.equal(registry.get("local", "bash_run")?.scope, "local");
+        scoped.dispose();
+        assert.equal(registry.get("local", "bash_run"), undefined);
+        assert.throws(() => registry.get("*", "bash_run"), /instance scope/iu);
+    } finally {
+        worker.dispose();
+        stop();
+        scoped.dispose();
+        global.dispose();
+        source.runtime.close();
+    }
+});
+
 test("instance catalog bridge projects catalogs and follows refresh", () => {
     const registry = createToolCallRegistry();
     const control = registry.registerAll([environInfo]);

@@ -123,6 +123,12 @@ export class McpEndpointCatalog {
         return entry !== undefined && this.#allowsEntry(entry) ? entry : undefined;
     }
 
+    selectForCall(toolName: string): { entry: McpToolSourceEntry; instanceRoutingEnabled: boolean } | undefined {
+        const entry = this.getEntry(toolName);
+        if (entry === undefined) return undefined;
+        return { entry, instanceRoutingEnabled: this.#instanceRoutingEnabled() };
+    }
+
     #allowsEntry(entry: McpToolSourceEntry): boolean {
         const name = entry.definition.name;
         if (this.#policy.stateless)

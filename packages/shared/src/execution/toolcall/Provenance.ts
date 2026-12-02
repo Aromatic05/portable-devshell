@@ -44,6 +44,7 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
     #archiveInitializePromise?: Promise<void>;
     #initialized = false;
     #initializePromise?: Promise<void>;
+    #oldestHotRecordedAtMs = Number.POSITIVE_INFINITY;
     #mutation: Promise<void> = Promise.resolve();
 
     constructor(
@@ -101,11 +102,7 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
                 encoding: "utf8",
                 mode: 0o600,
             });
-            if (this.#initialized)
-                this.#hotRecords.set(
-                    provenanceKey(record.instance, record.callId),
-                    stored,
-                );
+            if (this.#initialized) this.#rememberHotRecord(stored);
             await this.#rotateIfNeeded();
         });
         this.#mutation = operation.catch(() => undefined);
@@ -181,10 +178,7 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
             allowIncompleteTail: true,
         }).filter((record) => Date.parse(record.recordedAt) >= cutoff);
         for (const record of records) {
-            this.#hotRecords.set(
-                provenanceKey(record.instance, record.callId),
-                record,
-            );
+            this.#rememberHotRecord(record);
         }
         const compacted = serializeRecords([...this.#hotRecords.values()]);
         if (compacted !== source)
@@ -196,14 +190,28 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
         await this.#rotateIfNeeded();
     }
 
+    #rememberHotRecord(record: StoredToolCallProvenance): void {
+        this.#hotRecords.set(provenanceKey(record.instance, record.callId), record);
+        // A replacement may leave this lower bound conservative, which is safe:
+        // the next actual retention scan will recompute it.
+        this.#oldestHotRecordedAtMs = Math.min(this.#oldestHotRecordedAtMs, Date.parse(record.recordedAt));
+    }
+
     async #pruneHotRetention(): Promise<void> {
         const cutoff = this.#now() - this.#retentionMs;
+        if (this.#oldestHotRecordedAtMs >= cutoff) return;
         let changed = false;
+        let oldest = Number.POSITIVE_INFINITY;
         for (const [key, record] of this.#hotRecords) {
-            if (Date.parse(record.recordedAt) >= cutoff) continue;
+            const recordedAtMs = Date.parse(record.recordedAt);
+            if (recordedAtMs >= cutoff) {
+                oldest = Math.min(oldest, recordedAtMs);
+                continue;
+            }
             this.#hotRecords.delete(key);
             changed = true;
         }
+        this.#oldestHotRecordedAtMs = oldest;
         if (!changed) return;
         await writeFile(
             this.#filePath,
@@ -235,6 +243,7 @@ export class ToolCallProvenanceStore implements ToolCallProvenanceApi {
         await this.#archive.append(records);
         await truncate(this.#filePath, 0);
         this.#hotRecords.clear();
+        this.#oldestHotRecordedAtMs = Number.POSITIVE_INFINITY;
     }
 
     async #initializeArchive(): Promise<void> {

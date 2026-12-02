@@ -201,9 +201,23 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         instance: string,
         toolName: string,
     ): ToolCallDefinitionEntry | undefined {
-        return this.list(instance).find(
-            (entry) => entry.definition.name === toolName,
-        );
+        validateInstance(instance);
+        for (const registration of this.#registrations.values()) {
+            if (
+                registration.scope !== allToolCallInstances &&
+                registration.scope !== instance
+            )
+                continue;
+            const definition = registration.definitions.get(toolName);
+            if (definition !== undefined)
+                return { definition: structuredClone(definition), scope: registration.scope };
+        }
+        const source = this.#bindings.get(instance)?.instance;
+        if (!source?.config.mcpEnabled) return undefined;
+        const definition = source.toolDefinitions.list().find((entry) => entry.name === toolName);
+        return definition === undefined
+            ? undefined
+            : { definition: structuredClone(definition), scope: instance };
     }
 
     #registerHook(install: HookRegistration["install"]): () => void {

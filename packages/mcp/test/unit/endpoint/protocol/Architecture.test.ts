@@ -78,6 +78,29 @@ test("catalog scopes current tool definitions and injects routing only when enab
     assert.equal(catalog.getTool("bash_run")?.name, "bash_run");
 });
 
+test("dispatch resolves one current tool without listing the full catalog", async () => {
+    const source = new TestToolSource();
+    const registration = source.register("*", [bootstrapTool]);
+    const calls: string[] = [];
+    const dispatch = new McpEndpointDispatch({
+        catalog: new McpEndpointCatalog({
+            instanceName: "alpha",
+            source: {
+                list() { throw new Error("A single ToolCall must not list the catalog."); },
+                get: (instance, name) => source.get(instance, name),
+            },
+        }),
+        context: { async resolve() { throw new Error("Bootstrap must not resolve Context."); } },
+        instanceName: "alpha",
+        tools: { async call(_instance, name) { calls.push(name); return {}; } },
+    });
+    const request = { principal: "user-alpha", requestId: "request-point-lookup" };
+    assert.deepEqual(await dispatch.callTool("environ_info", {}, request), {});
+    registration.dispose();
+    await assert.rejects(dispatch.callTool("environ_info", {}, request), /not exposed/iu);
+    assert.deepEqual(calls, ["environ_info"]);
+});
+
 test("bootstrap calls use the shared ToolCall API without resolving Context", async () => {
     const source = new TestToolSource();
     source.register("*", [bootstrapTool]);

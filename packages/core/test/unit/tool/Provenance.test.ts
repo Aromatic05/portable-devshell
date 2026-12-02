@@ -320,6 +320,36 @@ test("tool call provenance retention removes expired hot and cold records", asyn
     }
 });
 
+test("initialized hot provenance prunes only expired records at the retention boundary", async () => {
+    const root = await createTestTempDirectory("tool-call-provenance-hot-retention");
+    const path = join(root, "hot.jsonl");
+    const day = 24 * 60 * 60 * 1000;
+    const initial = Date.parse("2026-09-01T00:00:00.000Z");
+    let now = initial;
+    try {
+        const store = createToolCallProvenanceRuntime(path, { now: () => now, retentionDays: 7 });
+        await store.warmup();
+        const record = (callId: string) => store.record({ callId, instance: "alpha", purpose: callId });
+        await record("old");
+        now += day;
+        await record("newer");
+        now = initial + 7 * day;
+        await record("boundary");
+        assert.match(await readFile(path, "utf8"), /"callId":"old"/u);
+        now++;
+        await record("after-boundary");
+        const hot = await readFile(path, "utf8");
+        assert.doesNotMatch(hot, /"callId":"old"/u);
+        assert.match(hot, /"callId":"newer"/u);
+        assert.match(hot, /"callId":"boundary"/u);
+        now = initial + 8 * day + 1;
+        await record("after-next-boundary");
+        assert.doesNotMatch(await readFile(path, "utf8"), /"callId":"newer"/u);
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
 test("tool call provenance cold budget evicts oldest archives", async () => {
     const root = await createTestTempDirectory("tool-call-provenance-budget");
     const filePath = join(root, "tool-call-provenance.jsonl");

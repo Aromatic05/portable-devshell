@@ -87,14 +87,12 @@ export class McpEndpointDispatch {
         onProgress?: (progress: JsonValue) => void,
     ): Promise<McpEndpointResult> {
         throwIfMcpEndpointAborted(signal);
-        const snapshot = this.#catalog.snapshot();
-        const selected = snapshot.entries.find(
-            (entry) => entry.definition.name === toolName,
-        );
+        const selection = this.#catalog.selectForCall(toolName);
 
-        if (selected === undefined) {
+        if (selection === undefined) {
             throw mcpEndpointToolNotExposed(toolName, this.#instanceName);
         }
+        const selected = selection.entry;
 
         if (toolNamespace(toolName) === bootstrapToolNamespace) {
             return await this.#tools.call(
@@ -138,7 +136,7 @@ export class McpEndpointDispatch {
             selected.scope !== "*" && toolSupportsRemoteInstance(toolName)
                 ? readMcpRoutedInput(
                       input,
-                      snapshot.instanceRoutingEnabled,
+                      selection.instanceRoutingEnabled,
                       this.#instanceName,
                   )
                 : { input, instance: this.#instanceName };
