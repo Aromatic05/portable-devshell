@@ -174,9 +174,12 @@ function defaultReadCgroup(pid: number): string | undefined {
     }
 }
 
-const SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+// Shared modules are also imported by the Web bundle, where SharedArrayBuffer
+// is unavailable on non-secure origins. Only the Node scope polling path needs it.
+let sleepArray: Int32Array<SharedArrayBuffer> | undefined;
 
 function defaultSleepMs(ms: number): void {
     if (ms <= 0) return;
-    Atomics.wait(SLEEP_ARRAY, 0, 0, ms);
+    sleepArray ??= new Int32Array(new SharedArrayBuffer(4));
+    Atomics.wait(sleepArray, 0, 0, ms);
 }

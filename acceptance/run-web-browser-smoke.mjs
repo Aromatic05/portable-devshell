@@ -19,6 +19,7 @@ if (browserExecutable === undefined) {
     );
 } else {
     const fixture = await createAcceptanceFixture();
+    let primaryFailure;
     try {
         runCli(["start"], fixture.env);
         runCli(["instance", "start", "aromatic-pc"], fixture.env);
@@ -39,9 +40,20 @@ if (browserExecutable === undefined) {
         });
         await waitForInstanceReady(fixture.env, "aromatic-pc");
         process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
-    } finally {
-        await fixture.cleanup();
+    } catch (error) {
+        primaryFailure = error;
     }
+    let cleanupFailure;
+    try {
+        await fixture.cleanup();
+    } catch (error) {
+        cleanupFailure = error;
+    }
+    if (primaryFailure !== undefined && cleanupFailure !== undefined) {
+        throw new AggregateError([primaryFailure, cleanupFailure], "Web browser smoke and fixture cleanup failed.");
+    }
+    if (primaryFailure !== undefined) throw primaryFailure;
+    if (cleanupFailure !== undefined) throw cleanupFailure;
 }
 
 async function waitForInstanceReady(environment, instance, timeoutMs = 15_000) {

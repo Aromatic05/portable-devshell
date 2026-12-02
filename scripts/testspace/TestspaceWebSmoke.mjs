@@ -138,13 +138,7 @@ export async function runTestspaceWebSmoke({
             const url = `http://${TEST_HOST}:${webPort}/web/`;
             await devtools.send("Page.navigate", { url });
             const pageState = await waitForPageState(devtools, timeoutMs);
-            const failures = devtools.events.filter(
-                (event) =>
-                    event.method === "Runtime.exceptionThrown" ||
-                    event.method === "Network.loadingFailed" ||
-                    (event.method === "Log.entryAdded" &&
-                        event.params?.entry?.level === "error"),
-            );
+            const failures = webSmokeFailures(devtools.events);
             assertWebSmokeState(pageState, failures, expectedInstance);
             if (exerciseAuditReload) {
                 await exerciseAuditPersistence(devtools, webPort, timeoutMs);
@@ -363,6 +357,16 @@ export function assertWebSmokeState(
     }
 }
 
+function webSmokeFailures(events) {
+    return events.filter(
+        (event) =>
+            event.method === "Runtime.exceptionThrown" ||
+            event.method === "Network.loadingFailed" ||
+            (event.method === "Log.entryAdded" &&
+                event.params?.entry?.level === "error"),
+    );
+}
+
 async function waitForPageState(devtools, timeoutMs) {
     const deadline = Date.now() + timeoutMs;
     let last;
@@ -399,7 +403,8 @@ async function waitForPageState(devtools, timeoutMs) {
         await delay(100);
     }
     throw new Error(
-        `Web SPA did not settle within ${timeoutMs}ms. Last state: ${JSON.stringify(last)}`,
+        `Web SPA did not settle within ${timeoutMs}ms. Last state: ${JSON.stringify(last)}\n` +
+            `Chromium failures: ${JSON.stringify(webSmokeFailures(devtools.events))}`,
     );
 }
 
