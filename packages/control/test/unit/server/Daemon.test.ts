@@ -177,6 +177,33 @@ test("a stop requested during startup runs after startup completes", async () =>
     assert.equal(stopOverlappedStart, false);
 });
 
+test("a daemon stop records an explicit shutdown reason such as a termination signal", async () => {
+    const logs: string[] = [];
+    const daemon = new ControlDaemon({
+        logger: {
+            async info(message: string) {
+                logs.push(message);
+            },
+            path: "/tmp/control.log",
+        } as never,
+        pidFile: { async write() {} } as never,
+        control: {
+            async start() {},
+            async stop() {},
+        } as never,
+        socketFile: { async ensureRuntimeDir() {} } as never,
+    });
+
+    await daemon.start();
+    await daemon.stop("signal: SIGTERM");
+
+    assert.deepEqual(logs, [
+        "control server started",
+        "control server stopping (signal: SIGTERM)",
+        "control server stopped",
+    ]);
+});
+
 async function waitFor(predicate: () => boolean): Promise<void> {
     const deadline = Date.now() + 1_000;
     while (Date.now() < deadline) {

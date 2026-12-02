@@ -41,6 +41,7 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
     process::remove_ipc_endpoint_if_exists(&socket_paths.socket_file)?;
     process::remove_ipc_endpoint_if_exists(&socket_paths.transport_socket_file)?;
     process::write_pid(&instance_paths, std::process::id())?;
+    let _signal_guard = TerminationSignalGuard::install();
     append_log(&instance_paths, "daemon starting")?;
     // Publish ownership before hashing the executable, which can outlast a
     // caller's readiness deadline for large debug builds. The guard also
@@ -133,7 +134,7 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
         .spawn()
     });
 
-    while !router.shutdown_requested() {
+    while !router.shutdown_requested() && received_termination_signal().is_none() {
         if test_flag_enabled(FAIL_ACCEPT_LOOP_ENV) {
             return Err("forced accept loop failure for testing".to_string());
         }
@@ -152,7 +153,11 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
                     }
                 });
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) => {}
             Err(error) => {
                 return Err(format!("failed to accept RPC connection: {error}"));
             }
@@ -176,7 +181,11 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
                     }
                 });
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                ) => {}
             Err(error) => {
                 return Err(format!("failed to accept transport connection: {error}"));
             }
@@ -186,7 +195,14 @@ pub fn serve(instance: InstanceName) -> Result<(), String> {
         }
     }
 
-    append_log(&instance_paths, "daemon stopping")?;
+    if let Some(signal_name) = received_termination_signal() {
+        append_log(
+            &instance_paths,
+            &format!("daemon stopping (signal: {signal_name})"),
+        )?;
+    } else {
+        append_log(&instance_paths, "daemon stopping")?;
+    }
     runtime_guard.disarm();
     process::clear_runtime_files(&instance_paths, &socket_paths)?;
     remove_model_cli_dir(&socket_paths.instance_runtime_dir);
@@ -389,3 +405,76 @@ impl Drop for RuntimeFilesGuard {
 fn test_flag_enabled(name: &str) -> bool {
     std::env::var_os(name).is_some()
 }
+
+#[cfg(unix)]
+mod termination_signal {
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    use nix::libc;
+    use nix::sys::signal::{SaFlags, SigAction, SigHandler, SigSet, Signal, sigaction};
+
+    static RECEIVED_SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn handle_termination_signal(signal: libc::c_int) {
+        let _ = RECEIVED_SIGNAL.compare_exchange(0, signal, Ordering::SeqCst, Ordering::SeqCst);
+    }
+
+    pub(super) struct TerminationSignalGuard {
+        previous_sigterm: Option<SigAction>,
+        previous_sigint: Option<SigAction>,
+    }
+
+    impl TerminationSignalGuard {
+        pub(super) fn install() -> Self {
+            RECEIVED_SIGNAL.store(0, Ordering::SeqCst);
+            let action = SigAction::new(
+                SigHandler::Handler(handle_termination_signal),
+                SaFlags::empty(),
+                SigSet::empty(),
+            );
+            let previous_sigterm = unsafe { sigaction(Signal::SIGTERM, &action) }.ok();
+            let previous_sigint = unsafe { sigaction(Signal::SIGINT, &action) }.ok();
+            Self {
+                previous_sigterm,
+                previous_sigint,
+            }
+        }
+    }
+
+    impl Drop for TerminationSignalGuard {
+        fn drop(&mut self) {
+            if let Some(previous) = self.previous_sigterm {
+                let _ = unsafe { sigaction(Signal::SIGTERM, &previous) };
+            }
+            if let Some(previous) = self.previous_sigint {
+                let _ = unsafe { sigaction(Signal::SIGINT, &previous) };
+            }
+        }
+    }
+
+    pub(super) fn received_termination_signal() -> Option<&'static str> {
+        match RECEIVED_SIGNAL.load(Ordering::SeqCst) {
+            0 => None,
+            libc::SIGTERM => Some("SIGTERM"),
+            libc::SIGINT => Some("SIGINT"),
+            _ => Some("signal"),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+mod termination_signal {
+    pub(super) struct TerminationSignalGuard;
+
+    impl TerminationSignalGuard {
+        pub(super) fn install() -> Self {
+            Self
+        }
+    }
+
+    pub(super) fn received_termination_signal() -> Option<&'static str> {
+        None
+    }
+}
+
+use self::termination_signal::{TerminationSignalGuard, received_termination_signal};

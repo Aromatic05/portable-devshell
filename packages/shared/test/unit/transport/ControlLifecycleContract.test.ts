@@ -6,7 +6,16 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 
 import { ControlLifecycleManager, ControlLogger, ControlPidFile } from "@portable-devshell/shared";
-import { ControlDaemonLauncher, type ControlLifecycleRpcClient, type ControlPidFilePort, type ControlSocketFilePort } from "@portable-devshell/shared/testing";
+import {
+    ControlDaemonLauncher,
+    formatSystemdScopeUnitName,
+    isolateProcessInSystemdScope,
+    isSystemdScopeDisabled,
+    SYSTEMD_SCOPE_ENV,
+    type ControlLifecycleRpcClient,
+    type ControlPidFilePort,
+    type ControlSocketFilePort,
+} from "@portable-devshell/shared/testing";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
 test("control logger and pid file persist below the selected home and tolerate missing files", async () => {
@@ -426,6 +435,184 @@ test("control lifecycle start failure includes only this startup attempt", async
             assert.doesNotMatch(String(error), /stale historical diagnostic/u);
             return true;
         });
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
+test("systemd scope helper isolates Linux daemon pids via StartTransientUnit and falls back cleanly", () => {
+    assert.equal(
+        formatSystemdScopeUnitName("portable-devshell/control", 4242, "abcd1234"),
+        "portable-devshell-control-4242-abcd1234.scope",
+    );
+    assert.equal(isSystemdScopeDisabled("0"), true);
+    assert.equal(isSystemdScopeDisabled("false"), true);
+    assert.equal(isSystemdScopeDisabled("OFF"), true);
+    assert.equal(isSystemdScopeDisabled("1"), false);
+    assert.equal(isSystemdScopeDisabled(undefined), false);
+
+    // Non-Linux skips immediately.
+    let spawnCount = 0;
+    assert.equal(
+        isolateProcessInSystemdScope(4242, {
+            description: "Portable DevShell Control daemon",
+            platform: "darwin",
+            spawnSync() {
+                spawnCount += 1;
+                return { status: 0 };
+            },
+            unitPrefix: "portable-devshell-control",
+        }),
+        false,
+    );
+    assert.equal(spawnCount, 0);
+
+    // Explicit opt-out skips immediately.
+    assert.equal(
+        isolateProcessInSystemdScope(4242, {
+            description: "Portable DevShell Control daemon",
+            env: {
+                DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+                [SYSTEMD_SCOPE_ENV]: "0",
+            },
+            hasUserBus: () => true,
+            platform: "linux",
+            spawnSync() {
+                spawnCount += 1;
+                return { status: 0 };
+            },
+            systemdBooted: () => true,
+            unitPrefix: "portable-devshell-control",
+        }),
+        false,
+    );
+    assert.equal(spawnCount, 0);
+
+    // Missing systemd or user bus skips gracefully.
+    assert.equal(
+        isolateProcessInSystemdScope(4242, {
+            description: "Portable DevShell Control daemon",
+            hasUserBus: () => true,
+            platform: "linux",
+            spawnSync() {
+                spawnCount += 1;
+                return { status: 0 };
+            },
+            systemdBooted: () => false,
+            unitPrefix: "portable-devshell-control",
+        }),
+        false,
+    );
+    assert.equal(
+        isolateProcessInSystemdScope(4242, {
+            description: "Portable DevShell Control daemon",
+            hasUserBus: () => false,
+            platform: "linux",
+            spawnSync() {
+                spawnCount += 1;
+                return { status: 0 };
+            },
+            systemdBooted: () => true,
+            unitPrefix: "portable-devshell-control",
+        }),
+        false,
+    );
+    assert.equal(spawnCount, 0);
+
+    // busctl failure returns false without throwing.
+    assert.equal(
+        isolateProcessInSystemdScope(4242, {
+            description: "Portable DevShell Control daemon",
+            hasUserBus: () => true,
+            platform: "linux",
+            spawnSync() {
+                return { error: new Error("ENOENT"), status: null };
+            },
+            systemdBooted: () => true,
+            unitPrefix: "portable-devshell-control",
+        }),
+        false,
+    );
+
+    // Happy path issues StartTransientUnit and polls /proc/<pid>/cgroup until settled.
+    let recordedCommand = "";
+    let recordedArgs: readonly string[] = [];
+    let cgroupReads = 0;
+    let sleptMs = 0;
+    const isolated = isolateProcessInSystemdScope(4242, {
+        description: "Portable DevShell Control daemon",
+        env: { DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+        hasUserBus: () => true,
+        platform: "linux",
+        readCgroup() {
+            cgroupReads += 1;
+            return cgroupReads < 2
+                ? "0::/user.slice/user-1000.slice/user@1000.service/app.slice/caller.scope\n"
+                : "0::/user.slice/user-1000.slice/user@1000.service/background.slice/portable-devshell-control-4242-feedbeef.scope\n";
+        },
+        sleepMs(ms) {
+            sleptMs += ms;
+        },
+        spawnSync(command, args) {
+            recordedCommand = command;
+            recordedArgs = args;
+            return { status: 0 };
+        },
+        systemdBooted: () => true,
+        unitPrefix: "portable-devshell-control",
+        unitSuffix: "feedbeef",
+    });
+
+    assert.equal(isolated, true);
+    assert.equal(recordedCommand, "busctl");
+    assert.deepEqual(recordedArgs, [
+        "--user",
+        "call",
+        "org.freedesktop.systemd1",
+        "/org/freedesktop/systemd1",
+        "org.freedesktop.systemd1.Manager",
+        "StartTransientUnit",
+        "ssa(sv)a(sa(sv))",
+        "portable-devshell-control-4242-feedbeef.scope",
+        "fail",
+        "4",
+        "Description",
+        "s",
+        "Portable DevShell Control daemon",
+        "PIDs",
+        "au",
+        "1",
+        "4242",
+        "CollectMode",
+        "s",
+        "inactive-or-failed",
+        "Slice",
+        "s",
+        "background.slice",
+        "0",
+    ]);
+    assert.equal(cgroupReads, 2);
+    assert.equal(sleptMs > 0, true);
+});
+
+test("control daemon launcher passes the spawned pid to its scope isolator hook", async () => {
+    const root = await createTestTempDirectory("shared-launcher-isolate");
+    try {
+        const isolatedPids: number[] = [];
+        ControlDaemonLauncher.spawnDetached({
+            daemonModulePath: "/app/ControlDaemon.js",
+            isolateProcess(pid) {
+                isolatedPids.push(pid);
+            },
+            spawnFunction() {
+                return Object.assign(new EventEmitter(), {
+                    pid: 5150,
+                    unref() {},
+                }) as never;
+            },
+            startupLogPath: resolve(root, "control.startup.log"),
+        });
+        assert.deepEqual(isolatedPids, [5150]);
     } finally {
         await rm(root, { force: true, recursive: true });
     }

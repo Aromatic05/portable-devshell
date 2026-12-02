@@ -74,15 +74,19 @@ export class ControlDaemon {
         }
     }
 
-    async stop(): Promise<void> {
-        await this.#runExclusive(async () => await this.#stop());
+    async stop(reason?: string): Promise<void> {
+        await this.#runExclusive(async () => await this.#stop(reason));
     }
 
-    async #stop(): Promise<void> {
+    async #stop(reason?: string): Promise<void> {
         if (!this.#started) return;
         const failures: unknown[] = [];
+        const stoppingMessage =
+            reason !== undefined && reason.length > 0
+                ? `control server stopping (${reason})`
+                : "control server stopping";
         await this.#logger
-            .info("control server stopping")
+            .info(stoppingMessage)
             .catch((error) => failures.push(error));
         try {
             await this.#control.stop();
@@ -124,8 +128,8 @@ async function main(): Promise<void> {
     const noSandbox = args[0] === "--no-sandbox";
     if (noSandbox) console.warn("Extension Sandbox disabled: extensions execute with Control process privileges.");
     const daemon = new ControlDaemon({ noSandbox });
-    const stopAndExit = () => {
-        void daemon.stop().then(
+    const stopAndExit = (signal: NodeJS.Signals) => {
+        void daemon.stop(`signal: ${signal}`).then(
             () => process.exit(0),
             (error) => {
                 console.error(error);
@@ -133,8 +137,8 @@ async function main(): Promise<void> {
             },
         );
     };
-    process.once("SIGINT", stopAndExit);
-    process.once("SIGTERM", stopAndExit);
+    process.once("SIGINT", () => stopAndExit("SIGINT"));
+    process.once("SIGTERM", () => stopAndExit("SIGTERM"));
     await daemon.start();
 }
 

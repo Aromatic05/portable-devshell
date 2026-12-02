@@ -152,6 +152,155 @@ pub fn configure_daemon_command(command: &mut Command) {
     }
 }
 
+pub const SYSTEMD_SCOPE_ENV: &str = "DEVSHELL_SYSTEMD_SCOPE";
+
+fn is_systemd_scope_disabled(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|entry| entry.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "false" | "no" | "off")
+    )
+}
+
+fn sanitize_systemd_unit_segment(raw: &str, max_len: usize, fallback: &str) -> String {
+    let mut sanitized = String::with_capacity(raw.len().min(max_len));
+    let mut previous_dash = false;
+    for ch in raw.chars() {
+        let valid = ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-');
+        if valid {
+            sanitized.push(ch);
+            previous_dash = false;
+        } else if !previous_dash {
+            sanitized.push('-');
+            previous_dash = true;
+        }
+        if sanitized.len() >= max_len {
+            break;
+        }
+    }
+    let trimmed = sanitized.trim_matches('-');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_systemd_scope_unit_name(role: &str, instance: &str, pid: u32, suffix: u128) -> String {
+    let role_part = sanitize_systemd_unit_segment(role, 32, "daemon");
+    let instance_part = sanitize_systemd_unit_segment(instance, 64, "default");
+    format!("portable-devshell-{role_part}-{instance_part}-{pid}-{suffix:x}.scope")
+}
+
+/// Best-effort move of a detached daemon process into its own transient
+/// systemd user `.scope` unit on Linux so stopping the caller's `.scope`
+/// does not SIGTERM the daemon.
+pub fn isolate_daemon_in_systemd_scope(pid: u32, role: &str, instance: &str) -> bool {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (pid, role, instance);
+        false
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::path::Path;
+        use std::process::Stdio;
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        if pid == 0 {
+            return false;
+        }
+        if is_systemd_scope_disabled(std::env::var(SYSTEMD_SCOPE_ENV).ok().as_deref()) {
+            return false;
+        }
+        if !Path::new("/run/systemd/system").exists() {
+            return false;
+        }
+        let has_user_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty())
+            || std::env::var("XDG_RUNTIME_DIR")
+                .ok()
+                .is_some_and(|dir| !dir.is_empty() && Path::new(&dir).join("bus").exists());
+        if !has_user_bus {
+            return false;
+        }
+
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos() & 0xffff_ffff)
+            .unwrap_or(0);
+        let unit_name = format_systemd_scope_unit_name(role, instance, pid, suffix);
+        let description = format!("Portable DevShell {role} ({instance})");
+        let pid_str = pid.to_string();
+
+        let mut child = match Command::new("busctl")
+            .args([
+                "--user",
+                "call",
+                "org.freedesktop.systemd1",
+                "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager",
+                "StartTransientUnit",
+                "ssa(sv)a(sa(sv))",
+                &unit_name,
+                "fail",
+                "4",
+                "Description",
+                "s",
+                &description,
+                "PIDs",
+                "au",
+                "1",
+                &pid_str,
+                "CollectMode",
+                "s",
+                "inactive-or-failed",
+                "Slice",
+                "s",
+                "background.slice",
+                "0",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => return false,
+        };
+
+        let busctl_deadline = Instant::now() + Duration::from_secs(2);
+        let succeeded = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) => {
+                    if Instant::now() >= busctl_deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break false;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break false,
+            }
+        };
+        if !succeeded {
+            return false;
+        }
+
+        let cgroup_path = format!("/proc/{pid}/cgroup");
+        let settle_deadline = Instant::now() + Duration::from_millis(250);
+        while Instant::now() < settle_deadline {
+            match std::fs::read_to_string(&cgroup_path) {
+                Ok(cgroup) if cgroup.contains(&unit_name) => return true,
+                Ok(_) => std::thread::sleep(Duration::from_millis(5)),
+                Err(_) => return true,
+            }
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::process::Command;
@@ -226,6 +375,51 @@ mod tests {
         assert_eq!(getsid(Some(pid)).unwrap(), pid);
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn systemd_scope_unit_name_and_opt_out_are_sanitized() {
+        assert_eq!(
+            super::format_systemd_scope_unit_name("worker", "my/instance@1", 1234, 0xabcd),
+            "portable-devshell-worker-my-instance-1-1234-abcd.scope"
+        );
+        assert!(super::is_systemd_scope_disabled(Some("0")));
+        assert!(super::is_systemd_scope_disabled(Some("false")));
+        assert!(super::is_systemd_scope_disabled(Some("OFF")));
+        assert!(!super::is_systemd_scope_disabled(Some("1")));
+        assert!(!super::is_systemd_scope_disabled(None));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn daemon_scope_isolation_moves_process_when_systemd_user_bus_is_available() {
+        if !std::path::Path::new("/run/systemd/system").exists() {
+            return;
+        }
+        let has_bus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+            .ok()
+            .is_some_and(|v| !v.trim().is_empty())
+            || std::env::var("XDG_RUNTIME_DIR")
+                .ok()
+                .is_some_and(|dir| std::path::Path::new(&dir).join("bus").exists());
+        if !has_bus {
+            return;
+        }
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 10"]);
+        configure_daemon_command(&mut command);
+        let mut child = command.spawn().unwrap();
+        let pid = child.id();
+        let isolated = super::isolate_daemon_in_systemd_scope(pid, "worker-test", "unit");
+        if isolated {
+            let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap();
+            assert!(
+                cgroup.contains(&format!("portable-devshell-worker-test-unit-{pid}-")),
+                "expected daemon pid {pid} in transient scope, got: {cgroup}"
+            );
+        }
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     #[cfg(target_os = "macos")]

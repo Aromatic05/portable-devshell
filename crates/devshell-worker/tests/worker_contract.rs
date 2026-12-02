@@ -2495,6 +2495,49 @@ fn extension_resource_prepare_creates_a_private_instance_scoped_collection() {
     env.json_command(&["stop", "--instance", instance]);
 }
 
+#[cfg(unix)]
+#[test]
+fn sigterm_triggers_graceful_daemon_shutdown_with_signal_log() {
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let env = TestEnv::new();
+    let instance = "sigterm-graceful";
+    env.command()
+        .current_dir(env.workspace())
+        .args(["start", "--instance", instance])
+        .assert()
+        .success();
+
+    let pid_file = env.instance_root(instance).join("state").join("worker.pid");
+    let pid: i32 = fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    kill(Pid::from_raw(pid), Signal::SIGTERM).unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if kill(Pid::from_raw(pid), None).is_err() && !pid_file.exists() {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "worker pid {pid} did not exit cleanly after SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let log_file = env.instance_root(instance).join("logs").join("worker.log");
+    let log_contents = fs::read_to_string(&log_file).unwrap();
+    assert!(
+        log_contents.contains("daemon stopping (signal: SIGTERM)"),
+        "expected SIGTERM shutdown log entry, got:\n{log_contents}"
+    );
+}
+
 fn receive_response(receiver: &mpsc::Receiver<Value>, id: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {

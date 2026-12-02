@@ -4,6 +4,12 @@ export {
     type ControlPidFilePort,
 } from "./client/Daemon.js";
 export {
+    formatSystemdScopeUnitName,
+    isolateProcessInSystemdScope,
+    isSystemdScopeDisabled,
+    SYSTEMD_SCOPE_ENV,
+} from "./client/SystemdScope.js";
+export {
     type ControlSocketFilePort,
     resolveControlRuntimeDirectory,
     resolveControlSocketPath,

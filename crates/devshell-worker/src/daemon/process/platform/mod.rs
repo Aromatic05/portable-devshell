@@ -5,7 +5,8 @@ mod windows;
 
 #[cfg(unix)]
 pub use unix::{
-    configure_daemon_command, process_is_running, terminate_process, terminate_process_group,
+    configure_daemon_command, isolate_daemon_in_systemd_scope, process_is_running,
+    terminate_process, terminate_process_group,
 };
 #[cfg(windows)]
 pub use windows::{

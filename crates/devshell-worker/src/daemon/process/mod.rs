@@ -129,10 +129,9 @@ pub fn spawn_executable(
         let child = command
             .spawn()
             .map_err(|error| format!("failed to spawn daemon process: {error}"))?;
-        Ok(SpawnedDaemon {
-            pid: child.id(),
-            child,
-        })
+        let pid = child.id();
+        self::platform::isolate_daemon_in_systemd_scope(pid, "worker", instance.as_str());
+        Ok(SpawnedDaemon { pid, child })
     }
     #[cfg(windows)]
     {

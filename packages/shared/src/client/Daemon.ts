@@ -27,11 +27,16 @@ import {
     ControlSocketFile,
     type ControlSocketFilePort,
 } from "./Path.js";
+import {
+    isolateProcessInSystemdScope,
+    SYSTEMD_SCOPE_ENV,
+} from "./SystemdScope.js";
 
 export interface ControlDaemonLaunchOptions {
     daemonModulePath: string;
     env?: NodeJS.ProcessEnv;
     homeDirectory?: string;
+    isolateProcess?: (pid: number) => void;
     noSandbox?: boolean;
     spawnFunction?: (
         command: string,
@@ -134,6 +139,18 @@ export class ControlDaemonLauncher {
             );
         } finally {
             closeSync(startupLogFd);
+        }
+        if (child.pid !== undefined) {
+            if (options.isolateProcess !== undefined) {
+                options.isolateProcess(child.pid);
+            } else if (options.spawnFunction === undefined) {
+                isolateProcessInSystemdScope(child.pid, {
+                    description: "Portable DevShell Control daemon",
+                    env: process.env,
+                    optOutValue: env[SYSTEMD_SCOPE_ENV],
+                    unitPrefix: "portable-devshell-control",
+                });
+            }
         }
         child.unref();
         return child;
