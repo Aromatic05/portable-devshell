@@ -57,7 +57,8 @@ pub(super) fn apply(base: &str, patch: &Patch) -> Result<PatchApplication, ToolE
             index,
         )?;
         let candidates = candidate_positions(&lines, hunk, anchor);
-        let position = unique_position(&candidates, index, anchor, None)?;
+        let position = unique_position(&candidates, index, anchor, None)
+            .map_err(|error| attach_nearest_hint(error, &lines, hunk, anchor))?;
         located.push((position, hunk));
     }
 
@@ -340,6 +341,97 @@ pub(super) fn unique_position(
 pub(super) fn position_matches(position: usize, boundary: Boundary, anchor: Option<usize>) -> bool {
     (boundary != Boundary::Beginning || position == 0)
         && anchor.is_none_or(|anchor| position > anchor)
+}
+
+const MAX_NEAREST_SNIPPET_BYTES: usize = 512;
+
+fn attach_nearest_hint(
+    mut error: ToolError,
+    lines: &[String],
+    hunk: &Hunk,
+    anchor: Option<usize>,
+) -> ToolError {
+    if error.code != "file.patchNotFound" || lines.is_empty() || hunk.old_lines.is_empty() {
+        return error;
+    }
+    let start_offset = anchor.map_or(0, |pos| pos.saturating_add(1));
+    if start_offset >= lines.len() {
+        return error;
+    }
+
+    let needles: Vec<(usize, &str)> = hunk
+        .old_lines
+        .iter()
+        .enumerate()
+        .map(|(offset, line)| (offset, line.trim()))
+        .filter(|(_, trimmed)| !trimmed.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return error;
+    }
+
+    let mut best: Option<(usize, usize)> = None; // (score, start_line_index)
+    for pos in start_offset..lines.len() {
+        let candidate_trimmed = lines[pos].trim();
+        if candidate_trimmed.is_empty() {
+            continue;
+        }
+        let mut matched_offset = None;
+        for &(offset, needle) in &needles {
+            if candidate_trimmed == needle
+                || (needle.len() >= 8
+                    && candidate_trimmed.len() >= 8
+                    && (candidate_trimmed.contains(needle) || needle.contains(candidate_trimmed)))
+            {
+                matched_offset = Some(offset);
+                break;
+            }
+        }
+        let Some(offset) = matched_offset else {
+            continue;
+        };
+        let window_start = pos.saturating_sub(offset).max(start_offset);
+        let score = hunk
+            .old_lines
+            .iter()
+            .enumerate()
+            .filter(|(idx, expected)| {
+                let target_idx = window_start + idx;
+                let exp = expected.trim();
+                !exp.is_empty()
+                    && lines
+                        .get(target_idx)
+                        .is_some_and(|actual| actual.trim() == exp)
+            })
+            .count();
+        if best.is_none_or(|(best_score, _)| score > best_score) {
+            best = Some((score.max(1), window_start));
+        }
+    }
+
+    let Some((_, best_pos)) = best else {
+        return error;
+    };
+    let snippet_start = best_pos.saturating_sub(2).max(start_offset);
+    let snippet_end = (best_pos + hunk.old_lines.len().clamp(1, 6) + 2).min(lines.len());
+    let mut snippet = String::new();
+    for (idx, line) in lines[snippet_start..snippet_end].iter().enumerate() {
+        let rendered = format!("{}: {}\n", snippet_start + idx + 1, line);
+        if snippet.len() + rendered.len() > MAX_NEAREST_SNIPPET_BYTES {
+            break;
+        }
+        snippet.push_str(&rendered);
+    }
+    if !snippet.is_empty() {
+        if let Some(details) = error.details.as_mut().and_then(|value| value.as_object_mut()) {
+            details.insert("nearestLine".to_string(), serde_json::json!(best_pos + 1));
+            details.insert(
+                "actualSnippet".to_string(),
+                serde_json::json!(snippet.trim_end_matches('\n')),
+            );
+        }
+    }
+    error
 }
 
 fn candidate_positions(lines: &[String], hunk: &Hunk, anchor: Option<usize>) -> Vec<usize> {
@@ -778,5 +870,28 @@ mod tests {
             "{}",
             missing_err.message
         );
+    }
+
+    #[test]
+    fn patch_not_found_includes_nearest_line_and_actual_snippet() {
+        let base = "fn alpha() {}\nfn sync_size() {\n    // Ignore fit errors when container is hidden.\n    resize();\n}\n";
+        let patch = parse(
+            &[
+                "@@",
+                " fn sync_size() {",
+                "     // Ignore fit errors when hidden.",
+                "-    resize();",
+                "+    report_resize();",
+            ],
+            false,
+        )
+        .unwrap();
+        let err = super::apply(base, &patch).unwrap_err();
+        assert_eq!(err.code, "file.patchNotFound");
+        let details = err.details.expect("details");
+        assert_eq!(details["candidateLines"], serde_json::json!([]));
+        assert_eq!(details["nearestLine"], 2);
+        let snippet = details["actualSnippet"].as_str().expect("actualSnippet");
+        assert!(snippet.contains("container is hidden"), "{snippet}");
     }
 }
