@@ -165,3 +165,9 @@ export {
     pruneUnusedLocalDefinitions,
     type CompactModelInputSchemaOptions,
 } from "./execution/toolcall/SchemaCompaction.js";
+export {
+    createSecretTransport,
+    type ContextSecretRecord,
+    type SecretSetRequest,
+    type SecretTransport,
+} from "./workspace/secret/Transport.js";

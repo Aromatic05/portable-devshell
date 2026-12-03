@@ -424,12 +424,15 @@ export function Audit({
                 tools={tools}
             />
             {scope.kind === "context" && scope.ctxId !== statelessMcpContextId ? (
-                <ContextIntervention
-                    ctxId={scope.ctxId}
-                    disabled={disabled}
-                    instance={scope.instance}
-                    store={store}
-                />
+                <>
+                    <ContextIntervention
+                        ctxId={scope.ctxId}
+                        disabled={disabled}
+                        instance={scope.instance}
+                        store={store}
+                    />
+                    <ContextSecrets ctxId={scope.ctxId} disabled={disabled} />
+                </>
             ) : null}
             {approvalSnapshots.pending.some((instance) => scope.kind === "all" || scope.instance === instance) ? (
                 <p role="status">Loading pending approvals…</p>
@@ -821,3 +824,4 @@ function Pagination({
 function pageCount(total: number, size: number): number {
     return Math.max(1, Math.ceil(total / size));
 }
+import { ContextSecrets } from "./Secrets.js";

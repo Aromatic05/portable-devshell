@@ -4,6 +4,7 @@ import {
     nativeCommands,
 } from "@portable-devshell/extension/cli";
 import { objects } from "@portable-devshell/extension/code";
+import { entries as skillEntries } from "@portable-devshell/extension/skill";
 import { rewrite } from "@portable-devshell/extension/toolcall";
 
 import { createSecretCodeObject } from "./SecretCodeObject.js";
@@ -26,4 +27,7 @@ export function activate(context: ExtensionContext): void {
     );
     context.register(rewrite, "secret", createSecretRewrite());
     context.register(objects, "secret", createSecretCodeObject());
+    context.register(skillEntries, "devshell-secret", {
+        directory: "skills/devshell-secret",
+    });
 }

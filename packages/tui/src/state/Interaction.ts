@@ -131,6 +131,7 @@ export type TuiUiIntent =
       }
     | { ctxId: string; instance: string; type: "context.disable" }
     | { ctxId: string; instance: string; type: "context.renew" }
+    | { ctxId: string; instance: string; type: "context.secrets" }
     | { shareId: string; type: "artifact.revokeShare" }
     | { transferId: string; type: "artifact.cancelTransfer" }
     | { approvalId: string; instance: string; type: "approval.open" }

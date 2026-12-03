@@ -70,6 +70,10 @@ export class TuiRuntimeControlOperations {
         });
     }
 
+    async listContextSecrets(ctxId: string) {
+        return await this.options.domains.secretTransport.list(ctxId);
+    }
+
     async cancelArtifactTransfer(transferId: string): Promise<void> {
         await this.#request(
             this.options.clients.artifact.cancelTransfer(transferId),

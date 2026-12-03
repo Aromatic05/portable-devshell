@@ -55,6 +55,11 @@ export function buildAuditContextListBoxes(
                               text: "[ Renew ]",
                               tone: "accent" as const,
                           },
+                          {
+                              id: "context.secrets",
+                              text: "[ Secrets ]",
+                              tone: "accent" as const,
+                          },
                       ]),
             ],
             id:
