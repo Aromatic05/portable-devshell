@@ -16,3 +16,9 @@ await writeFile(
     `${JSON.stringify({ ...source, entry: "index.js" }, null, 4)}\n`,
     "utf8",
 );
+await cp(
+    new URL("../src/builtin/skills", import.meta.url),
+    new URL("../dist/builtin/skills", import.meta.url),
+    { recursive: true },
+);
+import { cp } from "node:fs/promises";
