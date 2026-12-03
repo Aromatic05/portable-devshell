@@ -421,6 +421,8 @@ dependencies = [
  "protoc-bin-vendored",
  "regex",
  "reqwest",
+ "rustls",
+ "rustls-pki-types",
  "same-file",
  "schemars",
  "semver",

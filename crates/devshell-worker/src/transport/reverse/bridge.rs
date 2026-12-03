@@ -255,7 +255,7 @@ impl ReverseBridge {
         Ok(())
     }
 
-    fn close(&self) {
+    pub(super) fn close(&self) {
         if let Ok(mut writer) = self.writer.lock()
             && let Some(writer) = writer.take()
         {

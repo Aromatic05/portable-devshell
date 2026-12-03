@@ -1,0 +1,588 @@
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
+use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error as RustlsError, SignatureScheme, StreamOwned};
+use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use url::Url;
+
+use super::proxy::deadline::SocketDeadline;
+
+const MAX_PROBE_CANDIDATES: usize = 6;
+const MAX_PROBE_CONCURRENCY: usize = 4;
+const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+const HAPPY_EYEBALLS_SETTLE: Duration = Duration::from_millis(100);
+const INITIAL_DIRECT_MAX_RTT: Duration = Duration::from_millis(25);
+const HYSTERESIS_MIN_IMPROVEMENT: Duration = Duration::from_millis(15);
+const COOLDOWN_DURATION: Duration = Duration::from_secs(60);
+const SHORT_LIVED_THRESHOLD: Duration = Duration::from_secs(30);
+const MAX_BLACKLIST_DURATION: Duration = Duration::from_secs(1800);
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DirectCandidate {
+    pub(super) priority: u32,
+    pub(super) probe_url: String,
+    pub(super) scope: String,
+    pub(super) url: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DirectEndpointsAnnouncement {
+    pub(super) candidates: Vec<DirectCandidate>,
+    pub(super) probe_token: String,
+    pub(super) spki_sha256: String,
+    #[allow(dead_code)]
+    pub(super) ttl_sec: u64,
+    #[allow(dead_code)]
+    pub(super) version: u32,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ProbeWinner {
+    pub(super) candidate: DirectCandidate,
+    pub(super) rtt: Duration,
+    pub(super) spki_sha256: String,
+}
+
+#[derive(Default)]
+pub(super) struct DirectUpgradePolicy {
+    last_attempt: Option<Instant>,
+    blacklist: HashMap<String, (Instant, u32)>,
+}
+
+impl DirectUpgradePolicy {
+    pub(super) fn in_cooldown(&self, now: Instant) -> bool {
+        self.last_attempt
+            .is_some_and(|at| now.saturating_duration_since(at) < COOLDOWN_DURATION)
+    }
+
+    pub(super) fn mark_attempt(&mut self, now: Instant) {
+        self.last_attempt = Some(now);
+    }
+
+    pub(super) fn is_blacklisted(&self, url: &str, now: Instant) -> bool {
+        self.blacklist.get(url).is_some_and(|(until, _)| now < *until)
+    }
+
+    pub(super) fn record_direct_disconnect(&mut self, url: &str, lifetime: Duration, now: Instant) {
+        if lifetime < SHORT_LIVED_THRESHOLD {
+            let strikes = self
+                .blacklist
+                .get(url)
+                .map(|(_, count)| count.saturating_add(1))
+                .unwrap_or(1);
+            let penalty = match strikes {
+                1 => Duration::from_secs(120),
+                2 => Duration::from_secs(300),
+                3 => Duration::from_secs(900),
+                _ => MAX_BLACKLIST_DURATION,
+            };
+            self.blacklist.insert(url.to_string(), (now + penalty, strikes));
+        } else {
+            self.blacklist.remove(url);
+        }
+    }
+
+    pub(super) fn should_upgrade(
+        relay_rtt: Option<Duration>,
+        direct_rtt: Duration,
+        is_sse: bool,
+    ) -> bool {
+        if is_sse {
+            return true;
+        }
+        match relay_rtt {
+            Some(relay) => {
+                let threshold = relay.mul_f64(0.6);
+                direct_rtt <= threshold && relay.saturating_sub(direct_rtt) >= HYSTERESIS_MIN_IMPROVEMENT
+            }
+            None => direct_rtt <= INITIAL_DIRECT_MAX_RTT,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PinnedSpkiVerifier {
+    expected_spki_sha256: Vec<u8>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl PinnedSpkiVerifier {
+    fn new(expected_spki_b64url: &str) -> Result<Self, String> {
+        let expected = URL_SAFE_NO_PAD
+            .decode(expected_spki_b64url.trim())
+            .map_err(|error| format!("invalid pinned spkiSha256: {error}"))?;
+        if expected.len() != 32 {
+            return Err("pinned spkiSha256 must decode to 32 bytes".to_string());
+        }
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        Ok(Self {
+            expected_spki_sha256: expected,
+            provider,
+        })
+    }
+}
+
+impl ServerCertVerifier for PinnedSpkiVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, RustlsError> {
+        let spki_der = extract_spki_der(end_entity.as_ref())
+            .map_err(|_| RustlsError::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
+        let digest = Sha256::digest(spki_der);
+        if constant_time_eq(digest.as_slice(), &self.expected_spki_sha256) {
+            Ok(ServerCertVerified::assertion())
+        } else {
+            Err(RustlsError::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer,
+            ))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, RustlsError> {
+        verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+pub(super) fn build_pinned_tls_config(expected_spki_sha256: &str) -> Result<Arc<ClientConfig>, String> {
+    let verifier = Arc::new(PinnedSpkiVerifier::new(expected_spki_sha256)?);
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|error| format!("failed to build pinned TLS config: {error}"))?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+pub(super) fn probe_candidates(
+    announcement: &DirectEndpointsAnnouncement,
+    stop: Arc<AtomicBool>,
+) -> Option<ProbeWinner> {
+    let tls_config = build_pinned_tls_config(&announcement.spki_sha256).ok()?;
+    let candidates: Vec<DirectCandidate> = announcement
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.url.starts_with("wss://") && candidate.probe_url.starts_with("https://"))
+        .take(MAX_PROBE_CANDIDATES)
+        .cloned()
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+
+    let (tx, rx) = mpsc::channel::<Option<(DirectCandidate, Duration)>>();
+    let mut tx_opt = Some(tx);
+    let mut active = 0usize;
+    let mut pending = candidates.into_iter();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut best: Option<(DirectCandidate, Duration)> = None;
+    let mut first_success_at: Option<Instant> = None;
+
+    let spawn_one = |candidate: DirectCandidate,
+                     tls_config: Arc<ClientConfig>,
+                     probe_token: String,
+                     stop: Arc<AtomicBool>,
+                     cancel: Arc<AtomicBool>,
+                     tx: mpsc::Sender<Option<(DirectCandidate, Duration)>>| {
+        thread::spawn(move || {
+            let result = probe_single_candidate(&candidate, &tls_config, &probe_token, stop, cancel)
+                .ok()
+                .map(|rtt| (candidate, rtt));
+            let _ = tx.send(result);
+        });
+    };
+
+    while active < MAX_PROBE_CONCURRENCY {
+        let Some(candidate) = pending.next() else {
+            break;
+        };
+        if let Some(sender) = tx_opt.as_ref() {
+            spawn_one(
+                candidate,
+                Arc::clone(&tls_config),
+                announcement.probe_token.clone(),
+                Arc::clone(&stop),
+                Arc::clone(&cancel),
+                sender.clone(),
+            );
+        }
+        active += 1;
+    }
+    if pending.len() == 0 {
+        tx_opt = None;
+    }
+
+    while active > 0 {
+        let wait = if let Some(at) = first_success_at {
+            let remaining = HAPPY_EYEBALLS_SETTLE.saturating_sub(at.elapsed());
+            if remaining.is_zero() {
+                cancel.store(true, Ordering::SeqCst);
+                break;
+            }
+            remaining
+        } else {
+            PROBE_TIMEOUT + Duration::from_millis(200)
+        };
+
+        match rx.recv_timeout(wait) {
+            Ok(outcome) => {
+                active -= 1;
+                if let Some((candidate, rtt)) = outcome {
+                    if first_success_at.is_none() {
+                        first_success_at = Some(Instant::now());
+                    }
+                    let replace = match &best {
+                        None => true,
+                        Some((current, current_rtt)) => {
+                            rtt + Duration::from_millis(2) < *current_rtt
+                                || (rtt.abs_diff(*current_rtt) <= Duration::from_millis(2)
+                                    && candidate.priority > current.priority)
+                        }
+                    };
+                    if replace {
+                        best = Some((candidate, rtt));
+                    }
+                }
+                if first_success_at.is_none()
+                    && !stop.load(Ordering::SeqCst)
+                    && let Some(next_candidate) = pending.next()
+                {
+                    if let Some(sender) = tx_opt.as_ref() {
+                        spawn_one(
+                            next_candidate,
+                            Arc::clone(&tls_config),
+                            announcement.probe_token.clone(),
+                            Arc::clone(&stop),
+                            Arc::clone(&cancel),
+                            sender.clone(),
+                        );
+                        active += 1;
+                    }
+                    if pending.len() == 0 {
+                        tx_opt = None;
+                    }
+                } else if first_success_at.is_some() {
+                    tx_opt = None;
+                }
+            }
+            Err(_) => {
+                cancel.store(true, Ordering::SeqCst);
+                break;
+            }
+        }
+    }
+
+    best.map(|(candidate, rtt)| ProbeWinner {
+        candidate,
+        rtt,
+        spki_sha256: announcement.spki_sha256.clone(),
+    })
+}
+
+pub(super) fn probe_single_candidate(
+    candidate: &DirectCandidate,
+    tls_config: &Arc<ClientConfig>,
+    probe_token: &str,
+    stop: Arc<AtomicBool>,
+    cancel: Arc<AtomicBool>,
+) -> Result<Duration, String> {
+    let url = Url::parse(&candidate.probe_url)
+        .map_err(|error| format!("invalid probe URL: {error}"))?;
+    if url.scheme() != "https" {
+        return Err("direct probe URL must use https".to_string());
+    }
+    let host = url.host_str().ok_or("probe URL missing host")?;
+    let port = url.port_or_known_default().ok_or("probe URL missing port")?;
+    let addr = resolve_first_addr(host, port)?;
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+
+    let tcp = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT)
+        .map_err(|error| format!("probe TCP connect failed: {error}"))?;
+    let _ = tcp.set_nodelay(true);
+    let _guard = SocketDeadline::new(&tcp, deadline, move || {
+        stop.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst)
+    })?;
+
+    let server_name = ServerName::try_from(host.to_string())
+        .or_else(|_| ServerName::try_from("devshell-reverse-direct.local".to_string()))
+        .map_err(|error| format!("invalid TLS server name: {error}"))?;
+    let conn = ClientConnection::new(Arc::clone(tls_config), server_name)
+        .map_err(|error| format!("failed to init TLS client: {error}"))?;
+    let mut tls = StreamOwned::new(conn, tcp);
+
+    // Measure RTT around the authenticated HTTP probe after TLS handshake + SPKI pin succeeds.
+    tls.conn
+        .complete_io(&mut tls.sock)
+        .map_err(|error| format!("pinned TLS handshake failed: {error}"))?;
+
+    let path = url.path();
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nX-Devshell-Probe-Token: {probe_token}\r\nConnection: close\r\n\r\n"
+    );
+    let started = Instant::now();
+    tls.write_all(request.as_bytes())
+        .map_err(|error| format!("probe write failed: {error}"))?;
+    tls.flush()
+        .map_err(|error| format!("probe flush failed: {error}"))?;
+
+    let mut response = [0_u8; 256];
+    let read = tls
+        .read(&mut response)
+        .map_err(|error| format!("probe read failed: {error}"))?;
+    let rtt = started.elapsed();
+    let head = std::str::from_utf8(&response[..read]).unwrap_or("");
+    if head.starts_with("HTTP/1.1 204") || head.starts_with("HTTP/1.0 204") {
+        Ok(rtt)
+    } else {
+        Err(format!("probe rejected: {}", head.lines().next().unwrap_or("")))
+    }
+}
+
+fn resolve_first_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
+    (host, port)
+        .to_socket_addrs()
+        .map_err(|error| format!("failed to resolve {host}:{port}: {error}"))?
+        .next()
+        .ok_or_else(|| format!("no address resolved for {host}:{port}"))
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0_u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+/// Extracts the exact DER-encoded SubjectPublicKeyInfo TLV slice from an X.509 certificate.
+pub(super) fn extract_spki_der(cert_der: &[u8]) -> Result<&[u8], String> {
+    let (cert_body, _) = read_tlv(cert_der, 0x30)?;
+    let (tbs_body, _) = read_tlv(cert_body, 0x30)?;
+
+    let mut rest = tbs_body;
+    // Optional [0] EXPLICIT version
+    if rest.first() == Some(&0xa0) {
+        let (_, next) = read_tlv(rest, 0xa0)?;
+        rest = next;
+    }
+    // serialNumber (INTEGER)
+    let (_, next) = read_tlv(rest, 0x02)?;
+    rest = next;
+    // signature (AlgorithmIdentifier SEQUENCE)
+    let (_, next) = read_tlv(rest, 0x30)?;
+    rest = next;
+    // issuer (Name SEQUENCE)
+    let (_, next) = read_tlv(rest, 0x30)?;
+    rest = next;
+    // validity (Validity SEQUENCE)
+    let (_, next) = read_tlv(rest, 0x30)?;
+    rest = next;
+    // subject (Name SEQUENCE)
+    let (_, next) = read_tlv(rest, 0x30)?;
+    rest = next;
+    // subjectPublicKeyInfo (SEQUENCE) — return full TLV bytes (tag + len + content)
+    let (spki_tlv, _) = read_tlv_full(rest, 0x30)?;
+    Ok(spki_tlv)
+}
+
+fn read_tlv(input: &[u8], expected_tag: u8) -> Result<(&[u8], &[u8]), String> {
+    let (full, rest) = read_tlv_full(input, expected_tag)?;
+    let header_len = tlv_header_len(full)?;
+    Ok((&full[header_len..], rest))
+}
+
+fn read_tlv_full(input: &[u8], expected_tag: u8) -> Result<(&[u8], &[u8]), String> {
+    let first = *input.first().ok_or("unexpected EOF in DER")?;
+    if first != expected_tag {
+        return Err(format!("unexpected DER tag 0x{first:02x}, expected 0x{expected_tag:02x}"));
+    }
+    let header_len = tlv_header_len(input)?;
+    let content_len = tlv_content_len(input)?;
+    let total = header_len
+        .checked_add(content_len)
+        .ok_or("DER length overflow")?;
+    if total > input.len() {
+        return Err("truncated DER element".to_string());
+    }
+    Ok((&input[..total], &input[total..]))
+}
+
+fn tlv_header_len(input: &[u8]) -> Result<usize, String> {
+    let len_byte = *input.get(1).ok_or("missing DER length byte")?;
+    if len_byte & 0x80 == 0 {
+        Ok(2)
+    } else {
+        let count = (len_byte & 0x7f) as usize;
+        if count == 0 || count > 4 {
+            return Err("unsupported DER length encoding".to_string());
+        }
+        Ok(2 + count)
+    }
+}
+
+fn tlv_content_len(input: &[u8]) -> Result<usize, String> {
+    let len_byte = *input.get(1).ok_or("missing DER length byte")?;
+    if len_byte & 0x80 == 0 {
+        Ok(len_byte as usize)
+    } else {
+        let count = (len_byte & 0x7f) as usize;
+        if count == 0 || count > 4 || input.len() < 2 + count {
+            return Err("invalid DER long-form length".to_string());
+        }
+        let mut len = 0usize;
+        for byte in &input[2..2 + count] {
+            len = (len << 8) | (*byte as usize);
+        }
+        Ok(len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrade_policy_enforces_hysteresis_cooldown_and_blacklist() {
+        assert!(DirectUpgradePolicy::should_upgrade(
+            Some(Duration::from_millis(74)),
+            Duration::from_millis(3),
+            false,
+        ));
+        assert!(!DirectUpgradePolicy::should_upgrade(
+            Some(Duration::from_millis(20)),
+            Duration::from_millis(12),
+            false,
+        ));
+        assert!(DirectUpgradePolicy::should_upgrade(
+            None,
+            Duration::from_millis(5),
+            false,
+        ));
+        assert!(DirectUpgradePolicy::should_upgrade(
+            None,
+            Duration::from_millis(40),
+            true,
+        ));
+
+        let mut policy = DirectUpgradePolicy::default();
+        let now = Instant::now();
+        assert!(!policy.in_cooldown(now));
+        policy.mark_attempt(now);
+        assert!(policy.in_cooldown(now + Duration::from_secs(10)));
+        assert!(!policy.in_cooldown(now + Duration::from_secs(61)));
+
+        policy.record_direct_disconnect("wss://10.10.20.100:18443/reverse/v1/connect", Duration::from_secs(5), now);
+        assert!(policy.is_blacklisted("wss://10.10.20.100:18443/reverse/v1/connect", now + Duration::from_secs(30)));
+        assert!(!policy.is_blacklisted("wss://10.10.20.100:18443/reverse/v1/connect", now + Duration::from_secs(121)));
+    }
+
+    #[test]
+    fn extract_spki_der_parses_minimal_x509_tbs() {
+        // Minimal synthetic Certificate { tbsCertificate { [0] v3, serial, sig, issuer, validity, subject, spki } }
+        let spki = [0x30, 0x03, 0x05, 0x01, 0x00];
+        let mut tbs_body = Vec::new();
+        tbs_body.extend_from_slice(&[0xa0, 0x03, 0x02, 0x01, 0x02]); // [0] v3
+        tbs_body.extend_from_slice(&[0x02, 0x01, 0x01]); // serial
+        tbs_body.extend_from_slice(&[0x30, 0x00]); // sig alg
+        tbs_body.extend_from_slice(&[0x30, 0x00]); // issuer
+        tbs_body.extend_from_slice(&[0x30, 0x00]); // validity
+        tbs_body.extend_from_slice(&[0x30, 0x00]); // subject
+        tbs_body.extend_from_slice(&spki); // spki
+
+        let mut cert_body = Vec::new();
+        cert_body.push(0x30);
+        cert_body.push(tbs_body.len() as u8);
+        cert_body.extend_from_slice(&tbs_body);
+
+        let mut cert = Vec::new();
+        cert.push(0x30);
+        cert.push(cert_body.len() as u8);
+        cert.extend_from_slice(&cert_body);
+
+        assert_eq!(extract_spki_der(&cert).unwrap(), &spki);
+    }
+
+    #[test]
+    fn pinned_tls_rejects_mismatched_spki_before_sending_http_bytes() {
+        // Verify that invalid SPKI length is rejected upfront and mismatch fails in verifier.
+        assert!(PinnedSpkiVerifier::new("not-32-bytes").is_err());
+        let expected = URL_SAFE_NO_PAD.encode([0x42_u8; 32]);
+        let verifier = PinnedSpkiVerifier::new(&expected).unwrap();
+
+        let spki = [0x30, 0x03, 0x05, 0x01, 0x00];
+        let mut tbs_body = Vec::new();
+        tbs_body.extend_from_slice(&[0xa0, 0x03, 0x02, 0x01, 0x02]);
+        tbs_body.extend_from_slice(&[0x02, 0x01, 0x01]);
+        tbs_body.extend_from_slice(&[0x30, 0x00]);
+        tbs_body.extend_from_slice(&[0x30, 0x00]);
+        tbs_body.extend_from_slice(&[0x30, 0x00]);
+        tbs_body.extend_from_slice(&[0x30, 0x00]);
+        tbs_body.extend_from_slice(&spki);
+        let mut cert_body = vec![0x30, tbs_body.len() as u8];
+        cert_body.extend_from_slice(&tbs_body);
+        let mut cert = vec![0x30, cert_body.len() as u8];
+        cert.extend_from_slice(&cert_body);
+
+        let cert_der = CertificateDer::from(cert);
+        let name = ServerName::try_from("127.0.0.1".to_string()).unwrap();
+        let err = verifier.verify_server_cert(&cert_der, &[], &name, &[], UnixTime::now());
+        assert!(err.is_err());
+
+        // Matching SPKI passes verification.
+        let matching = URL_SAFE_NO_PAD.encode(Sha256::digest(&spki));
+        let ok_verifier = PinnedSpkiVerifier::new(&matching).unwrap();
+        assert!(ok_verifier.verify_server_cert(&cert_der, &[], &name, &[], UnixTime::now()).is_ok());
+    }
+}

@@ -77,7 +77,7 @@ impl ReverseConnector {
                         None,
                     )?;
                 }
-                if event_name == "state" && self.accept_control_state("sse", &data)? {
+                if event_name == "state" && self.accept_control_state(generation, "sse", &data)? {
                     return Ok(());
                 }
                 if event_name == "frame" && !data.is_empty() {
