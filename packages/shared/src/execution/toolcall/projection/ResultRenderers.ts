@@ -378,12 +378,18 @@ function renderFileReadModelToolResult(
         : undefined;
     if (files === undefined) return renderToolResult(value);
     if (files.length === 0) return "No files returned.";
-    const contentBudget = Math.max(
+    const contentLengths = files.map((file) => {
+        if (isRecord(file.error)) return 0;
+        if (file.view === "metadata" && isRecord(file.metadata)) return 0;
+        return typeof file.content === "string" ? file.content.length : 0;
+    });
+    const budgets = allocateWaterFillingBudgets(
+        contentLengths,
+        semanticBudget,
         Math.min(80, semanticBudget),
-        Math.floor(semanticBudget / files.length),
     );
     return files
-        .map((file) => {
+        .map((file, index) => {
             const path =
                 typeof file.path === "string" ? file.path : "<unknown>";
             const error = isRecord(file.error) ? file.error : undefined;
@@ -410,7 +416,7 @@ function renderFileReadModelToolResult(
             }
             const content =
                 typeof file.content === "string" ? file.content : "";
-            const preview = previewText(content, contentBudget);
+            const preview = previewText(content, budgets[index] ?? semanticBudget);
             const continuation =
                 typeof file.nextSelector === "string"
                     ? `nextSelector=${file.nextSelector}; continue with file_read on ${path}`
@@ -632,4 +638,39 @@ function renderCodeEvalModelToolResult(
     }
 
     return renderToolResult(value);
+}
+
+export function allocateWaterFillingBudgets(
+    lengths: readonly number[],
+    totalBudget: number,
+    minFloor: number,
+): number[] {
+    const budgets = new Array<number>(lengths.length).fill(0);
+    const active = new Set<number>();
+    for (let index = 0; index < lengths.length; index += 1) {
+        if ((lengths[index] ?? 0) > 0) active.add(index);
+    }
+    if (active.size === 0) return budgets;
+    let remaining = Math.max(totalBudget, minFloor * active.size);
+    while (active.size > 0) {
+        const share = Math.max(minFloor, Math.floor(remaining / active.size));
+        let settledAny = false;
+        for (const index of [...active]) {
+            const length = lengths[index] ?? 0;
+            if (length <= share) {
+                budgets[index] = length;
+                remaining = Math.max(0, remaining - length);
+                active.delete(index);
+                settledAny = true;
+            }
+        }
+        if (!settledAny) {
+            const finalShare = Math.max(minFloor, Math.floor(remaining / active.size));
+            for (const index of active) {
+                budgets[index] = finalShare;
+            }
+            break;
+        }
+    }
+    return budgets;
 }
