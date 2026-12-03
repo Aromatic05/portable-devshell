@@ -42,7 +42,7 @@ struct WalkState {
     hidden: bool,
     gitignore: bool,
     max_depth: Option<usize>,
-    frames: Vec<WalkFrame>,
+    frames: VecDeque<WalkFrame>,
 }
 
 #[derive(Clone)]
@@ -243,18 +243,18 @@ impl WalkState {
             hidden,
             gitignore,
             max_depth,
-            frames: vec![frame],
+            frames: VecDeque::from([frame]),
         })
     }
 
     fn next(&mut self, call: &ToolCall) -> Result<Option<DiscoveredEntry>, ToolError> {
         loop {
             call.check_cancelled()?;
-            let Some(frame) = self.frames.last_mut() else {
+            let Some(frame) = self.frames.front_mut() else {
                 return Ok(None);
             };
             if frame.index >= frame.names.len() {
-                self.frames.pop();
+                self.frames.pop_front();
                 continue;
             }
             let name = frame.names[frame.index].clone();
@@ -298,7 +298,7 @@ impl WalkState {
                 let child = directory
                     .open_directory(Path::new(&name))
                     .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-                self.frames.push(build_frame(
+                self.frames.push_back(build_frame(
                     &child,
                     relative.clone(),
                     ignore_stack,
