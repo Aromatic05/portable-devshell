@@ -12,6 +12,7 @@ import type {
 } from "../config/Api.js";
 import type { ContextRuntime } from "../context/Api.js";
 import type { DebugRuntime } from "../debug/Api.js";
+import type { SecretServiceApi } from "../secret/Api.js";
 import type { ExtensionRuntime } from "../extension/Api.js";
 import {
     CliExtensionCommandService,
@@ -49,6 +50,7 @@ export interface ControlServerOptions {
     configEditor: ConfigEditorCoordinator;
     contexts: ContextRuntime;
     debug: DebugRuntime;
+    secret?: SecretServiceApi;
     extensionSandbox?: boolean;
     extensions: ExtensionRuntime;
     instanceCreate: InstanceCreateCoordinator;
@@ -111,6 +113,7 @@ export class ControlServer {
             ...(options.code === undefined ? {} : { code: options.code }),
             cliCommands: new CliExtensionCommandService(options.extensions, {
                 surface: "native",
+                ...(options.secret === undefined ? {} : { secretService: options.secret }),
             }),
             config: options.configEditor,
             configChanges: options.configChanges,
@@ -142,6 +145,7 @@ export class ControlServer {
                 return issues;
             },
             debug: options.debug,
+            ...(options.secret === undefined ? {} : { secret: options.secret }),
             extension: options.extensions.control,
             extensionState: {
                 changes: options.extensions.changes,

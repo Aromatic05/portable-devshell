@@ -103,11 +103,13 @@ export function createCodeObjectSandboxBinding(
                     op: "invoke",
                 },
                 {
-                    ...(invocation.resolveInstanceTarget === undefined
+                    ...(invocation.resolveInstanceTarget === undefined &&
+                    invocation.secretStore === undefined
                         ? {}
                         : {
                               interfacePort: createCodeObjectInterfacePort(
                                   invocation.resolveInstanceTarget,
+                                  invocation.secretStore,
                               ),
                           }),
                     signal: invocation.signal,
@@ -226,6 +228,9 @@ function serializeContext(
         ...(invocation.resolveInstanceTarget === undefined
             ? {}
             : { hasResolveInstanceTarget: true }),
+        ...(invocation.secretStore === undefined
+            ? {}
+            : { hasSecretStore: true }),
         ...(invocation.instance === undefined
             ? {}
             : { instance: invocation.instance }),
@@ -303,6 +308,15 @@ function readInvocationContext(
             : {}),
         requestId: readString(record.requestId, "requestId"),
         ...(resolveInstanceTarget === undefined ? {} : { resolveInstanceTarget }),
+        ...(record.hasSecretStore === true && sandboxContext.extensionId === "secret"
+            ? {
+                  secretStore: async (request: ExtensionJsonValue) =>
+                      (await sandboxContext.requestInterface(
+                          "secret.store",
+                          request,
+                      )) ?? null,
+              }
+            : {}),
         signal,
         ...(typeof record.workingDirectory === "string"
             ? { workingDirectory: record.workingDirectory }
@@ -312,16 +326,24 @@ function readInvocationContext(
 }
 
 function createCodeObjectInterfacePort(
-    resolveInstanceTarget: NonNullable<
-        CodeObjectInvocationContext["resolveInstanceTarget"]
-    >,
+    resolveInstanceTarget?: CodeObjectInvocationContext["resolveInstanceTarget"],
+    secretStore?: CodeObjectInvocationContext["secretStore"],
 ): ExtensionPointSandboxInterfacePort {
     return Object.freeze({
         async request(operation: string, input?: ExtensionJsonValue) {
+            if (operation === "secret.store") {
+                if (secretStore === undefined) {
+                    throw new TypeError("secret.store interface is unavailable.");
+                }
+                return await secretStore(input ?? {});
+            }
             if (operation !== "code.context.resolveInstanceTarget") {
                 throw new TypeError(
                     `Unsupported code object sandbox interface operation: ${operation}.`,
                 );
+            }
+            if (resolveInstanceTarget === undefined) {
+                throw new TypeError("code.context.resolveInstanceTarget is unavailable.");
             }
             const value = readRecord(input, "code.context.resolveInstanceTarget");
             const target = readString(value.target, "target");

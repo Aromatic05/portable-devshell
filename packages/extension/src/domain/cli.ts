@@ -54,6 +54,10 @@ export interface CliNativeCommandInvocationContext {
     /** True only for a request authenticated as the local Control owner. */
     readonly localOwner: boolean;
     readonly requestId: string;
+    /** Host-owned Context secret store bridge, exposed only to the builtin Secret Extension. */
+    readonly secretStore?: (
+        request: ExtensionJsonValue,
+    ) => Promise<ExtensionJsonValue>;
     readonly signal: AbortSignal;
     /** Native CLI working directory on the Control host, when supplied. */
     readonly workingDirectory?: string;
@@ -73,6 +77,10 @@ export interface CliModelCommandInvocationContext {
     /** Whether the entry instance's remote ACL permits cross-instance access. */
     readonly remoteAccess?: boolean;
     readonly requestId: string;
+    /** Host-owned Context secret store bridge, exposed only to the builtin Secret Extension. */
+    readonly secretStore?: (
+        request: ExtensionJsonValue,
+    ) => Promise<ExtensionJsonValue>;
     readonly signal: AbortSignal;
     /** Authoritative Workspace bound to the originating MCP Context. */
     readonly workspace: string;

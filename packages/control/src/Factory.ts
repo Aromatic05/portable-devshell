@@ -473,7 +473,12 @@ export class ControlFactory {
                 instanceCreate,
                 instanceEditor,
                 instances: options.instances.registry,
-                providers: [new CodeExtensionObjectService(extensions)],
+                providers: [
+                    new CodeExtensionObjectService(
+                        extensions,
+                        () => composedState?.secretService,
+                    ),
+                ],
                 toolRegistry,
             });
             const state = new ControlState({
@@ -506,6 +511,7 @@ export class ControlFactory {
                 configEditor,
                 contexts: state.contexts,
                 debug: state.debug,
+                secret: state.secretService,
                 extensionSandbox: this.#extensionSandbox,
                 extensions: state.extensions,
                 instanceCreate,

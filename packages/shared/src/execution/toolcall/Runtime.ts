@@ -274,6 +274,7 @@ class ToolCallPipeline implements ToolCallApi {
             const execute = this.#resolveExecute?.(hookValue.toolName);
             return await target.dispatch({
                 callId,
+                auditInput: canonicalInput,
                 ...(execute === undefined ? {} : { execute }),
                 hooks,
                 ...(invocationInput === undefined ? {} : { invocationInput }),

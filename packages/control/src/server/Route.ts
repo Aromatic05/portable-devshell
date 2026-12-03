@@ -29,6 +29,8 @@ import type { ConfigEditorPort } from "../config/Api.js";
 import { createConfigRouteModule, ConfigChangeHub } from "../config/Public.js";
 import { createDebugRouteModule } from "../debug/Public.js";
 import type { DebugApi } from "../debug/Api.js";
+import { createSecretRouteModule } from "../secret/Public.js";
+import type { SecretServiceApi } from "../secret/Api.js";
 import type {
     InstanceCreatePort,
     InstanceEditorPort,
@@ -151,6 +153,7 @@ export interface ControlRouteRegistryOptions {
     controlDegradedServices?: () => readonly string[] | Promise<readonly string[]>;
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
     debug?: DebugApi;
+    secret?: SecretServiceApi;
     extension?: ExtensionControlPort;
     extensionState?: Parameters<typeof createExtensionRouteModule>[1];
     extensionRoutes?: ControlRouteExtensionPort;
@@ -236,6 +239,9 @@ export class ControlRouteRegistry {
                     ...(this.#options.debug === undefined
                         ? []
                         : [createDebugRouteModule(this.#options.debug)]),
+                    ...(this.#options.secret === undefined
+                        ? []
+                        : [createSecretRouteModule(this.#options.secret)]),
                     ...(this.#options.code === undefined
                         ? []
                         : [createCodeRouteModule(this.#options.code)]),

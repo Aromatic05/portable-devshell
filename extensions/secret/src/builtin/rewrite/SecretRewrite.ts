@@ -1,5 +1,5 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
-import { readSecretEnvironment } from "@portable-devshell/extension/secret";
+import { readSecretValues } from "@portable-devshell/extension/secret";
 import type {
     ToolCallRewriteBinding,
     ToolCallRewriteContext,
@@ -9,12 +9,14 @@ import type {
 
 import {
     expandSecretReferences,
+    hasEscapedSecretReference,
     secretReferenceNames,
 } from "./SecretExpand.js";
 import { maskSecretValues } from "./SecretMask.js";
 
 export {
     expandSecretReferences,
+    hasEscapedSecretReference,
     secretReferenceNames,
 } from "./SecretExpand.js";
 export { maskSecretValues } from "./SecretMask.js";
@@ -26,27 +28,28 @@ export function createSecretRewrite(): ToolCallRewriteBinding {
     ): Promise<ToolCallValue> => {
         if (input.direction === "inbound") {
             const names = secretNames(input.value.payload);
-            if (names.length === 0) return input.value;
-            const environment = await readSecretEnvironment(context, names);
+            const escaped = payloadHasEscapedReference(input.value.payload);
+            if (names.length === 0 && !escaped) return input.value;
+            const values =
+                names.length === 0
+                    ? {}
+                    : await readSecretValues(context, names);
             return {
                 ...input.value,
-                payload: mapStrings(
-                    input.value.payload,
-                    (text) =>
-                        expandSecretReferences(
-                            text,
-                            environment,
-                            input.value.context.instance,
-                        ),
+                payload: mapStrings(input.value.payload, (text) =>
+                    expandSecretReferences(
+                        text,
+                        values,
+                        input.value.context.instance,
+                    ),
                 ),
             };
         }
-        const environment = await readSecretEnvironment(context);
+        const values = await readSecretValues(context);
         return {
             ...input.value,
-            payload: mapStrings(
-                input.value.payload,
-                (text) => maskSecretValues(text, environment),
+            payload: mapStrings(input.value.payload, (text) =>
+                maskSecretValues(text, values),
             ),
         };
     };
@@ -58,6 +61,14 @@ function secretNames(value: ExtensionJsonValue): readonly string[] {
         for (const name of secretReferenceNames(text)) names.add(name);
     });
     return [...names];
+}
+
+function payloadHasEscapedReference(value: ExtensionJsonValue): boolean {
+    let found = false;
+    visitStrings(value, (text) => {
+        if (!found && hasEscapedSecretReference(text)) found = true;
+    });
+    return found;
 }
 
 function mapStrings(

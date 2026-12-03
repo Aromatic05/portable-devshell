@@ -2,6 +2,7 @@ mod process_wait;
 pub mod artifact;
 pub mod host;
 pub mod instance;
+pub mod secret;
 pub mod terminal;
 pub mod tool;
 
@@ -131,6 +132,16 @@ pub fn register_control_handlers(
         "artifact.result.retainText".to_string(),
         artifact::retain_text(payloads),
     );
+    handlers.insert(
+        "secret.file.read".to_string(),
+        secret::file_read(Arc::clone(&policy)),
+    );
+    handlers.insert(
+        "secret.file.write".to_string(),
+        secret::file_write(Arc::clone(&policy)),
+    );
+    handlers.insert("secret.ssh.read".to_string(), secret::ssh_read());
+    handlers.insert("secret.ssh.write".to_string(), secret::ssh_write());
     handlers.insert(
         "extension.resource.prepare".to_string(),
         host::resource::prepare(resources),

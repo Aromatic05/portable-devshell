@@ -146,7 +146,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
         const scope = this.#audit.createScope(
             callId,
             hookValue.toolName,
-            hookValue.payload,
+            request.auditInput ?? hookValue.payload,
             isDelegatedAgentCall
                 ? { ...executionContext(hookValue.context), source: "mcp" }
                 : executionContext(hookValue.context),

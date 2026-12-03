@@ -1,18 +1,32 @@
+import { readFile } from "node:fs/promises";
 import { isAbsolute, resolve } from "node:path";
 
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
-    CliNativeCommandInvocationContext,
     CliCommandResult,
+    CliNativeCommandInvocationContext,
 } from "@portable-devshell/extension/cli";
 
 import { scanSecrets } from "../scan/SecretScan.js";
+import {
+    parseFileMode,
+    parsePositiveNumber,
+    parseSshSpec,
+    parseTransport,
+    readAllStdin,
+    requireSecretStore,
+} from "./SecretStoreArgs.js";
 
 export const SECRET_USAGE = [
     "Usage:",
     "  devshell secret scan [directory] [--glob <pattern>] [--limit <n>]",
+    "  devshell secret set <key> --ctx <ctxId> [--file <path> | --ssh <host>:<path> --instance <name>] [--once] [--ttl <sec>]",
+    "  devshell secret put <key> <path> --ctx <ctxId> --instance <name> [--workspace <abs>] [--overwrite] [--mode <0600>]",
+    "  devshell secret put <key> --ssh <host>:<path> --ctx <ctxId> --instance <name> [--overwrite] [--mode <0600>] [--transport auto|sftp|ssh-pipe]",
+    "  devshell secret list --ctx <ctxId>",
+    "  devshell secret delete <key> --ctx <ctxId>",
     "",
-    "Reports secret type, path, and line only; matched secret values are never returned.",
+    "Secret values are stored in Control memory per ctxId and never echoed back.",
 ].join("\n");
 
 export async function executeSecretCommand(
@@ -26,16 +40,245 @@ export async function executeSecretCommand(
             throw usageError("secret help does not accept extra arguments");
         return { kind: "text", text: SECRET_USAGE };
     }
-    if (argv[0] !== "scan")
-        throw usageError(`Unknown secret command: ${argv[0]}`);
-    const options = parseSecretScanArgs(argv.slice(1), invocation);
-    return {
-        kind: "json",
-        value: (await scanSecrets({
-            ...options,
-            signal: invocation.signal,
-        })) as unknown as ExtensionJsonValue,
-    };
+    const subcommand = argv[0];
+    if (subcommand === "scan") {
+        const options = parseSecretScanArgs(argv.slice(1), invocation);
+        return {
+            kind: "json",
+            value: (await scanSecrets({
+                ...options,
+                signal: invocation.signal,
+            })) as unknown as ExtensionJsonValue,
+        };
+    }
+    if (subcommand === "set") {
+        return { kind: "json", value: await runNativeSet(argv.slice(1), invocation) };
+    }
+    if (subcommand === "put") {
+        return { kind: "json", value: await runNativePut(argv.slice(1), invocation) };
+    }
+    if (subcommand === "list") {
+        return { kind: "json", value: await runNativeList(argv.slice(1), invocation) };
+    }
+    if (subcommand === "delete") {
+        return { kind: "json", value: await runNativeDelete(argv.slice(1), invocation) };
+    }
+    throw usageError(`Unknown secret command: ${subcommand}`);
+}
+
+async function runNativeSet(
+    args: readonly string[],
+    invocation: CliNativeCommandInvocationContext,
+): Promise<ExtensionJsonValue> {
+    const store = requireSecretStore(invocation.secretStore);
+    let key: string | undefined;
+    let ctxId: string | undefined;
+    let filePath: string | undefined;
+    let sshRaw: string | undefined;
+    let instance: string | undefined;
+    let workspace: string | undefined;
+    let once = false;
+    let ttlSec: number | undefined;
+    let transport: "auto" | "sftp" | "ssh-pipe" | undefined;
+
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i]!;
+        if (arg === "--ctx") {
+            ctxId = requireOption(args, ++i, "--ctx");
+        } else if (arg === "--file") {
+            filePath = requireOption(args, ++i, "--file");
+        } else if (arg === "--ssh") {
+            sshRaw = requireOption(args, ++i, "--ssh");
+        } else if (arg === "--instance") {
+            instance = requireOption(args, ++i, "--instance");
+        } else if (arg === "--workspace") {
+            workspace = requireOption(args, ++i, "--workspace");
+        } else if (arg === "--once") {
+            once = true;
+        } else if (arg === "--ttl") {
+            ttlSec = parsePositiveNumber(requireOption(args, ++i, "--ttl"), "--ttl");
+        } else if (arg === "--transport") {
+            transport = parseTransport(requireOption(args, ++i, "--transport"));
+        } else if (arg === "--value") {
+            throw usageError(
+                "secret set intentionally does not accept --value; pipe via stdin or use --file / --ssh",
+            );
+        } else if (arg.startsWith("-")) {
+            throw usageError(`Unknown secret set option: ${arg}`);
+        } else if (key === undefined) {
+            key = arg;
+        } else {
+            throw usageError("secret set accepts exactly one <key>");
+        }
+    }
+    if (key === undefined) throw usageError("secret set requires <key>");
+    if (ctxId === undefined) throw usageError("secret set requires --ctx <ctxId>");
+    if (filePath !== undefined && sshRaw !== undefined) {
+        throw usageError("secret set accepts either --file or --ssh, not both");
+    }
+
+    if (sshRaw !== undefined) {
+        if (instance === undefined) {
+            throw usageError("secret set --ssh requires --instance <worker> to run ssh/sftp");
+        }
+        const ssh = parseSshSpec(sshRaw);
+        return await store({
+            ctxId,
+            instance,
+            key,
+            once,
+            op: "setFromFile",
+            ssh: { host: ssh.host, remotePath: ssh.remotePath },
+            ...(transport === undefined ? {} : { transport }),
+            ...(ttlSec === undefined ? {} : { ttlSec }),
+        });
+    }
+
+    if (filePath !== undefined && instance !== undefined) {
+        return await store({
+            ctxId,
+            instance,
+            key,
+            once,
+            op: "setFromFile",
+            path: filePath,
+            ...(ttlSec === undefined ? {} : { ttlSec }),
+            ...(workspace === undefined ? {} : { workspace }),
+        });
+    }
+
+    let bytes: Uint8Array;
+    let source: "cli" | "stdin";
+    if (filePath !== undefined) {
+        const resolved = resolveLocalPath(filePath, invocation);
+        const buf = await readFile(resolved);
+        bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+        source = "cli";
+    } else {
+        bytes = await readAllStdin(invocation.io, invocation.signal);
+        source = "stdin";
+    }
+    try {
+        return await store({
+            bytesBase64: Buffer.from(bytes).toString("base64"),
+            ctxId,
+            key,
+            once,
+            op: "set",
+            source,
+            ...(ttlSec === undefined ? {} : { ttlSec }),
+        });
+    } finally {
+        bytes.fill(0);
+    }
+}
+
+async function runNativePut(
+    args: readonly string[],
+    invocation: CliNativeCommandInvocationContext,
+): Promise<ExtensionJsonValue> {
+    const store = requireSecretStore(invocation.secretStore);
+    let key: string | undefined;
+    let targetPath: string | undefined;
+    let ctxId: string | undefined;
+    let instance: string | undefined;
+    let workspace: string | undefined;
+    let sshRaw: string | undefined;
+    let overwrite = false;
+    let mode: number | undefined;
+    let transport: "auto" | "sftp" | "ssh-pipe" | undefined;
+
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i]!;
+        if (arg === "--ctx") {
+            ctxId = requireOption(args, ++i, "--ctx");
+        } else if (arg === "--instance") {
+            instance = requireOption(args, ++i, "--instance");
+        } else if (arg === "--workspace") {
+            workspace = requireOption(args, ++i, "--workspace");
+        } else if (arg === "--ssh") {
+            sshRaw = requireOption(args, ++i, "--ssh");
+        } else if (arg === "--overwrite") {
+            overwrite = true;
+        } else if (arg === "--mode") {
+            mode = parseFileMode(requireOption(args, ++i, "--mode"));
+        } else if (arg === "--transport") {
+            transport = parseTransport(requireOption(args, ++i, "--transport"));
+        } else if (arg.startsWith("-")) {
+            throw usageError(`Unknown secret put option: ${arg}`);
+        } else if (key === undefined) {
+            key = arg;
+        } else if (targetPath === undefined) {
+            targetPath = arg;
+        } else {
+            throw usageError("secret put accepts <key> [target-path]");
+        }
+    }
+    if (key === undefined) throw usageError("secret put requires <key>");
+    if (ctxId === undefined) throw usageError("secret put requires --ctx <ctxId>");
+    if (instance === undefined) throw usageError("secret put requires --instance <name>");
+    if (sshRaw !== undefined && targetPath !== undefined) {
+        throw usageError("secret put accepts either <target-path> or --ssh, not both");
+    }
+    if (sshRaw === undefined && targetPath === undefined) {
+        throw usageError("secret put requires <target-path> or --ssh <host>:<path>");
+    }
+
+    const ssh = sshRaw === undefined ? undefined : parseSshSpec(sshRaw);
+    return await store({
+        ctxId,
+        instance,
+        key,
+        op: "putToFile",
+        overwrite,
+        ...(mode === undefined ? {} : { mode }),
+        ...(targetPath === undefined ? {} : { path: targetPath }),
+        ...(ssh === undefined ? {} : { ssh: { host: ssh.host, remotePath: ssh.remotePath } }),
+        ...(transport === undefined ? {} : { transport }),
+        ...(workspace === undefined ? {} : { workspace }),
+    });
+}
+
+async function runNativeList(
+    args: readonly string[],
+    invocation: CliNativeCommandInvocationContext,
+): Promise<ExtensionJsonValue> {
+    const store = requireSecretStore(invocation.secretStore);
+    let ctxId: string | undefined;
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i]!;
+        if (arg === "--ctx") {
+            ctxId = requireOption(args, ++i, "--ctx");
+        } else {
+            throw usageError(`Unknown secret list argument: ${arg}`);
+        }
+    }
+    if (ctxId === undefined) throw usageError("secret list requires --ctx <ctxId>");
+    return await store({ ctxId, op: "list" });
+}
+
+async function runNativeDelete(
+    args: readonly string[],
+    invocation: CliNativeCommandInvocationContext,
+): Promise<ExtensionJsonValue> {
+    const store = requireSecretStore(invocation.secretStore);
+    let key: string | undefined;
+    let ctxId: string | undefined;
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i]!;
+        if (arg === "--ctx") {
+            ctxId = requireOption(args, ++i, "--ctx");
+        } else if (arg.startsWith("-")) {
+            throw usageError(`Unknown secret delete option: ${arg}`);
+        } else if (key === undefined) {
+            key = arg;
+        } else {
+            throw usageError("secret delete accepts exactly one <key>");
+        }
+    }
+    if (key === undefined) throw usageError("secret delete requires <key>");
+    if (ctxId === undefined) throw usageError("secret delete requires --ctx <ctxId>");
+    return await store({ ctxId, key, op: "delete" });
 }
 
 function parseSecretScanArgs(
@@ -96,7 +339,7 @@ function requireOption(
 ): string {
     const value = args[index];
     if (value === undefined || value.length === 0)
-        throw usageError(`secret scan ${option} requires a value`);
+        throw usageError(`secret ${option} requires a value`);
     return value;
 }
 
