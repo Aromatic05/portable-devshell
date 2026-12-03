@@ -1,0 +1,314 @@
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(target_os = "macos")]
+pub mod macos;
+
+use std::future::Future;
+use std::io::Cursor;
+
+use serde_json::{json, Map, Value};
+
+#[cfg(target_os = "linux")]
+pub type ActiveBackend = linux::LinuxDesktopBackend;
+
+#[cfg(target_os = "macos")]
+pub type ActiveBackend = macos::MacosDesktopBackend;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub type ActiveBackend = UnsupportedBackend;
+
+#[derive(Debug, Clone)]
+pub struct RawScreenshot {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub mime_type: String,
+    pub source: String,
+}
+
+#[allow(dead_code)]
+pub trait DesktopBackend: Send + Sync + 'static {
+    fn new() -> Self;
+
+    fn hydrate_env(&self) {}
+
+    fn probe(&self) -> Value;
+
+    fn has_held_viewer_input(&self) -> impl Future<Output = bool> + Send;
+
+    fn release_viewer_input(&self) -> impl Future<Output = Result<(), String>> + Send;
+
+    fn shutdown(&self) {}
+
+    fn doctor(&self) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn setup_accessibility(&self) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn displays(&self) -> impl Future<Output = Value> + Send;
+
+    fn primary_display_scale(&self) -> impl Future<Output = f64> + Send {
+        async {
+            let displays = self.displays().await;
+            displays
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter()
+                        .find(|d| d.get("primary").and_then(Value::as_bool) == Some(true))
+                        .or_else(|| arr.first())
+                })
+                .and_then(|d| d.get("scale"))
+                .and_then(Value::as_f64)
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(1.0)
+        }
+    }
+
+    fn windows(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn focus(&self, window_id: &str) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn observe(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn act(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn click(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn drag(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn scroll(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn type_text(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn press_key(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn capture_screenshot(
+        &self,
+        args: &Map<String, Value>,
+    ) -> impl Future<Output = Result<RawScreenshot, String>> + Send;
+
+    fn capture_cast_jpeg(&self) -> impl Future<Output = Option<(u32, u32, Vec<u8>)>> + Send;
+
+    fn clipboard(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
+
+    fn viewer_input(&self, args: &Value) -> impl Future<Output = Result<Value, String>> + Send;
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[derive(Default)]
+pub struct UnsupportedBackend;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+impl DesktopBackend for UnsupportedBackend {
+    fn new() -> Self {
+        Self
+    }
+
+    fn probe(&self) -> Value {
+        json!({
+            "backend": "unsupported",
+            "helperVersion": env!("CARGO_PKG_VERSION"),
+            "rawViewerInput": false,
+        })
+    }
+
+    async fn has_held_viewer_input(&self) -> bool {
+        false
+    }
+
+    async fn release_viewer_input(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    async fn doctor(&self) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn setup_accessibility(&self) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn displays(&self) -> Value {
+        json!([])
+    }
+
+    async fn windows(&self, _args: &Map<String, Value>) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn focus(&self, _window_id: &str) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn observe(&self, _args: &Map<String, Value>) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn act(&self, _args: &Map<String, Value>) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn click(&self, _args: &Map<String, Value>) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn drag(&self, _args: &Map<String, Value>) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn scroll(&self, _args: &Map<String, Value>) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn type_text(&self, _args: &Map<String, Value>) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn press_key(&self, _args: &Map<String, Value>) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn capture_screenshot(&self, _args: &Map<String, Value>) -> Result<RawScreenshot, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn capture_cast_jpeg(&self) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
+
+    async fn clipboard(&self, _args: &Map<String, Value>) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+
+    async fn viewer_input(&self, _args: &Value) -> Result<Value, String> {
+        Err("Only Linux and macOS backends are implemented in this build.".to_string())
+    }
+}
+
+pub fn parse_ref_index(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    let digits = trimmed.strip_prefix('e').unwrap_or(trimmed);
+    digits.parse::<u64>().ok()
+}
+
+pub fn extract_window_id(obj: &Map<String, Value>) -> Option<String> {
+    match obj.get("windowId") {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        Some(Value::Number(n)) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+pub fn coord_i32(value: Option<&Value>) -> Option<i32> {
+    value
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+        .map(|v| v.round() as i32)
+}
+
+pub fn as_obj(value: &Value) -> &Map<String, Value> {
+    static EMPTY: std::sync::OnceLock<Map<String, Value>> = std::sync::OnceLock::new();
+    value
+        .as_object()
+        .unwrap_or_else(|| EMPTY.get_or_init(Map::new))
+}
+
+pub fn filter_windows(res: Value, obj: &Map<String, Value>) -> Value {
+    let app_filter = obj.get("appId").and_then(Value::as_str).map(str::to_lowercase);
+    let title_filter = obj.get("title").and_then(Value::as_str).map(str::to_lowercase);
+    if app_filter.is_none() && title_filter.is_none() {
+        return res;
+    }
+    let list = res
+        .get("windows")
+        .and_then(Value::as_array)
+        .cloned()
+        .or_else(|| res.as_array().cloned())
+        .unwrap_or_default();
+    let filtered: Vec<Value> = list
+        .into_iter()
+        .filter(|w| {
+            let app_ok = app_filter.as_ref().is_none_or(|needle| {
+                w.get("app_id")
+                    .or_else(|| w.get("wm_class"))
+                    .or_else(|| w.get("app"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.to_lowercase().contains(needle))
+            });
+            let title_ok = title_filter.as_ref().is_none_or(|needle| {
+                w.get("title")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.to_lowercase().contains(needle))
+            });
+            app_ok && title_ok
+        })
+        .collect();
+    Value::Array(filtered)
+}
+
+pub fn parse_jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    if data.len() < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 4 <= data.len() {
+        while i < data.len() && data[i] != 0xFF {
+            i += 1;
+        }
+        while i < data.len() && data[i] == 0xFF {
+            i += 1;
+        }
+        if i >= data.len() {
+            break;
+        }
+        let marker = data[i];
+        i += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            continue;
+        }
+        if i + 2 > data.len() {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([data[i], data[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > data.len() {
+            break;
+        }
+        let is_sof = matches!(
+            marker,
+            0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+        );
+        if is_sof && seg_len >= 7 {
+            let height = u16::from_be_bytes([data[i + 3], data[i + 4]]) as u32;
+            let width = u16::from_be_bytes([data[i + 5], data[i + 6]]) as u32;
+            if width > 0 && height > 0 {
+                return Some((width, height));
+            }
+        }
+        i += seg_len;
+    }
+    None
+}
+
+#[allow(dead_code)]
+pub fn encode_jpeg_frame(raw_bytes: &[u8], mime_type: &str) -> Option<(u32, u32, Vec<u8>)> {
+    if mime_type == "image/jpeg" {
+        if let Some((w, h)) = parse_jpeg_dimensions(raw_bytes) {
+            return Some((w, h, raw_bytes.to_vec()));
+        }
+    }
+    let img = image::load_from_memory(raw_bytes).ok()?;
+    let width = img.width();
+    let height = img.height();
+    let rgb = img.to_rgb8();
+    let mut out = Cursor::new(Vec::new());
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 70);
+    encoder.encode_image(&rgb).ok()?;
+    Some((width, height, out.into_inner()))
+}
+
+#[allow(dead_code)]
+pub fn placeholder_json_ok() -> Value {
+    json!({ "ok": true })
+}
