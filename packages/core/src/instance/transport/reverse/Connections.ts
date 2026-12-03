@@ -2,6 +2,8 @@ import {
     createRemoteError,
     type Channel,
     type JsonValue,
+    type ReverseEndpointScope,
+    type ReverseLinkMode,
     ReverseSseChannel,
     type ReverseTransport,
     type ReverseUpstreamBatch,
@@ -57,6 +59,9 @@ export class ReverseConnections {
         channel: Channel,
         options: {
             credentialReplacement?: boolean;
+            directEndpoint?: string;
+            endpointScope?: ReverseEndpointScope;
+            linkMode?: ReverseLinkMode;
             signalState?(state: ReverseWorkerConnectionState): void;
         } = {},
     ): Promise<boolean> {
@@ -87,8 +92,11 @@ export class ReverseConnections {
                 try {
                     ready = await connection.attach(channel, {
                         credentialReplacement: options.credentialReplacement,
+                        directEndpoint: options.directEndpoint,
+                        endpointScope: options.endpointScope,
                         generation: identity.generation,
                         handshakeCompleted: () => clearTimeout(timeout),
+                        linkMode: options.linkMode,
                         signalState: (state) => {
                             if (controller.signal.aborted || !this.#ownsChannel(identity, channel)) return;
                             options.signalState?.(state);
@@ -179,6 +187,16 @@ export class ReverseConnections {
     isActive(identity: ReverseConnectionIdentity, channel: Channel): boolean {
         return this.#ownsChannel(identity, channel) &&
             this.#active.get(identity.descriptor.config.name)?.channel === channel;
+    }
+
+    updateRtt(identity: ReverseConnectionIdentity, channel: Channel, rttMs: number): void {
+        if (!this.isActive(identity, channel)) return;
+        if (!Number.isFinite(rttMs) || rttMs < 0) return;
+        const connection = this.#requireReverseConnection(identity.descriptor);
+        connection.reportTelemetry({
+            generation: identity.generation,
+            rttMs: Math.round(rttMs * 10) / 10,
+        });
     }
 
     #ownsChannel(identity: ReverseConnectionIdentity, channel: Channel): boolean {

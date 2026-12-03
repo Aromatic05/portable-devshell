@@ -1,5 +1,7 @@
 export type {
     ControlConfig,
+    ControlReverseConfig,
+    ControlReverseDirectConfig,
     ControlInstanceConfig,
     ControlExecutionConfig,
     ControlSecurityMode,

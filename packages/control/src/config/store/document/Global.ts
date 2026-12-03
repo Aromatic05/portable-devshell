@@ -64,6 +64,19 @@ export class ControlGlobalTomlDocument {
                         : { approval: config.mcp.oauth2.approval },
                 publicBaseUrl: config.mcp.publicBaseUrl,
             },
+            reverse:
+                config.reverse === undefined
+                    ? undefined
+                    : {
+                          direct: {
+                              advertiseHosts: config.reverse.direct.advertiseHosts,
+                              enabled: config.reverse.direct.enabled,
+                              excludeInterfaces: config.reverse.direct.excludeInterfaces,
+                              includeInterfaces: config.reverse.direct.includeInterfaces,
+                              listenHost: config.reverse.direct.listenHost,
+                              listenPort: config.reverse.direct.listenPort,
+                          },
+                      },
             web: {
                 auth: config.web.auth.mode,
                 enabled: config.web.enabled,

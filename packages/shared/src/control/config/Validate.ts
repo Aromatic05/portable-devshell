@@ -43,6 +43,7 @@ export function validateConfigSemantics(config: ControlConfig): ControlConfig {
     }
 
     validateGlobalMcp(config);
+    validateReverseDirect(config);
     validateWeb(config);
     return config;
 }
@@ -295,6 +296,31 @@ function validateWeb(config: ControlConfig): void {
             "oauth2",
             "documentationUrl",
         ]);
+    }
+}
+
+function validateReverseDirect(config: ControlConfig): void {
+    const direct = config.reverse?.direct;
+    if (direct === undefined) return;
+    if (
+        !Number.isSafeInteger(direct.listenPort) ||
+        direct.listenPort < 0 ||
+        direct.listenPort > 65535
+    ) {
+        throw configInputError(
+            "semantic",
+            ["reverse", "direct", "listenPort"],
+            "config.reverse.direct.listenPort",
+            "must be an integer between 0 and 65535",
+        );
+    }
+    if (direct.listenHost.trim().length === 0) {
+        throw configInputError(
+            "semantic",
+            ["reverse", "direct", "listenHost"],
+            "config.reverse.direct.listenHost",
+            "must not be empty",
+        );
     }
 }
 

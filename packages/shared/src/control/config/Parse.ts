@@ -60,7 +60,7 @@ const instancePatchKeys = instanceKeys.filter((key) => key !== "name");
 
 export function parseConfigDraft(value: unknown): ConfigDraft {
     const record = readRecord(value, []);
-    assertKnownKeys(record, ["control", "instances", "mcp", "web"], []);
+    assertKnownKeys(record, ["control", "instances", "mcp", "reverse", "web"], []);
 
     return {
         control:
@@ -78,6 +78,10 @@ export function parseConfigDraft(value: unknown): ConfigDraft {
             record.mcp === undefined
                 ? undefined
                 : parseGlobalMcpDraft(record.mcp, ["mcp"]),
+        reverse:
+            record.reverse === undefined
+                ? undefined
+                : parseGlobalReverseDraft(record.reverse, ["reverse"]),
         web:
             record.web === undefined
                 ? undefined
@@ -87,7 +91,7 @@ export function parseConfigDraft(value: unknown): ConfigDraft {
 
 export function parseConfigGlobalDraft(value: unknown): ConfigGlobalDraft {
     const record = readRecord(value, []);
-    assertKnownKeys(record, ["control", "mcp", "web"], []);
+    assertKnownKeys(record, ["control", "mcp", "reverse", "web"], []);
 
     return {
         control:
@@ -98,6 +102,10 @@ export function parseConfigGlobalDraft(value: unknown): ConfigGlobalDraft {
             record.mcp === undefined
                 ? undefined
                 : parseGlobalMcpDraft(record.mcp, ["mcp"]),
+        reverse:
+            record.reverse === undefined
+                ? undefined
+                : parseGlobalReverseDraft(record.reverse, ["reverse"]),
         web:
             record.web === undefined
                 ? undefined
@@ -406,6 +414,66 @@ function parseControlDraft(
             ...path,
             "logLevel",
         ]),
+    };
+}
+
+function parseGlobalReverseDraft(
+    value: unknown,
+    path: readonly ConfigPathSegment[],
+): NonNullable<ConfigGlobalDraft["reverse"]> {
+    const record = readRecord(value, path);
+    assertKnownKeys(record, ["direct"], path);
+    if (record.direct === undefined) return {};
+    const directPath = [...path, "direct"];
+    const direct = readRecord(record.direct, directPath);
+    assertKnownKeys(
+        direct,
+        [
+            "advertiseHosts",
+            "enabled",
+            "excludeInterfaces",
+            "includeInterfaces",
+            "listenHost",
+            "listenPort",
+        ],
+        directPath,
+    );
+    return {
+        direct: {
+            advertiseHosts:
+                direct.advertiseHosts === undefined
+                    ? undefined
+                    : readStringArray(direct.advertiseHosts, [
+                          ...directPath,
+                          "advertiseHosts",
+                      ]),
+            enabled: readOptionalBoolean(direct.enabled, [
+                ...directPath,
+                "enabled",
+            ]),
+            excludeInterfaces:
+                direct.excludeInterfaces === undefined
+                    ? undefined
+                    : readStringArray(direct.excludeInterfaces, [
+                          ...directPath,
+                          "excludeInterfaces",
+                      ]),
+            includeInterfaces:
+                direct.includeInterfaces === undefined
+                    ? undefined
+                    : readStringArray(direct.includeInterfaces, [
+                          ...directPath,
+                          "includeInterfaces",
+                      ]),
+            listenHost: readOptionalTrimmedString(direct.listenHost, [
+                ...directPath,
+                "listenHost",
+            ]),
+            listenPort: readOptionalInteger(direct.listenPort, [
+                ...directPath,
+                "listenPort",
+            ]),
+        },
     };
 }
 

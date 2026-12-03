@@ -33,6 +33,7 @@ import { ControlHttpServer } from "./http/index.js";
 import type { ControlHttpLease } from "./http/Api.js";
 import type { McpControlModule } from "./mcp/Module.js";
 import type { ReverseIngress } from "./reverse/Ingress.js";
+import type { ReverseDirectHost } from "./reverse/DirectHost.js";
 import type { ControlTransportListener } from "./transport/channel/Listener.js";
 import { ControlSocketListener } from "./transport/channel/Socket.js";
 import { ControlTransportServer } from "./transport/endpoint/Server.js";
@@ -66,6 +67,7 @@ export interface ControlServerOptions {
     restart: () => Promise<void>;
     reverse: {
         credentials?: ReverseCredentials;
+        directHost?: ReverseDirectHost;
         ingress?: ReverseIngress;
     };
     shutdown: () => Promise<void>;
@@ -86,6 +88,7 @@ export class ControlServer {
     #reverseHttp?: ControlHttpLease;
     #httpRoutesConfig?: Pick<ControlConfig["mcp"], "enabled" | "listenHost" | "listenPort" | "publicBaseUrl">;
     readonly #reverseCredentials?: ReverseCredentials;
+    readonly #reverseDirectHost?: ReverseDirectHost;
     readonly #reverseIngress?: ReverseIngress;
     readonly #routes: ControlRouteRegistry;
     readonly #socketListener: ControlSocketListener;
@@ -102,6 +105,7 @@ export class ControlServer {
         this.#mcp = options.mcp;
         this.#http = options.http;
         this.#reverseCredentials = options.reverse.credentials;
+        this.#reverseDirectHost = options.reverse.directHost;
         this.#reverseIngress = options.reverse.ingress;
 
         this.#extensionRoutes = new ControlExtensionRouteService(options.extensions);
@@ -290,8 +294,12 @@ export class ControlServer {
                         this.#reverseIngress.setPublicBaseUrl(endpoint.publicBaseUrl);
                     }
                     this.#reverseIngress.install(nextReverse);
+                    if (this.#reverseDirectHost !== undefined) {
+                        await this.#reverseDirectHost.start();
+                    }
                 } else {
                     this.#reverseIngress.uninstall();
+                    await this.#reverseDirectHost?.stop();
                 }
             }
         } catch (error) {
@@ -349,6 +357,7 @@ export class ControlServer {
         this.#artifactUninstall = undefined;
         try { this.#reverseIngress?.uninstall(); }
         catch (error) { failures.push(error); }
+        await this.#reverseDirectHost?.stop().catch((error) => failures.push(error));
         await this.#artifactHttp?.dispose().catch((error) => failures.push(error));
         await this.#reverseHttp?.dispose().catch((error) => failures.push(error));
         this.#artifactHttp = undefined;

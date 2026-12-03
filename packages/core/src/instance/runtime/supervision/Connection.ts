@@ -96,6 +96,18 @@ export class WorkerInstanceConnection {
         this.#unsubscribeAttach = this.#transportConnection.onAttach((input) =>
             this.#acceptAttachedReverseChannel(input),
         );
+        this.#transportConnection.onTelemetry((update) => {
+            if (
+                this.#reverseStatus !== undefined &&
+                this.#reverseStatus.generation === update.generation
+            ) {
+                this.#reverseStatus = {
+                    ...this.#reverseStatus,
+                    lastSeenAt: new Date().toISOString(),
+                    rttMs: update.rttMs,
+                };
+            }
+        });
         if (this.#config.managementMode === "selfManaged") {
             this.#reverseStatus = {
                 availability: "offline",
@@ -307,9 +319,12 @@ export class WorkerInstanceConnection {
         this.#reverseStatus = {
             availability: "online",
             connectedAt,
+            ...(input.directEndpoint === undefined ? {} : { directEndpoint: input.directEndpoint }),
+            ...(input.endpointScope === undefined ? {} : { endpointScope: input.endpointScope }),
             enrollmentState: "enrolled",
             generation: input.generation,
             lastSeenAt: connectedAt,
+            ...(input.linkMode === undefined ? {} : { linkMode: input.linkMode }),
             managementMode: "selfManaged",
             transport: input.transport,
         };

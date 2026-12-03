@@ -90,6 +90,20 @@ export function normalizeConfigGlobalDraft(
                 mcpListenPort,
             ),
         },
+        ...(draft.reverse === undefined
+            ? {}
+            : {
+                  reverse: {
+                      direct: {
+                          advertiseHosts: [...(draft.reverse.direct?.advertiseHosts ?? [])],
+                          enabled: draft.reverse.direct?.enabled ?? false,
+                          excludeInterfaces: [...(draft.reverse.direct?.excludeInterfaces ?? [])],
+                          includeInterfaces: [...(draft.reverse.direct?.includeInterfaces ?? [])],
+                          listenHost: draft.reverse.direct?.listenHost ?? "0.0.0.0",
+                          listenPort: draft.reverse.direct?.listenPort ?? 18443,
+                      },
+                  },
+              }),
         web: {
             auth: normalizeWebAuth(draft.web),
             enabled: draft.web?.enabled ?? false,

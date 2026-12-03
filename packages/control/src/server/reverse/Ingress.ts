@@ -7,7 +7,10 @@ import {
     controlErrorCodes,
     WebServerChannel,
     type JsonValue,
+    type ReverseDirectEndpointsControlMessage,
+    type ReverseEndpointScope,
     type ReverseEnrollmentRequest,
+    type ReverseLinkMode,
     type ReverseUpstreamBatch,
     ReverseSseChannel,
     runtimeErrorCodes,
@@ -16,7 +19,7 @@ import {
     ReverseConnections,
     type ReverseConnectionIdentity,
 } from "@portable-devshell/core";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type WebSocket } from "ws";
 
 import type { ReverseCredentials } from "../../instance/Api.js";
 import type { ReverseHttpHost } from "./Api.js";
@@ -26,6 +29,8 @@ const WSS_SUFFIX = "/reverse/v1/connect";
 const SSE_SUFFIX = "/reverse/v1/events";
 const UPSTREAM_SUFFIX = "/reverse/v1/frames";
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
+const WSS_RTT_INITIAL_DELAY_MS = 2_000;
+const WSS_RTT_INTERVAL_MS = 15_000;
 
 interface ReverseAuthentication {
     readonly identity: ReverseConnectionIdentity;
@@ -35,35 +40,54 @@ interface ReverseAuthentication {
 export interface ReverseIngressOptions {
     connections: ReverseConnections;
     credentials: ReverseCredentials;
+    directEndpoints?: () => ReverseDirectEndpointsControlMessage | undefined;
     publicBaseUrl: string;
 }
 
 export class ReverseIngress {
     readonly #connections: ReverseConnections;
     readonly #credentials: ReverseCredentials;
+    #directEndpoints?: () => ReverseDirectEndpointsControlMessage | undefined;
     #publicBaseUrl: string;
     #unregisterRoutes: Array<() => void> = [];
     readonly #webSocketServer = new WebSocketServer({
         clientTracking: false,
         noServer: true,
         handleProtocols: (offered) =>
-            offered.has("devshell-worker-transport.v3")
-                ? "devshell-worker-transport.v3"
-                : offered.has("devshell-worker-transport.v2")
-                    ? "devshell-worker-transport.v2"
-                    : offered.has("devshell-worker-transport.v1")
-                        ? "devshell-worker-transport.v1"
-                        : false,
+            offered.has("devshell-worker-transport.v4")
+                ? "devshell-worker-transport.v4"
+                : offered.has("devshell-worker-transport.v3")
+                    ? "devshell-worker-transport.v3"
+                    : offered.has("devshell-worker-transport.v2")
+                        ? "devshell-worker-transport.v2"
+                        : offered.has("devshell-worker-transport.v1")
+                            ? "devshell-worker-transport.v1"
+                            : false,
     });
 
     constructor(options: ReverseIngressOptions) {
         this.#connections = options.connections;
         this.#credentials = options.credentials;
+        this.#directEndpoints = options.directEndpoints;
         this.#publicBaseUrl = options.publicBaseUrl;
     }
 
     setPublicBaseUrl(publicBaseUrl: string): void {
         this.#publicBaseUrl = publicBaseUrl;
+    }
+
+    setDirectEndpointsProvider(
+        provider: (() => ReverseDirectEndpointsControlMessage | undefined) | undefined,
+    ): void {
+        this.#directEndpoints = provider;
+    }
+
+    async handleDirectWebSocketUpgrade(
+        request: IncomingMessage,
+        socket: Duplex,
+        head: Buffer,
+    ): Promise<void> {
+        await this.#handleWebSocketUpgrade(request, socket, head, true);
     }
 
     install(server: ReverseHttpHost): void {
@@ -116,6 +140,45 @@ export class ReverseIngress {
         for (const remove of this.#unregisterRoutes.splice(0).reverse()) remove();
     }
 
+    #startWssRttSampler(
+        webSocket: WebSocket,
+        identity: ReverseConnectionIdentity,
+        channel: WebServerChannel,
+    ): void {
+        let pingSentAt: number | undefined;
+        let ewmaRttMs: number | undefined;
+        let interval: NodeJS.Timeout | undefined;
+        const sendPing = () => {
+            if (channel.closed || webSocket.readyState !== 1) return;
+            if (pingSentAt !== undefined) return;
+            pingSentAt = performance.now();
+            try {
+                webSocket.ping();
+            } catch {
+                pingSentAt = undefined;
+            }
+        };
+        const onPong = () => {
+            if (pingSentAt === undefined) return;
+            const sample = Math.max(0, performance.now() - pingSentAt);
+            pingSentAt = undefined;
+            ewmaRttMs = ewmaRttMs === undefined ? sample : ewmaRttMs * 0.7 + sample * 0.3;
+            this.#connections.updateRtt(identity, channel, ewmaRttMs);
+        };
+        webSocket.on("pong", onPong);
+        const initialTimer = setTimeout(() => {
+            sendPing();
+            interval = setInterval(sendPing, WSS_RTT_INTERVAL_MS);
+            interval.unref();
+        }, WSS_RTT_INITIAL_DELAY_MS);
+        initialTimer.unref();
+        channel.onClose(() => {
+            clearTimeout(initialTimer);
+            if (interval !== undefined) clearInterval(interval);
+            webSocket.off("pong", onPong);
+        });
+    }
+
     async #handleEnroll(
         request: IncomingMessage,
         response: ServerResponse,
@@ -138,29 +201,42 @@ export class ReverseIngress {
         request: IncomingMessage,
         socket: Duplex,
         head: Buffer,
+        isDirect = false,
     ): Promise<void> {
         try {
             const authentication = await this.#authenticateRequest(request);
             if (
                 !hasWebSocketProtocol(request, "devshell-worker-transport.v1") &&
                 !hasWebSocketProtocol(request, "devshell-worker-transport.v2") &&
-                !hasWebSocketProtocol(request, "devshell-worker-transport.v3")
+                !hasWebSocketProtocol(request, "devshell-worker-transport.v3") &&
+                !hasWebSocketProtocol(request, "devshell-worker-transport.v4")
             ) {
                 throw createRemoteError({
                     code: runtimeErrorCodes.reverseTransportUnavailable,
                     message:
-                        "Sec-WebSocket-Protocol devshell-worker-transport.v1, v2 or v3 is required.",
+                        "Sec-WebSocket-Protocol devshell-worker-transport.v1, v2, v3 or v4 is required.",
                     retryable: false,
                 });
             }
+
+            const linkMode: ReverseLinkMode = isDirect ? "direct" : "relay";
+            const endpointScope = readEndpointScope(request, isDirect);
+            const directEndpoint = isDirect && typeof request.headers.host === "string"
+                ? request.headers.host
+                : undefined;
 
             this.#webSocketServer.handleUpgrade(
                 request,
                 socket,
                 head,
                 (webSocket) => {
-                    const acknowledged = webSocket.protocol === "devshell-worker-transport.v2" ||
-                        webSocket.protocol === "devshell-worker-transport.v3";
+                    const supportsControl = webSocket.protocol === "devshell-worker-transport.v4";
+                    const supportsState =
+                        webSocket.protocol === "devshell-worker-transport.v3" ||
+                        supportsControl;
+                    const acknowledged =
+                        webSocket.protocol === "devshell-worker-transport.v2" ||
+                        supportsState;
                     // Each physical channel owns a fresh FrameProtocol. Candidate
                     // ACKs must never mutate the live predecessor's receive state.
                     let accepted: { session: string; acceptedThrough: bigint } | undefined;
@@ -202,10 +278,12 @@ export class ReverseIngress {
                                     channel,
                                     {
                                         credentialReplacement,
+                                        directEndpoint,
+                                        endpointScope,
+                                        linkMode,
                                         signalState: (state) => {
                                             // v2 peers only understand ACK/Ready text messages.
-                                            if (webSocket.protocol !== "devshell-worker-transport.v3" ||
-                                                webSocket.readyState !== 1) return;
+                                            if (!supportsState || webSocket.readyState !== 1) return;
                                             webSocket.send(`DSR2:state:${JSON.stringify(state)}`, { binary: false }, (error) => {
                                                 if (error != null) {
                                                     console.warn("Reverse WSS state delivery failed:", error);
@@ -228,6 +306,23 @@ export class ReverseIngress {
                                     else reject(error);
                                 });
                             });
+                            if (supportsControl && !isDirect) {
+                                const endpoints = this.#directEndpoints?.();
+                                if (endpoints !== undefined && webSocket.readyState === 1) {
+                                    webSocket.send(
+                                        `DSR2:ctrl:${JSON.stringify(endpoints)}`,
+                                        { binary: false },
+                                        (error) => {
+                                            if (error != null) {
+                                                console.warn("Reverse WSS control delivery failed:", error);
+                                            }
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        if (ready && this.#connections.isActive(authentication.identity, channel)) {
+                            this.#startWssRttSampler(webSocket, authentication.identity, channel);
                         }
                     })()
                         .catch((error) => {
@@ -267,11 +362,22 @@ export class ReverseIngress {
                         authentication.identity,
                         "sse",
                         channel,
-                        { credentialReplacement, signalState: (state) => channel.signalState(state) },
+                        {
+                            credentialReplacement,
+                            endpointScope: "public",
+                            linkMode: "relay",
+                            signalState: (state) => channel.signalState(state),
+                        },
                     );
                 },
             );
-            if (ready && this.#connections.isActive(authentication.identity, channel)) channel.signalReady();
+            if (ready && this.#connections.isActive(authentication.identity, channel)) {
+                channel.signalReady();
+                const endpoints = this.#directEndpoints?.();
+                if (endpoints !== undefined) {
+                    channel.signalControl(endpoints);
+                }
+            }
         } catch (error) {
             if (!response.headersSent) {
                 sendGatewayError(response, error);
@@ -382,6 +488,16 @@ function readRequiredHeader(request: IncomingMessage, name: string): string {
         throw new Error(`Header ${name} is required.`);
     }
     return value;
+}
+
+function readEndpointScope(
+    request: IncomingMessage,
+    isDirect: boolean,
+): ReverseEndpointScope {
+    if (!isDirect) return "public";
+    const raw = request.headers["x-devshell-endpoint-scope"];
+    if (raw === "lan" || raw === "campus" || raw === "mesh") return raw;
+    return "lan";
 }
 
 function readBearerToken(authorization: string | undefined): string {

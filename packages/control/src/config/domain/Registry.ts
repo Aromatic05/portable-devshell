@@ -131,6 +131,13 @@ export function createCoreConfigRegistry(): ConfigRegistry {
             id: "web",
             owner: { kind: "core" },
         },
+        {
+            exports: {
+                direct: "read",
+            },
+            id: "reverse",
+            owner: { kind: "core" },
+        },
     ]);
 }
 
