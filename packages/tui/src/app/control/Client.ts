@@ -30,6 +30,7 @@ import {
     createConnectionTransport,
     createProcessTransport,
     createServerTransport,
+    createSecretTransport,
     createTerminalTransport,
     createToolTransport,
     createTuiPageTransport,
@@ -41,6 +42,7 @@ import {
     type MessageTransport,
     type ConnectionTransport,
     type ServerTransport,
+    type SecretTransport,
     type TerminalTransport,
     type TaskTransport,
     type ToolTransport,
@@ -75,6 +77,7 @@ export class TuiDomainSession {
     readonly messageTransport: MessageTransport;
     readonly reverse: ConnectionTransport;
     readonly serverTransport: ServerTransport;
+    readonly secretTransport: SecretTransport;
 
     readonly #approvals = new Map<string, ApprovalViewModel>();
     readonly #endpoint: Endpoint;
@@ -93,6 +96,7 @@ export class TuiDomainSession {
         this.serverTransport = createServerTransport(endpoint, {
             clientKind: "tui",
         });
+        this.secretTransport = createSecretTransport(endpoint);
         this.server = new ServerSession(endpoint, this.serverTransport);
 
         this.configTransport = createConfigTransport(endpoint);

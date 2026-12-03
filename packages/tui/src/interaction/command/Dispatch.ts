@@ -73,6 +73,7 @@ export interface TuiCommandDispatcherOptions {
     ): Promise<void>;
     onContextDisable?(instance: string, ctxId: string): Promise<void>;
     onContextRenew?(instance: string, ctxId: string): Promise<void>;
+    onContextSecrets?(instance: string, ctxId: string): Promise<string>;
     onMessagePreferencesUpdate?(patch: MessagePreferencesPatch): Promise<void>;
     onControlRestart?(): Promise<void>;
     onCreateInstance?(draft: InstanceCreateDraft): Promise<string | undefined>;
@@ -326,6 +327,17 @@ export class TuiCommandDispatcher {
                     `Context ${intent.ctxId} renewed.`,
                 );
                 return true;
+            case "context.secrets": {
+                const body = await (this.#options.onContextSecrets ?? unavailable)(
+                    intent.instance,
+                    intent.ctxId,
+                );
+                return await this.dispatch({
+                    body,
+                    title: `Context Secrets (${intent.ctxId})`,
+                    type: "textDetail.open",
+                });
+            }
             case "artifact.revokeShare":
                 await (this.#options.onArtifactRevokeShare ?? unavailable)(
                     intent.shareId,
