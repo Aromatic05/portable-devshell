@@ -329,6 +329,22 @@ export class McpOAuthProviderRuntime {
                             return `${this.#basePath}/interaction/${interaction.uid}`;
                         },
                     },
+                    issueRefreshToken: async (_ctx, client, code) => {
+                        if (!client.grantTypeAllowed("refresh_token")) {
+                            return false;
+                        }
+                        if (code.scopes.has("offline_access")) {
+                            return true;
+                        }
+                        const resourceScopes =
+                            (code as { resourceScopes?: Record<string, string> })
+                                .resourceScopes;
+                        return (
+                            (resourceScopes !== undefined &&
+                                Object.keys(resourceScopes).length > 0) ||
+                            Boolean(code.resource)
+                        );
+                    },
                     jwks,
                     // This issuer revokes the complete grant family, including
                     // access-token revocation through the OIDC endpoint.

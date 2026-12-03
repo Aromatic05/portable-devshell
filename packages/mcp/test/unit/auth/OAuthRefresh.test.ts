@@ -255,3 +255,63 @@ test("OAuth migration isolates malformed model data and retries that model after
     assert.equal(await reopened("RefreshToken").find("refresh"), undefined);
     assert.equal((await reopened("Client").find("client"))?.scope, "openid");
 });
+
+test("OAuth 2.1 resource-scoped authorization_code issues and rotates refresh_token without offline_access", async () => {
+    const directory = await createTestTempDirectory("oauth-refresh-no-offline");
+    const runtime = betaOAuth(directory);
+    await runtime.warmup();
+    const redirectUri = "http://mcp.example.test/callback-oauth21";
+    const clientId = await runtime.registerFirstPartyWebClient(redirectUri, ["mcp"]);
+    const client = await runtime.provider.Client.find(clientId);
+    assert.ok(client);
+    const grant = new runtime.provider.Grant({
+        accountId: runtime.accountId,
+        clientId,
+    });
+    grant.addResourceScope(betaResource.href, "mcp");
+    const grantId = await grant.save();
+    const verifier = "verifier-oauth21-resource-only-0123456789abcdef";
+    const codeChallenge = createHash("sha256").update(verifier).digest("base64url");
+    const authCode = new runtime.provider.AuthorizationCode({
+        accountId: runtime.accountId,
+        client,
+        codeChallenge,
+        codeChallengeMethod: "S256",
+        grantId,
+        redirectUri,
+        resource: betaResource.href,
+        scope: "mcp",
+    });
+    const codeValue = await authCode.save();
+
+    const exchanged = await oidcRequest(runtime, "/token", {
+        client_id: clientId,
+        code: codeValue,
+        code_verifier: verifier,
+        grant_type: "authorization_code",
+        redirect_uri: redirectUri,
+        resource: betaResource.href,
+    });
+    assert.equal(exchanged.status, 200);
+    assert.ok(exchanged.body.access_token);
+    assert.ok(exchanged.body.refresh_token, "expected refresh_token without offline_access");
+    assert.equal(
+        (await runtime.verifyAccessToken(betaResource, exchanged.body.access_token)).grantId,
+        grantId,
+    );
+
+    const refreshed = await oidcRequest(runtime, "/token", {
+        client_id: clientId,
+        grant_type: "refresh_token",
+        refresh_token: exchanged.body.refresh_token,
+        resource: betaResource.href,
+    });
+    assert.equal(refreshed.status, 200);
+    assert.ok(refreshed.body.access_token);
+    assert.ok(refreshed.body.refresh_token);
+    assert.notEqual(refreshed.body.refresh_token, exchanged.body.refresh_token);
+    assert.equal(
+        (await runtime.verifyAccessToken(betaResource, refreshed.body.access_token)).grantId,
+        grantId,
+    );
+});
