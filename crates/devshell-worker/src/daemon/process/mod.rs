@@ -87,15 +87,42 @@ pub fn spawn_executable(
         };
         let sandbox = crate::capability::execution::daemon_sandbox(
             execution.as_ref(),
-            Some(paths.instance_root.as_path()),
-            Some(&environment),
+            crate::capability::sandbox::SandboxContext {
+                workspace_root: Some(paths.instance_root.as_path()),
+                cwd: Some(paths.instance_root.as_path()),
+                private_tmp_parent: Some(paths.instance_root.as_path()),
+                env: Some(&environment),
+            },
         )?;
         let prepare = || {
             let mut command = match &sandbox {
-                Some((driver, args)) => {
+                Some(crate::capability::sandbox::PreparedSandbox::Wrapper {
+                    executable: driver,
+                    args,
+                    env_overrides,
+                }) => {
                     let mut wrapped = Command::new(driver);
                     wrapped.args(args).arg("--").arg(executable);
+                    for (k, v) in env_overrides {
+                        wrapped.env(k, v);
+                    }
                     wrapped
+                }
+                #[cfg(target_os = "linux")]
+                Some(crate::capability::sandbox::PreparedSandbox::Landlock {
+                    rules,
+                    env_overrides,
+                }) => {
+                    use std::os::unix::process::CommandExt;
+                    let mut cmd = Command::new(executable);
+                    for (k, v) in env_overrides {
+                        cmd.env(k, v);
+                    }
+                    let rules = rules.clone();
+                    unsafe {
+                        cmd.pre_exec(move || rules.apply_in_pre_exec());
+                    }
+                    cmd
                 }
                 None => Command::new(executable),
             };

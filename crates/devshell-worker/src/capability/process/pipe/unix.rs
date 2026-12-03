@@ -12,6 +12,8 @@ pub fn spawn_shell(
     shell: &ShellRuntime,
     command_text: &str,
     cwd: &ResolvedPath,
+    workspace_root: Option<&std::path::Path>,
+    private_tmp_parent: Option<&std::path::Path>,
     env: &BTreeMap<String, Option<String>>,
     execution: Option<&crate::capability::execution::ExecutionConfig>,
 ) -> Result<Child, ToolError> {
@@ -21,12 +23,16 @@ pub fn spawn_shell(
     let prepared = ShellCommand::prepare(
         shell,
         command_text,
+        workspace_root,
         Some(cwd.canonical.as_path()),
+        private_tmp_parent,
         env,
         execution,
         false,
     )?;
     let mut command = prepared.std_command();
+    #[cfg(target_os = "linux")]
+    let landlock = prepared.landlock;
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -40,6 +46,10 @@ pub fn spawn_shell(
                 fchdir(directory).map_err(std::io::Error::other)?;
             }
             setpgid(Pid::from_raw(0), Pid::from_raw(0)).map_err(std::io::Error::other)?;
+            #[cfg(target_os = "linux")]
+            if let Some(rules) = &landlock {
+                rules.apply_in_pre_exec()?;
+            }
             Ok(())
         });
     }
@@ -77,6 +87,8 @@ mod tests {
             &ShellRuntime::detect().unwrap(),
             "cat marker.txt",
             &resolved,
+            Some(&workspace),
+            None,
             &BTreeMap::new(),
             None,
         )
@@ -112,6 +124,8 @@ mod tests {
             &ShellRuntime::detect().unwrap(),
             "printf '%s' \"${DEVSHELL_WORKER_INTERNAL_INSTANCE-}${DEVSHELL_WORKER_INTERNAL_SECURITY_MODE-}${DEVSHELL_WORKER_INTERNAL_WORKSPACE-}\"",
             &resolved,
+            Some(&workspace),
+            None,
             &env,
             None,
         )
@@ -121,5 +135,59 @@ mod tests {
 
         assert!(output.status.success());
         assert!(output.stdout.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn spawned_shell_enforces_landlock_on_workspace_root_even_from_subdirectory_cwd() {
+        if crate::capability::sandbox::landlock::probe_landlock_abi().is_err() {
+            return;
+        }
+        let root = crate::testing::temp_dir();
+        let outside = crate::testing::temp_dir();
+        let workspace = root.path().join("workspace");
+        let subdir = workspace.join("packages/sub");
+        let tmp_parent = root.path().join("runtime");
+        fs::create_dir_all(&subdir).unwrap();
+        fs::create_dir_all(&tmp_parent).unwrap();
+        fs::write(workspace.join("root-file.txt"), "root-ok").unwrap();
+        fs::write(outside.path().join("secret.txt"), "outside-secret").unwrap();
+
+        let requested = parse_requested_path("./packages/sub").unwrap();
+        let resolved = resolve_existing_target(&workspace, &requested).unwrap();
+        let execution: crate::capability::execution::ExecutionConfig =
+            serde_json::from_value(serde_json::json!({
+                "sandbox": {
+                    "name": "landlock",
+                    "content": { "profile": "workspace-write" }
+                }
+            }))
+            .unwrap();
+        let script = format!(
+            "cat ../../root-file.txt && echo ok > ../../written.txt && echo tmpok > \"$TMPDIR/t.txt\" && (! echo bad > '{}/escape.txt' 2>/dev/null) && (! cat '{}/secret.txt' 2>/dev/null) && echo SANDBOX_OK",
+            outside.path().display(),
+            outside.path().display(),
+        );
+        let output = spawn_shell(
+            &ShellRuntime::detect().unwrap(),
+            &script,
+            &resolved,
+            Some(&workspace),
+            Some(&tmp_parent),
+            &BTreeMap::new(),
+            Some(&execution),
+        )
+        .unwrap()
+        .wait_with_output()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("root-ok"));
+        assert!(stdout.contains("SANDBOX_OK"));
+        assert_eq!(fs::read_to_string(workspace.join("written.txt")).unwrap().trim(), "ok");
     }
 }

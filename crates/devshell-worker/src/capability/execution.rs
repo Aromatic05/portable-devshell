@@ -229,26 +229,23 @@ fn apply_json_driver_command(
 
 pub fn process_sandbox(
     config: Option<&ExecutionConfig>,
-    cwd: Option<&Path>,
-    env: Option<&BTreeMap<String, Option<String>>>,
-) -> Result<Option<(String, Vec<String>)>, String> {
-    sandbox_for(config, "process", cwd, env)
+    ctx: crate::capability::sandbox::SandboxContext<'_>,
+) -> Result<Option<crate::capability::sandbox::PreparedSandbox>, String> {
+    sandbox_for(config, "process", ctx)
 }
 
 pub fn daemon_sandbox(
     config: Option<&ExecutionConfig>,
-    cwd: Option<&Path>,
-    env: Option<&BTreeMap<String, Option<String>>>,
-) -> Result<Option<(String, Vec<String>)>, String> {
-    sandbox_for(config, "daemon", cwd, env)
+    ctx: crate::capability::sandbox::SandboxContext<'_>,
+) -> Result<Option<crate::capability::sandbox::PreparedSandbox>, String> {
+    sandbox_for(config, "daemon", ctx)
 }
 
 fn sandbox_for(
     config: Option<&ExecutionConfig>,
     phase: &str,
-    cwd: Option<&Path>,
-    env: Option<&BTreeMap<String, Option<String>>>,
-) -> Result<Option<(String, Vec<String>)>, String> {
+    ctx: crate::capability::sandbox::SandboxContext<'_>,
+) -> Result<Option<crate::capability::sandbox::PreparedSandbox>, String> {
     let Some(sandbox) = config
         .and_then(|c| c.sandbox.as_ref())
         .filter(|s| s.phase == phase)
@@ -259,8 +256,7 @@ fn sandbox_for(
         && let Some(resolved) = crate::capability::sandbox::resolve_builtin_sandbox(
             &sandbox.name,
             &sandbox.content,
-            cwd,
-            env,
+            ctx,
         )?
     {
         return Ok(Some(resolved));
@@ -289,7 +285,11 @@ fn sandbox_for(
         })
         .collect::<Result<Vec<_>, _>>()?;
     args.extend(content_args);
-    Ok(Some((executable, args)))
+    Ok(Some(crate::capability::sandbox::PreparedSandbox::Wrapper {
+        executable,
+        args,
+        env_overrides: Vec::new(),
+    }))
 }
 
 #[cfg(test)]
@@ -320,6 +320,8 @@ mod tests {
 
     #[test]
     fn resolves_builtin_bubblewrap_and_platform_sandboxes() {
+        use crate::capability::sandbox::{PreparedSandbox, SandboxContext};
+
         let bwrap_cfg: ExecutionConfig = serde_json::from_value(serde_json::json!({
             "sandbox": {
                 "name": "bubblewrap",
@@ -327,11 +329,19 @@ mod tests {
             }
         }))
         .unwrap();
-        let resolved_bwrap = process_sandbox(Some(&bwrap_cfg), None, None)
+        let resolved_bwrap = process_sandbox(Some(&bwrap_cfg), SandboxContext::default())
             .unwrap()
             .expect("bubblewrap sandbox");
-        assert_eq!(resolved_bwrap.0, "bwrap");
-        assert_eq!(resolved_bwrap.1, vec!["--ro-bind", "/", "/"]);
+        match resolved_bwrap {
+            PreparedSandbox::Wrapper {
+                executable, args, ..
+            } => {
+                assert_eq!(executable, "bwrap");
+                assert_eq!(args, vec!["--ro-bind", "/", "/"]);
+            }
+            #[cfg(target_os = "linux")]
+            PreparedSandbox::Landlock { .. } => panic!("expected bubblewrap wrapper"),
+        }
 
         let auto_cfg: ExecutionConfig = serde_json::from_value(serde_json::json!({
             "sandbox": {
@@ -341,23 +351,40 @@ mod tests {
         }))
         .unwrap();
         let cwd = Path::new("/tmp/workspace");
-        let auto_result = process_sandbox(Some(&auto_cfg), Some(cwd), None);
+        let auto_result = process_sandbox(
+            Some(&auto_cfg),
+            SandboxContext {
+                workspace_root: Some(cwd),
+                cwd: Some(cwd),
+                private_tmp_parent: None,
+                env: None,
+            },
+        );
         #[cfg(target_os = "linux")]
         {
-            let (exe, args) = auto_result.unwrap().expect("linux auto resolves landlock");
-            assert!(!exe.is_empty());
-            assert_eq!(
-                args.first().map(String::as_str),
-                Some(crate::capability::sandbox::LANDLOCK_WRAPPER_ARG)
-            );
-            assert!(args[1].contains("/tmp/workspace"));
+            if crate::capability::sandbox::landlock::probe_landlock_abi().is_ok() {
+                match auto_result.unwrap().expect("linux auto resolves landlock") {
+                    PreparedSandbox::Landlock { env_overrides, .. } => {
+                        assert!(env_overrides.iter().any(|(k, _)| k == "TMPDIR"));
+                    }
+                    PreparedSandbox::Wrapper { .. } => panic!("expected pre_exec landlock"),
+                }
+            }
         }
         #[cfg(target_os = "macos")]
         {
-            let (exe, args) = auto_result.unwrap().expect("macos auto resolves seatbelt");
-            assert_eq!(exe, "/usr/bin/sandbox-exec");
-            assert_eq!(args.first().map(String::as_str), Some("-p"));
-            assert!(args[1].contains("/tmp/workspace"));
+            match auto_result.unwrap().expect("macos auto resolves seatbelt") {
+                PreparedSandbox::Wrapper {
+                    executable,
+                    args,
+                    env_overrides,
+                } => {
+                    assert_eq!(executable, "/usr/bin/sandbox-exec");
+                    assert_eq!(args.first().map(String::as_str), Some("-p"));
+                    assert!(args[1].contains("/tmp/workspace"));
+                    assert!(env_overrides.iter().any(|(k, _)| k == "TMPDIR"));
+                }
+            }
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
