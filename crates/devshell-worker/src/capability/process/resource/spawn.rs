@@ -51,6 +51,7 @@ impl ManagedProcess {
                     let prepared = ShellCommand::prepare(
                         spec.shell,
                         spec.command,
+                        Some(spec.cwd.canonical.as_path()),
                         spec.env,
                         spec.execution,
                         true,

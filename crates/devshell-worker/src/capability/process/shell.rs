@@ -115,6 +115,7 @@ impl ShellCommand {
     pub fn prepare(
         shell: &ShellRuntime,
         command: &str,
+        cwd: Option<&std::path::Path>,
         env: &BTreeMap<String, Option<String>>,
         execution: Option<&crate::capability::execution::ExecutionConfig>,
         tty: bool,
@@ -135,17 +136,18 @@ impl ShellCommand {
             args.push(powershell_command(command).into());
         }
 
-        Self::prepare_program(shell.executable.clone(), args, env, execution, tty)
+        Self::prepare_program(shell.executable.clone(), args, cwd, env, execution, tty)
     }
 
     pub fn prepare_program(
         program: PathBuf,
         program_args: Vec<OsString>,
+        cwd: Option<&std::path::Path>,
         env: &BTreeMap<String, Option<String>>,
         execution: Option<&crate::capability::execution::ExecutionConfig>,
         tty: bool,
     ) -> Result<Self, ToolError> {
-        let sandbox = crate::capability::execution::process_sandbox(execution)
+        let sandbox = crate::capability::execution::process_sandbox(execution, cwd, Some(env))
             .map_err(|error| ToolError::new("execution.sandboxFailed", error))?;
         let mut args: Vec<OsString> = Vec::new();
         let program = if let Some((wrapper, wrapper_args)) = sandbox {
@@ -154,7 +156,7 @@ impl ShellCommand {
                 let _ = (wrapper, wrapper_args);
                 return Err(ToolError::new(
                     "execution.sandboxFailed",
-                    "bubblewrap process sandbox is unavailable on Windows",
+                    "OS-level process sandbox is unavailable on native Windows; use WSL2 with a Linux Worker for Landlock sandboxing",
                 ));
             }
             #[cfg(unix)]
@@ -247,7 +249,7 @@ mod tests {
             BTreeMap::from([("TERM".to_string(), Some("DUMB".to_string()))]),
         ] {
             let prepared =
-                ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), &initial, None, true)
+                ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), None, &initial, None, true)
                     .expect("prepare tty program");
             assert_eq!(
                 prepared.env.get("TERM"),
@@ -264,13 +266,13 @@ mod tests {
     fn tty_preserves_explicit_non_dumb_term_and_pipe_leaves_dumb_untouched() {
         let custom = BTreeMap::from([("TERM".to_string(), Some("vt100".to_string()))]);
         let prepared_tty =
-            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), &custom, None, true)
+            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), None, &custom, None, true)
                 .expect("prepare tty program");
         assert_eq!(prepared_tty.env.get("TERM"), Some(&Some("vt100".to_string())));
 
         let dumb = BTreeMap::from([("TERM".to_string(), Some("dumb".to_string()))]);
         let prepared_pipe =
-            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), &dumb, None, false)
+            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), None, &dumb, None, false)
                 .expect("prepare pipe program");
         assert_eq!(prepared_pipe.env.get("TERM"), Some(&Some("dumb".to_string())));
     }

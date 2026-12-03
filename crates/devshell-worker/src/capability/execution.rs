@@ -229,19 +229,25 @@ fn apply_json_driver_command(
 
 pub fn process_sandbox(
     config: Option<&ExecutionConfig>,
+    cwd: Option<&Path>,
+    env: Option<&BTreeMap<String, Option<String>>>,
 ) -> Result<Option<(String, Vec<String>)>, String> {
-    sandbox_for(config, "process")
+    sandbox_for(config, "process", cwd, env)
 }
 
 pub fn daemon_sandbox(
     config: Option<&ExecutionConfig>,
+    cwd: Option<&Path>,
+    env: Option<&BTreeMap<String, Option<String>>>,
 ) -> Result<Option<(String, Vec<String>)>, String> {
-    sandbox_for(config, "daemon")
+    sandbox_for(config, "daemon", cwd, env)
 }
 
 fn sandbox_for(
     config: Option<&ExecutionConfig>,
     phase: &str,
+    cwd: Option<&Path>,
+    env: Option<&BTreeMap<String, Option<String>>>,
 ) -> Result<Option<(String, Vec<String>)>, String> {
     let Some(sandbox) = config
         .and_then(|c| c.sandbox.as_ref())
@@ -249,6 +255,16 @@ fn sandbox_for(
     else {
         return Ok(None);
     };
+    if sandbox.driver.is_none()
+        && let Some(resolved) = crate::capability::sandbox::resolve_builtin_sandbox(
+            &sandbox.name,
+            &sandbox.content,
+            cwd,
+            env,
+        )?
+    {
+        return Ok(Some(resolved));
+    }
     let (executable, mut args) = match &sandbox.driver {
         Some(driver) => (
             driver
@@ -300,5 +316,52 @@ mod tests {
         .unwrap();
         assert_eq!(env["ADD"].as_deref(), Some("new"));
         assert_eq!(env["REMOVE"], None);
+    }
+
+    #[test]
+    fn resolves_builtin_bubblewrap_and_platform_sandboxes() {
+        let bwrap_cfg: ExecutionConfig = serde_json::from_value(serde_json::json!({
+            "sandbox": {
+                "name": "bubblewrap",
+                "content": { "args": ["--ro-bind", "/", "/"] }
+            }
+        }))
+        .unwrap();
+        let resolved_bwrap = process_sandbox(Some(&bwrap_cfg), None, None)
+            .unwrap()
+            .expect("bubblewrap sandbox");
+        assert_eq!(resolved_bwrap.0, "bwrap");
+        assert_eq!(resolved_bwrap.1, vec!["--ro-bind", "/", "/"]);
+
+        let auto_cfg: ExecutionConfig = serde_json::from_value(serde_json::json!({
+            "sandbox": {
+                "name": "auto",
+                "content": { "profile": "workspace-write" }
+            }
+        }))
+        .unwrap();
+        let cwd = Path::new("/tmp/workspace");
+        let auto_result = process_sandbox(Some(&auto_cfg), Some(cwd), None);
+        #[cfg(target_os = "linux")]
+        {
+            let (exe, args) = auto_result.unwrap().expect("linux auto resolves landlock");
+            assert!(!exe.is_empty());
+            assert_eq!(
+                args.first().map(String::as_str),
+                Some(crate::capability::sandbox::LANDLOCK_WRAPPER_ARG)
+            );
+            assert!(args[1].contains("/tmp/workspace"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (exe, args) = auto_result.unwrap().expect("macos auto resolves seatbelt");
+            assert_eq!(exe, "/usr/bin/sandbox-exec");
+            assert_eq!(args.first().map(String::as_str), Some("-p"));
+            assert!(args[1].contains("/tmp/workspace"));
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            assert!(auto_result.is_err());
+        }
     }
 }

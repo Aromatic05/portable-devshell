@@ -18,7 +18,14 @@ pub fn spawn_shell(
     let anchored_cwd = cwd
         .cloned_directory_file()
         .map_err(|error| ToolError::new("bash.invalidCwd", error.to_string()))?;
-    let prepared = ShellCommand::prepare(shell, command_text, env, execution, false)?;
+    let prepared = ShellCommand::prepare(
+        shell,
+        command_text,
+        Some(cwd.canonical.as_path()),
+        env,
+        execution,
+        false,
+    )?;
     let mut command = prepared.std_command();
     command
         .stdin(Stdio::piped())

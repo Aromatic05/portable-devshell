@@ -14,7 +14,14 @@ pub fn spawn_shell(
     env: &BTreeMap<String, Option<String>>,
     execution: Option<&crate::capability::execution::ExecutionConfig>,
 ) -> Result<Child, ToolError> {
-    let prepared = ShellCommand::prepare(shell, command_text, env, execution, false)?;
+    let prepared = ShellCommand::prepare(
+        shell,
+        command_text,
+        Some(cwd.canonical.as_path()),
+        env,
+        execution,
+        false,
+    )?;
     let mut command = prepared.std_command();
     command
         .current_dir(cwd.access_path())

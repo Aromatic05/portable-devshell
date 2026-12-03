@@ -20,6 +20,15 @@ fn main() {
             }
         }
     }
+    if let Some(result) = capability::sandbox::landlock::try_run_sandbox_wrapper() {
+        match result {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
     match run() {
         Ok(output) => {
             if !output.is_empty() {

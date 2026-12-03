@@ -66,7 +66,14 @@ pub(in crate::capability::process) fn spawn_interactive(
         vec!["-l".into()]
     };
     let prepared =
-        ShellCommand::prepare_program(PathBuf::from(&shell), args, &env, execution, true)?;
+        ShellCommand::prepare_program(
+            PathBuf::from(&shell),
+            args,
+            Some(cwd.canonical.as_path()),
+            &env,
+            execution,
+            true,
+        )?;
     let anchored = cwd
         .cloned_directory_file()
         .map_err(|error| RpcError::new("terminal.spawnFailed", error.to_string()))?;

@@ -42,6 +42,7 @@ pub(in crate::capability::process) fn spawn_interactive(
     let command = ShellCommand::prepare_program(
         program.into(),
         args,
+        Some(cwd.canonical.as_path()),
         env,
         execution,
         true,

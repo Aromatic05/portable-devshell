@@ -81,11 +81,15 @@ pub fn spawn_executable(
             .try_clone()
             .map_err(|error| format!("failed to clone {}: {error}", paths.log_file.display()))?;
 
-        let sandbox = crate::capability::execution::daemon_sandbox(execution.as_ref())?;
         let environment = match execution.as_ref() {
             Some(config) => config.environment_for(&paths.instance_root, "daemon")?,
             None => Default::default(),
         };
+        let sandbox = crate::capability::execution::daemon_sandbox(
+            execution.as_ref(),
+            Some(paths.instance_root.as_path()),
+            Some(&environment),
+        )?;
         let prepare = || {
             let mut command = match &sandbox {
                 Some((driver, args)) => {
