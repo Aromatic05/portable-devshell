@@ -82,7 +82,7 @@ pub fn terminate_process_group(pid: i32, force: bool) -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(Errno::ESRCH) => Ok(()),
         #[cfg(target_os = "macos")]
-        Err(Errno::EPERM) if group_contains_only_exited_processes(pid) => Ok(()),
+        Err(Errno::EPERM) if macos_eperm_is_exited_process_group(pid, signal) => Ok(()),
         Err(error) => Err(format!(
             "failed to terminate process group {pid} with {signal:?}: {error}"
         )),
@@ -90,13 +90,36 @@ pub fn terminate_process_group(pid: i32, force: bool) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-fn group_contains_only_exited_processes(pid: i32) -> bool {
+fn macos_eperm_is_exited_process_group(pid: i32, signal: Signal) -> bool {
+    if group_contains_only_exited_processes(pid) {
+        return true;
+    }
+    // XNU killpg1 skips both SZOMB and P_LEXIT (exiting) processes and returns
+    // EPERM when no signalable member remains, whereas PROC_PIDTBSDINFO only
+    // reports SZOMB once exit1 finishes. Wait briefly when our group leader
+    // has already exited so concurrently killed members can finish exiting.
+    if !leader_has_exited_unreaped(pid) {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        match kill(Pid::from_raw(-pid), signal) {
+            Ok(()) | Err(Errno::ESRCH) => return true,
+            Err(Errno::EPERM) if group_contains_only_exited_processes(pid) => return true,
+            Err(Errno::EPERM) => {}
+            Err(_) => return false,
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn leader_has_exited_unreaped(pid: i32) -> bool {
     use nix::libc;
 
-    // XNU killpg1 filters SZOMB and returns EPERM when no target is found.
-    // EPERM also means permission denied for live members. The caller must
-    // keep its exited group leader unreaped to preserve the group identity;
-    // a killed group can still contain other zombies awaiting their reapers.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     loop {
         let result = unsafe {
@@ -114,7 +137,18 @@ fn group_contains_only_exited_processes(pid: i32) -> bool {
             return false;
         }
     }
-    if unsafe { info.si_pid() } != pid {
+    unsafe { info.si_pid() == pid }
+}
+
+#[cfg(target_os = "macos")]
+fn group_contains_only_exited_processes(pid: i32) -> bool {
+    use nix::libc;
+
+    // XNU killpg1 filters SZOMB and returns EPERM when no target is found.
+    // EPERM also means permission denied for live members. The caller must
+    // keep its exited group leader unreaped to preserve the group identity;
+    // a killed group can still contain other zombies awaiting their reapers.
+    if !leader_has_exited_unreaped(pid) {
         return false;
     }
 
@@ -122,7 +156,7 @@ fn group_contains_only_exited_processes(pid: i32) -> bool {
     // is required; never interpret an empty or failed enumeration as success.
     let capacity = unsafe { libc::proc_listpgrppids(pid, std::ptr::null_mut(), 0) };
     if capacity <= 0 { return false; }
-    let mut members = vec![0 as libc::pid_t; capacity as usize];
+    let mut members = vec![0 as libc::pid_t; (capacity as usize).saturating_add(32)];
     let list = |members: &mut [libc::pid_t]| {
         let count = unsafe {
             libc::proc_listpgrppids(
@@ -474,5 +508,43 @@ mod tests {
         output.read_to_string(&mut remaining).unwrap();
         assert!(remaining.is_empty());
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn terminate_process_group_tolerates_exiting_members_after_leader_exit() {
+        use nix::libc;
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        for _ in 0..5 {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "printf 'ready\\n'; sleep 30"]);
+            command.stdout(Stdio::piped());
+            configure_daemon_command(&mut command);
+            let mut child = command.spawn().unwrap();
+            let pid = child.id() as i32;
+            let mut output = BufReader::new(child.stdout.take().unwrap());
+            let mut ready = String::new();
+            output.read_line(&mut ready).unwrap();
+            assert_eq!(ready, "ready\n");
+
+            super::terminate_process_group(pid, true).unwrap();
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            assert_eq!(
+                unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        pid as libc::id_t,
+                        &mut info,
+                        libc::WEXITED | libc::WNOWAIT,
+                    )
+                },
+                0
+            );
+            assert_eq!(unsafe { info.si_pid() }, pid);
+            super::terminate_process_group(pid, true).unwrap();
+            let _ = child.wait().unwrap();
+        }
     }
 }
