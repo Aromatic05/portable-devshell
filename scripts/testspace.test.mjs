@@ -146,6 +146,22 @@ test("Web smoke disables the Chromium sandbox for Linux CI or map-root Testspace
         }).includes("--no-sandbox"),
         false,
     );
+    assert.equal(
+        chromiumLaunchArguments({
+            environment: {},
+            platform: "linux",
+            uid: 1000,
+        }).includes("--password-store=basic"),
+        true,
+    );
+    assert.equal(
+        chromiumLaunchArguments({
+            environment: {},
+            platform: "darwin",
+            uid: 501,
+        }).includes("--use-mock-keychain"),
+        true,
+    );
 });
 
 test("Web smoke requires the current Audit navigation contract", () => {
