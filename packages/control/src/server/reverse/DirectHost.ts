@@ -1,11 +1,11 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, type Server as HttpsServer } from "node:https";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 import type { Duplex } from "node:stream";
 
 import type {
-    ControlReverseDirectConfig,
+    ControlNetworkConfig,
     ReverseDirectEndpointsControlMessage,
 } from "@portable-devshell/shared";
 
@@ -21,7 +21,7 @@ const DEFAULT_TTL_SEC = 300;
 const PROBE_TOKEN_SKEW_MS = 60_000;
 
 export interface ReverseDirectHostOptions {
-    readonly config: ControlReverseDirectConfig;
+    readonly config: ControlNetworkConfig;
     readonly homeDirectory?: string;
     readonly onUpgrade: (
         request: IncomingMessage,
@@ -31,12 +31,13 @@ export interface ReverseDirectHostOptions {
 }
 
 export class ReverseDirectHost {
-    #config: ControlReverseDirectConfig;
+    #config: ControlNetworkConfig;
     readonly #homeDirectory?: string;
     readonly #onUpgrade: ReverseDirectHostOptions["onUpgrade"];
     readonly #probeSecret = randomBytes(32);
     #certificate?: ReverseDirectCertificate;
     #server?: HttpsServer;
+    #sharedPort?: number;
     #sockets = new Set<Duplex>();
 
     constructor(options: ReverseDirectHostOptions) {
@@ -50,6 +51,7 @@ export class ReverseDirectHost {
     }
 
     get listeningPort(): number | undefined {
+        if (this.#sharedPort !== undefined) return this.#sharedPort;
         const address = this.#server?.address();
         if (address === null || address === undefined || typeof address === "string") {
             return undefined;
@@ -57,12 +59,46 @@ export class ReverseDirectHost {
         return (address as AddressInfo).port;
     }
 
-    updateConfig(config: ControlReverseDirectConfig): void {
+    updateConfig(config: ControlNetworkConfig): void {
         this.#config = config;
+    }
+
+    /** Prepares the TLS server for single-port multiplexing without binding a separate port. */
+    async prepareShared(sharedPort: number): Promise<void> {
+        this.#sharedPort = sharedPort;
+        if (this.#server !== undefined) return;
+        this.#server = await this.#createHttpsServer();
+    }
+
+    setSharedPort(sharedPort: number): void {
+        this.#sharedPort = sharedPort;
+    }
+
+    handleTlsSocket(socket: Socket): void {
+        if (this.#server === undefined) {
+            socket.destroy();
+            return;
+        }
+        this.#server.emit("connection", socket);
     }
 
     async start(): Promise<void> {
         if (this.#server !== undefined) return;
+        const server = await this.#createHttpsServer();
+        const listenHost = this.#config.listenHost ?? "0.0.0.0";
+        const listenPort = this.#config.listenPort ?? 18443;
+        await new Promise<void>((resolve, reject) => {
+            const onError = (error: Error) => reject(error);
+            server.once("error", onError);
+            server.listen(listenPort, listenHost, () => {
+                server.off("error", onError);
+                resolve();
+            });
+        });
+        this.#server = server;
+    }
+
+    async #createHttpsServer(): Promise<HttpsServer> {
         const certificate = await loadOrCreateReverseDirectCertificate(this.#homeDirectory);
         this.#certificate = certificate;
         const server = createServer(
@@ -88,24 +124,17 @@ export class ReverseDirectHost {
                 if (!socket.destroyed) socket.destroy();
             });
         });
-
-        await new Promise<void>((resolve, reject) => {
-            const onError = (error: Error) => reject(error);
-            server.once("error", onError);
-            server.listen(this.#config.listenPort, this.#config.listenHost, () => {
-                server.off("error", onError);
-                resolve();
-            });
-        });
-        this.#server = server;
+        return server;
     }
 
     async stop(): Promise<void> {
         const server = this.#server;
         this.#server = undefined;
+        this.#sharedPort = undefined;
         if (server === undefined) return;
         for (const socket of this.#sockets) socket.destroy();
         this.#sockets.clear();
+        if (!server.listening) return;
         await new Promise<void>((resolve) => {
             server.close(() => resolve());
         });

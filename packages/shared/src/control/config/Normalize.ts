@@ -59,8 +59,21 @@ export function normalizeConfigDraft(
 export function normalizeConfigGlobalDraft(
     draft: ConfigGlobalDraft,
 ): ControlGlobalConfig {
-    const mcpListenHost = draft.mcp?.listenHost ?? "127.0.0.1";
-    const mcpListenPort = draft.mcp?.listenPort ?? 17890;
+    const isUnified = draft.network?.mode === "unified";
+    const networkListenHost = isUnified
+        ? (draft.network?.listenHost ?? draft.mcp?.listenHost ?? "0.0.0.0")
+        : draft.network?.listenHost;
+    const networkListenPort = isUnified
+        ? (draft.network?.listenPort ?? draft.mcp?.listenPort ?? 17890)
+        : draft.network?.listenPort;
+    const networkPublicBaseUrl =
+        draft.network?.publicBaseUrl === null
+            ? undefined
+            : draft.network?.publicBaseUrl?.trim() || undefined;
+    const mcpListenHost =
+        draft.mcp?.listenHost ?? (isUnified ? networkListenHost! : "127.0.0.1");
+    const mcpListenPort =
+        draft.mcp?.listenPort ?? (isUnified ? networkListenPort! : 17890);
     const webListenHost = draft.web?.listenHost ?? mcpListenHost;
     const webListenPort = draft.web?.listenPort ?? mcpListenPort;
     return {
@@ -85,23 +98,32 @@ export function normalizeConfigGlobalDraft(
             }),
             oauth2: normalizeGlobalMcpOAuth2(draft.mcp?.oauth2),
             publicBaseUrl: normalizeMcpPublicBaseUrl(
-                draft.mcp?.publicBaseUrl,
+                draft.mcp?.publicBaseUrl === undefined && isUnified
+                    ? networkPublicBaseUrl
+                    : draft.mcp?.publicBaseUrl,
                 mcpListenHost,
                 mcpListenPort,
             ),
         },
-        ...(draft.reverse === undefined
+        ...(draft.network === undefined
             ? {}
             : {
-                  reverse: {
-                      direct: {
-                          advertisePorts: [...(draft.reverse.direct?.advertisePorts ?? [])],
-                          enabled: draft.reverse.direct?.enabled ?? false,
-                          excludeInterfaces: [...(draft.reverse.direct?.excludeInterfaces ?? [])],
-                          includeInterfaces: [...(draft.reverse.direct?.includeInterfaces ?? [])],
-                          listenHost: draft.reverse.direct?.listenHost ?? "0.0.0.0",
-                          listenPort: draft.reverse.direct?.listenPort ?? 18443,
-                      },
+                  network: {
+                      advertisePorts: [...(draft.network.advertisePorts ?? [])],
+                      direct: draft.network.direct ?? false,
+                      excludeInterfaces: [...(draft.network.excludeInterfaces ?? [])],
+                      includeInterfaces: [...(draft.network.includeInterfaces ?? [])],
+                      ...(networkListenHost === undefined
+                          ? {}
+                          : { listenHost: networkListenHost }),
+                      ...(networkListenPort === undefined
+                          ? {}
+                          : { listenPort: networkListenPort }),
+                      mode: draft.network.mode ?? "legacy",
+                      ...(networkPublicBaseUrl === undefined
+                          ? {}
+                          : { publicBaseUrl: networkPublicBaseUrl }),
+                      stunServers: [...(draft.network.stunServers ?? [])],
                   },
               }),
         web: {
@@ -110,7 +132,9 @@ export function normalizeConfigGlobalDraft(
             listenHost: webListenHost,
             listenPort: webListenPort,
             publicBaseUrl: normalizePublicBaseUrl(
-                draft.web?.publicBaseUrl,
+                draft.web?.publicBaseUrl === undefined && isUnified
+                    ? networkPublicBaseUrl
+                    : draft.web?.publicBaseUrl,
                 webListenHost,
                 webListenPort,
             ),

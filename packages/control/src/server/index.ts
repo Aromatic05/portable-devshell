@@ -279,9 +279,33 @@ export class ControlServer {
         try {
             if (endpoint.enabled) {
                 const address = { listenHost: endpoint.listenHost, listenPort: endpoint.listenPort };
+                const networkConfig = config.network;
+                const isUnified = networkConfig?.mode === "unified";
+                if (isUnified) {
+                    if (this.#reverseDirectHost !== undefined) {
+                        await this.#reverseDirectHost.prepareShared(endpoint.listenPort);
+                    }
+                    this.#http.setTlsMux(address, {
+                        ...(this.#reverseDirectHost === undefined
+                            ? {}
+                            : {
+                                  handleTlsSocket: (socket) =>
+                                      this.#reverseDirectHost?.handleTlsSocket(socket),
+                              }),
+                        loopbackOnlyPlaintext: true,
+                    });
+                } else {
+                    this.#http.setTlsMux(address, undefined);
+                }
                 nextArtifact = this.#http.acquire(address);
                 nextUninstall = this.#artifact.installHttpRoute(nextArtifact, endpoint.publicBaseUrl);
                 await nextArtifact.start();
+                if (isUnified && this.#reverseDirectHost !== undefined) {
+                    const bound = nextArtifact.address;
+                    if (bound !== null && typeof bound === "object") {
+                        this.#reverseDirectHost.setSharedPort(bound.port);
+                    }
+                }
                 if (this.#reverseIngress !== undefined) {
                     nextReverse = this.#http.acquire(address);
                     await nextReverse.start();
@@ -294,7 +318,7 @@ export class ControlServer {
                         this.#reverseIngress.setPublicBaseUrl(endpoint.publicBaseUrl);
                     }
                     this.#reverseIngress.install(nextReverse);
-                    if (this.#reverseDirectHost !== undefined) {
+                    if (this.#reverseDirectHost !== undefined && config.network?.mode !== "unified") {
                         await this.#reverseDirectHost.start();
                     }
                 } else {

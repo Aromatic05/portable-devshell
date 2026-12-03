@@ -181,16 +181,17 @@ export type ControlWebAuthConfig =
     | { mode: "none"; oauth2?: undefined; token?: undefined }
     | { mode: "token"; oauth2?: undefined; token: string }
     | { mode: "oauth2"; oauth2: ControlWebOAuth2Config; token?: undefined };
-export interface ControlReverseDirectConfig {
+export type ControlNetworkMode = "legacy" | "unified";
+export interface ControlNetworkConfig {
     advertisePorts: string[];
-    enabled: boolean;
+    direct: boolean;
     excludeInterfaces: string[];
     includeInterfaces: string[];
-    listenHost: string;
-    listenPort: number;
-}
-export interface ControlReverseConfig {
-    direct: ControlReverseDirectConfig;
+    listenHost?: string;
+    listenPort?: number;
+    mode: ControlNetworkMode;
+    publicBaseUrl?: string;
+    stunServers: string[];
 }
 export interface ControlGlobalConfig {
     control: {
@@ -206,7 +207,7 @@ export interface ControlGlobalConfig {
         oauth2: ControlMcpOAuth2ApprovalConfig;
         publicBaseUrl?: string;
     };
-    reverse?: ControlReverseConfig;
+    network?: ControlNetworkConfig;
     web: {
         auth: ControlWebAuthConfig;
         enabled: boolean;
@@ -428,15 +429,16 @@ export interface ConfigGlobalDraft {
         oauth2?: ConfigGlobalMcpOAuth2Draft;
         publicBaseUrl?: string | null;
     };
-    reverse?: {
-        direct?: {
-            advertisePorts?: string[];
-            enabled?: boolean;
-            excludeInterfaces?: string[];
-            includeInterfaces?: string[];
-            listenHost?: string;
-            listenPort?: number;
-        };
+    network?: {
+        advertisePorts?: string[];
+        direct?: boolean;
+        excludeInterfaces?: string[];
+        includeInterfaces?: string[];
+        listenHost?: string;
+        listenPort?: number;
+        mode?: ControlNetworkMode;
+        publicBaseUrl?: string | null;
+        stunServers?: string[];
     };
     web?: {
         auth?: ControlWebAuthMode;

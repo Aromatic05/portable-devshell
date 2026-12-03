@@ -2,10 +2,11 @@ import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { resolve, sep, extname } from "node:path";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer, type AddressInfo, type Server as NetServer, type Socket } from "node:net";
 import { STATUS_CODES } from "node:http";
 import type {
     ControlHttpLease,
+    ControlHttpTlsMux,
     HttpAddress,
     HttpMethod,
     MiddlewareHandler,
@@ -68,8 +69,21 @@ function matches(path: string, target: string, prefix: boolean): boolean {
     );
 }
 
+export function isLoopbackAddress(address: string | undefined): boolean {
+    if (address === undefined) return false;
+    return (
+        address === "::1" ||
+        address === "127.0.0.1" ||
+        address === "::ffff:127.0.0.1" ||
+        address.startsWith("127.") ||
+        address.startsWith("::ffff:127.")
+    );
+}
+
 export class Host {
     readonly server: Server;
+    #muxServer?: NetServer;
+    #tlsMux?: ControlHttpTlsMux;
     #order = 0;
     nextOrder(): number {
         return ++this.#order;
@@ -112,6 +126,18 @@ export class Host {
                 .catch(() => socket.destroy());
         });
     }
+    setTlsMux(mux: ControlHttpTlsMux | undefined): void {
+        this.#tlsMux = mux;
+    }
+    address(): HttpAddress {
+        if (this.#muxServer !== undefined) {
+            return this.#muxServer.address() as AddressInfo | string | null;
+        }
+        return this.server.address() as AddressInfo | string | null;
+    }
+    private get isListening(): boolean {
+        return this.#muxServer !== undefined ? this.#muxServer.listening : this.server.listening;
+    }
     private routes(): Route[] {
         return [...this.leases]
             .filter((x) => x.started && !x.disposed)
@@ -121,9 +147,33 @@ export class Host {
     }
     async start(): Promise<void> {
         if (this.closing) await this.closing;
-        if (this.server.listening) return;
+        if (this.isListening) return;
         if (!this.listening)
             this.listening = new Promise<void>((resolvePromise, reject) => {
+                if (this.#tlsMux !== undefined) {
+                    const muxServer = createNetServer((socket) => {
+                        this.routeMuxSocket(socket);
+                    });
+                    this.#muxServer = muxServer;
+                    const fail = (error: Error) => {
+                        muxServer.off("listening", ready);
+                        this.#muxServer = undefined;
+                        this.listening = undefined;
+                        reject(error);
+                    };
+                    const ready = () => {
+                        muxServer.off("error", fail);
+                        resolvePromise();
+                    };
+                    muxServer.once("error", fail);
+                    muxServer.once("listening", ready);
+                    try {
+                        muxServer.listen(this.port, this.host);
+                    } catch (error) {
+                        fail(error as Error);
+                    }
+                    return;
+                }
                 const fail = (error: Error) => {
                     this.server.off("listening", ready);
                     this.listening = undefined;
@@ -143,10 +193,51 @@ export class Host {
             });
         await this.listening;
     }
+    private routeMuxSocket(socket: Socket): void {
+        this.sockets.add(socket);
+        socket.once("close", () => this.sockets.delete(socket));
+        let routed = false;
+        const timer = setTimeout(() => {
+            if (!routed) socket.destroy();
+        }, 5_000);
+        timer.unref();
+        const cleanup = () => {
+            clearTimeout(timer);
+            socket.off("readable", onReadable);
+            socket.off("error", onError);
+        };
+        const onError = () => {
+            cleanup();
+        };
+        const onReadable = () => {
+            const chunk = socket.read(1) as Buffer | null;
+            if (chunk === null) return;
+            routed = true;
+            cleanup();
+            socket.unshift(chunk);
+            const mux = this.#tlsMux;
+            if (chunk[0] === 0x16) {
+                if (mux?.handleTlsSocket !== undefined) {
+                    mux.handleTlsSocket(socket);
+                } else {
+                    socket.destroy();
+                }
+                return;
+            }
+            const checkLoopback = mux?.isLoopback ?? isLoopbackAddress;
+            if (mux?.loopbackOnlyPlaintext === true && !checkLoopback(socket.remoteAddress)) {
+                socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+                return;
+            }
+            this.server.emit("connection", socket);
+        };
+        socket.on("readable", onReadable);
+        socket.once("error", onError);
+    }
     async stop(lease: Lease): Promise<void> {
         this.leases.delete(lease);
         if (this.leases.size) return;
-        if (!this.server.listening) {
+        if (!this.isListening) {
             this.listening = undefined;
             return;
         }
@@ -156,6 +247,18 @@ export class Host {
                     for (const socket of this.sockets) socket.destroy();
                 }, this.graceMs);
                 timer.unref();
+                if (this.#muxServer !== undefined) {
+                    const muxServer = this.#muxServer;
+                    muxServer.close(() => {
+                        clearTimeout(timer);
+                        this.#muxServer = undefined;
+                        this.closing = undefined;
+                        this.listening = undefined;
+                        resolvePromise();
+                    });
+                    for (const socket of this.sockets) socket.destroy();
+                    return;
+                }
                 this.server.close(() => {
                     clearTimeout(timer);
                     this.closing = undefined;
@@ -318,7 +421,7 @@ export class Lease implements ControlHttpLease {
         private readonly onDisposed: (lease: Lease) => void = () => {},
     ) {}
     get address(): HttpAddress {
-        return this.host.server.address() as AddressInfo | string | null;
+        return this.host.address();
     }
     async start(): Promise<void> {
         if (this.disposed) throw new Error("HTTP lease has been disposed");

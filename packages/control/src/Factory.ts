@@ -453,11 +453,11 @@ export class ControlFactory {
                     credentials: reverseCredentials,
                     publicBaseUrl: reversePublicBaseUrl,
                 });
-                const directConfig = reverseConfig.reverse?.direct;
-                if (directConfig?.enabled === true) {
+                const networkConfig = reverseConfig.network;
+                if (networkConfig?.direct === true) {
                     const ingress = reverseIngress;
                     reverseDirectHost = new ReverseDirectHost({
-                        config: directConfig,
+                        config: networkConfig,
                         homeDirectory: options.homeDirectory,
                         onUpgrade: (request, socket, head) =>
                             ingress.handleDirectWebSocketUpgrade(request, socket, head),

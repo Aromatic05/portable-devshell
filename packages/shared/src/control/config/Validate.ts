@@ -43,7 +43,7 @@ export function validateConfigSemantics(config: ControlConfig): ControlConfig {
     }
 
     validateGlobalMcp(config);
-    validateReverseDirect(config);
+    validateNetwork(config);
     validateWeb(config);
     return config;
 }
@@ -299,36 +299,74 @@ function validateWeb(config: ControlConfig): void {
     }
 }
 
-function validateReverseDirect(config: ControlConfig): void {
-    const direct = config.reverse?.direct;
-    if (direct === undefined) return;
+function validateNetwork(config: ControlConfig): void {
+    const network = config.network;
+    if (network === undefined) return;
     if (
-        !Number.isSafeInteger(direct.listenPort) ||
-        direct.listenPort < 0 ||
-        direct.listenPort > 65535
+        network.listenPort !== undefined &&
+        (!Number.isSafeInteger(network.listenPort) ||
+            network.listenPort < 0 ||
+            network.listenPort > 65535)
     ) {
         throw configInputError(
             "semantic",
-            ["reverse", "direct", "listenPort"],
-            "config.reverse.direct.listenPort",
+            ["network", "listenPort"],
+            "config.network.listenPort",
             "must be an integer between 0 and 65535",
         );
     }
-    if (direct.listenHost.trim().length === 0) {
+    if (network.listenHost !== undefined && network.listenHost.trim().length === 0) {
         throw configInputError(
             "semantic",
-            ["reverse", "direct", "listenHost"],
-            "config.reverse.direct.listenHost",
+            ["network", "listenHost"],
+            "config.network.listenHost",
             "must not be empty",
         );
     }
-    for (const [index, entry] of direct.advertisePorts.entries()) {
+    if (network.publicBaseUrl !== undefined) {
+        parseUrl(network.publicBaseUrl, ["network", "publicBaseUrl"]);
+    }
+    if (network.mode === "unified") {
+        const host = network.listenHost ?? config.mcp.listenHost;
+        const port = network.listenPort ?? config.mcp.listenPort;
+        if (
+            config.mcp.enabled &&
+            (config.mcp.listenHost !== host || config.mcp.listenPort !== port)
+        ) {
+            throw configInputError(
+                "semantic",
+                ["mcp", "listenPort"],
+                "config.network.unifiedEndpointMismatch",
+                "unified network mode requires mcp to share the [network] listenHost and listenPort",
+            );
+        }
+        if (
+            config.web.enabled &&
+            (config.web.listenHost !== host || config.web.listenPort !== port)
+        ) {
+            throw configInputError(
+                "semantic",
+                ["web", "listenPort"],
+                "config.network.unifiedEndpointMismatch",
+                "unified network mode requires web to share the [network] listenHost and listenPort",
+            );
+        }
+        if (config.web.enabled && config.web.auth.mode === "none") {
+            throw configInputError(
+                "semantic",
+                ["web", "auth"],
+                "config.network.unifiedAuthRequired",
+                'unified network mode does not allow web.auth = "none"; configure "oauth2" or "token"',
+            );
+        }
+    }
+    for (const [index, entry] of network.advertisePorts.entries()) {
         const trimmed = entry.trim();
         if (trimmed.length === 0) {
             throw configInputError(
                 "semantic",
-                ["reverse", "direct", "advertisePorts", index],
-                "config.reverse.direct.advertisePorts",
+                ["network", "advertisePorts", index],
+                "config.network.advertisePorts",
                 "must not be empty",
             );
         }
@@ -343,16 +381,16 @@ function validateReverseDirect(config: ControlConfig): void {
         } catch {
             throw configInputError(
                 "semantic",
-                ["reverse", "direct", "advertisePorts", index],
-                "config.reverse.direct.advertisePorts",
+                ["network", "advertisePorts", index],
+                "config.network.advertisePorts",
                 "must be a valid host, host:port, or [ipv6]:port",
             );
         }
         if (parsed.hostname.length === 0) {
             throw configInputError(
                 "semantic",
-                ["reverse", "direct", "advertisePorts", index],
-                "config.reverse.direct.advertisePorts",
+                ["network", "advertisePorts", index],
+                "config.network.advertisePorts",
                 "must include a hostname or IP address",
             );
         }
@@ -361,8 +399,8 @@ function validateReverseDirect(config: ControlConfig): void {
             if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
                 throw configInputError(
                     "semantic",
-                    ["reverse", "direct", "advertisePorts", index],
-                    "config.reverse.direct.advertisePorts",
+                    ["network", "advertisePorts", index],
+                    "config.network.advertisePorts",
                     "port must be an integer between 1 and 65535",
                 );
             }

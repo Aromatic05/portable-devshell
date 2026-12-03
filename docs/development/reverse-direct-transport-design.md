@@ -81,20 +81,25 @@ Reverse Worker（例如笔记本上的 `reverse-mac`）为了在任意网络下�
 
 ### 3.2 候选地址采集与配置模型
 
-Control 配置新增 `reverse.direct` 段：
+Control 配置统一收敛为顶层 `[network]` 段，显式区分 `legacy` 与 `unified` 两种模式（旧配置缺省自动按 `legacy` 运行，不擅自升级）：
 
 ```toml
-[reverse.direct]
-enabled = true
+[network]
+mode = "unified" # "legacy"（默认，兼容分端口与局域网明文） | "unified"（单端点、明文限回环、禁无鉴权）
 listenHost = "0.0.0.0"
-listenPort = 18443
-# 可选：手动声明路由器映射后的校内/内网 IP 或域名（含可选端口）
-advertisePorts = ["10.10.20.100:18443", "192.168.10.20:18443", "[2001:db8::1]:18443"]
-# 可选：向可控路由器通过轻量 UPnP/NAT-PMP 自动申请端口映射并动态读取 WAN IP
-upnp = false
+listenPort = 17890
+publicBaseUrl = "https://devshell.example.com"
+direct = true
+# 可选：手动声明路由器映射后的多端点列表（支持 ip:port、[ipv6]:port、host:port 或省略端口）
+advertisePorts = ["10.10.20.100:17890", "192.168.10.20:17890", "[2001:db8::1]:17890"]
 includeInterfaces = []
 excludeInterfaces = []
+# 供阶段 2 WebRTC 共享的 STUN 列表
+stunServers = ["stun:stun.cloudflare.com:3478"]
 ```
+
+- **`unified` 单端口首字节分流**：`web` 与 `mcp` 强制共用 `[network]` 端点且禁用 `web.auth = "none"`；入口按 TCP 首字节分流——`0x16`（TLS ClientHello）放行任意来源 IP 走 Reverse Direct（SPKI Pinning + `device_token`），明文 HTTP 严格仅放行本机回环来源（`127.0.0.1` / `::1`，供本机隧道反代），外部明文请求一律返回 `403`。
+- **`legacy` 兼容模式**：保留 `web`/`mcp` 分端口与局域网明文访问；若同时开启 `direct = true`，独立监听 `network.listenPort` 提供直连 TLS。
 
 候选采集与过滤规则：
 1. **自动排除**：`internal === true`（`127.0.0.0/8`、`::1`）、link-local（`169.254.0.0/16`、`fe80::/10`）、多播/未指定地址，以及常见容器/虚拟桥接网卡（`docker*`、`br-*`、`veth*`、`virbr*`、`cni*`、`flannel*`、`kube*`、`podman*`、`cali*`、`vEthernet (WSL)`）。

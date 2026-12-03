@@ -135,7 +135,7 @@ export function createCoreConfigRegistry(): ConfigRegistry {
             exports: {
                 direct: "read",
             },
-            id: "reverse",
+            id: "network",
             owner: { kind: "core" },
         },
     ]);

@@ -83,11 +83,13 @@ test("Real Rust devshell-worker upgrades Make-Before-Break over pinned TLS and f
     const directHost = new ReverseDirectHost({
         config: {
             advertisePorts: ["127.0.0.1"],
-            enabled: true,
+            direct: true,
             excludeInterfaces: [],
             includeInterfaces: [],
             listenHost: "127.0.0.1",
             listenPort: 0,
+            mode: "legacy",
+            stunServers: [],
         },
         homeDirectory: controlHome,
         onUpgrade: (req, socket, head) =>

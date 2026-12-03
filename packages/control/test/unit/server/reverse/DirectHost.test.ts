@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, X509Certificate } from "node:crypto";
 import { mkdtemp, rm, stat } from "node:fs/promises";
+import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +14,7 @@ import {
     validateConfigSemantics,
 } from "@portable-devshell/shared";
 
+import { ControlHttpServer } from "../../../../src/server/http/index.ts";
 import { collectDirectCandidates } from "../../../../src/server/reverse/Candidates.ts";
 import {
     computeSpkiSha256FromPem,
@@ -84,11 +86,13 @@ test("ReverseDirectHost serves SPKI-verified TLS /reverse/v1/probe and isolates 
     const host = new ReverseDirectHost({
         config: {
             advertisePorts: ["127.0.0.1"],
-            enabled: true,
+            direct: true,
             excludeInterfaces: [],
             includeInterfaces: [],
             listenHost: "127.0.0.1",
             listenPort: 0,
+            mode: "legacy",
+            stunServers: [],
         },
         homeDirectory: home,
         onUpgrade: (_req, socket) => {
@@ -121,23 +125,149 @@ test("ReverseDirectHost serves SPKI-verified TLS /reverse/v1/probe and isolates 
     }
 });
 
-test("Control config parses, normalizes, and validates [reverse.direct]", () => {
+test("Control config preserves legacy defaults and enforces unified [network] constraints", () => {
+    // 1. Legacy config (no [network] section) keeps split web/mcp ports and auth = none.
+    const legacy = normalizeConfigDraft(
+        parseConfigDraft({
+            mcp: { enabled: true, listenHost: "0.0.0.0", listenPort: 17890 },
+            web: { auth: "none", enabled: true, listenHost: "0.0.0.0", listenPort: 17891 },
+        }),
+    );
+    validateConfigSemantics(legacy);
+    assert.equal(legacy.network, undefined);
+
+    // 2. Unified config inherits listenHost/listenPort/publicBaseUrl and parses advertisePorts + stunServers.
     const draft = parseConfigDraft({
-        reverse: {
-            direct: {
-                advertisePorts: ["10.10.20.100:17890", "[2001:db8::1]:18443"],
-                enabled: true,
-                listenHost: "0.0.0.0",
-                listenPort: 18443,
-            },
+        mcp: { enabled: true },
+        network: {
+            advertisePorts: ["10.10.20.100:17890", "[2001:db8::1]:17890"],
+            direct: true,
+            listenHost: "0.0.0.0",
+            listenPort: 17890,
+            mode: "unified",
+            publicBaseUrl: "https://devshell.example.com",
+            stunServers: ["stun:stun.cloudflare.com:3478"],
+        },
+        web: {
+            auth: "oauth2",
+            enabled: true,
+            oauth2: { requiredScopes: [], resourceName: "devshell" },
         },
     });
     const normalized = normalizeConfigDraft(draft);
     validateConfigSemantics(normalized);
-    assert.equal(normalized.reverse?.direct.enabled, true);
-    assert.equal(normalized.reverse?.direct.listenPort, 18443);
-    assert.deepEqual(normalized.reverse?.direct.advertisePorts, ["10.10.20.100:17890", "[2001:db8::1]:18443"]);
+    assert.equal(normalized.network?.mode, "unified");
+    assert.equal(normalized.network?.direct, true);
+    assert.equal(normalized.mcp.listenHost, "0.0.0.0");
+    assert.equal(normalized.mcp.listenPort, 17890);
+    assert.equal(normalized.web.listenHost, "0.0.0.0");
+    assert.equal(normalized.web.listenPort, 17890);
+    assert.equal(normalized.web.publicBaseUrl, "https://devshell.example.com");
+    assert.deepEqual(normalized.network?.advertisePorts, ["10.10.20.100:17890", "[2001:db8::1]:17890"]);
+
+    // 3. Unified mode rejects split web port.
+    const splitWeb = normalizeConfigDraft(
+        parseConfigDraft({
+            mcp: { enabled: true },
+            network: { direct: true, listenHost: "0.0.0.0", listenPort: 17890, mode: "unified" },
+            web: { auth: "oauth2", enabled: true, listenPort: 17891, oauth2: { requiredScopes: [], resourceName: "devshell" } },
+        }),
+    );
+    assert.throws(() => validateConfigSemantics(splitWeb), /same|share/iu);
+
+    // 4. Unified mode rejects web.auth = "none".
+    const unauthWeb = normalizeConfigDraft(
+        parseConfigDraft({
+            mcp: { enabled: true },
+            network: { direct: true, listenHost: "0.0.0.0", listenPort: 17890, mode: "unified" },
+            web: { auth: "none", enabled: true },
+        }),
+    );
+    assert.throws(() => validateConfigSemantics(unauthWeb), /web\.auth/iu);
 });
+
+test("Unified single-port TLS-peek mux serves loopback HTTP, blocks non-loopback plaintext with 403, and routes TLS to DirectHost", async () => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-unified-mux-"));
+    const httpServer = new ControlHttpServer();
+    const directHost = new ReverseDirectHost({
+        config: {
+            advertisePorts: ["127.0.0.1"],
+            direct: true,
+            excludeInterfaces: [],
+            includeInterfaces: [],
+            listenHost: "127.0.0.1",
+            listenPort: 0,
+            mode: "unified",
+            stunServers: [],
+        },
+        homeDirectory: home,
+        onUpgrade: (_req, socket) => {
+            socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
+        },
+    });
+    let treatAsLoopback = true;
+    try {
+        await directHost.prepareShared(0);
+        httpServer.setTlsMux(
+            { listenHost: "127.0.0.1", listenPort: 0 },
+            {
+                handleTlsSocket: (socket) => directHost.handleTlsSocket(socket),
+                isLoopback: () => treatAsLoopback,
+                loopbackOnlyPlaintext: true,
+            },
+        );
+        const lease = httpServer.acquire({ listenHost: "127.0.0.1", listenPort: 0 });
+        lease.registerRawRoute("get", "/health", (_req, res) => {
+            res.statusCode = 200;
+            res.end("ok");
+        });
+        await lease.start();
+        const bound = lease.address;
+        assert.ok(bound !== null && typeof bound === "object");
+        directHost.setSharedPort(bound.port);
+        const endpoints = directHost.createEndpointsMessage();
+        assert.ok(endpoints !== undefined);
+
+        // Loopback plaintext HTTP works (for local cloudflared tunnel).
+        const loopbackStatus = await httpGetStatus(bound.port, "/health");
+        assert.equal(loopbackStatus, 200);
+
+        // Same port TLS 0x16 routes to ReverseDirectHost with pinned SPKI.
+        const tlsRes = await httpsGetStatus(bound.port, "/reverse/v1/probe", {
+            "x-devshell-probe-token": endpoints.probeToken,
+        });
+        assert.equal(tlsRes.status, 204);
+        assert.equal(tlsRes.peerSpkiSha256, endpoints.spkiSha256);
+
+        // Non-loopback plaintext HTTP is rejected with 403, while TLS still succeeds.
+        treatAsLoopback = false;
+        const externalPlainStatus = await httpGetStatus(bound.port, "/health");
+        assert.equal(externalPlainStatus, 403);
+
+        const externalTlsRes = await httpsGetStatus(bound.port, "/reverse/v1/probe", {
+            "x-devshell-probe-token": endpoints.probeToken,
+        });
+        assert.equal(externalTlsRes.status, 204);
+    } finally {
+        await directHost.stop();
+        await httpServer.close();
+        await rm(home, { force: true, recursive: true });
+    }
+});
+
+function httpGetStatus(port: number, path: string): Promise<number> {
+    return new Promise((resolve, reject) => {
+        const req = http.request(
+            { agent: false, host: "127.0.0.1", method: "GET", path, port },
+            (res) => {
+                res.resume();
+                res.on("end", () => resolve(res.statusCode ?? 0));
+            },
+        );
+        req.on("error", reject);
+        req.end();
+    });
+}
 
 function httpsGetStatus(
     port: number,
