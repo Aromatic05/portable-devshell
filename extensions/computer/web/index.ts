@@ -51,8 +51,10 @@ function renderShortcuts(preset: "default" | "macos"): void {
 async function detectTargetShortcuts(instance: string): Promise<void> {
     try {
         const doc = await remote.request<{ platform?: { os?: string } }>("doctor", { instance });
+        if (activeInstance !== instance) return;
         renderShortcuts(doc?.platform?.os === "macos" ? "macos" : "default");
     } catch {
+        if (activeInstance !== instance) return;
         renderShortcuts("default");
     }
 }

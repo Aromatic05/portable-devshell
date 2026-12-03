@@ -323,6 +323,7 @@ export class ComputerSession {
             if (bytes === undefined) break;
             for (const record of decoder.push(bytes)) {
                 if (record.kind === WireKind.frame) {
+                    if (this.#viewers === 0) continue;
                     if (this.#castAcked && !this.#closed) {
                         const ack = encodeMessage({ id: 0, op: "castAck" });
                         this.#writes = this.#writes
@@ -331,7 +332,6 @@ export class ComputerSession {
                             })
                             .catch(() => undefined);
                     }
-                    if (this.#viewers === 0) continue;
                     this.#frame = {
                         bytes: encodeRecord(record.kind, record.data),
                         sequence: ++this.#frameSequence,
