@@ -380,6 +380,25 @@ export class TuiRuntime {
             onContextRenew: async (instance, ctxId) => {
                 await this.#operations.renewContext(instance, ctxId);
             },
+            onContextSecrets: async (_instance, ctxId) => {
+                const secrets = await this.#operations.listContextSecrets(ctxId);
+                const lines =
+                    secrets.length === 0
+                        ? ["No secrets stored in this Context."]
+                        : secrets.map(
+                              (entry) =>
+                                  `- ${entry.key} (${entry.bytes} bytes, source=${entry.source}${entry.once ? ", once" : ""}${entry.expiresAtMs === undefined ? "" : `, expires=${new Date(entry.expiresAtMs).toISOString()}`})`,
+                          );
+                lines.push(
+                    "",
+                    "Add via CLI:",
+                    `  pbpaste | devshell secret set <KEY> --ctx ${ctxId}`,
+                    `  devshell secret set <KEY> --file <path> --ctx ${ctxId}`,
+                    "Delete via CLI:",
+                    `  devshell secret delete <KEY> --ctx ${ctxId}`,
+                );
+                return lines.join("\n");
+            },
             onMessagePreferencesUpdate: async (patch) => {
                 await domains.messagePreferences.update(patch);
             },

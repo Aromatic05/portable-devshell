@@ -315,11 +315,20 @@ export class TuiCommandDispatcherDetail {
         if (
             state.ui.selectedPage === "audit" &&
             state.ui.selectedInstance !== undefined &&
-            (actionId === "context.disable" || actionId === "context.renew")
+            (actionId === "context.disable" ||
+                actionId === "context.renew" ||
+                actionId === "context.secrets")
         ) {
             const ctxId = ctxIdFromBox(boxId);
             if (ctxId === undefined || ctxId === statelessMcpContextId)
                 return false;
+            if (actionId === "context.secrets") {
+                return await this.#dispatch({
+                    ctxId,
+                    instance: state.ui.selectedInstance,
+                    type: "context.secrets",
+                });
+            }
             if (actionId === "context.disable") {
                 const context = this.#projection.domains.context.contexts.find(
                     (candidate) => candidate.ctxId === ctxId,

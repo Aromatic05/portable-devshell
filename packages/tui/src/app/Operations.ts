@@ -35,6 +35,7 @@ export class TuiRuntimeOperations {
     readonly queueContextMessage: TuiRuntimeControlOperations["queueContextMessage"];
     readonly reloadPage: TuiRuntimeControlOperations["reloadPage"];
     readonly renewContext: TuiRuntimeControlOperations["renewContext"];
+    readonly listContextSecrets: TuiRuntimeControlOperations["listContextSecrets"];
     readonly restartControl: TuiRuntimeControlOperations["restartControl"];
     readonly revokeArtifactShare: TuiRuntimeControlOperations["revokeArtifactShare"];
     readonly runInstanceAction: TuiRuntimeExecutionOperations["runInstanceAction"];
@@ -79,6 +80,7 @@ export class TuiRuntimeOperations {
         this.queueContextMessage = control.queueContextMessage.bind(control);
         this.reloadPage = control.reloadPage.bind(control);
         this.renewContext = control.renewContext.bind(control);
+        this.listContextSecrets = control.listContextSecrets.bind(control);
         this.restartControl = control.restartControl.bind(control);
         this.revokeArtifactShare = control.revokeArtifactShare.bind(control);
         this.setInstanceEnabled = control.setInstanceEnabled.bind(control);
