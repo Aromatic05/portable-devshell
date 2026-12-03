@@ -4,6 +4,7 @@ An independent, cross-platform, provider-agnostic desktop operation extension fo
 Supported desktop targets:
 - **Linux X11 & Wayland** (including niri, Hyprland, Sway, GNOME, KWin, and COSMIC) via AT-SPI2 + `computer-use-linux` + X11/Wayland native fallbacks.
 - **macOS (Apple Silicon & Intel)** via native `AXUIElement` + `CoreGraphics` (`CGWindowList` / `CGEvent`) + `screencapture` (with Retina-aware logical downscaling for `cast`).
+- **Windows (x64 & ARM64)** via native UI Automation (`IUIAutomation` COM) + Win32/DWM (`EnumWindows`, `PerMonitorV2` DPI, `SendInput`, `CF_UNICODETEXT` clipboard) + GDI `BitBlt` (`screenshot` & `cast`).
 
 ## Model & CLI Interfaces
 

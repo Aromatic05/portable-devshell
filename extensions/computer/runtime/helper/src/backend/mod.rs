@@ -2,6 +2,8 @@
 pub mod linux;
 #[cfg(target_os = "macos")]
 pub mod macos;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 use std::future::Future;
 use std::io::Cursor;
@@ -14,7 +16,10 @@ pub type ActiveBackend = linux::LinuxDesktopBackend;
 #[cfg(target_os = "macos")]
 pub type ActiveBackend = macos::MacosDesktopBackend;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "windows")]
+pub type ActiveBackend = windows::WindowsDesktopBackend;
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub type ActiveBackend = UnsupportedBackend;
 
 #[derive(Debug, Clone)]
@@ -109,11 +114,11 @@ pub trait DesktopBackend: Send + Sync + 'static {
     fn viewer_input(&self, args: &Value) -> impl Future<Output = Result<Value, String>> + Send;
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 #[derive(Default)]
 pub struct UnsupportedBackend;
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 impl DesktopBackend for UnsupportedBackend {
     fn new() -> Self {
         Self

@@ -6,6 +6,7 @@ Computer Extension（`extensions/computer`）为 `portable-devshell` 提供独�
 
 - **Linux X11 & Wayland**（含 niri、Hyprland、Sway、GNOME、KWin、COSMIC）：AT-SPI2 + `computer-use-linux` + 原生 X11/Wayland 回退。
 - **macOS（Apple Silicon & Intel）**：原生 `AXUIElement` 语义树 + `CoreGraphics`（`CGWindowList` / `CGEvent`）+ `ScreenCaptureKit` GPU 持久推流（不可用时自动回退 `screencapture`）。
+- **Windows（x64 & ARM64）**：原生 UI Automation（`IUIAutomation` COM）+ Win32/DWM（`PerMonitorV2` DPI 感知、`SendInput`、原生剪贴板）+ GDI `BitBlt` 截屏与推流。
 
 ## 安装与分发边界
 
@@ -65,6 +66,8 @@ devshell computer runtime list
 ```
 
 在 macOS 上运行时，需在 **系统设置 → 隐私与安全性** 中为启动 Worker 的宿主进程（例如终端或 `sshd-keygen-wrapper`）开启 **辅助功能（Accessibility）** 与 **录屏与系统录音（Screen Recording）** 权限，可通过 `devshell computer doctor` 自检就绪状态。
+
+在 Windows 上运行时，Worker 需运行在**交互式桌面会话**中（Session 0 服务会话会被 `doctor` 拦截并提示）；若需操作管理员权限窗口，受 UIPI 限制需以管理员权限启动 Worker。
 
 在非 Code Mode 场景下，可通过 `devshell computer run '<js>'` 在受限 QuickJS 环境中执行单轮多步编排（注入同名 `computer` 对象、`console` 与 `sleep`）。
 
