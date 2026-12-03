@@ -224,6 +224,8 @@ fn default_system_read_paths() -> &'static [&'static str] {
             "/bin",
             "/sbin",
             "/System",
+            "/System/Volumes/Preboot/Cryptexes",
+            "/private/preboot/Cryptexes",
             "/Library",
             "/opt/homebrew",
             "/usr/local",

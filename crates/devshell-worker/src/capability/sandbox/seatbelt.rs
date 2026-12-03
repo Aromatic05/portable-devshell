@@ -7,14 +7,21 @@ pub fn compile_seatbelt_profile(policy: &ResolvedSandboxPolicy) -> Result<String
         "(deny default)".to_string(),
         "(allow process-exec)".to_string(),
         "(allow process-fork)".to_string(),
+        "(allow process-info* (target same-sandbox))".to_string(),
         "(allow signal (target self))".to_string(),
         "(allow signal (target same-sandbox))".to_string(),
         "(allow sysctl-read)".to_string(),
         "(allow mach-lookup)".to_string(),
         "(allow ipc-posix-shm*)".to_string(),
+        "(allow ipc-posix-sem)".to_string(),
+        "(allow ipc-sysv-sem)".to_string(),
+        "(allow dynamic-code-generation)".to_string(),
+        "(allow user-preference-read)".to_string(),
         "(allow pseudo-tty)".to_string(),
         "(allow file-ioctl)".to_string(),
+        "(allow file-map-executable)".to_string(),
         "(allow file-read-metadata)".to_string(),
+        "(allow file-read-data (literal \"/\"))".to_string(),
         "(allow file-write* (regex #\"^/dev/ttys[0-9]+$\"))".to_string(),
     ];
 
@@ -27,7 +34,9 @@ pub fn compile_seatbelt_profile(policy: &ResolvedSandboxPolicy) -> Result<String
 
     if !policy.restrict_network {
         lines.push("(allow network*)".to_string());
+        lines.push("(allow system-socket)".to_string());
     } else {
+        lines.push("(allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))".to_string());
         lines.push("(allow network-outbound (local ip \"localhost:*\"))".to_string());
         lines.push("(allow network-inbound (local ip \"localhost:*\"))".to_string());
         for sock in &policy.unix_socket_paths {
@@ -124,11 +133,17 @@ mod tests {
             out_canon.display(),
             out_canon.display()
         );
-        let status = Command::new("/usr/bin/sandbox-exec")
+        let output = Command::new("/usr/bin/sandbox-exec")
             .args(["-p", &sbpl, "--", "/bin/sh", "-c", &script])
-            .status()
+            .output()
             .expect("run sandbox-exec");
         let _ = std::fs::remove_dir_all(&base);
-        assert!(status.success(), "seatbelt enforcement check failed: {status}");
+        assert!(
+            output.status.success(),
+            "seatbelt enforcement check failed: {}\nstdout: {}\nstderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 }
