@@ -278,6 +278,7 @@ test("OAuth 2.1 resource-scoped authorization_code issues and rotates refresh_to
         codeChallenge,
         codeChallengeMethod: "S256",
         grantId,
+        gty: "authorization_code",
         redirectUri,
         resource: betaResource.href,
         scope: "mcp",
