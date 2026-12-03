@@ -59,6 +59,11 @@ export function chromiumLaunchArguments(options = {}) {
     return [
         "--headless=new",
         ...(sandboxUnavailable ? ["--no-sandbox"] : []),
+        ...(platform === "linux"
+            ? ["--password-store=basic"]
+            : platform === "darwin"
+              ? ["--use-mock-keychain"]
+              : []),
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-gpu",
