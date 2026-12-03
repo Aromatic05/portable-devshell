@@ -2044,8 +2044,9 @@ impl DesktopBackend for MacosDesktopBackend {
         // On Retina displays (scale > 1.0), downscale cast frames to logical resolution
         // via Apple's hardware-accelerated sips/vImage, cutting bandwidth ~4x while keeping
         // FrameView logical coordinate mapping 1:1 (scale = 1.0).
-        if scale > 1.05 && std::path::Path::new("/usr/bin/sips").exists() {
-            let target_max = ((raw_w.max(raw_h) as f64) / scale).round().max(640.0) as u32;
+        if std::path::Path::new("/usr/bin/sips").exists() && (scale > 1.05 || raw_w.max(raw_h) > 1280) {
+            let logical_max = ((raw_w.max(raw_h) as f64) / scale).round();
+            let target_max = logical_max.min(1280.0).max(640.0) as u32;
             let scaled_path = self.temp_capture_path("jpg");
             let mut sips = Command::new("/usr/bin/sips");
             sips.args([
@@ -2053,7 +2054,7 @@ impl DesktopBackend for MacosDesktopBackend {
                 &target_max.to_string(),
                 "-s",
                 "formatOptions",
-                "60",
+                "45",
             ])
             .arg(&tmp_path)
             .arg("--out")

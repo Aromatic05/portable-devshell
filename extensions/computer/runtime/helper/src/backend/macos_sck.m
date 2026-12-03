@@ -25,6 +25,7 @@ typedef void (*DevshellSckFrameCallback)(
 @property (nonatomic, assign) CGColorSpaceRef colorSpace;
 @property (nonatomic, assign) DevshellSckFrameCallback callback;
 @property (nonatomic, assign) void *userCtx;
+@property (nonatomic, assign) float frameScale;
 @property (nonatomic, assign) BOOL stopped;
 @end
 
@@ -78,7 +79,7 @@ typedef void (*DevshellSckFrameCallback)(
             return;
         }
         NSDictionary *options = @{
-            (id)kCGImageDestinationLossyCompressionQuality: @(0.65),
+            (id)kCGImageDestinationLossyCompressionQuality: @(0.50),
         };
         NSData *jpeg = [self.ciContext JPEGRepresentationOfImage:ciImage
                                                       colorSpace:self.colorSpace
@@ -88,7 +89,7 @@ typedef void (*DevshellSckFrameCallback)(
                 self.userCtx,
                 (uint32_t)width,
                 (uint32_t)height,
-                1.0f,
+                self.frameScale > 0.0f ? self.frameScale : 1.0f,
                 (const uint8_t *)jpeg.bytes,
                 (size_t)jpeg.length
             );
@@ -148,17 +149,31 @@ void *devshell_sck_start(uint32_t fps, DevshellSckFrameCallback cb, void *user_c
             SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:targetDisplay
                                                               excludingWindows:@[]];
             SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
-            config.width = (size_t)targetDisplay.width;
-            config.height = (size_t)targetDisplay.height;
+            size_t logicalW = (size_t)targetDisplay.width;
+            size_t logicalH = (size_t)targetDisplay.height;
+            size_t outW = logicalW;
+            size_t outH = logicalH;
+            const size_t maxEdge = 1280;
+            if (logicalW > maxEdge || logicalH > maxEdge) {
+                double ratio = (double)maxEdge / (double)(logicalW > logicalH ? logicalW : logicalH);
+                outW = (size_t)((double)logicalW * ratio + 0.5);
+                outH = (size_t)((double)logicalH * ratio + 0.5);
+                // Keep even dimensions for hardware scaler friendliness
+                outW = (outW + 1) & ~(size_t)1;
+                outH = (outH + 1) & ~(size_t)1;
+            }
+            config.width = outW;
+            config.height = outH;
             config.minimumFrameInterval = CMTimeMake(1, (int32_t)fps);
             config.showsCursor = YES;
-            config.queueDepth = 3;
+            config.queueDepth = 2;
             config.pixelFormat = kCVPixelFormatType_32BGRA;
             if (@available(macOS 13.0, *)) {
                 config.capturesAudio = NO;
             }
 
             DevshellSckSession *session = [[DevshellSckSession alloc] initWithCallback:cb userCtx:user_ctx];
+            session.frameScale = logicalW > 0 ? ((float)outW / (float)logicalW) : 1.0f;
             SCStream *stream = [[SCStream alloc] initWithFilter:filter
                                                   configuration:config
                                                        delegate:session];

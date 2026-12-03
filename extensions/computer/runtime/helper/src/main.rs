@@ -6,7 +6,7 @@ mod wire;
 mod x11_fallback;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tokio::io::{stdin, stdout, Stdout};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 use tokio::task::JoinHandle;
 
 use crate::backend::{
@@ -38,6 +38,9 @@ struct HelperState {
     shot_seq: AtomicU64,
     casting: Arc<AtomicBool>,
     cast_task: Mutex<Option<JoinHandle<()>>>,
+    cast_credits: Arc<AtomicUsize>,
+    cast_credit_notify: Arc<Notify>,
+    cast_ack_seen: Arc<AtomicBool>,
 }
 
 impl HelperState {
@@ -55,16 +58,28 @@ impl HelperState {
             shot_seq: AtomicU64::new(1),
             casting: Arc::new(AtomicBool::new(false)),
             cast_task: Mutex::new(None),
+            cast_credits: Arc::new(AtomicUsize::new(0)),
+            cast_credit_notify: Arc::new(Notify::new()),
+            cast_ack_seen: Arc::new(AtomicBool::new(false)),
         })
     }
 
     async fn stop_cast(&self) {
         self.casting.store(false, Ordering::SeqCst);
+        self.cast_credit_notify.notify_waiters();
         if let Some(handle) = self.cast_task.lock().await.take() {
             handle.abort();
             let _ = handle.await;
         }
         self.backend.on_cast_stop().await;
+    }
+
+    fn grant_cast_credit(&self) {
+        self.cast_ack_seen.store(true, Ordering::Relaxed);
+        let _ = self
+            .cast_credits
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| Some((c + 1).min(2)));
+        self.cast_credit_notify.notify_one();
     }
 }
 
@@ -192,15 +207,48 @@ async fn dispatch_op(
                 .clamp(1, 30);
             let frame_period = Duration::from_millis((1000 / fps).max(33));
             let scale = state.backend.primary_display_scale().await;
+            state.cast_credits.store(2, Ordering::SeqCst);
+            state.cast_ack_seen.store(false, Ordering::SeqCst);
             state.backend.on_cast_start(fps).await;
             let casting_flag = Arc::clone(&state.casting);
             let backend_ref = Arc::clone(&state.backend);
             let out_writer = Arc::clone(writer);
+            let credits = Arc::clone(&state.cast_credits);
+            let credit_notify = Arc::clone(&state.cast_credit_notify);
+            let ack_seen = Arc::clone(&state.cast_ack_seen);
             let handle = tokio::spawn(async move {
                 let mut interval = tokio::time::interval(frame_period);
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 while casting_flag.load(Ordering::SeqCst) {
                     interval.tick().await;
+                    // Credit-based backpressure: keep at most 2 frames in flight on the wire
+                    // so slow/tunneled links never build up multi-second bufferbloat or starve input RPCs.
+                    while casting_flag.load(Ordering::SeqCst) {
+                        let cur = credits.load(Ordering::SeqCst);
+                        if cur > 0 {
+                            if credits
+                                .compare_exchange(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok()
+                            {
+                                break;
+                            }
+                            continue;
+                        }
+                        let wait_ms = if ack_seen.load(Ordering::Relaxed) { 1500 } else { 400 };
+                        let timed_out = tokio::time::timeout(
+                            Duration::from_millis(wait_ms),
+                            credit_notify.notified(),
+                        )
+                        .await
+                        .is_err();
+                        if timed_out {
+                            // Watchdog refill: prevents deadlock with legacy clients that don't send castAck.
+                            break;
+                        }
+                    }
+                    if !casting_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
                     if let Some((w, h, frame_scale, jpeg)) = backend_ref.capture_cast_frame().await {
                         if let Ok(packet) =
                             encode_frame(w, h, frame_scale, FRAME_ENCODING_JPEG, &jpeg)
@@ -210,11 +258,16 @@ async fn dispatch_op(
                                 break;
                             }
                         }
+                    } else {
+                        // No frame sent; refund the consumed credit.
+                        let _ = credits.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
+                            Some((c + 1).min(2))
+                        });
                     }
                 }
             });
             *state.cast_task.lock().await = Some(handle);
-            Ok(json!({ "enabled": true, "fps": fps, "scale": scale }))
+            Ok(json!({ "enabled": true, "fps": fps, "scale": scale, "acked": true }))
         }
         other => Err(format!("unknown computer helper op: {other}")),
     }
@@ -243,6 +296,10 @@ async fn main() -> Result<()> {
                 continue;
             }
         };
+        if req.op == "castAck" {
+            state.grant_cast_credit();
+            continue;
+        }
         let is_close = req.op == "close";
         let response = match dispatch_op(&state, &writer, &req.op, req.args).await {
             Ok(result) => json!({ "id": req.id, "ok": true, "result": result }),
