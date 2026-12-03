@@ -25,6 +25,7 @@
         "install:local": "node ./scripts/install-local.mjs",
         "package:app": "node ./scripts/package-app.mjs",
         "package:agent": "node ./scripts/package-agent.mjs",
+        "package:computer-runtime": "node ./scripts/package-computer-runtime.mjs",
         "smoke:package": "node ./scripts/smoke-package.mjs",
         "smoke:install-release": "node ./scripts/smoke-install-release.mjs",
         "test:release-layout": "pnpm test:scripts",
