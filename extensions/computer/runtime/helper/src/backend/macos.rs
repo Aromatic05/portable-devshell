@@ -1227,6 +1227,7 @@ pub(crate) fn map_macos_keycode(name: &str) -> Option<u16> {
 pub(crate) fn parse_key_combo(combo: &str) -> Result<(u16, u64), String> {
     let mut flags: u64 = 0;
     let mut main_key: Option<u16> = None;
+    let mut last_modifier_code: Option<u16> = None;
     for raw_part in combo.split('+') {
         let part = raw_part.trim();
         if part.is_empty() {
@@ -1235,15 +1236,19 @@ pub(crate) fn parse_key_combo(combo: &str) -> Result<(u16, u64), String> {
         match part.to_lowercase().as_str() {
             "cmd" | "command" | "super" | "meta" | "super_l" => {
                 flags |= K_CG_EVENT_FLAG_MASK_COMMAND;
+                last_modifier_code = Some(0x37);
             }
             "ctrl" | "control" | "control_l" => {
                 flags |= K_CG_EVENT_FLAG_MASK_CONTROL;
+                last_modifier_code = Some(0x3B);
             }
             "alt" | "option" | "alt_l" => {
                 flags |= K_CG_EVENT_FLAG_MASK_ALTERNATE;
+                last_modifier_code = Some(0x3A);
             }
             "shift" | "shift_l" => {
                 flags |= K_CG_EVENT_FLAG_MASK_SHIFT;
+                last_modifier_code = Some(0x38);
             }
             _ => {
                 let code = map_macos_keycode(part)
@@ -1252,7 +1257,15 @@ pub(crate) fn parse_key_combo(combo: &str) -> Result<(u16, u64), String> {
             }
         }
     }
-    let keycode = main_key.ok_or_else(|| format!("key combo '{combo}' has no non-modifier key"))?;
+    let keycode = match main_key {
+        Some(code) => code,
+        None => {
+            let mod_code = last_modifier_code
+                .ok_or_else(|| format!("key combo '{combo}' is empty"))?;
+            flags = 0;
+            mod_code
+        }
+    };
     Ok((keycode, flags))
 }
 
@@ -1798,6 +1811,20 @@ impl DesktopBackend for MacosDesktopBackend {
         cmd.arg("-x").arg("-t").arg("png");
         if let Some(wid) = extract_window_id(obj) {
             cmd.arg("-l").arg(wid);
+        } else if let Some(display_id) = obj.get("display").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+            // Map CGDirectDisplayID or 1-based index to screencapture -D <1..N>
+            let displays = self.displays().await;
+            let display_idx = displays
+                .as_array()
+                .and_then(|arr| {
+                    arr.iter()
+                        .position(|d| d.get("id").and_then(Value::as_str) == Some(display_id.trim()))
+                        .map(|i| i + 1)
+                })
+                .or_else(|| display_id.trim().parse::<usize>().ok().filter(|&n| n >= 1));
+            if let Some(idx) = display_idx {
+                cmd.arg("-D").arg(idx.to_string());
+            }
         }
         cmd.arg(&tmp_path).kill_on_drop(true);
 
@@ -2120,6 +2147,9 @@ mod tests {
         let (code, flags) = parse_key_combo("Cmd+Shift+p").unwrap();
         assert_eq!(code, 0x23);
         assert_eq!(flags, K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_SHIFT);
+        let (super_code, super_flags) = parse_key_combo("Super").unwrap();
+        assert_eq!(super_code, 0x37);
+        assert_eq!(super_flags, 0);
     }
 
     #[test]

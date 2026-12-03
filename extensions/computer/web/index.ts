@@ -10,6 +10,52 @@ const connectBtn = document.getElementById("connect-btn") as HTMLButtonElement;
 const disconnectBtn = document.getElementById("disconnect-btn") as HTMLButtonElement;
 const statusText = document.getElementById("status-text") as HTMLSpanElement;
 const revBadge = document.getElementById("rev-badge") as HTMLSpanElement;
+const shortcutsBar = document.getElementById("shortcuts-bar") as HTMLDivElement;
+
+const SHORTCUT_PRESETS: Record<"default" | "macos", ReadonlyArray<{ combo: string; label: string }>> = {
+    default: [
+        { combo: "Super", label: "Super" },
+        { combo: "Alt+Tab", label: "Alt+Tab" },
+        { combo: "Ctrl+c", label: "Ctrl+C" },
+        { combo: "Ctrl+v", label: "Ctrl+V" },
+        { combo: "Escape", label: "Esc" },
+    ],
+    macos: [
+        { combo: "Cmd+Space", label: "Spotlight" },
+        { combo: "Cmd+Tab", label: "Cmd+Tab" },
+        { combo: "Cmd+c", label: "Cmd+C" },
+        { combo: "Cmd+v", label: "Cmd+V" },
+        { combo: "Escape", label: "Esc" },
+    ],
+};
+
+function renderShortcuts(preset: "default" | "macos"): void {
+    shortcutsBar.innerHTML = "";
+    for (const item of SHORTCUT_PRESETS[preset]) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.combo = item.combo;
+        btn.textContent = item.label;
+        btn.addEventListener("click", () => {
+            if (!activeInstance) return;
+            void remote
+                .request("input", { args: { combo: item.combo, type: "combo" }, instance: activeInstance })
+                .catch((error) => {
+                    report(`Shortcut error: ${error instanceof Error ? error.message : String(error)}`);
+                });
+        });
+        shortcutsBar.appendChild(btn);
+    }
+}
+
+async function detectTargetShortcuts(instance: string): Promise<void> {
+    try {
+        const doc = await remote.request<{ platform?: { os?: string } }>("doctor", { instance });
+        renderShortcuts(doc?.platform?.os === "macos" ? "macos" : "default");
+    } catch {
+        renderShortcuts("default");
+    }
+}
 
 let activeInstance = "";
 let statusPollTimer: number | undefined;
@@ -99,6 +145,7 @@ connectBtn.addEventListener("click", () => {
     setConnectedUi(true);
     report(`Connecting screencast for ${selected}...`);
     void refreshStatus();
+    void detectTargetShortcuts(selected);
     startStatusPoll();
     void remote
         .watch(selected, (frame) => {
@@ -134,17 +181,5 @@ modeSelect.addEventListener("change", () => {
         });
 });
 
-for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-combo]")) {
-    btn.addEventListener("click", () => {
-        if (!activeInstance) return;
-        const combo = btn.dataset.combo;
-        if (!combo) return;
-        void remote
-            .request("input", { args: { combo, type: "combo" }, instance: activeInstance })
-            .catch((error) => {
-                report(`Shortcut error: ${error instanceof Error ? error.message : String(error)}`);
-            });
-    });
-}
-
+renderShortcuts("default");
 void refreshInstances();
