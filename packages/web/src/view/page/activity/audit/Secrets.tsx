@@ -44,20 +44,23 @@ export function ContextSecrets({
     const [failure, setFailure] = useState<string>();
 
     const online = server.status === "online";
+    const secretTransport = domains.secretTransport as
+        | typeof domains.secretTransport
+        | undefined;
 
     const refresh = useCallback(async () => {
-        if (!online) return;
+        if (!online || secretTransport === undefined) return;
         setLoading(true);
         setFailure(undefined);
         try {
-            const list = await domains.secretTransport.list(ctxId);
+            const list = await secretTransport.list(ctxId);
             setSecrets(list);
         } catch (error) {
             setFailure(errorMessage(error));
         } finally {
             setLoading(false);
         }
-    }, [ctxId, domains.secretTransport, online]);
+    }, [ctxId, online, secretTransport]);
 
     useEffect(() => {
         setSecrets([]);
@@ -68,6 +71,7 @@ export function ContextSecrets({
 
     async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
         event.preventDefault();
+        if (secretTransport === undefined) return;
         const trimmedKey = key.trim();
         if (trimmedKey.length === 0) {
             setFailure("Secret key is required.");
@@ -104,7 +108,7 @@ export function ContextSecrets({
         try {
             const bytesBase64 = bytesToBase64(bytes);
             bytes.fill(0);
-            await domains.secretTransport.set({
+            await secretTransport.set({
                 bytesBase64,
                 ctxId,
                 key: trimmedKey,
@@ -127,11 +131,12 @@ export function ContextSecrets({
     }
 
     async function handleDelete(targetKey: string): Promise<void> {
+        if (secretTransport === undefined) return;
         setBusy(true);
         setFailure(undefined);
         setFeedback(undefined);
         try {
-            await domains.secretTransport.delete(ctxId, targetKey);
+            await secretTransport.delete(ctxId, targetKey);
             setFeedback(`Deleted secret ${targetKey}.`);
             await refresh();
         } catch (error) {
@@ -140,6 +145,8 @@ export function ContextSecrets({
             setBusy(false);
         }
     }
+
+    if (secretTransport === undefined) return null;
 
     return (
         <section className="panel" aria-label="Context Secrets">
