@@ -1,5 +1,9 @@
 export {
     ContextSecretStore,
     validateSecretKey,
-    type ContextSecretStoreOptions,
 } from "./ContextSecretStore.js";
+export { createSecretRouteModule } from "./Route.js";
+export {
+    dispatchSecretStoreRequest,
+    SecretService,
+} from "./Service.js";

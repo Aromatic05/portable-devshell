@@ -52,6 +52,7 @@ export class ControlState {
     readonly debug: DebugRuntime;
     readonly extensions: ExtensionRuntime;
     readonly secrets: ContextSecretStore;
+    readonly secretService: SecretService;
     readonly #builtinExtensionSources: readonly BuiltinExtensionSource[];
     readonly #homeDirectory?: string;
     readonly #toolCallHookUnregister: Array<() => void>;
@@ -68,6 +69,11 @@ export class ControlState {
         this.debug = createDebugRuntime();
         this.extensions = options.extensions;
         this.secrets = new ContextSecretStore();
+        this.secretService = new SecretService({
+            endpoint: options.internalEndpoint,
+            instances: options.instances,
+            store: this.secrets,
+        });
         this.#builtinExtensionSources = Object.freeze([
             ...(options.builtinExtensionSources ?? []),
         ]);
@@ -86,6 +92,7 @@ export class ControlState {
         const extensionMcpTools = new McpExtensionService(this.extensions);
         const modelCliCommands = new CliExtensionCommandService(this.extensions, {
             surface: "model",
+            secretService: this.secretService,
         });
         const memoryLookup = createModelMemoryLookup({
             commands: modelCliCommands,
@@ -242,3 +249,4 @@ export class ControlState {
         this.#closed = true;
     }
 }
+import { SecretService } from "./secret/Public.js";

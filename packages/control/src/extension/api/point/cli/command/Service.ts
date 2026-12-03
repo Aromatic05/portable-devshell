@@ -21,6 +21,7 @@ export type CliExtensionCommandSurface = "model" | "native";
 
 export interface CliExtensionCommandServiceOptions {
     surface: CliExtensionCommandSurface;
+    secretService?: SecretServiceApi;
 }
 
 export class CliExtensionCommandService {
@@ -29,6 +30,7 @@ export class CliExtensionCommandService {
         "acquireRegistration" | "listDeclarations"
     >;
     readonly #pointId: string;
+    readonly #secretService?: SecretServiceApi;
     readonly #surface: CliExtensionCommandSurface;
 
     constructor(
@@ -39,6 +41,7 @@ export class CliExtensionCommandService {
         options: CliExtensionCommandServiceOptions,
     ) {
         this.#extensions = extensions;
+        this.#secretService = options.secretService;
         this.#surface = options.surface;
         this.#pointId =
             options.surface === "native" ? nativeCommands.id : modelCommands.id;
@@ -72,19 +75,39 @@ export class CliExtensionCommandService {
                 });
             }
             if (this.#surface === "native") {
+                const secretStore =
+                    commandId === "secret" && this.#secretService !== undefined
+                        ? async (request: ExtensionJsonValue) =>
+                              (await dispatchSecretStoreRequest(
+                                  this.#secretService!,
+                                  request,
+                                  context.signal,
+                              )) as ExtensionJsonValue
+                        : undefined;
                 return await (registration.binding as CliNativeCommandBinding)(
                     argv,
                     Object.freeze({
                         ...(context as CliNativeCommandInvocationContext),
                         ...(io === undefined ? {} : { io }),
+                        ...(secretStore === undefined ? {} : { secretStore }),
                     }),
                 );
             }
+            const secretStore =
+                commandId === "secret" && this.#secretService !== undefined
+                    ? async (request: ExtensionJsonValue) =>
+                          (await dispatchSecretStoreRequest(
+                              this.#secretService!,
+                              request,
+                              context.signal,
+                          )) as ExtensionJsonValue
+                    : undefined;
             return await (registration.binding as CliModelCommandBinding)(
                 argv,
                 Object.freeze({
                     ...(context as CliModelCommandInvocationContext),
                     ...(io === undefined ? {} : { io }),
+                    ...(secretStore === undefined ? {} : { secretStore }),
                 }),
             );
         } finally {
@@ -140,3 +163,6 @@ function descriptor(
             : { usage: declaration.usage }),
     });
 }
+import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import type { SecretServiceApi } from "../../../../../secret/Api.js";
+import { dispatchSecretStoreRequest } from "../../../../../secret/Public.js";

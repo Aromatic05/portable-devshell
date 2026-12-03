@@ -14,6 +14,8 @@ import type {
 } from "../../../../code/Api.js";
 import type { ExtensionRuntime } from "../../../Api.js";
 import type { ExtensionGenerationLease } from "../../../registration/Generation.js";
+import type { SecretServiceApi } from "../../../../secret/Api.js";
+import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
 
 interface ActiveHandleEntry {
     readonly binding: CodeObjectBinding;
@@ -30,14 +32,17 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
         "acquireRegistration" | "listDeclarations"
     >;
     readonly #handles = new Map<string, ActiveHandleEntry>();
+    readonly #secretService?: () => SecretServiceApi | undefined;
 
     constructor(
         extensions: Pick<
             ExtensionRuntime,
             "acquireRegistration" | "listDeclarations"
         >,
+        secretService?: () => SecretServiceApi | undefined,
     ) {
         this.#extensions = extensions;
+        this.#secretService = secretService;
     }
 
     describe(principal: CodeExecutionPrincipal): readonly CodeObjectDescriptor[] {
@@ -122,10 +127,24 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
             await this.#extensions.acquireRegistration(objects.id, objectId);
         try {
             const binding = registration.binding as CodeObjectBinding;
+            const service =
+                objectId === "secret" ? this.#secretService?.() : undefined;
+            const invocationContext =
+                service === undefined
+                    ? context
+                    : Object.freeze({
+                          ...context,
+                          secretStore: async (request: ExtensionJsonValue) =>
+                              (await dispatchSecretStoreRequest(
+                                  service,
+                                  request,
+                                  context.signal,
+                              )) as ExtensionJsonValue,
+                      });
             return (await binding.invoke(
                 method,
                 input as ExtensionJsonValue,
-                context,
+                invocationContext,
             )) as JsonValue | undefined;
         } finally {
             lease.release();

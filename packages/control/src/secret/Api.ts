@@ -57,3 +57,56 @@ export interface ContextSecretStoreApi {
     consumeOnce(ctxId: string, key: string): void;
     set(input: ContextSecretSetInput): ContextSecretSummary;
 }
+
+export interface SecretSshLocation {
+    readonly host: string;
+    readonly remotePath: string;
+}
+
+export type SecretSshTransport = "auto" | "sftp" | "ssh-pipe";
+
+export interface SecretSetFromFileInput {
+    readonly ctxId: string;
+    readonly entryInstance?: string;
+    readonly instance: string;
+    readonly key: string;
+    readonly maxBytes?: number;
+    readonly once?: boolean;
+    readonly path?: string;
+    readonly scopeInstance?: string;
+    readonly ssh?: SecretSshLocation;
+    readonly transport?: SecretSshTransport;
+    readonly ttlSec?: number;
+    readonly workspace?: string;
+}
+
+export interface SecretPutToFileInput {
+    readonly ctxId: string;
+    readonly entryInstance?: string;
+    readonly instance: string;
+    readonly key: string;
+    readonly mode?: number;
+    readonly overwrite?: boolean;
+    readonly path?: string;
+    readonly ssh?: SecretSshLocation;
+    readonly transport?: SecretSshTransport;
+    readonly workspace?: string;
+}
+
+export interface SecretPutResult {
+    readonly bytes: number;
+    readonly host?: string;
+    readonly instance?: string;
+    readonly mode: string;
+    readonly path?: string;
+    readonly remotePath?: string;
+    readonly transport?: string;
+}
+
+export interface SecretServiceApi {
+    delete(ctxId: string, key: string): { readonly deleted: boolean; readonly key: string };
+    list(ctxId: string): readonly ContextSecretSummary[];
+    putToFile(input: SecretPutToFileInput, signal?: AbortSignal): Promise<SecretPutResult>;
+    set(input: ContextSecretSetInput): ContextSecretSummary;
+    setFromFile(input: SecretSetFromFileInput, signal?: AbortSignal): Promise<ContextSecretSummary>;
+}

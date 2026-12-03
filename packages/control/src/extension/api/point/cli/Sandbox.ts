@@ -57,6 +57,15 @@ export const cliNativeCommandsSandboxCodec: ExtensionSandboxPointCodec =
                         "localOwner",
                     ),
                     requestId: readString(invocation.requestId, "requestId"),
+                    ...(invocation.hasSecretStore === true && context.extensionId === "secret"
+                        ? {
+                              secretStore: async (request: ExtensionJsonValue) =>
+                                  (await context.requestInterface(
+                                      "secret.store",
+                                      request,
+                                  )) ?? null,
+                          }
+                        : {}),
                     signal,
                     ...(invocation.workingDirectory === undefined
                         ? {}
@@ -118,6 +127,15 @@ export const cliModelCommandsSandboxCodec: ExtensionSandboxPointCodec =
                         ? { remoteAccess: invocation.remoteAccess }
                         : {}),
                     requestId: readString(invocation.requestId, "requestId"),
+                    ...(invocation.hasSecretStore === true && context.extensionId === "secret"
+                        ? {
+                              secretStore: async (request: ExtensionJsonValue) =>
+                                  (await context.requestInterface(
+                                      "secret.store",
+                                      request,
+                                  )) ?? null,
+                          }
+                        : {}),
                     signal,
                     workspace: readString(invocation.workspace, "workspace"),
                 }),
@@ -144,15 +162,23 @@ export function createCliNativeSandboxBinding(
                     io: invocation.io !== undefined,
                     localOwner: invocation.localOwner,
                     requestId: invocation.requestId,
+                    ...(invocation.secretStore === undefined
+                        ? {}
+                        : { hasSecretStore: true }),
                     ...(invocation.workingDirectory === undefined
                         ? {}
                         : { workingDirectory: invocation.workingDirectory }),
                 },
             },
             {
-                ...(invocation.io === undefined
+                ...(invocation.io === undefined && invocation.secretStore === undefined
                     ? {}
-                    : { interfacePort: createCliInterfacePort(invocation.io) }),
+                    : {
+                          interfacePort: createCliInterfacePort(
+                              invocation.io,
+                              invocation.secretStore,
+                          ),
+                      }),
                 signal: invocation.signal,
             },
         )) as CliCommandResult;
@@ -184,6 +210,9 @@ export function createCliModelSandboxBinding(
                         ? {}
                         : { remoteAccess: invocation.remoteAccess }),
                     requestId: invocation.requestId,
+                    ...(invocation.secretStore === undefined
+                        ? {}
+                        : { hasSecretStore: true }),
                     workspace: invocation.workspace,
                 },
             },
@@ -288,10 +317,22 @@ function createCliSandboxModelContext(
 }
 
 function createCliInterfacePort(
-    io: CliCommandIo,
+    io?: CliCommandIo,
+    secretStore?: CliNativeCommandInvocationContext["secretStore"],
 ): ExtensionPointSandboxInterfacePort {
     return Object.freeze({
         async request(operation: string, input?: ExtensionJsonValue) {
+            if (operation === "secret.store") {
+                if (secretStore === undefined) {
+                    throw new TypeError("secret.store interface is unavailable.");
+                }
+                return await secretStore(input ?? {});
+            }
+            if (io === undefined) {
+                throw new TypeError(
+                    `CLI I/O interface is unavailable for operation: ${operation}.`,
+                );
+            }
             switch (operation) {
                 case "cli.readInput": {
                     const chunk = await io.readInput();
@@ -331,11 +372,17 @@ function createCliModelInterfacePort(
     invocation: CliModelCommandInvocationContext,
 ): ExtensionPointSandboxInterfacePort {
     const ioPort =
-        invocation.io === undefined
+        invocation.io === undefined && invocation.secretStore === undefined
             ? undefined
-            : createCliInterfacePort(invocation.io);
+            : createCliInterfacePort(invocation.io, invocation.secretStore);
     return Object.freeze({
         async request(operation: string, input?: ExtensionJsonValue) {
+            if (operation === "secret.store") {
+                if (invocation.secretStore === undefined) {
+                    throw new TypeError("secret.store interface is unavailable.");
+                }
+                return await invocation.secretStore(input ?? {});
+            }
             if (operation === "cli.context.instanceReference") {
                 const value = readRecord(
                     input,

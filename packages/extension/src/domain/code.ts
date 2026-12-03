@@ -74,6 +74,10 @@ export interface CodeObjectInvocationContext {
         target: string,
         options?: { autoAttach?: boolean },
     ) => Promise<CodeInstanceTargetResolution | undefined>;
+    /** Host-owned Context secret store bridge, exposed only to the builtin Secret Extension. */
+    readonly secretStore?: (
+        request: ExtensionJsonValue,
+    ) => Promise<ExtensionJsonValue>;
     readonly signal: AbortSignal;
     readonly workingDirectory?: string;
     readonly workspace?: string;

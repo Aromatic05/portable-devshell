@@ -102,6 +102,7 @@ export type ExtensionSandboxInvokeOperation =
 
 export type ExtensionSandboxInterfaceOperation =
     | "secret.environment"
+    | "secret.store"
     | "cli.context.instanceReference"
     | "cli.context.resolveInstanceTarget"
     | "cli.readInput"

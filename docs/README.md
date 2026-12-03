@@ -53,6 +53,7 @@
 - [Extension Code Mode 统一 ABI 设计](development/extension-code-mode-unified-design.md)：统一扩展 `code.objects` 声明与调用 ABI、callable handle 与动态 `devshell.*` island Lark CFG。
 - [Computer Use 设计方案](development/computer-use-design.md)：跨平台桌面操作扩展架构、AT-SPI2 + Screenshot 观测循环、控制权仲裁与 `devshell-computer-helper`。
 - [端点 Remote 支持、多租户 ACL 与默认 Code Mode 设计方案](development/endpoint-remote-design.md)：`environ_info`/`environ_remote` 成对契约、跨 Instance ACL（`security.remote`）、自动端点远程默认 `homeDirectory`、Control 底层透传分层与 Pi `file_edit` Freeform 首行 `instance:` 规范。
+- [Secret 传输与 Context 作用域管理设计方案](development/secret-transfer-design.md)：`ctxId` 内存账本、字面量/Base64 展开与转义、受管 Instance `0600` 文件传输、无 Worker 内网 SSH 传输与 Audit 明文偏差收口。
 - [Transport 通信协议](development/transport-protocol.md)：当前 Provider / Carrier → Channel → Frame `envelope` service → Endpoint/Route → Envelope → Rpc/Event/Stream Packet、流控与 Reverse 边界。
 
 ## 文档约定

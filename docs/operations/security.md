@@ -180,3 +180,4 @@ Outbound hook 失败时，target 不暴露 raw result，不重跑已失败的 Re
 `devshell debug` 只允许本机 owner Control socket，并要求 Context scope。它能改变匹配调用的运行行为，因此虽然设计为可回滚保护模式，也只应被当作开发调试能力。
 
 见 [运行时 Debug Patch](../tools/debug.md)。
+**Audit 采集点与已知边界：** ToolCall pipeline 在 inbound Rewrite 之前捕获并透传 `auditInput` 给 target 创建 Audit scope，因此 Audit SQLite 的 `input` / `inputSummary` 保存的是展开前的占位符（而非展开后的真实 Secret）。仍需注意：静态 `instance` env 轮换或删除后，outbound 读取的新 env 可能无法遮蔽旧值；后续 Rewrite 也可能重新引入敏感内容。Context 作用域内存 Secret 与文件传输设计见 [Secret 传输与 Context 作用域管理设计方案](../development/secret-transfer-design.md)。
