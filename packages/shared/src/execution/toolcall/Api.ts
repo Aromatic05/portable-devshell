@@ -82,6 +82,8 @@ export type ToolNameHandle = () => ToolDefinition;
 
 export interface ToolCallDispatchRequest {
     readonly callId: string;
+    /** Pre-rewrite input snapshot preserved for Audit so expanded secrets are never persisted. */
+    readonly auditInput?: JsonValue;
     /** Rejected inbound Review, audited by the owning Instance target. */
     readonly rejection?: RemoteErrorBody;
     readonly execute?: ToolCallExecutor;
