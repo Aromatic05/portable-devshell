@@ -36,5 +36,6 @@ export interface ControlServerStatus {
     memory?: ControlServerMemorySnapshot;
     ok: boolean;
     pid?: number;
+    runtimeStale?: boolean;
     sandboxEnabled?: boolean;
 }

@@ -59,6 +59,7 @@ interface ControlLifecycleStatus {
      */
     ready: boolean;
     running: boolean;
+    runtimeStale?: boolean;
     sandboxEnabled?: boolean;
 }
 
@@ -449,6 +450,9 @@ export class ControlLifecycleManager {
                     pid: reportedPid ?? recordedPid,
                     ready: readReady(result),
                     running: true,
+                    ...(result.runtimeStale === true
+                        ? { runtimeStale: true }
+                        : {}),
                     ...(result.sandboxEnabled === false
                         ? { sandboxEnabled: false }
                         : {}),
