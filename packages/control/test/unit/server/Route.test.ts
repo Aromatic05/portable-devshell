@@ -34,6 +34,7 @@ test("core status explicitly reports disabled extension sandbox", async () => {
     const routes = new ControlRouteRegistry({
         activeExtensions: () => ["comment"],
         instances: new InstanceRegistry([]),
+        isRuntimeStale: () => true,
         overview: createTestOverview(),
         sandboxEnabled: false,
         shutdown() {},
@@ -43,6 +44,7 @@ test("core status explicitly reports disabled extension sandbox", async () => {
         .operations.find((entry) => entry.name === "status")!.handle;
     const result = await status({ id: "status", name: "status", payload: {} }, createContext("@control"));
     assert.equal((result as { sandboxEnabled?: boolean }).sandboxEnabled, false);
+    assert.equal((result as { runtimeStale?: boolean }).runtimeStale, true);
     assert.equal("memory" in (result as Record<string, unknown>), false);
     const withMemory = (await status(
         { id: "status-mem", name: "status", payload: { includeMemory: true } },

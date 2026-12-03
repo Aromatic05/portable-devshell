@@ -16,6 +16,7 @@ export interface CliRenderedControlStatus {
     memory?: CliRenderedControlMemory;
     pid?: number;
     running: boolean;
+    runtimeStale?: boolean;
     sandboxEnabled?: boolean;
 }
 
@@ -37,6 +38,9 @@ export function renderControlStatus(status: CliRenderedControlStatus): string {
     lines.push(`instances: ${status.instanceCount}`);
     if (status.sandboxEnabled === false) {
         lines.push("sandbox: disabled");
+    }
+    if (status.runtimeStale === true) {
+        lines.push("runtime: stale (run `devshell restart`)");
     }
     if (status.memory !== undefined) {
         const mem = status.memory;

@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import v8 from "node:v8";
 
 import type { InstanceRegistry } from "../instance/Api.js";
@@ -47,11 +48,38 @@ export interface ServerRouteModuleOptions {
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
     degradedServices?: () => readonly string[] | Promise<readonly string[]>;
     instanceCount(): number;
+    isRuntimeStale?: () => boolean;
     ready(): boolean;
     restart?: () => Promise<void> | void;
     sandboxEnabled?: boolean;
     shutdown(): Promise<void> | void;
 }
+
+function createRuntimeStaleChecker(entryPath: string | undefined): () => boolean {
+    if (entryPath === undefined || entryPath.length === 0) return () => false;
+    let baseline: { ino: number; mtimeMs: number; size: number } | undefined;
+    try {
+        const info = statSync(entryPath);
+        baseline = { ino: info.ino, mtimeMs: info.mtimeMs, size: info.size };
+    } catch {
+        return () => false;
+    }
+    return () => {
+        if (baseline === undefined) return false;
+        try {
+            const current = statSync(entryPath);
+            return (
+                current.ino !== baseline.ino ||
+                current.mtimeMs !== baseline.mtimeMs ||
+                current.size !== baseline.size
+            );
+        } catch {
+            return true;
+        }
+    };
+}
+
+const defaultIsRuntimeStale = createRuntimeStaleChecker(process.argv[1]);
 
 export function createServerRouteModule(
     options: ServerRouteModuleOptions,
@@ -73,6 +101,7 @@ export function createServerRouteModule(
             const memory = includeMemory
                 ? await collectServerMemory(options.activeExtensions)
                 : undefined;
+            const runtimeStale = (options.isRuntimeStale ?? defaultIsRuntimeStale)();
             return {
                 degraded: degradedServices.length > 0,
                 degradedServices,
@@ -81,6 +110,7 @@ export function createServerRouteModule(
                 ok: true,
                 pid: process.pid,
                 ready: options.ready(),
+                ...(runtimeStale ? { runtimeStale: true } : {}),
                 ...(options.sandboxEnabled === false
                     ? { sandboxEnabled: false }
                     : {}),
@@ -129,6 +159,7 @@ export interface ControlRouteRegistryOptions {
     instanceEditor?: InstanceEditorPort;
     configuredInstances?: InstanceConfigRouteModuleOptions["configuredInstances"];
     instances: InstanceRegistry;
+    isRuntimeStale?: () => boolean;
     mcpStatus?: () => JsonValue;
     oauthApprovals?: () => McpOAuthApprovalService | undefined;
     overview: OperationalOverviewApi;
@@ -196,6 +227,7 @@ export class ControlRouteRegistry {
                         degradedServices: this.#options.controlDegradedServices,
                         instanceCount: () =>
                             this.#options.instances.list().length,
+                        isRuntimeStale: this.#options.isRuntimeStale,
                         ready: this.#options.controlReady ?? (() => true),
                         restart: this.#options.restart,
                         sandboxEnabled: this.#options.sandboxEnabled,
