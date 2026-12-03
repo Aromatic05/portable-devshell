@@ -531,9 +531,66 @@ function normalizeExecution(execution: ControlInstanceConfig["execution"] | Conf
         if (!/^[a-z][a-z0-9-]*$/.test(execution.sandbox!.name)) throw configInputError("normalize", ["execution", "sandbox", "name"], "config.execution.name", "must match /^[a-z][a-z0-9-]*$/");
         if (execution.sandbox!.content === undefined || execution.sandbox!.content === "")
             throw configInputError("normalize", ["execution", "sandbox", "content"], "config.execution.content", "must be JSON content");
+        validateBuiltinSandboxContent(execution.sandbox!.name, execution.sandbox!.content);
         return structuredClone(execution.sandbox);
     })();
     return { ...(environment === undefined ? {} : { environment }), ...(sandbox === undefined ? {} : { sandbox }) };
+}
+
+const DECLARATIVE_SANDBOX_NAMES = new Set(["auto", "landlock", "seatbelt"]);
+const DECLARATIVE_SANDBOX_PROFILES = new Set(["workspace-write", "read-only", "strict"]);
+const DECLARATIVE_SANDBOX_KEYS = new Set([
+    "profile",
+    "allowRead",
+    "allowWrite",
+    "restrictNetwork",
+    "allowTcpConnect",
+    "failClosed",
+]);
+
+function validateBuiltinSandboxContent(name: string, content: unknown): void {
+    if (name === "bubblewrap") {
+        if (typeof content !== "object" || content === null || Array.isArray(content)) {
+            throw configInputError("normalize", ["execution", "sandbox", "content"], "config.execution.sandbox.content", "bubblewrap content must be a JSON object");
+        }
+        const args = (content as Record<string, unknown>).args;
+        if (!Array.isArray(args) || !args.every((item) => typeof item === "string")) {
+            throw configInputError("normalize", ["execution", "sandbox", "content", "args"], "config.execution.sandbox.args", "bubblewrap content.args must be a string array");
+        }
+        return;
+    }
+    if (!DECLARATIVE_SANDBOX_NAMES.has(name)) return;
+    if (content === null) return;
+    if (typeof content !== "object" || Array.isArray(content)) {
+        throw configInputError("normalize", ["execution", "sandbox", "content"], "config.execution.sandbox.content", `${name} sandbox content must be a JSON object`);
+    }
+    const record = content as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+        if (!DECLARATIVE_SANDBOX_KEYS.has(key)) {
+            throw configInputError("normalize", ["execution", "sandbox", "content", key], "config.field.unknown", `unknown ${name} sandbox option "${key}"`);
+        }
+    }
+    if (record.profile !== undefined && (typeof record.profile !== "string" || !DECLARATIVE_SANDBOX_PROFILES.has(record.profile))) {
+        throw configInputError("normalize", ["execution", "sandbox", "content", "profile"], "config.execution.sandbox.profile", "must be one of workspace-write, read-only, strict");
+    }
+    for (const listKey of ["allowRead", "allowWrite"] as const) {
+        const value = record[listKey];
+        if (value !== undefined && (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item.length > 0))) {
+            throw configInputError("normalize", ["execution", "sandbox", "content", listKey], "config.execution.sandbox.paths", `${listKey} must be an array of non-empty path strings`);
+        }
+    }
+    for (const boolKey of ["restrictNetwork", "failClosed"] as const) {
+        const value = record[boolKey];
+        if (value !== undefined && typeof value !== "boolean") {
+            throw configInputError("normalize", ["execution", "sandbox", "content", boolKey], "config.execution.sandbox.boolean", `${boolKey} must be a boolean`);
+        }
+    }
+    if (record.allowTcpConnect !== undefined) {
+        const ports = record.allowTcpConnect;
+        if (!Array.isArray(ports) || !ports.every((port) => typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535)) {
+            throw configInputError("normalize", ["execution", "sandbox", "content", "allowTcpConnect"], "config.execution.sandbox.ports", "allowTcpConnect must be an array of TCP port integers (1..65535)");
+        }
+    }
 }
 
 function normalizeInstanceMcpAuth(
