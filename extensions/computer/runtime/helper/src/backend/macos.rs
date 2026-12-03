@@ -3,11 +3,12 @@ use std::ffi::{c_char, c_void, CStr};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex as StdMutex;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::process::Command;
+use tokio::sync::Notify;
 
 use crate::backend::{
     as_obj, coord_i32, extract_window_id, filter_windows, parse_jpeg_dimensions, parse_ref_index,
@@ -217,6 +218,59 @@ extern "C" {
 }
 
 type AXValueRef = CFTypeRef;
+
+// ---------------------------------------------------------------------------
+// ScreenCaptureKit Persistent Stream Bridge (src/backend/macos_sck.m)
+// ---------------------------------------------------------------------------
+
+type DevshellSckFrameCallback = extern "C" fn(
+    user_ctx: *mut c_void,
+    width: u32,
+    height: u32,
+    scale: f32,
+    jpeg_data: *const u8,
+    jpeg_len: usize,
+);
+
+extern "C" {
+    fn devshell_sck_start(
+        fps: u32,
+        cb: DevshellSckFrameCallback,
+        user_ctx: *mut c_void,
+    ) -> *mut c_void;
+    fn devshell_sck_stop(handle: *mut c_void);
+}
+
+struct SckFrameSlot {
+    latest: StdMutex<Option<(u32, u32, f32, Vec<u8>)>>,
+    notify: Notify,
+}
+
+struct SckActiveStream {
+    handle: usize,
+    ctx_ptr: usize,
+}
+
+extern "C" fn on_sck_frame(
+    user_ctx: *mut c_void,
+    width: u32,
+    height: u32,
+    scale: f32,
+    jpeg_data: *const u8,
+    jpeg_len: usize,
+) {
+    if user_ctx.is_null() || jpeg_data.is_null() || jpeg_len == 0 {
+        return;
+    }
+    unsafe {
+        let slot = &*(user_ctx as *const SckFrameSlot);
+        let bytes = std::slice::from_raw_parts(jpeg_data, jpeg_len).to_vec();
+        if let Ok(mut guard) = slot.latest.lock() {
+            *guard = Some((width, height, scale, bytes));
+        }
+        slot.notify.notify_one();
+    }
+}
 
 // ---------------------------------------------------------------------------
 // RAII CoreFoundation Handle
@@ -553,6 +607,14 @@ pub struct MacosDesktopBackend {
     cached_elements: StdMutex<Vec<CachedAxElement>>,
     viewer_input: StdMutex<MacViewerInput>,
     cast_seq: AtomicU64,
+    sck_slot: Arc<SckFrameSlot>,
+    sck_stream: StdMutex<Option<SckActiveStream>>,
+}
+
+impl Drop for MacosDesktopBackend {
+    fn drop(&mut self) {
+        self.stop_sck_sync();
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1282,6 +1344,19 @@ fn send_key_combo_native(combo: &str) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 impl MacosDesktopBackend {
+    fn stop_sck_sync(&self) {
+        let active = self.sck_stream.lock().ok().and_then(|mut g| g.take());
+        if let Some(stream) = active {
+            unsafe {
+                devshell_sck_stop(stream.handle as *mut c_void);
+                let _ = Arc::from_raw(stream.ctx_ptr as *const SckFrameSlot);
+            }
+        }
+        if let Ok(mut latest) = self.sck_slot.latest.lock() {
+            *latest = None;
+        }
+    }
+
     fn temp_capture_path(&self, ext: &str) -> PathBuf {
         let seq = self.cast_seq.fetch_add(1, Ordering::Relaxed);
         std::env::temp_dir().join(format!(
@@ -1303,6 +1378,11 @@ impl DesktopBackend for MacosDesktopBackend {
             cached_elements: StdMutex::new(Vec::new()),
             viewer_input: StdMutex::new(MacViewerInput::default()),
             cast_seq: AtomicU64::new(1),
+            sck_slot: Arc::new(SckFrameSlot {
+                latest: StdMutex::new(None),
+                notify: Notify::new(),
+            }),
+            sck_stream: StdMutex::new(None),
         }
     }
 
@@ -1410,7 +1490,7 @@ impl DesktopBackend for MacosDesktopBackend {
             "capabilities": {
                 "observe": if ax_trusted { json!(["axuielement"]) } else { json!([]) },
                 "input": if ax_trusted { json!(["cgevent"]) } else { json!([]) },
-                "screenshot": if screen_ok && screencapture_ok { json!(["screencapture"]) } else { json!([]) },
+                "screenshot": if screen_ok && screencapture_ok { json!(["screencapturekit", "screencapture"]) } else { json!([]) },
                 "clipboard": ["pbcopy", "pbpaste"],
             },
             "readiness": {
@@ -1864,7 +1944,80 @@ impl DesktopBackend for MacosDesktopBackend {
         Some((w, h, bytes))
     }
 
+    async fn on_cast_start(&self, fps: u64) {
+        let already_running = self
+            .sck_stream
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        if already_running {
+            return;
+        }
+        let screen_ok = tokio::task::spawn_blocking(|| unsafe { CGPreflightScreenCaptureAccess() })
+            .await
+            .unwrap_or(false);
+        if !screen_ok {
+            return;
+        }
+        let ctx_ptr = Arc::into_raw(Arc::clone(&self.sck_slot)) as usize;
+        let target_fps = fps.clamp(1, 30) as u32;
+        let handle_res = tokio::task::spawn_blocking(move || unsafe {
+            devshell_sck_start(target_fps, on_sck_frame, ctx_ptr as *mut c_void) as usize
+        })
+        .await
+        .unwrap_or(0);
+
+        if handle_res != 0 {
+            if let Ok(mut guard) = self.sck_stream.lock() {
+                *guard = Some(SckActiveStream {
+                    handle: handle_res,
+                    ctx_ptr,
+                });
+            } else {
+                unsafe {
+                    devshell_sck_stop(handle_res as *mut c_void);
+                    let _ = Arc::from_raw(ctx_ptr as *const SckFrameSlot);
+                }
+            }
+        } else {
+            unsafe {
+                let _ = Arc::from_raw(ctx_ptr as *const SckFrameSlot);
+            }
+        }
+    }
+
+    async fn on_cast_stop(&self) {
+        let active = self.sck_stream.lock().ok().and_then(|mut g| g.take());
+        if let Some(stream) = active {
+            let _ = tokio::task::spawn_blocking(move || unsafe {
+                devshell_sck_stop(stream.handle as *mut c_void);
+                let _ = Arc::from_raw(stream.ctx_ptr as *const SckFrameSlot);
+            })
+            .await;
+        }
+        if let Ok(mut latest) = self.sck_slot.latest.lock() {
+            *latest = None;
+        }
+    }
+
     async fn capture_cast_frame(&self) -> Option<(u32, u32, f32, Vec<u8>)> {
+        let sck_active = self
+            .sck_stream
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        if sck_active {
+            if let Some(frame) = self.sck_slot.latest.lock().ok().and_then(|mut g| g.take()) {
+                return Some(frame);
+            }
+            let _ = tokio::time::timeout(
+                Duration::from_millis(250),
+                self.sck_slot.notify.notified(),
+            )
+            .await;
+            return self.sck_slot.latest.lock().ok().and_then(|mut g| g.take());
+        }
+
         let screen_ok = tokio::task::spawn_blocking(|| unsafe { CGPreflightScreenCaptureAccess() })
             .await
             .unwrap_or(false);

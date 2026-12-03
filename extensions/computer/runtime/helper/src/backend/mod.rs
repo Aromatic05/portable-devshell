@@ -88,6 +88,14 @@ pub trait DesktopBackend: Send + Sync + 'static {
 
     fn capture_cast_jpeg(&self) -> impl Future<Output = Option<(u32, u32, Vec<u8>)>> + Send;
 
+    fn on_cast_start(&self, _fps: u64) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    fn on_cast_stop(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
     fn capture_cast_frame(&self) -> impl Future<Output = Option<(u32, u32, f32, Vec<u8>)>> + Send {
         async {
             let (w, h, jpeg) = self.capture_cast_jpeg().await?;

@@ -1,8 +1,11 @@
 # Computer Use
 
-Computer Extension（`extensions/computer`）为 `portable-devshell` 提供独立的跨平台图形桌面操作能力，遵循 **Accessibility First（AT-SPI2），Screenshot Fallback** 原则。它不新增独立 HTTP API Server 或 VNC 服务，通过现有 Control RPC/Stream 与 Worker 通信。
+Computer Extension（`extensions/computer`）为 `portable-devshell` 提供独立的跨平台图形桌面操作能力，遵循 **Accessibility First，Screenshot Fallback** 原则。它不新增独立 HTTP API Server 或 VNC 服务，通过现有 Control RPC/Stream 与 Worker 通信。
 
-首批支持目标为 **Linux X11** 与 **Linux Wayland**（包括 niri、Hyprland、Sway、GNOME、KWin、COSMIC），底层由 Rust `devshell-computer-helper`（内置裁剪版 `computer-use-linux` 后端）执行桌面观测与输入。
+当前支持目标：
+
+- **Linux X11 & Wayland**（含 niri、Hyprland、Sway、GNOME、KWin、COSMIC）：AT-SPI2 + `computer-use-linux` + 原生 X11/Wayland 回退。
+- **macOS（Apple Silicon & Intel）**：原生 `AXUIElement` 语义树 + `CoreGraphics`（`CGWindowList` / `CGEvent`）+ `ScreenCaptureKit` GPU 持久推流（不可用时自动回退 `screencapture`）。
 
 ## 安装与分发边界
 
@@ -57,14 +60,17 @@ devshell computer screenshot
 devshell computer status
 devshell computer takeover
 devshell computer release
+devshell computer close
 devshell computer runtime list
 ```
+
+在 macOS 上运行时，需在 **系统设置 → 隐私与安全性** 中为启动 Worker 的宿主进程（例如终端或 `sshd-keygen-wrapper`）开启 **辅助功能（Accessibility）** 与 **录屏与系统录音（Screen Recording）** 权限，可通过 `devshell computer doctor` 自检就绪状态。
 
 在非 Code Mode 场景下，可通过 `devshell computer run '<js>'` 在受限 QuickJS 环境中执行单轮多步编排（注入同名 `computer` 对象、`console` 与 `sleep`）。
 
 ## WebUI 与人机接管
 
-WebUI 提供低延迟 Screencast Canvas 视图，复用现有 `control.routes` 与 `control.streams`，支持：
+WebUI 提供低延迟 Screencast Canvas 视图（自动按目标 OS 切换 Linux / macOS 快捷键栏），复用现有 `control.routes` 与 `control.streams`，支持：
 
 - **控制权仲裁**：`shared`、`human`（人工接管）与 `agent` 三种模式。人工接管期间模型写操作返回 `computer.human_takeover`，只读 `status()` / `observe()` 仍可用；用户释放控制权后模型可继续操作。
 - **真实输入事件**：WebUI 的移动、按下、释放与键盘物理按键保持独立语义，支持悬停、拖拽与组合键；事件按序发送，失焦、断开或切换至 Agent Focus 时释放已按下的输入。X11 使用现有 XTEST 路由，Wayland 指针依赖可用的绝对指针设备或 RemoteDesktop portal，键盘依赖 portal、ydotool 或可用的 uinput。无法提供相应原始输入的后端会返回错误而不是报告虚假成功。更新 Computer Extension 后需同步更新 Worker runtime。

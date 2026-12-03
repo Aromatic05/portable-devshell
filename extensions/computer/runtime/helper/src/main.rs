@@ -64,6 +64,7 @@ impl HelperState {
             handle.abort();
             let _ = handle.await;
         }
+        self.backend.on_cast_stop().await;
     }
 }
 
@@ -191,6 +192,7 @@ async fn dispatch_op(
                 .clamp(1, 30);
             let frame_period = Duration::from_millis((1000 / fps).max(33));
             let scale = state.backend.primary_display_scale().await;
+            state.backend.on_cast_start(fps).await;
             let casting_flag = Arc::clone(&state.casting);
             let backend_ref = Arc::clone(&state.backend);
             let out_writer = Arc::clone(writer);
