@@ -1,24 +1,74 @@
-const SECRET_REFERENCE_SEGMENT = /(\$\{SECRET:[^{}]+\})/gu;
+import type { SecretRewriteValue } from "@portable-devshell/extension/secret";
+
+export type SecretMaskMap = Readonly<
+    Record<string, string | SecretRewriteValue>
+>;
+
+const SECRET_PREFIX = `$` + `{SECRET:`;
+const SECRET_B64_PREFIX = `$` + `{SECRET_B64:`;
+const SECRET_REFERENCE_SEGMENT = new RegExp(
+    `(\\` + `$\\{(?:SECRET|SECRET_B64):[^{}]+\\})`,
+    "gu",
+);
 
 export function maskSecretValues(
     text: string,
-    environment: Readonly<Record<string, string>>,
+    environment: SecretMaskMap,
 ): string {
+    const candidates: Array<{
+        placeholder: string;
+        value: string;
+        name: string;
+    }> = [];
+    const knownReferences = new Set<string>();
+
+    for (const [name, entry] of Object.entries(environment)) {
+        knownReferences.add(`${SECRET_PREFIX}${name}}`);
+        knownReferences.add(`${SECRET_B64_PREFIX}${name}}`);
+        if (typeof entry === "string") {
+            if (entry.length > 0) {
+                candidates.push({
+                    name,
+                    placeholder: `${SECRET_PREFIX}${name}}`,
+                    value: entry,
+                });
+            }
+            continue;
+        }
+        if (entry.utf8 !== undefined && entry.utf8.length > 0) {
+            candidates.push({
+                name,
+                placeholder: `${SECRET_PREFIX}${name}}`,
+                value: entry.utf8,
+            });
+        }
+        if (entry.base64.length > 0) {
+            candidates.push({
+                name,
+                placeholder: `${SECRET_B64_PREFIX}${name}}`,
+                value: entry.base64,
+            });
+        }
+    }
+
+    candidates.sort(
+        (left, right) =>
+            right.value.length - left.value.length ||
+            compareNames(left.name, right.name) ||
+            compareNames(left.placeholder, right.placeholder),
+    );
+
     const byValue = new Map<string, string>();
-    for (const [name, value] of Object.entries(environment)
-        .filter(([, value]) => value.length > 0)
-        .sort(
-            ([leftName, left], [rightName, right]) =>
-                right.length - left.length || compareNames(leftName, rightName),
-        )) {
-        if (!byValue.has(value)) byValue.set(value, name);
+    for (const candidate of candidates) {
+        if (!byValue.has(candidate.value)) {
+            byValue.set(candidate.value, candidate.placeholder);
+        }
     }
     if (byValue.size === 0) return text;
 
-    const knownReferences = new Set(
-        Object.keys(environment).map((name) => `\${SECRET:${name}}`),
+    const values = [...byValue.keys()].sort(
+        (left, right) => right.length - left.length,
     );
-    const values = [...byValue.keys()].sort((left, right) => right.length - left.length);
     const pattern = new RegExp(values.map(escapeRegExp).join("|"), "gu");
     return text
         .split(SECRET_REFERENCE_SEGMENT)
@@ -27,7 +77,7 @@ export function maskSecretValues(
                 ? segment
                 : segment.replace(
                       pattern,
-                      (value) => `\${SECRET:${byValue.get(value)!}}`,
+                      (value) => byValue.get(value)!,
                   ),
         )
         .join("");

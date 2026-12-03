@@ -7,6 +7,11 @@ import type { ToolCallRewriteContext } from "./toolcall.js";
  */
 export const secretRewriteInterfaceOperation = "secret.environment";
 
+export interface SecretRewriteValue {
+    readonly base64: string;
+    readonly utf8?: string;
+}
+
 export async function readSecretEnvironment(
     context: Pick<ToolCallRewriteContext, "requestInterface">,
     names?: readonly string[],
@@ -30,6 +35,47 @@ export async function readSecretEnvironment(
         environment[name] = entry;
     }
     return Object.freeze(environment);
+}
+
+export async function readSecretValues(
+    context: Pick<ToolCallRewriteContext, "requestInterface">,
+    names?: readonly string[],
+): Promise<Readonly<Record<string, SecretRewriteValue>>> {
+    const request: ExtensionJsonValue | undefined =
+        names === undefined ? undefined : { names: [...new Set(names)] };
+    const value = await context.requestInterface(
+        secretRewriteInterfaceOperation,
+        request,
+    );
+    if (!isRecord(value))
+        throw new TypeError(
+            "Secret rewrite interface returned an invalid secret map.",
+        );
+    const values: Record<string, SecretRewriteValue> = {};
+    for (const [name, entry] of Object.entries(value)) {
+        if (typeof entry === "string") {
+            values[name] = Object.freeze({
+                base64: Buffer.from(entry, "utf8").toString("base64"),
+                utf8: entry,
+            });
+            continue;
+        }
+        if (!isRecord(entry) || typeof entry.base64 !== "string") {
+            throw new TypeError(
+                `Secret rewrite entry ${name} must include a base64 string.`,
+            );
+        }
+        if (entry.utf8 !== undefined && typeof entry.utf8 !== "string") {
+            throw new TypeError(
+                `Secret rewrite entry ${name} utf8 field must be a string.`,
+            );
+        }
+        values[name] = Object.freeze({
+            base64: entry.base64,
+            ...(entry.utf8 === undefined ? {} : { utf8: entry.utf8 }),
+        });
+    }
+    return Object.freeze(values);
 }
 
 function isRecord(

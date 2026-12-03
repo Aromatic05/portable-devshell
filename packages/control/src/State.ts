@@ -25,6 +25,7 @@ import { resolveExecutionDrivers } from "./extension/api/point/execution/index.j
 import { syncExtensionBuiltinSkills } from "./extension/api/point/skill/Sync.js";
 import { ToolCallExtensionBinding } from "./extension/api/point/toolcall/index.js";
 import { ToolCallSecretRewrite } from "./extension/api/interface/secret/index.js";
+import { ContextSecretStore } from "./secret/Public.js";
 import type { BuiltinExtensionSource } from "./extension/install/BuiltinSource.js";
 import type { InstanceRegistry } from "./instance/Api.js";
 import type { InstanceChangeHub } from "./instance/Change.js";
@@ -50,12 +51,14 @@ export class ControlState {
     readonly contexts: ContextRuntime;
     readonly debug: DebugRuntime;
     readonly extensions: ExtensionRuntime;
+    readonly secrets: ContextSecretStore;
     readonly #builtinExtensionSources: readonly BuiltinExtensionSource[];
     readonly #homeDirectory?: string;
     readonly #toolCallHookUnregister: Array<() => void>;
     readonly #modelCommands: ModelCommandBroker;
     #skillSyncChain: Promise<void> = Promise.resolve();
     #unsubscribeSkillSync?: () => void;
+    #unsubscribeContextSecrets?: () => void;
     #closed = false;
     #extensionsReady = false;
 
@@ -64,6 +67,7 @@ export class ControlState {
         this.contexts = options.contexts;
         this.debug = createDebugRuntime();
         this.extensions = options.extensions;
+        this.secrets = new ContextSecretStore();
         this.#builtinExtensionSources = Object.freeze([
             ...(options.builtinExtensionSources ?? []),
         ]);
@@ -71,8 +75,14 @@ export class ControlState {
 
         const extensionToolCalls = new ToolCallExtensionBinding(
             this.extensions,
-            new ToolCallSecretRewrite(options.config),
+            new ToolCallSecretRewrite(options.config, this.secrets),
         );
+        this.#unsubscribeContextSecrets =
+            this.contexts.api.registry.changes.onChange((change) => {
+                for (const ctxId of change.terminalCtxIds ?? []) {
+                    this.secrets.clearContext(ctxId);
+                }
+            });
         const extensionMcpTools = new McpExtensionService(this.extensions);
         const modelCliCommands = new CliExtensionCommandService(this.extensions, {
             surface: "model",
@@ -204,6 +214,9 @@ export class ControlState {
     async close(): Promise<void> {
         if (this.#closed) return;
         const failures: unknown[] = [];
+        this.#unsubscribeContextSecrets?.();
+        this.#unsubscribeContextSecrets = undefined;
+        this.secrets.clearAll();
         this.#modelCommands.close();
         for (const unregister of this.#toolCallHookUnregister.splice(0).reverse()) {
             try {
