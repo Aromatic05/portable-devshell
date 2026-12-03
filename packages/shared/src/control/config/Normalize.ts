@@ -95,7 +95,7 @@ export function normalizeConfigGlobalDraft(
             : {
                   reverse: {
                       direct: {
-                          advertiseHosts: [...(draft.reverse.direct?.advertiseHosts ?? [])],
+                          advertisePorts: [...(draft.reverse.direct?.advertisePorts ?? [])],
                           enabled: draft.reverse.direct?.enabled ?? false,
                           excludeInterfaces: [...(draft.reverse.direct?.excludeInterfaces ?? [])],
                           includeInterfaces: [...(draft.reverse.direct?.includeInterfaces ?? [])],

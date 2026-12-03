@@ -19,7 +19,7 @@ const DEFAULT_EXCLUDED_INTERFACE_PATTERNS: readonly RegExp[] = [
 ];
 
 export interface CollectDirectCandidatesOptions {
-    readonly advertiseHosts?: readonly string[];
+    readonly advertisePorts?: readonly string[];
     readonly excludeInterfaces?: readonly string[];
     readonly includeInterfaces?: readonly string[];
     readonly interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
@@ -51,8 +51,8 @@ export function collectDirectCandidates(
         });
     };
 
-    for (const rawHost of options.advertiseHosts ?? []) {
-        const normalized = normalizeAdvertiseHostPort(rawHost, options.listenPort);
+    for (const rawEndpoint of options.advertisePorts ?? []) {
+        const normalized = normalizeAdvertiseHostPort(rawEndpoint, options.listenPort);
         if (normalized === undefined) continue;
         addCandidate(normalized, classifyAdvertiseScope(normalized), 120);
     }
@@ -135,7 +135,12 @@ function normalizeAdvertiseHostPort(raw: string, defaultPort: number): string | 
             ? withoutScheme
             : `${withoutScheme}:${defaultPort}`;
     }
+    const firstColon = withoutScheme.indexOf(":");
     const colonIndex = withoutScheme.lastIndexOf(":");
+    // Bare IPv6 address without brackets (e.g., "2001:db8::1")
+    if (firstColon !== -1 && firstColon !== colonIndex) {
+        return `[${withoutScheme}]:${defaultPort}`;
+    }
     if (colonIndex > 0) {
         const portPart = withoutScheme.slice(colonIndex + 1);
         if (/^\d+$/u.test(portPart)) return withoutScheme;

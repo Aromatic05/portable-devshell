@@ -41,9 +41,9 @@ test("Certificate generates, persists, and reloads ECDSA P-256 cert with stable 
     }
 });
 
-test("Candidates filters virtual interfaces, prioritizes advertiseHosts > LAN > mesh, and caps at 6", () => {
+test("Candidates filters virtual interfaces, prioritizes advertisePorts (IPv4/IPv6/custom port) > LAN > mesh, and caps at 6", () => {
     const candidates = collectDirectCandidates({
-        advertiseHosts: ["10.10.20.100", "https://10.10.20.101:19443/ignored"],
+        advertisePorts: ["10.10.20.100:17890", "[2001:db8::1]:19443", "https://10.10.20.101/ignored"],
         interfaces: {
             "br-123456": [
                 { address: "172.18.0.1", cidr: "172.18.0.1/16", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.0.0" },
@@ -71,10 +71,11 @@ test("Candidates filters virtual interfaces, prioritizes advertiseHosts > LAN > 
     });
 
     assert.equal(candidates.length, 6);
-    assert.equal(candidates[0]?.url, "wss://10.10.20.100:18443/reverse/v1/connect");
+    assert.equal(candidates[0]?.url, "wss://10.10.20.100:17890/reverse/v1/connect");
     assert.equal(candidates[0]?.scope, "campus");
     assert.equal(candidates[0]?.priority, 120);
-    assert.equal(candidates[1]?.url, "wss://10.10.20.101:19443/reverse/v1/connect");
+    assert.equal(candidates[1]?.url, "wss://[2001:db8::1]:19443/reverse/v1/connect");
+    assert.equal(candidates[2]?.url, "wss://10.10.20.101:18443/reverse/v1/connect");
     assert.ok(candidates.every((entry) => !entry.url.includes("172.17.") && !entry.url.includes("172.18.") && !entry.url.includes("169.254.") && !entry.url.includes("127.0.0.1")));
 });
 
@@ -82,7 +83,7 @@ test("ReverseDirectHost serves SPKI-verified TLS /reverse/v1/probe and isolates 
     const home = await mkdtemp(join(tmpdir(), "devshell-direct-host-"));
     const host = new ReverseDirectHost({
         config: {
-            advertiseHosts: ["127.0.0.1"],
+            advertisePorts: ["127.0.0.1"],
             enabled: true,
             excludeInterfaces: [],
             includeInterfaces: [],
@@ -124,7 +125,7 @@ test("Control config parses, normalizes, and validates [reverse.direct]", () => 
     const draft = parseConfigDraft({
         reverse: {
             direct: {
-                advertiseHosts: ["10.10.20.100"],
+                advertisePorts: ["10.10.20.100:17890", "[2001:db8::1]:18443"],
                 enabled: true,
                 listenHost: "0.0.0.0",
                 listenPort: 18443,
@@ -135,7 +136,7 @@ test("Control config parses, normalizes, and validates [reverse.direct]", () => 
     validateConfigSemantics(normalized);
     assert.equal(normalized.reverse?.direct.enabled, true);
     assert.equal(normalized.reverse?.direct.listenPort, 18443);
-    assert.deepEqual(normalized.reverse?.direct.advertiseHosts, ["10.10.20.100"]);
+    assert.deepEqual(normalized.reverse?.direct.advertisePorts, ["10.10.20.100:17890", "[2001:db8::1]:18443"]);
 });
 
 function httpsGetStatus(

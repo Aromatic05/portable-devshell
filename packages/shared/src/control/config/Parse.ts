@@ -429,7 +429,7 @@ function parseGlobalReverseDraft(
     assertKnownKeys(
         direct,
         [
-            "advertiseHosts",
+            "advertisePorts",
             "enabled",
             "excludeInterfaces",
             "includeInterfaces",
@@ -440,12 +440,12 @@ function parseGlobalReverseDraft(
     );
     return {
         direct: {
-            advertiseHosts:
-                direct.advertiseHosts === undefined
+            advertisePorts:
+                direct.advertisePorts === undefined
                     ? undefined
-                    : readStringArray(direct.advertiseHosts, [
+                    : readStringArray(direct.advertisePorts, [
                           ...directPath,
-                          "advertiseHosts",
+                          "advertisePorts",
                       ]),
             enabled: readOptionalBoolean(direct.enabled, [
                 ...directPath,

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -342,7 +342,7 @@ pub(super) fn probe_single_candidate(
     }
     let host = url.host_str().ok_or("probe URL missing host")?;
     let port = url.port_or_known_default().ok_or("probe URL missing port")?;
-    let addr = resolve_first_addr(host, port)?;
+    let addr = resolve_first_addr(&url, port)?;
     let deadline = Instant::now() + PROBE_TIMEOUT;
 
     let tcp = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT)
@@ -352,7 +352,8 @@ pub(super) fn probe_single_candidate(
         stop.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst)
     })?;
 
-    let server_name = ServerName::try_from(host.to_string())
+    let server_name_host = host.trim_start_matches('[').trim_end_matches(']');
+    let server_name = ServerName::try_from(server_name_host.to_string())
         .or_else(|_| ServerName::try_from("devshell-reverse-direct.local".to_string()))
         .map_err(|error| format!("invalid TLS server name: {error}"))?;
     let conn = ClientConnection::new(Arc::clone(tls_config), server_name)
@@ -387,12 +388,12 @@ pub(super) fn probe_single_candidate(
     }
 }
 
-fn resolve_first_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
-    (host, port)
-        .to_socket_addrs()
-        .map_err(|error| format!("failed to resolve {host}:{port}: {error}"))?
+fn resolve_first_addr(url: &Url, port: u16) -> Result<SocketAddr, String> {
+    url.socket_addrs(|| Some(port))
+        .map_err(|error| format!("failed to resolve {url}: {error}"))?
+        .into_iter()
         .next()
-        .ok_or_else(|| format!("no address resolved for {host}:{port}"))
+        .ok_or_else(|| format!("no address resolved for {url}"))
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {

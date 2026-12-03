@@ -182,7 +182,7 @@ export type ControlWebAuthConfig =
     | { mode: "token"; oauth2?: undefined; token: string }
     | { mode: "oauth2"; oauth2: ControlWebOAuth2Config; token?: undefined };
 export interface ControlReverseDirectConfig {
-    advertiseHosts: string[];
+    advertisePorts: string[];
     enabled: boolean;
     excludeInterfaces: string[];
     includeInterfaces: string[];
@@ -430,7 +430,7 @@ export interface ConfigGlobalDraft {
     };
     reverse?: {
         direct?: {
-            advertiseHosts?: string[];
+            advertisePorts?: string[];
             enabled?: boolean;
             excludeInterfaces?: string[];
             includeInterfaces?: string[];

@@ -54,7 +54,7 @@ test("v3 stays backward-compatible while v4 receives direct endpoints and upgrad
     });
     const directHost = new ReverseDirectHost({
         config: {
-            advertiseHosts: ["127.0.0.1"],
+            advertisePorts: ["127.0.0.1"],
             enabled: true,
             excludeInterfaces: [],
             includeInterfaces: [],

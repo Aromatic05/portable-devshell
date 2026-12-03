@@ -116,7 +116,7 @@ export class ReverseDirectHost {
         const port = this.listeningPort;
         if (spkiSha256 === undefined || port === undefined) return undefined;
         const candidates = collectDirectCandidates({
-            advertiseHosts: this.#config.advertiseHosts,
+            advertisePorts: this.#config.advertisePorts,
             excludeInterfaces: this.#config.excludeInterfaces,
             includeInterfaces: this.#config.includeInterfaces,
             listenPort: port,

@@ -63,7 +63,7 @@ Reverse Worker（例如笔记本上的 `reverse-mac`）为了在任意网络下�
 ```
 
 **关键约束（校园网双层 NAT 陷阱）**：
-若仅依赖公网 STUN，`192.168.10.20` 探测到的是校园网最外层公网出口 IP，而非校内可达的 `10.10.20.100`；且校园网出口通常无 Hairpin NAT。因此候选发现必须支持 **本机网卡 + 可控路由器端口映射/UPnP WAN IP（或静态 `advertiseHosts`）+ 公网 STUN** 三级来源。
+若仅依赖公网 STUN，`192.168.10.20` 探测到的是校园网最外层公网出口 IP，而非校内可达的 `10.10.20.100`；且校园网出口通常无 Hairpin NAT。因此候选发现必须支持 **本机网卡 + 可控路由器端口映射/UPnP WAN IP（或静态 `advertisePorts`）+ 公网 STUN** 三级来源。
 
 ---
 
@@ -89,7 +89,7 @@ enabled = true
 listenHost = "0.0.0.0"
 listenPort = 18443
 # 可选：手动声明路由器映射后的校内/内网 IP 或域名（含可选端口）
-advertiseHosts = ["10.10.20.100"]
+advertisePorts = ["10.10.20.100:18443", "192.168.10.20:18443", "[2001:db8::1]:18443"]
 # 可选：向可控路由器通过轻量 UPnP/NAT-PMP 自动申请端口映射并动态读取 WAN IP
 upnp = false
 includeInterfaces = []
@@ -99,7 +99,7 @@ excludeInterfaces = []
 候选采集与过滤规则：
 1. **自动排除**：`internal === true`（`127.0.0.0/8`、`::1`）、link-local（`169.254.0.0/16`、`fe80::/10`）、多播/未指定地址，以及常见容器/虚拟桥接网卡（`docker*`、`br-*`、`veth*`、`virbr*`、`cni*`、`flannel*`、`kube*`、`podman*`、`cali*`、`vEthernet (WSL)`）。
 2. **分级优先级**：
-   - `priority: 120`（`scope: "configured"`）：手动 `advertiseHosts` 或 UPnP 映射拿到的路由器 WAN 地址（如 `10.10.20.100:18443`）；
+   - `priority: 120`（`scope: "configured"`）：手动 `advertisePorts`（支持 `ip:port`、`[ipv6]:port`、`host:port` 或省略端口默认用 `listenPort`）或 UPnP 映射拿到的路由器 WAN 地址（如 `10.10.20.100:18443`）；
    - `priority: 100`（`scope: "lan"`）：本机 RFC1918 私网 IPv4（`10/8`、`172.16/12`、`192.168/16`）；
    - `priority: 80`（`scope: "mesh"`）：CGNAT 段（`100.64.0.0/10`，自然兼容已有 Tailscale/Headscale 路由而不引入新虚拟网卡）。
 3. **数量上限**：按优先级去重排序后，最多下发 **6 个**候选端点。

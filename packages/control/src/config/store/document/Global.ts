@@ -69,7 +69,7 @@ export class ControlGlobalTomlDocument {
                     ? undefined
                     : {
                           direct: {
-                              advertiseHosts: config.reverse.direct.advertiseHosts,
+                              advertisePorts: config.reverse.direct.advertisePorts,
                               enabled: config.reverse.direct.enabled,
                               excludeInterfaces: config.reverse.direct.excludeInterfaces,
                               includeInterfaces: config.reverse.direct.includeInterfaces,

@@ -322,6 +322,52 @@ function validateReverseDirect(config: ControlConfig): void {
             "must not be empty",
         );
     }
+    for (const [index, entry] of direct.advertisePorts.entries()) {
+        const trimmed = entry.trim();
+        if (trimmed.length === 0) {
+            throw configInputError(
+                "semantic",
+                ["reverse", "direct", "advertisePorts", index],
+                "config.reverse.direct.advertisePorts",
+                "must not be empty",
+            );
+        }
+        const withScheme = /^(?:https?|wss?):\/\//iu.test(trimmed)
+            ? trimmed
+            : trimmed.includes(":") && !trimmed.startsWith("[") && trimmed.indexOf(":") !== trimmed.lastIndexOf(":")
+                ? `wss://[${trimmed}]`
+                : `wss://${trimmed}`;
+        let parsed: URL;
+        try {
+            parsed = new URL(withScheme);
+        } catch {
+            throw configInputError(
+                "semantic",
+                ["reverse", "direct", "advertisePorts", index],
+                "config.reverse.direct.advertisePorts",
+                "must be a valid host, host:port, or [ipv6]:port",
+            );
+        }
+        if (parsed.hostname.length === 0) {
+            throw configInputError(
+                "semantic",
+                ["reverse", "direct", "advertisePorts", index],
+                "config.reverse.direct.advertisePorts",
+                "must include a hostname or IP address",
+            );
+        }
+        if (parsed.port.length > 0) {
+            const port = Number(parsed.port);
+            if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+                throw configInputError(
+                    "semantic",
+                    ["reverse", "direct", "advertisePorts", index],
+                    "config.reverse.direct.advertisePorts",
+                    "port must be an integer between 1 and 65535",
+                );
+            }
+        }
+    }
 }
 
 function validateMcpAuth(
