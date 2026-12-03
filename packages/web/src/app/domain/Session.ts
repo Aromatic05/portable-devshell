@@ -29,6 +29,7 @@ import {
     createConnectionTransport,
     createProcessTransport,
     createServerTransport,
+    createSecretTransport,
     createTerminalTransport,
     createToolTransport,
     createTuiPageTransport,
@@ -36,6 +37,7 @@ import {
     type Channel,
     type ConnectionTransport,
     type MessageTransport,
+    type SecretTransport,
     type TerminalTransport,
 } from "@portable-devshell/shared";
 
@@ -52,6 +54,7 @@ export class WebDomainSession {
     readonly artifactTransport;
     readonly config: ConfigViewModel;
     readonly context: ContextViewModel;
+    readonly secretTransport: SecretTransport;
     readonly messageHistory: MessageHistoryViewModel;
     readonly messagePreferences: MessagePreferenceViewModel;
     readonly extension: ExtensionViewModel;
@@ -104,6 +107,7 @@ export class WebDomainSession {
         this.artifactTransport = createArtifactTransport(this.#endpoint);
         this.artifact = new ArtifactViewModel(this.artifactTransport);
         this.context = new ContextViewModel(createContextTransport(this.#endpoint));
+        this.secretTransport = createSecretTransport(this.#endpoint);
         this.messageHistory = new MessageHistoryViewModel({
             transport: this.#messageTransport,
         });
