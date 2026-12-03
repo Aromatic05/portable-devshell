@@ -37,6 +37,19 @@ export function renderInstanceSnapshot(
         lines.push(`reverseEnrollment: ${snapshot.reverse.enrollmentState}`);
         lines.push(`reverseAvailability: ${snapshot.reverse.availability}`);
         lines.push(`reverseTransport: ${snapshot.reverse.transport ?? "-"}`);
+        if (snapshot.reverse.linkMode !== undefined) {
+            const details = [
+                snapshot.reverse.endpointScope,
+                snapshot.reverse.rttMs === undefined
+                    ? undefined
+                    : `${snapshot.reverse.rttMs}ms`,
+            ].filter((part): part is string => part !== undefined);
+            lines.push(
+                details.length > 0
+                    ? `reverseLink: ${snapshot.reverse.linkMode} (${details.join(", ")})`
+                    : `reverseLink: ${snapshot.reverse.linkMode}`,
+            );
+        }
         lines.push(`reverseGeneration: ${snapshot.reverse.generation ?? "-"}`);
         lines.push(`reverseLastSeen: ${snapshot.reverse.lastSeenAt ?? "-"}`);
         if (snapshot.reverse.lastErrorCode !== undefined) {

@@ -458,6 +458,12 @@ function InstanceDetail({
                             {snapshot.reverse?.transport === undefined
                                 ? ""
                                 : ` · ${snapshot.reverse.transport}`}
+                            {snapshot.reverse?.linkMode === undefined
+                                ? ""
+                                : ` · ${snapshot.reverse.linkMode === "direct" ? "Direct" : snapshot.reverse.linkMode === "p2p" ? "P2P" : "Relay"}${snapshot.reverse.endpointScope === undefined ? "" : ` (${snapshot.reverse.endpointScope})`}`}
+                            {snapshot.reverse?.rttMs === undefined
+                                ? ""
+                                : ` · ${snapshot.reverse.rttMs}ms`}
                             {" · Lifecycle is managed on the remote machine."}
                         </p>
                     ) : null}
