@@ -116,6 +116,8 @@ fn tool_request(id: String, method: String, message: Option<Value>) -> RpcReques
 fn control_port(method: &str) -> &'static str {
     if method.starts_with("artifact.") {
         "artifact"
+    } else if method.starts_with("secret.") {
+        "secret"
     } else if method.starts_with("terminal.") {
         "terminal"
     } else if method == "tools.list" || method.starts_with("tool.") {
