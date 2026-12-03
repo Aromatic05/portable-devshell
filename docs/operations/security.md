@@ -92,6 +92,30 @@ approval policy
   - **实例创建门禁**：模型侧 `devshell instance create` 仅在入口 `security.remote` 包含 `"*"` 时允许，精确白名单或 `[]` 会在 Control 侧拒绝；
   - **与目标策略叠加**：ACL 决定“能否到达目标”，到达后目标 Instance 自身的 `security.mode`、`approvalPolicy` 与 Worker 权限仍独立生效；在自动管理端点上，首次跨机调用自动附着目标 `homeDirectory`，若目标启用了 `security.mode = "workspace"`，访问范围仍被约束在远程 home 目录内。
 
+## 进程级 OS 沙箱（`execution.sandbox`）
+
+`security.mode = "workspace"` 约束的是 Worker 文件工具层；若需要对 `bash_run` / PTY 子进程施加内核级文件系统与网络隔离，可在 Instance 配置中按需开启 `[execution.sandbox]`（默认关闭，opt-in）：
+
+```toml
+[execution.sandbox]
+name = "auto" # auto | landlock | seatbelt | bubblewrap
+phase = "process" # process（默认）| daemon
+
+[execution.sandbox.content]
+profile = "workspace-write" # workspace-write（默认）| read-only | strict
+allowRead = []              # 额外只读绝对路径，支持 ${WORKSPACE} / ${HOME}
+allowWrite = []             # 额外读写绝对路径，支持 ${WORKSPACE} / ${HOME}
+restrictNetwork = false     # strict 下默认 true；Linux 需内核 6.7+ (Landlock ABI v4+)
+allowTcpConnect = []        # restrictNetwork=true 时允许出站 TCP 端口列表
+failClosed = true           # 默认 true：内核不支持时拒绝启动而非降级裸跑
+```
+
+- **Linux (`landlock`)**：Worker 内置零外部依赖的 Landlock LSM 自包装器（`devshell-worker __sandbox-landlock`），直接调用内核 `landlock_create_ruleset` / `landlock_add_rule` / `landlock_restrict_self`（兼容 ABI v1–v5，自动检测内核能力；不要求 root 或 user namespace）。
+- **macOS (`seatbelt`)**：Worker 将声明式策略编译为 SBPL profile，通过系统内置 `/usr/bin/sandbox-exec -p <profile> -- <cmd...>` 执行。
+- **`auto`**：在 Linux 上自动选择 `landlock`，在 macOS 上自动选择 `seatbelt`。
+- **Windows**：原生 Windows 不提供内置 OS 进程沙箱；启用 `auto` / `landlock` / `seatbelt` 时默认 `failClosed` 拒绝启动。如需在 Windows 主机上启用进程级沙箱，请使用 WSL2 运行 Linux Worker。
+- **`bubblewrap`**：继续保留兼容，`content.args` 透传给 `bwrap` 参数数组；自定义外部沙箱仍可通过 `execution.sandbox` Extension Point 接入。
+
 ## Secret 扫描
 
 Builtin Secret Extension 同时声明 native command、model command 和 ToolCall Rewrite。扫描返回 finding metadata；Rewrite 注入/遮蔽凭据，两者不是同一条数据流，也不具有相同的保密保证。
