@@ -53,6 +53,9 @@ jobs:
             - name: 运行通用正确性门禁 (${{ matrix.shard }})
               timeout-minutes: 30
               run: node ./scripts/run-development-ci.mjs --common-shard "${{ matrix.shard }}"
+            - name: 运行 Computer Helper Rust 单元测试 (Linux)
+              if: matrix.shard == 'static-rust'
+              run: cargo test --locked --manifest-path extensions/computer/runtime/Cargo.toml -p devshell-computer-helper
 
     macos-contract:
         strategy:
@@ -86,6 +89,9 @@ jobs:
             - name: 运行 macOS 平台行为门禁 (${{ matrix.shard }})
               timeout-minutes: 30
               run: node ./scripts/run-development-ci.mjs --platform-contract-shard "${{ matrix.shard }}"
+            - name: 运行 Computer Helper Rust 单元测试 (macOS)
+              if: matrix.shard == 'rust'
+              run: cargo test --locked --manifest-path extensions/computer/runtime/Cargo.toml -p devshell-computer-helper
 
     verify-target:
         strategy:
@@ -162,6 +168,11 @@ jobs:
             - name: 运行目标发布资产门禁
               timeout-minutes: 45
               run: node ./scripts/run-development-ci.mjs --target "${{ matrix.target }}"
+            - name: 运行 Computer Helper Rust 单元测试 (Windows)
+              if: runner.os == 'Windows'
+              run: cargo test --locked --manifest-path extensions/computer/runtime/Cargo.toml -p devshell-computer-helper
+            - name: 构建 Computer Runtime 目标资产
+              run: pnpm package:computer-runtime -- --target "${{ matrix.target }}" --output-dir ./ci-artifacts
             - name: 上传最终集成日志
               if: always() && matrix.target == 'linux-x64'
               uses: actions/upload-artifact@v7

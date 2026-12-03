@@ -334,6 +334,39 @@ describe("ComputerSession takeover, revision, and on-demand screencast", () => {
             await session.close();
         }
     });
+
+    it("sends castAck flow-control credits when helper negotiates acked cast", async () => {
+        const helper = new FakeHelperProcess((req, push) => {
+            if (req.op === "castAck") return;
+            if (req.op === "cast") {
+                const args = req.args as { enabled?: boolean } | undefined;
+                push(
+                    encodeMessage({
+                        id: req.id,
+                        result: args?.enabled ? { acked: true, enabled: true } : { enabled: false },
+                    }),
+                );
+                if (args?.enabled) {
+                    push(encodeFrame(1280, 830, new Uint8Array([1, 2, 3]), { scale: 0.667 }));
+                }
+                return;
+            }
+            push(encodeMessage({ id: req.id, result: { ok: true } }));
+        });
+        const session = new ComputerSession(helper, () => {});
+        try {
+            const ac = new AbortController();
+            for await (const _frame of session.frames(ac.signal)) {
+                ac.abort();
+            }
+            assert.equal(
+                helper.received.filter((r) => r.op === "castAck").length,
+                1,
+            );
+        } finally {
+            await session.close();
+        }
+    });
 });
 
 describe("Computer extension code.objects and CLI run JS sandbox", () => {

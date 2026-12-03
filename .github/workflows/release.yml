@@ -124,6 +124,7 @@ jobs:
               run: |
                   pnpm build:worker "${{ matrix.target }}" --output-dir ./release-assets
                   pnpm package:app -- --target "${{ matrix.target }}" --output-dir ./release-assets
+                  pnpm package:computer-runtime -- --target "${{ matrix.target }}" --output-dir ./release-assets
 
             - name: 构建 Agent Extension 发布资产
               if: matrix.target == 'linux-x64'

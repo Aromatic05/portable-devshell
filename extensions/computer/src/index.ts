@@ -21,7 +21,7 @@ const usage = [
     "devshell computer [--instance <name>] <command>",
     "  run <js-source | --file <path>>         Run JS with injected `computer` object",
     "  doctor | displays | windows | status    Inspect desktop & readiness",
-    "  observe [--window <id>]                 Read AT-SPI accessibility tree",
+    "  observe [--window <id>]                 Read accessibility tree (AT-SPI2 / AXUIElement)",
     "  act <ref> <action> [--value <v>] [--revision <n>]",
     "  click (<ref> | <x> <y>) [--button left|middle|right] [--revision <n>]",
     "  type <text> [--ref <ref>] [--submit] [--revision <n>]",
@@ -30,7 +30,7 @@ const usage = [
     "  screenshot [--window <id>] [--out <workspace-relative-path>]",
     "User commands (local Control owner):",
     "  runtime install <instance> <directory> | runtime list | runtime use <instance> <generation>",
-    "  takeover | release | mode <shared|human|agent>",
+    "  takeover | release | mode <shared|human|agent> | close",
 ].join("\n");
 
 function isHelp(args: readonly string[]): boolean {
@@ -323,6 +323,10 @@ export async function activate(context: ExtensionContext): Promise<void> {
             }
             return result(await computer.setControlMode(instance, next, "cli"));
         }
+        if (argv[0] === "close") {
+            await computer.close(instance);
+            return result({ closed: true, instance });
+        }
         return result(
             await dispatchCliOperation(computer, codeObject, instance, argv, {
                 actor: "cli",
@@ -338,7 +342,13 @@ export async function activate(context: ExtensionContext): Promise<void> {
     context.register(modelCommands, "computer", async (args, invocation) => {
         if (isHelp(args)) return result(usage);
         const { argv, instance } = parseLeadingInstance(args, invocation.instance);
-        if (argv[0] === "runtime" || argv[0] === "takeover" || argv[0] === "release" || argv[0] === "mode") {
+        if (
+            argv[0] === "runtime" ||
+            argv[0] === "takeover" ||
+            argv[0] === "release" ||
+            argv[0] === "mode" ||
+            argv[0] === "close"
+        ) {
             throw new Error("Computer runtime and control-mode management require the user.");
         }
         return result(

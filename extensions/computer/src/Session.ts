@@ -60,6 +60,7 @@ export class ComputerSession {
     #viewers = 0;
     #cast: Promise<ExtensionJsonValue> = Promise.resolve(null);
     #castActive = false;
+    #castAcked = false;
     #controlMode: ComputerControlMode;
     #revision = 1;
     #activeWindowId?: string;
@@ -245,6 +246,11 @@ export class ComputerSession {
                 .then(async () => {
                     const value = await this.request("cast", { enabled: true });
                     this.#castActive = true;
+                    this.#castAcked =
+                        typeof value === "object" &&
+                        value !== null &&
+                        !Array.isArray(value) &&
+                        value.acked === true;
                     return value;
                 });
         }
@@ -280,6 +286,7 @@ export class ComputerSession {
                 this.#frame = undefined;
                 if (castStarted && this.#castActive && !this.#closed) {
                     this.#castActive = false;
+                    this.#castAcked = false;
                     const stopCast = this.#cast
                         .catch(() => null)
                         .then(() => this.request("cast", { enabled: false }));
@@ -317,6 +324,14 @@ export class ComputerSession {
             for (const record of decoder.push(bytes)) {
                 if (record.kind === WireKind.frame) {
                     if (this.#viewers === 0) continue;
+                    if (this.#castAcked && !this.#closed) {
+                        const ack = encodeMessage({ id: 0, op: "castAck" });
+                        this.#writes = this.#writes
+                            .then(async () => {
+                                if (!this.#closed) await this.process.write(ack);
+                            })
+                            .catch(() => undefined);
+                    }
                     this.#frame = {
                         bytes: encodeRecord(record.kind, record.data),
                         sequence: ++this.#frameSequence,

@@ -1,3 +1,4 @@
 [workspace]
 members = ["helper", "vendor/computer-use-linux"]
+default-members = ["helper"]
 resolver = "2"
