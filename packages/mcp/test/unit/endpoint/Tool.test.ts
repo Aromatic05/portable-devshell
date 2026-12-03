@@ -424,7 +424,7 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
         assert.deepEqual(tool.outputSchema, { type: "object" });
     });
 
-    test("MCP model schema expands nested scalar enums without expanding object references", () => {
+    test("MCP model schema expands nested scalar enums and inlines single-use object references", () => {
         const adapter = new McpToolSchemaAdapter();
         const tool = adapter.toMcpTool({
             ...bashRun,
@@ -441,16 +441,21 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
             },
         }, "Read files", { modelFacing: true });
         const schema = tool.inputSchema as {
-            $defs?: Record<string, {
-                properties?: Record<string, { enum?: string[]; default?: string }>;
-            }>;
+            $defs?: Record<string, unknown>;
+            properties?: {
+                files?: {
+                    items?: {
+                        properties?: Record<string, { enum?: string[]; default?: string }>;
+                    };
+                };
+            };
         };
-        assert.deepEqual(schema.$defs?.FileRequest?.properties?.view?.enum,
+        assert.deepEqual(schema.properties?.files?.items?.properties?.view?.enum,
             ["auto", "content", "metadata", "outline"]);
-        assert.equal(schema.$defs?.FileRequest?.properties?.view?.default, "auto");
-        assert.equal(schema.$defs?.View, undefined);
+        assert.equal(schema.properties?.files?.items?.properties?.view?.default, "auto");
+        assert.equal(schema.$defs, undefined);
     });
-    test("MCP model schema simplifies optional nullable enums without altering required nulls or object references", () => {
+    test("MCP model schema simplifies optional nullables and inlines single-use object defs without altering required nulls", () => {
         const adapter = new McpToolSchemaAdapter();
         const source: ToolDefinition = {
             ...bashRun,
@@ -508,14 +513,12 @@ import type { ToolDefinition, JsonValue } from "@portable-devshell/shared";
         assert.deepEqual(props.requiredNullable.anyOf, [
             { type: "string", enum: ["block", "nonblock"] }, { type: "null" },
         ]);
-        assert.deepEqual(props.complex.anyOf, [
-            { $ref: "#/$defs/Complex" }, { type: "null" },
-        ]);
-        const defs = schema.$defs as Record<string, Record<string, JsonValue>>;
-        const nested = defs.Nested.properties as Record<string, JsonValue>;
+        assert.deepEqual(props.complex, {
+            type: "object",
+            properties: { id: { type: "string" } },
+        });
+        const nested = (props.nested as Record<string, Record<string, JsonValue>>).properties;
         assert.deepEqual(nested.mode, { type: "string", enum: ["auto", "manual"] });
-        assert.equal(defs.WaitMode, undefined);
-        assert.equal(defs.Mode, undefined);
-        assert.notEqual(defs.Complex, undefined);
+        assert.equal(schema.$defs, undefined);
     });
 }
