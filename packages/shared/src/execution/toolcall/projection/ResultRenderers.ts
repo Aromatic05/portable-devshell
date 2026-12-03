@@ -415,7 +415,7 @@ function renderFileReadModelToolResult(
                 typeof file.nextSelector === "string"
                     ? `nextSelector=${file.nextSelector}; continue with file_read on ${path}`
                     : preview.clipped
-                      ? `projectionClipped=true; re-read ${path} with a narrower selector`
+                      ? `projectionClipped=true; re-read ${path} with a narrower selector (e.g. selector="1-120")`
                       : undefined;
             return [
                 header,

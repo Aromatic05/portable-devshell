@@ -188,7 +188,12 @@ pub(super) fn parse_selector(
 }
 
 pub(super) fn parse_positive(value: &str) -> Result<usize, ToolError> {
-    let value = value.trim().parse::<usize>().map_err(|_| {
+    let trimmed = value.trim();
+    let normalized = trimmed
+        .strip_prefix('L')
+        .or_else(|| trimmed.strip_prefix('l'))
+        .unwrap_or(trimmed);
+    let value = normalized.parse::<usize>().map_err(|_| {
         ToolError::new(
             "file.invalidRange",
             "selector contains an invalid line number",
@@ -221,5 +226,15 @@ mod tests {
         assert_eq!(continued.ranges, vec![(50, 203)]);
         assert_eq!(continued.next_selector.as_deref(), Some("201"));
         assert!(continued.truncated);
+    }
+
+    #[test]
+    fn parse_selector_accepts_optional_l_prefix() {
+        let selector = parse_selector(Some("L95-L260:raw"), 500).unwrap();
+        assert_eq!(selector.ranges, vec![(95, 260)]);
+        assert!(!selector.truncated);
+
+        let single = parse_selector(Some("l10+5:raw"), 500).unwrap();
+        assert_eq!(single.ranges, vec![(10, 14)]);
     }
 }

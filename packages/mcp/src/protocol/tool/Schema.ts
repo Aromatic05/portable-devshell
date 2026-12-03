@@ -88,12 +88,14 @@ export class McpToolSchemaAdapter {
             description,
             inputSchema: modelFacing
                 ? compactModelInputSchema(tool.inputSchema, {
+                      flattenOptionalNullables: true,
                       ...(options.hiddenInputProperties === undefined
                           ? {}
                           : {
                                 hiddenInputProperties:
                                     options.hiddenInputProperties,
                             }),
+                      inlineSingleUseObjectDefs: true,
                       inputHints: {
                           ...COMMON_MODEL_INPUT_HINTS,
                           ...(options.inputHints ?? {}),
