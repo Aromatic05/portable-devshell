@@ -384,6 +384,41 @@ test("execution config rejects invalid order, duplicate order, and invalid names
     }
 });
 
+test("execution config validates built-in declarative sandbox content eagerly", () => {
+    const valid = normalizeConfigInstanceDraft({
+        name: "sandbox-valid",
+        provider: "local",
+        execution: {
+            sandbox: {
+                name: "auto",
+                content: {
+                    profile: "strict",
+                    allowRead: ["${HOME}/docs"],
+                    allowWrite: ["${WORKSPACE}/out"],
+                    restrictNetwork: true,
+                    allowTcpConnect: [443, 8443],
+                    failClosed: true,
+                },
+            },
+        },
+    });
+    assert.equal(valid.execution?.sandbox?.name, "auto");
+
+    for (const sandbox of [
+        { name: "auto", content: { allowWrites: ["/tmp/x"] } },
+        { name: "landlock", content: { profile: "full-access" } },
+        { name: "seatbelt", content: { allowTcpConnect: [0] } },
+        { name: "landlock", content: { failClosed: "yes" } },
+        { name: "bubblewrap", content: { args: [123] } },
+    ]) {
+        assert.throws(() => normalizeConfigInstanceDraft({
+            name: "sandbox-invalid",
+            provider: "local",
+            execution: { sandbox: sandbox as never },
+        }), ConfigInputError);
+    }
+});
+
 test("instance config rejects the retired mcp.tools policy field", () => {
     assert.throws(
         () =>

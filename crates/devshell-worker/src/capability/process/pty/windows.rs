@@ -15,8 +15,11 @@ pub(in crate::capability::process) fn default_interactive_shell() -> String {
     "powershell.exe".to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::capability::process) fn spawn_interactive(
     cwd: &ResolvedPath,
+    workspace_root: Option<&std::path::Path>,
+    private_tmp_parent: Option<&std::path::Path>,
     env: &std::collections::BTreeMap<String, Option<String>>,
     execution: Option<&crate::capability::execution::ExecutionConfig>,
     shell: Option<&str>,
@@ -42,6 +45,9 @@ pub(in crate::capability::process) fn spawn_interactive(
     let command = ShellCommand::prepare_program(
         program.into(),
         args,
+        workspace_root,
+        Some(cwd.canonical.as_path()),
+        private_tmp_parent,
         env,
         execution,
         true,

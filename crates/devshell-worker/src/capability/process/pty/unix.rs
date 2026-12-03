@@ -34,8 +34,11 @@ pub(in crate::capability::process) fn default_interactive_shell() -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::capability::process) fn spawn_interactive(
     cwd: &ResolvedPath,
+    workspace_root: Option<&Path>,
+    private_tmp_parent: Option<&Path>,
     env: &std::collections::BTreeMap<String, Option<String>>,
     execution: Option<&crate::capability::execution::ExecutionConfig>,
     shell: Option<&str>,
@@ -66,7 +69,16 @@ pub(in crate::capability::process) fn spawn_interactive(
         vec!["-l".into()]
     };
     let prepared =
-        ShellCommand::prepare_program(PathBuf::from(&shell), args, &env, execution, true)?;
+        ShellCommand::prepare_program(
+            PathBuf::from(&shell),
+            args,
+            workspace_root,
+            Some(cwd.canonical.as_path()),
+            private_tmp_parent,
+            &env,
+            execution,
+            true,
+        )?;
     let anchored = cwd
         .cloned_directory_file()
         .map_err(|error| RpcError::new("terminal.spawnFailed", error.to_string()))?;
@@ -75,6 +87,8 @@ pub(in crate::capability::process) fn spawn_interactive(
         cwd.access_path(),
         anchored,
         startup,
+        #[cfg(target_os = "linux")]
+        prepared.landlock,
         true,
         cols,
         rows,
@@ -97,6 +111,8 @@ pub(in crate::capability::process) fn spawn_managed(
         cwd.access_path(),
         anchored,
         None,
+        #[cfg(target_os = "linux")]
+        command.landlock.clone(),
         true,
         cols,
         rows,
@@ -116,6 +132,8 @@ fn spawn_with(
     cwd: &Path,
     anchored: Option<File>,
     startup: Option<StartupDirectory>,
+    #[cfg(target_os = "linux")]
+    landlock: Option<crate::capability::sandbox::landlock::PreparedLandlock>,
     managed: bool,
     cols: u16,
     rows: u16,
@@ -174,6 +192,10 @@ fn spawn_with(
             let tiocsctty = libc::TIOCSCTTY;
             if libc::ioctl(slave_fd, tiocsctty, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(rules) = &landlock {
+                rules.apply_in_pre_exec()?;
             }
             Ok(())
         });

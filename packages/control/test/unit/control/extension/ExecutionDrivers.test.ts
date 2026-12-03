@@ -164,3 +164,23 @@ test("explicit environment selection overrides an automatic provider without dup
     ]);
     assert.deepEqual(acquired, ["execution.environment/direnv"]);
 });
+
+test("built-in process sandboxes resolve without acquiring an Extension driver", async () => {
+    for (const name of ["auto", "landlock", "seatbelt", "bubblewrap"]) {
+        const compiled = await resolveExecutionDrivers({
+            listDeclarations: () => [],
+            async acquireRegistration() {
+                throw new Error(`built-in sandbox ${name} must not query Extension registry`);
+            },
+        } as never, {
+            sandbox: {
+                name,
+                content: name === "bubblewrap"
+                    ? { args: ["--ro-bind", "/", "/"] }
+                    : { profile: "workspace-write" },
+            },
+        });
+        assert.equal(compiled.sandbox?.name, name);
+        assert.equal((compiled.sandbox as { driver?: unknown } | undefined)?.driver, undefined);
+    }
+});

@@ -21,6 +21,8 @@ const RESPAWN_RESET_BANNER: &[u8] = b"\x1b[?1049l\x1b[0m\r\n[shell restarted]\r\
 
 struct RespawnConfig {
     cwd: ResolvedPath,
+    workspace: Option<std::path::PathBuf>,
+    capture_root: std::path::PathBuf,
     env: BTreeMap<String, Option<String>>,
     execution: Option<ExecutionConfig>,
     shell: Option<String>,
@@ -41,6 +43,8 @@ impl ManagedProcess {
                 let terminal = if spec.interactive {
                     spawn_interactive(
                         spec.cwd,
+                        spec.workspace.as_deref(),
+                        Some(spec.capture_root),
                         spec.env,
                         spec.execution,
                         shell_override.as_deref(),
@@ -51,6 +55,9 @@ impl ManagedProcess {
                     let prepared = ShellCommand::prepare(
                         spec.shell,
                         spec.command,
+                        spec.workspace.as_deref(),
+                        Some(spec.cwd.canonical.as_path()),
+                        Some(spec.capture_root),
                         spec.env,
                         spec.execution,
                         true,
@@ -67,6 +74,8 @@ impl ManagedProcess {
                     spec.shell,
                     spec.command,
                     spec.cwd,
+                    spec.workspace.as_deref(),
+                    Some(spec.capture_root),
                     spec.env,
                     spec.execution,
                 )?;
@@ -122,6 +131,8 @@ impl ManagedProcess {
         let respawn_config = if spec.persistent {
             Some(RespawnConfig {
                 cwd: spec.cwd.clone(),
+                workspace: spec.workspace.clone(),
+                capture_root: spec.capture_root.to_path_buf(),
                 env: spec.env.clone(),
                 execution: spec.execution.cloned(),
                 shell: shell_override,
@@ -243,6 +254,8 @@ impl ManagedProcess {
                             .unwrap_or((120, 36));
                         match spawn_interactive(
                             &config.cwd,
+                            config.workspace.as_deref(),
+                            Some(config.capture_root.as_path()),
                             &config.env,
                             config.execution.as_ref(),
                             config.shell.as_deref(),

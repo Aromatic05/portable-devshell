@@ -10,6 +10,7 @@ import type { ExtensionRuntime } from "../../../Api.js";
 
 type ExecutionSelection = NonNullable<ControlExecutionConfig["environment"]>[number];
 type CompiledSelection = ExecutionSelection & { driver?: ExecutionDriverDescriptor };
+const BUILTIN_SANDBOXES = new Set(["bubblewrap", "landlock", "seatbelt", "auto"]);
 
 /** Compiles the selected Extension generation's driver descriptions into a
  * Worker-start snapshot. Environment values and cwd evaluation stay on the
@@ -70,7 +71,7 @@ export async function resolveExecutionDrivers(
         ? undefined
         : {
             ...selectedSandbox,
-            driver: selectedSandbox.name === "bubblewrap"
+            driver: BUILTIN_SANDBOXES.has(selectedSandbox.name)
                 ? undefined
                 : await resolveDriver(extensions, sandbox.id, selectedSandbox.name),
         };

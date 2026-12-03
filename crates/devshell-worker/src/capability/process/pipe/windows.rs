@@ -11,10 +11,21 @@ pub fn spawn_shell(
     shell: &ShellRuntime,
     command_text: &str,
     cwd: &ResolvedPath,
+    workspace_root: Option<&std::path::Path>,
+    private_tmp_parent: Option<&std::path::Path>,
     env: &BTreeMap<String, Option<String>>,
     execution: Option<&crate::capability::execution::ExecutionConfig>,
 ) -> Result<Child, ToolError> {
-    let prepared = ShellCommand::prepare(shell, command_text, env, execution, false)?;
+    let prepared = ShellCommand::prepare(
+        shell,
+        command_text,
+        workspace_root,
+        Some(cwd.canonical.as_path()),
+        private_tmp_parent,
+        env,
+        execution,
+        false,
+    )?;
     let mut command = prepared.std_command();
     command
         .current_dir(cwd.access_path())

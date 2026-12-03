@@ -109,12 +109,18 @@ pub(super) struct ShellCommand {
     program: PathBuf,
     args: Vec<OsString>,
     env: BTreeMap<String, Option<String>>,
+    #[cfg(target_os = "linux")]
+    pub(super) landlock: Option<crate::capability::sandbox::landlock::PreparedLandlock>,
 }
 
 impl ShellCommand {
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         shell: &ShellRuntime,
         command: &str,
+        workspace_root: Option<&std::path::Path>,
+        cwd: Option<&std::path::Path>,
+        private_tmp_parent: Option<&std::path::Path>,
         env: &BTreeMap<String, Option<String>>,
         execution: Option<&crate::capability::execution::ExecutionConfig>,
         tty: bool,
@@ -135,40 +141,82 @@ impl ShellCommand {
             args.push(powershell_command(command).into());
         }
 
-        Self::prepare_program(shell.executable.clone(), args, env, execution, tty)
+        Self::prepare_program(
+            shell.executable.clone(),
+            args,
+            workspace_root,
+            cwd,
+            private_tmp_parent,
+            env,
+            execution,
+            tty,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_program(
         program: PathBuf,
         program_args: Vec<OsString>,
+        workspace_root: Option<&std::path::Path>,
+        cwd: Option<&std::path::Path>,
+        private_tmp_parent: Option<&std::path::Path>,
         env: &BTreeMap<String, Option<String>>,
         execution: Option<&crate::capability::execution::ExecutionConfig>,
         tty: bool,
     ) -> Result<Self, ToolError> {
-        let sandbox = crate::capability::execution::process_sandbox(execution)
-            .map_err(|error| ToolError::new("execution.sandboxFailed", error))?;
+        let sandbox = crate::capability::execution::process_sandbox(
+            execution,
+            crate::capability::sandbox::SandboxContext {
+                workspace_root,
+                cwd,
+                private_tmp_parent,
+                env: Some(env),
+            },
+        )
+        .map_err(|error| ToolError::new("execution.sandboxFailed", error))?;
         let mut args: Vec<OsString> = Vec::new();
-        let program = if let Some((wrapper, wrapper_args)) = sandbox {
-            #[cfg(windows)]
-            {
-                let _ = (wrapper, wrapper_args);
-                return Err(ToolError::new(
-                    "execution.sandboxFailed",
-                    "bubblewrap process sandbox is unavailable on Windows",
-                ));
+        let mut sandbox_env_overrides: Vec<(String, String)> = Vec::new();
+        #[cfg(target_os = "linux")]
+        let mut landlock = None;
+        let program = match sandbox {
+            Some(crate::capability::sandbox::PreparedSandbox::Wrapper {
+                executable,
+                args: wrapper_args,
+                env_overrides,
+            }) => {
+                #[cfg(windows)]
+                {
+                    let _ = (executable, wrapper_args, env_overrides);
+                    return Err(ToolError::new(
+                        "execution.sandboxFailed",
+                        "OS-level process sandbox is unavailable on native Windows; use WSL2 with a Linux Worker for Landlock sandboxing",
+                    ));
+                }
+                #[cfg(unix)]
+                {
+                    sandbox_env_overrides = env_overrides;
+                    args.extend(wrapper_args.into_iter().map(OsString::from));
+                    args.push("--".into());
+                    args.push(program.as_os_str().to_owned());
+                    PathBuf::from(executable)
+                }
             }
-            #[cfg(unix)]
-            {
-                args.extend(wrapper_args.into_iter().map(OsString::from));
-                args.push("--".into());
-                args.push(program.as_os_str().to_owned());
-                PathBuf::from(wrapper)
+            #[cfg(target_os = "linux")]
+            Some(crate::capability::sandbox::PreparedSandbox::Landlock {
+                rules,
+                env_overrides,
+            }) => {
+                sandbox_env_overrides = env_overrides;
+                landlock = Some(rules);
+                program
             }
-        } else {
-            program
+            None => program,
         };
         args.extend(program_args);
         let mut env = env.clone();
+        for (key, value) in sandbox_env_overrides {
+            env.insert(key, Some(value));
+        }
         #[cfg(unix)]
         env.entry("BASH_ENV".to_string()).or_insert(None);
         if tty {
@@ -190,7 +238,13 @@ impl ShellCommand {
                 env.insert("COLORTERM".to_string(), Some("truecolor".to_string()));
             }
         }
-        Ok(Self { program, args, env })
+        Ok(Self {
+            program,
+            args,
+            env,
+            #[cfg(target_os = "linux")]
+            landlock,
+        })
     }
 
     pub fn std_command(&self) -> Command {
@@ -247,7 +301,7 @@ mod tests {
             BTreeMap::from([("TERM".to_string(), Some("DUMB".to_string()))]),
         ] {
             let prepared =
-                ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), &initial, None, true)
+                ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), None, None, None, &initial, None, true)
                     .expect("prepare tty program");
             assert_eq!(
                 prepared.env.get("TERM"),
@@ -264,13 +318,13 @@ mod tests {
     fn tty_preserves_explicit_non_dumb_term_and_pipe_leaves_dumb_untouched() {
         let custom = BTreeMap::from([("TERM".to_string(), Some("vt100".to_string()))]);
         let prepared_tty =
-            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), &custom, None, true)
+            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), None, None, None, &custom, None, true)
                 .expect("prepare tty program");
         assert_eq!(prepared_tty.env.get("TERM"), Some(&Some("vt100".to_string())));
 
         let dumb = BTreeMap::from([("TERM".to_string(), Some("dumb".to_string()))]);
         let prepared_pipe =
-            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), &dumb, None, false)
+            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), None, None, None, &dumb, None, false)
                 .expect("prepare pipe program");
         assert_eq!(prepared_pipe.env.get("TERM"), Some(&Some("dumb".to_string())));
     }
