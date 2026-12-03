@@ -57,8 +57,8 @@ export function compareVersions(left, right) {
     return 0;
 }
 
-export function nextDevelopmentVersion(version) {
-    const [major, minor, patch] = parseVersion(version);
+export function nextDevelopmentVersion(version, { patch = false } = {}) {
+    const [major, minor, patchNumber] = parseVersion(version);
     const prerelease = versionPattern.exec(version)?.[4];
     if (prerelease !== undefined) {
         const parts = prerelease.split(".");
@@ -68,7 +68,10 @@ export function nextDevelopmentVersion(version) {
         } else {
             parts.push("1");
         }
-        return `${major}.${minor}.${patch}-${parts.join(".")}`;
+        return `${major}.${minor}.${patchNumber}-${parts.join(".")}`;
+    }
+    if (patch) {
+        return `${major}.${minor}.${patchNumber + 1}`;
     }
     return `${major}.${minor + 1}.0`;
 }
@@ -128,7 +131,8 @@ export async function setProjectVersion(version, root = defaultRepoRoot) {
 
 export async function checkDevelopmentVersion(root = defaultRepoRoot) {
     const current = await requireSynchronizedVersions(root);
-    const latestRelease = readLatestReleaseVersion(root);
+    const linePrefix = readMaintenanceLinePrefix(root);
+    const latestRelease = readLatestReleaseVersion(root, linePrefix);
     if (
         latestRelease !== undefined &&
         compareVersions(current, latestRelease) <= 0
@@ -150,7 +154,11 @@ export async function checkReleaseVersion(tag, root = defaultRepoRoot) {
     return current;
 }
 
-export async function advanceAfterRelease(tag, root = defaultRepoRoot) {
+export async function advanceAfterRelease(
+    tag,
+    root = defaultRepoRoot,
+    options = {},
+) {
     if (!tag.startsWith("v"))
         throw new Error(`release tag must start with v: ${tag}`);
     const released = tag.slice(1);
@@ -165,7 +173,9 @@ export async function advanceAfterRelease(tag, root = defaultRepoRoot) {
     if (comparison > 0) {
         return { changed: false, version: current };
     }
-    const next = nextDevelopmentVersion(released);
+    const next = nextDevelopmentVersion(released, {
+        patch: options.patch === true,
+    });
     await setProjectVersion(next, root);
     return { changed: true, version: next };
 }
@@ -181,7 +191,21 @@ async function requireSynchronizedVersions(root) {
     return versions.app;
 }
 
-function readLatestReleaseVersion(root) {
+function readMaintenanceLinePrefix(root) {
+    try {
+        const branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+            cwd: root,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "pipe"],
+        }).trim();
+        const match = /^(\d+\.\d+)\.x$/u.exec(branch);
+        return match === null ? undefined : `${match[1]}.`;
+    } catch {
+        return undefined;
+    }
+}
+
+function readLatestReleaseVersion(root, linePrefix) {
     let output;
     try {
         output = execFileSync("git", ["tag", "--list", "v[0-9]*"], {
@@ -198,8 +222,12 @@ function readLatestReleaseVersion(root) {
         .split(/\r?\n/u)
         .filter((tag) => {
             if (!tag.startsWith("v")) return false;
+            const version = tag.slice(1);
+            if (linePrefix !== undefined && !version.startsWith(linePrefix)) {
+                return false;
+            }
             try {
-                parseVersion(tag.slice(1));
+                parseVersion(version);
                 return true;
             } catch {
                 return false;
@@ -300,7 +328,8 @@ async function main(args) {
                 throw new Error(
                     "usage: version-state.mjs advance-after-release <vX.Y.Z[-prerelease]>",
                 );
-            const result = await advanceAfterRelease(value, root);
+            const patch = commandArgs.includes("--patch");
+            const result = await advanceAfterRelease(value, root, { patch });
             process.stdout.write(
                 `${result.changed ? "advanced" : "already advanced"} ${result.version}\n`,
             );

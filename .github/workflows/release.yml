@@ -24,15 +24,24 @@ jobs:
               with:
                   node-version: 24
                   package-manager-cache: false
-            - name: 验证 Release 提交属于默认分支
+            - name: 验证 Release 提交属于默认分支或对应维护分支
               env:
                   DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+                  RELEASE_TAG: ${{ github.ref_name }}
               run: |
                   set -euo pipefail
-                  if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"; then
-                    echo "release commit is not an ancestor of the default branch" >&2
-                    exit 1
+                  if git merge-base --is-ancestor "$GITHUB_SHA" "origin/$DEFAULT_BRANCH"; then
+                    exit 0
                   fi
+                  if [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+)\.[0-9]+(-.+)?$ ]]; then
+                    MAINT_BRANCH="${BASH_REMATCH[1]}.x"
+                    if git rev-parse --verify "refs/remotes/origin/$MAINT_BRANCH" >/dev/null 2>&1 \
+                      && git merge-base --is-ancestor "$GITHUB_SHA" "origin/$MAINT_BRANCH"; then
+                      exit 0
+                    fi
+                  fi
+                  echo "release commit is not an ancestor of $DEFAULT_BRANCH or matching maintenance branch" >&2
+                  exit 1
             - name: 验证 Release tag 与项目版本
               run: node ./scripts/version-state.mjs check-release "$GITHUB_REF_NAME" && node ./scripts/check-compat-expiry.mjs
             - name: 拒绝重建已发布 tag
@@ -208,17 +217,31 @@ jobs:
 
             - name: 发布后立即进入下一个开发版本
               env:
+                  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
                   RELEASE_COMMIT: ${{ github.sha }}
                   RELEASE_TAG: ${{ github.ref_name }}
               run: |
                   set -euo pipefail
+                  TARGET_BRANCH="$DEFAULT_BRANCH"
+                  ADVANCE_ARGS=()
+                  if ! git merge-base --is-ancestor "$RELEASE_COMMIT" "origin/$DEFAULT_BRANCH"; then
+                    if [[ "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+)\.[0-9]+(-.+)?$ ]]; then
+                      MAINT_BRANCH="${BASH_REMATCH[1]}.x"
+                      if git rev-parse --verify "refs/remotes/origin/$MAINT_BRANCH" >/dev/null 2>&1 \
+                        && git merge-base --is-ancestor "$RELEASE_COMMIT" "origin/$MAINT_BRANCH"; then
+                        TARGET_BRANCH="$MAINT_BRANCH"
+                        ADVANCE_ARGS+=(--patch)
+                        git checkout -B "$TARGET_BRANCH" "origin/$TARGET_BRANCH"
+                      fi
+                    fi
+                  fi
                   if ! git merge-base --is-ancestor "$RELEASE_COMMIT" HEAD; then
-                    echo "release commit is not an ancestor of the default branch" >&2
+                    echo "release commit is not an ancestor of $TARGET_BRANCH" >&2
                     exit 1
                   fi
-                  node ./scripts/version-state.mjs advance-after-release "$RELEASE_TAG"
+                  node ./scripts/version-state.mjs advance-after-release "$RELEASE_TAG" "${ADVANCE_ARGS[@]}"
                   if git diff --quiet -- package.json crates/devshell-worker/Cargo.toml Cargo.lock scripts/install-local.test.mjs; then
-                    echo "default branch has already advanced beyond $RELEASE_TAG"
+                    echo "$TARGET_BRANCH has already advanced beyond $RELEASE_TAG"
                     exit 0
                   fi
                   node ./scripts/version-state.mjs check-development
@@ -228,4 +251,4 @@ jobs:
                   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
                   git add package.json crates/devshell-worker/Cargo.toml Cargo.lock scripts/install-local.test.mjs
                   git commit -m "chore(release): bump version to $next_version"
-                  git push origin "HEAD:${{ github.event.repository.default_branch }}"
+                  git push origin "HEAD:$TARGET_BRANCH"

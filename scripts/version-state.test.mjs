@@ -173,3 +173,17 @@ test("prerelease release advances its own numeric identifier without skipping to
         await rm(root, { force: true, recursive: true });
     }
 });
+
+test("maintenance branch advances patch versions and checks against same minor line", async () => {
+    const root = await createRepository("1.1.1", "v1.1.0");
+    try {
+        assert.equal(run(root, "advance-after-release", "v1.1.1", "--patch").status, 0);
+        assert.equal(
+            JSON.parse(await readFile(join(root, "package.json"), "utf8")).version,
+            "1.1.2",
+        );
+        assert.equal(run(root, "check-development").status, 0);
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});
