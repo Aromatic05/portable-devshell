@@ -88,6 +88,14 @@ pub trait DesktopBackend: Send + Sync + 'static {
 
     fn capture_cast_jpeg(&self) -> impl Future<Output = Option<(u32, u32, Vec<u8>)>> + Send;
 
+    fn capture_cast_frame(&self) -> impl Future<Output = Option<(u32, u32, f32, Vec<u8>)>> + Send {
+        async {
+            let (w, h, jpeg) = self.capture_cast_jpeg().await?;
+            let scale = self.primary_display_scale().await as f32;
+            Some((w, h, scale, jpeg))
+        }
+    }
+
     fn clipboard(&self, args: &Map<String, Value>) -> impl Future<Output = Result<Value, String>> + Send;
 
     fn viewer_input(&self, args: &Value) -> impl Future<Output = Result<Value, String>> + Send;

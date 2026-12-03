@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr};
 use std::path::PathBuf;
 use std::ptr;
@@ -385,6 +385,36 @@ fn ax_attr_bool(elem: AXUIElementRef, attr: &str) -> Option<bool> {
     cf_to_bool(val.as_ptr())
 }
 
+fn ax_attr_value_json(elem: AXUIElementRef, attr: &str) -> Value {
+    let Some(val) = ax_copy_attr(elem, attr) else {
+        return Value::Null;
+    };
+    let ptr = val.as_ptr();
+    if let Some(s) = cf_to_string(ptr) {
+        return Value::String(s);
+    }
+    unsafe {
+        if CFGetTypeID(ptr) == CFBooleanGetTypeID() {
+            return Value::Bool(CFBooleanGetValue(ptr) != 0);
+        }
+        if CFGetTypeID(ptr) == CFNumberGetTypeID() {
+            let mut fval: f64 = 0.0;
+            if CFNumberGetValue(
+                ptr,
+                K_CF_NUMBER_FLOAT64_TYPE,
+                (&mut fval as *mut f64) as *mut c_void,
+            ) != 0
+            {
+                if fval.fract() == 0.0 && fval.abs() <= (i64::MAX as f64) {
+                    return json!(fval as i64);
+                }
+                return json!(fval);
+            }
+        }
+    }
+    Value::Null
+}
+
 fn ax_attr_bounds(elem: AXUIElementRef) -> Option<(f64, f64, f64, f64)> {
     let pos_val = ax_copy_attr(elem, "AXPosition")?;
     let size_val = ax_copy_attr(elem, "AXSize")?;
@@ -480,12 +510,42 @@ struct CachedAxElement {
 struct MacViewerInput {
     held_buttons: HashSet<String>,
     held_keycodes: HashSet<u16>,
+    held_flags: u64,
     last_pos: (f64, f64),
 }
 
 impl MacViewerInput {
     fn has_held_input(&self) -> bool {
         !self.held_buttons.is_empty() || !self.held_keycodes.is_empty()
+    }
+
+    fn update_modifier(&mut self, keycode: u16, is_down: bool) {
+        let mask = modifier_mask_for_keycode(keycode);
+        if mask == 0 {
+            return;
+        }
+        if is_down {
+            self.held_flags |= mask;
+        } else {
+            // Keep the flag set if the opposite left/right modifier is still held.
+            let still_held = self
+                .held_keycodes
+                .iter()
+                .any(|&kc| modifier_mask_for_keycode(kc) == mask);
+            if !still_held {
+                self.held_flags &= !mask;
+            }
+        }
+    }
+}
+
+pub(crate) fn modifier_mask_for_keycode(keycode: u16) -> u64 {
+    match keycode {
+        0x37 | 0x36 => K_CG_EVENT_FLAG_MASK_COMMAND,
+        0x38 | 0x3C => K_CG_EVENT_FLAG_MASK_SHIFT,
+        0x3A | 0x3D => K_CG_EVENT_FLAG_MASK_ALTERNATE,
+        0x3B | 0x3E => K_CG_EVENT_FLAG_MASK_CONTROL,
+        _ => 0,
     }
 }
 
@@ -518,6 +578,8 @@ fn list_windows_native() -> Vec<MacWindowRecord> {
         return Vec::new();
     };
     let mut windows = Vec::new();
+    let ax_trusted = unsafe { AXIsProcessTrusted() };
+    let mut ax_title_cache: HashMap<i32, HashMap<u32, String>> = HashMap::new();
     unsafe {
         if CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() {
             return windows;
@@ -539,22 +601,30 @@ fn list_windows_native() -> Vec<MacWindowRecord> {
             }
             let app = cf_to_string(dict_get(dict, "kCGWindowOwnerName")).unwrap_or_default();
             let mut title = cf_to_string(dict_get(dict, "kCGWindowName")).unwrap_or_default();
-            if title.is_empty() && AXIsProcessTrusted() {
-                if let Some(app_elem) = CfRef::from_owned(AXUIElementCreateApplication(pid)) {
-                    if let Some(win_arr) = ax_copy_attr(app_elem.as_ptr(), "AXWindows") {
-                        if CFGetTypeID(win_arr.as_ptr()) == CFArrayGetTypeID() {
-                            let wcount = CFArrayGetCount(win_arr.as_ptr());
-                            for wi in 0..wcount {
-                                let wptr = CFArrayGetValueAtIndex(win_arr.as_ptr(), wi);
-                                if ax_window_id(wptr) == Some(id) {
-                                    if let Some(ax_t) = ax_attr_string(wptr, "AXTitle") {
-                                        title = ax_t;
+            if title.is_empty() && ax_trusted {
+                let per_pid = ax_title_cache.entry(pid).or_insert_with(|| {
+                    let mut map = HashMap::new();
+                    if let Some(app_elem) = CfRef::from_owned(AXUIElementCreateApplication(pid)) {
+                        if let Some(win_arr) = ax_copy_attr(app_elem.as_ptr(), "AXWindows") {
+                            if CFGetTypeID(win_arr.as_ptr()) == CFArrayGetTypeID() {
+                                let wcount = CFArrayGetCount(win_arr.as_ptr());
+                                for wi in 0..wcount {
+                                    let wptr = CFArrayGetValueAtIndex(win_arr.as_ptr(), wi);
+                                    if let (Some(wid), Some(ax_t)) =
+                                        (ax_window_id(wptr), ax_attr_string(wptr, "AXTitle"))
+                                    {
+                                        if !ax_t.is_empty() {
+                                            map.insert(wid, ax_t);
+                                        }
                                     }
-                                    break;
                                 }
                             }
                         }
                     }
+                    map
+                });
+                if let Some(ax_t) = per_pid.get(&id) {
+                    title = ax_t.clone();
                 }
             }
             let bounds_dict = dict_get(dict, "kCGWindowBounds");
@@ -712,10 +782,12 @@ fn walk_ax_tree(
         }
         let raw_role = ax_attr_string(node.as_ptr(), "AXRole").unwrap_or_else(|| "AXUnknown".into());
         let role = normalize_ax_role(&raw_role);
+        let subrole = ax_attr_string(node.as_ptr(), "AXSubrole").filter(|s| !s.is_empty());
         let title = ax_attr_string(node.as_ptr(), "AXTitle");
         let desc = ax_attr_string(node.as_ptr(), "AXDescription");
         let label = ax_attr_string(node.as_ptr(), "AXLabel");
-        let value = ax_attr_string(node.as_ptr(), "AXValue");
+        let value = ax_attr_value_json(node.as_ptr(), "AXValue");
+        let placeholder = ax_attr_string(node.as_ptr(), "AXPlaceholderValue").filter(|s| !s.is_empty());
         let name = title
             .filter(|s| !s.is_empty())
             .or_else(|| desc.filter(|s| !s.is_empty()))
@@ -724,11 +796,17 @@ fn walk_ax_tree(
         let bounds = ax_attr_bounds(node.as_ptr());
         let enabled = ax_attr_bool(node.as_ptr(), "AXEnabled").unwrap_or(true);
         let focused = ax_attr_bool(node.as_ptr(), "AXFocused").unwrap_or(false);
+        let selected = ax_attr_bool(node.as_ptr(), "AXSelected");
         let actions = ax_action_names(node.as_ptr());
 
+        let has_value = match &value {
+            Value::Null => false,
+            Value::String(s) => !s.is_empty(),
+            _ => true,
+        };
         let interesting = depth == 0
             || !name.is_empty()
-            || value.as_ref().is_some_and(|v| !v.is_empty())
+            || has_value
             || !actions.is_empty()
             || matches!(
                 role.as_str(),
@@ -757,7 +835,7 @@ fn walk_ax_tree(
                     "height": h.round() as i64,
                 })
             });
-            json_nodes.push(json!({
+            let mut node_obj = json!({
                 "index": idx,
                 "ref": format!("e{idx}"),
                 "role": role,
@@ -769,7 +847,19 @@ fn walk_ax_tree(
                 "focused": focused,
                 "actions": actions,
                 "depth": depth,
-            }));
+            });
+            if let Some(map) = node_obj.as_object_mut() {
+                if let Some(sr) = subrole {
+                    map.insert("subrole".to_string(), Value::String(sr));
+                }
+                if let Some(ph) = placeholder {
+                    map.insert("placeholder".to_string(), Value::String(ph));
+                }
+                if let Some(sel) = selected {
+                    map.insert("selected".to_string(), Value::Bool(sel));
+                }
+            }
+            json_nodes.push(node_obj);
             cached.push(CachedAxElement {
                 index: idx,
                 element: node.clone(),
@@ -804,7 +894,14 @@ fn walk_ax_tree(
 // CoreGraphics Mouse & Keyboard Synthesis
 // ---------------------------------------------------------------------------
 
-fn post_mouse_event(event_type: u32, button: u32, x: f64, y: f64, click_state: i64) -> Result<(), String> {
+fn post_mouse_event_with_flags(
+    event_type: u32,
+    button: u32,
+    x: f64,
+    y: f64,
+    click_state: i64,
+    flags: u64,
+) -> Result<(), String> {
     let pt = CGPoint { x, y };
     unsafe {
         let ev = CGEventCreateMouseEvent(ptr::null(), event_type, pt, button);
@@ -814,10 +911,17 @@ fn post_mouse_event(event_type: u32, button: u32, x: f64, y: f64, click_state: i
         if click_state > 0 {
             CGEventSetIntegerValueField(ev, K_CG_MOUSE_EVENT_CLICK_STATE, click_state);
         }
+        if flags != 0 {
+            CGEventSetFlags(ev, flags);
+        }
         CGEventPost(K_CG_HID_EVENT_TAP, ev);
         CFRelease(ev as CFTypeRef);
     }
     Ok(())
+}
+
+fn post_mouse_event(event_type: u32, button: u32, x: f64, y: f64, click_state: i64) -> Result<(), String> {
+    post_mouse_event_with_flags(event_type, button, x, y, click_state, 0)
 }
 
 fn button_spec(button: &str) -> (u32, u32, u32, u32) {
@@ -926,27 +1030,96 @@ fn post_key_event(keycode: u16, flags: u64, key_down: bool) -> Result<(), String
     Ok(())
 }
 
-fn send_unicode_text_native(text: &str) -> Result<(), String> {
-    let utf16: Vec<u16> = text.encode_utf16().collect();
-    // CGEventKeyboardSetUnicodeString safely supports chunks up to ~20 UTF-16 code units.
-    for chunk in utf16.chunks(16) {
-        unsafe {
-            let down = CGEventCreateKeyboardEvent(ptr::null(), 0, true);
-            if down.is_null() {
-                return Err("CGEventCreateKeyboardEvent (down) failed".to_string());
-            }
-            CGEventKeyboardSetUnicodeString(down, chunk.len(), chunk.as_ptr());
-            CGEventPost(K_CG_HID_EVENT_TAP, down);
-            CFRelease(down as CFTypeRef);
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TypeSegment<'a> {
+    Text(&'a str),
+    Return,
+    Tab,
+}
 
-            let up = CGEventCreateKeyboardEvent(ptr::null(), 0, false);
-            if !up.is_null() {
-                CGEventKeyboardSetUnicodeString(up, chunk.len(), chunk.as_ptr());
-                CGEventPost(K_CG_HID_EVENT_TAP, up);
-                CFRelease(up as CFTypeRef);
+pub(crate) fn split_type_segments(text: &str) -> Vec<TypeSegment<'_>> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                if i > start {
+                    out.push(TypeSegment::Text(&text[start..i]));
+                }
+                out.push(TypeSegment::Return);
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                start = i;
+            }
+            b'\n' => {
+                if i > start {
+                    out.push(TypeSegment::Text(&text[start..i]));
+                }
+                out.push(TypeSegment::Return);
+                i += 1;
+                start = i;
+            }
+            b'\t' => {
+                if i > start {
+                    out.push(TypeSegment::Text(&text[start..i]));
+                }
+                out.push(TypeSegment::Tab);
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    if start < bytes.len() {
+        out.push(TypeSegment::Text(&text[start..]));
+    }
+    out
+}
+
+fn send_unicode_text_native(text: &str) -> Result<(), String> {
+    for seg in split_type_segments(text) {
+        match seg {
+            TypeSegment::Return => {
+                post_key_event(0x24, 0, true)?;
+                std::thread::sleep(Duration::from_millis(8));
+                post_key_event(0x24, 0, false)?;
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            TypeSegment::Tab => {
+                post_key_event(0x30, 0, true)?;
+                std::thread::sleep(Duration::from_millis(8));
+                post_key_event(0x30, 0, false)?;
+                std::thread::sleep(Duration::from_millis(8));
+            }
+            TypeSegment::Text(slice) => {
+                let utf16: Vec<u16> = slice.encode_utf16().collect();
+                // CGEventKeyboardSetUnicodeString safely supports chunks up to ~20 UTF-16 code units.
+                for chunk in utf16.chunks(16) {
+                    unsafe {
+                        let down = CGEventCreateKeyboardEvent(ptr::null(), 0, true);
+                        if down.is_null() {
+                            return Err("CGEventCreateKeyboardEvent (down) failed".to_string());
+                        }
+                        CGEventKeyboardSetUnicodeString(down, chunk.len(), chunk.as_ptr());
+                        CGEventPost(K_CG_HID_EVENT_TAP, down);
+                        CFRelease(down as CFTypeRef);
+
+                        let up = CGEventCreateKeyboardEvent(ptr::null(), 0, false);
+                        if !up.is_null() {
+                            CGEventKeyboardSetUnicodeString(up, chunk.len(), chunk.as_ptr());
+                            CGEventPost(K_CG_HID_EVENT_TAP, up);
+                            CFRelease(up as CFTypeRef);
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(4));
+                }
             }
         }
-        std::thread::sleep(Duration::from_millis(4));
     }
     Ok(())
 }
@@ -1143,6 +1316,7 @@ impl DesktopBackend for MacosDesktopBackend {
                 .map_err(|_| "viewer input lock poisoned".to_string())?;
             let buttons: Vec<String> = guard.held_buttons.drain().collect();
             let keys: Vec<u16> = guard.held_keycodes.drain().collect();
+            guard.held_flags = 0;
             let pos = guard.last_pos;
             (buttons, keys, pos)
         };
@@ -1659,6 +1833,11 @@ impl DesktopBackend for MacosDesktopBackend {
     }
 
     async fn capture_cast_jpeg(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let (w, h, _scale, bytes) = self.capture_cast_frame().await?;
+        Some((w, h, bytes))
+    }
+
+    async fn capture_cast_frame(&self) -> Option<(u32, u32, f32, Vec<u8>)> {
         let screen_ok = tokio::task::spawn_blocking(|| unsafe { CGPreflightScreenCaptureAccess() })
             .await
             .unwrap_or(false);
@@ -1678,10 +1857,52 @@ impl DesktopBackend for MacosDesktopBackend {
             let _ = tokio::fs::remove_file(&tmp_path).await;
             return None;
         }
-        let bytes = tokio::fs::read(&tmp_path).await.ok()?;
+        let scale = self.primary_display_scale().await;
+        let raw_bytes = tokio::fs::read(&tmp_path).await.ok()?;
+        let (raw_w, raw_h) = parse_jpeg_dimensions(&raw_bytes)?;
+
+        // On Retina displays (scale > 1.0), downscale cast frames to logical resolution
+        // via Apple's hardware-accelerated sips/vImage, cutting bandwidth ~4x while keeping
+        // FrameView logical coordinate mapping 1:1 (scale = 1.0).
+        if scale > 1.05 && std::path::Path::new("/usr/bin/sips").exists() {
+            let target_max = ((raw_w.max(raw_h) as f64) / scale).round().max(640.0) as u32;
+            let scaled_path = self.temp_capture_path("jpg");
+            let mut sips = Command::new("/usr/bin/sips");
+            sips.args([
+                "-Z",
+                &target_max.to_string(),
+                "-s",
+                "formatOptions",
+                "60",
+            ])
+            .arg(&tmp_path)
+            .arg("--out")
+            .arg(&scaled_path)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+            if let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(3), sips.status()).await {
+                if status.success() {
+                    if let Ok(scaled_bytes) = tokio::fs::read(&scaled_path).await {
+                        let _ = tokio::fs::remove_file(&tmp_path).await;
+                        let _ = tokio::fs::remove_file(&scaled_path).await;
+                        if let Some((sw, sh)) = parse_jpeg_dimensions(&scaled_bytes) {
+                            let logical_w = (raw_w as f64) / scale;
+                            let eff_scale = if logical_w > 0.0 {
+                                ((sw as f64) / logical_w) as f32
+                            } else {
+                                1.0
+                            };
+                            return Some((sw, sh, eff_scale, scaled_bytes));
+                        }
+                    }
+                }
+            }
+            let _ = tokio::fs::remove_file(&scaled_path).await;
+        }
+
         let _ = tokio::fs::remove_file(&tmp_path).await;
-        let (w, h) = parse_jpeg_dimensions(&bytes)?;
-        Some((w, h, bytes))
+        Some((raw_w, raw_h, scale as f32, raw_bytes))
     }
 
     async fn clipboard(&self, args: &Map<String, Value>) -> Result<Value, String> {
@@ -1745,20 +1966,27 @@ impl DesktopBackend for MacosDesktopBackend {
             "move" => {
                 let x = coord_i32(obj.get("x")).unwrap_or(0) as f64;
                 let y = coord_i32(obj.get("y")).unwrap_or(0) as f64;
-                let held_btn = {
+                let (held_btn, flags) = {
                     let mut guard = self
                         .viewer_input
                         .lock()
                         .map_err(|_| "viewer input lock poisoned".to_string())?;
                     guard.last_pos = (x, y);
-                    guard.held_buttons.iter().next().cloned()
+                    (guard.held_buttons.iter().next().cloned(), guard.held_flags)
                 };
                 tokio::task::spawn_blocking(move || {
                     if let Some(btn) = held_btn {
                         let (cg_btn, _, _, drag_ty) = button_spec(&btn);
-                        post_mouse_event(drag_ty, cg_btn, x, y, 0)
+                        post_mouse_event_with_flags(drag_ty, cg_btn, x, y, 0, flags)
                     } else {
-                        post_mouse_event(K_CG_EVENT_MOUSE_MOVED, K_CG_MOUSE_BUTTON_LEFT, x, y, 0)
+                        post_mouse_event_with_flags(
+                            K_CG_EVENT_MOUSE_MOVED,
+                            K_CG_MOUSE_BUTTON_LEFT,
+                            x,
+                            y,
+                            0,
+                            flags,
+                        )
                     }
                 })
                 .await
@@ -1773,17 +2001,18 @@ impl DesktopBackend for MacosDesktopBackend {
                     .and_then(Value::as_str)
                     .unwrap_or("left")
                     .to_string();
-                {
+                let flags = {
                     let mut guard = self
                         .viewer_input
                         .lock()
                         .map_err(|_| "viewer input lock poisoned".to_string())?;
                     guard.last_pos = (x, y);
                     guard.held_buttons.insert(button.clone());
-                }
+                    guard.held_flags
+                };
                 tokio::task::spawn_blocking(move || {
                     let (cg_btn, down_ty, _, _) = button_spec(&button);
-                    post_mouse_event(down_ty, cg_btn, x, y, 1)
+                    post_mouse_event_with_flags(down_ty, cg_btn, x, y, 1, flags)
                 })
                 .await
                 .map_err(|e| format!("viewer down failed: {e}"))??;
@@ -1797,17 +2026,18 @@ impl DesktopBackend for MacosDesktopBackend {
                     .and_then(Value::as_str)
                     .unwrap_or("left")
                     .to_string();
-                {
+                let flags = {
                     let mut guard = self
                         .viewer_input
                         .lock()
                         .map_err(|_| "viewer input lock poisoned".to_string())?;
                     guard.last_pos = (x, y);
                     guard.held_buttons.remove(&button);
-                }
+                    guard.held_flags
+                };
                 tokio::task::spawn_blocking(move || {
                     let (cg_btn, _, up_ty, _) = button_spec(&button);
-                    post_mouse_event(up_ty, cg_btn, x, y, 1)
+                    post_mouse_event_with_flags(up_ty, cg_btn, x, y, 1, flags)
                 })
                 .await
                 .map_err(|e| format!("viewer up failed: {e}"))??;
@@ -1833,7 +2063,7 @@ impl DesktopBackend for MacosDesktopBackend {
                     .or_else(|| obj.get("key").and_then(Value::as_str).and_then(map_macos_keycode))
                     .ok_or_else(|| format!("unsupported macOS viewer key: {key_name}"))?;
                 let is_down = kind == "keyDown";
-                {
+                let flags = {
                     let mut guard = self
                         .viewer_input
                         .lock()
@@ -1843,8 +2073,10 @@ impl DesktopBackend for MacosDesktopBackend {
                     } else {
                         guard.held_keycodes.remove(&keycode);
                     }
-                }
-                tokio::task::spawn_blocking(move || post_key_event(keycode, 0, is_down))
+                    guard.update_modifier(keycode, is_down);
+                    guard.held_flags
+                };
+                tokio::task::spawn_blocking(move || post_key_event(keycode, flags, is_down))
                     .await
                     .map_err(|e| format!("viewer {kind} failed: {e}"))??;
                 Ok(json!({ "ok": true }))
@@ -1888,5 +2120,38 @@ mod tests {
         let (code, flags) = parse_key_combo("Cmd+Shift+p").unwrap();
         assert_eq!(code, 0x23);
         assert_eq!(flags, K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_SHIFT);
+    }
+
+    #[test]
+    fn splits_type_text_control_characters() {
+        assert_eq!(
+            split_type_segments("hello\tworld\nline2\r\nend"),
+            vec![
+                TypeSegment::Text("hello"),
+                TypeSegment::Tab,
+                TypeSegment::Text("world"),
+                TypeSegment::Return,
+                TypeSegment::Text("line2"),
+                TypeSegment::Return,
+                TypeSegment::Text("end"),
+            ]
+        );
+    }
+
+    #[test]
+    fn tracks_viewer_modifier_flags() {
+        let mut input = MacViewerInput::default();
+        input.held_keycodes.insert(0x37); // Left Cmd
+        input.update_modifier(0x37, true);
+        assert_eq!(input.held_flags, K_CG_EVENT_FLAG_MASK_COMMAND);
+        input.held_keycodes.insert(0x38); // Left Shift
+        input.update_modifier(0x38, true);
+        assert_eq!(
+            input.held_flags,
+            K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_SHIFT
+        );
+        input.held_keycodes.remove(&0x37);
+        input.update_modifier(0x37, false);
+        assert_eq!(input.held_flags, K_CG_EVENT_FLAG_MASK_SHIFT);
     }
 }

@@ -199,9 +199,9 @@ async fn dispatch_op(
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 while casting_flag.load(Ordering::SeqCst) {
                     interval.tick().await;
-                    if let Some((w, h, jpeg)) = backend_ref.capture_cast_jpeg().await {
+                    if let Some((w, h, frame_scale, jpeg)) = backend_ref.capture_cast_frame().await {
                         if let Ok(packet) =
-                            encode_frame(w, h, scale as f32, FRAME_ENCODING_JPEG, &jpeg)
+                            encode_frame(w, h, frame_scale, FRAME_ENCODING_JPEG, &jpeg)
                         {
                             let mut locked = out_writer.lock().await;
                             if write_packet(&mut *locked, &packet).await.is_err() {
