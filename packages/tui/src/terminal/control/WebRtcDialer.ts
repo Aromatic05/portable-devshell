@@ -222,7 +222,7 @@ function spawnBridgeSession(
         while (buffer.length >= 4) {
             const frameLen = buffer.readUInt32BE(0);
             if (frameLen === 0 || frameLen > MAX_FRAME_BYTES) {
-                cleanup();
+                failAll(new Error("Invalid WebRTC bridge frame length."));
                 return;
             }
             if (buffer.length < 4 + frameLen) break;
@@ -253,6 +253,9 @@ function spawnBridgeSession(
                 } else if (event.event === "answer" && event.sdp !== undefined) {
                     resolveAnswer(event.sdp);
                 } else if (event.event === "open") {
+                    // Dial phase is complete: detach the dial-phase AbortSignal so
+                    // aborting a single caller/terminal later never kills an active channel.
+                    signal?.removeEventListener("abort", onAbort);
                     channel = new BridgeDataChannel(
                         async (data) => {
                             const idBuf = Buffer.from(sessionId, "utf8");
@@ -344,25 +347,24 @@ export function createWorkerBridgePeerDialer(
                         session.cleanup();
                         throw new Error("WebRTC bridge answer aborted.");
                     }
-                    const onAbort = () => session.cleanup();
-                    signal?.addEventListener("abort", onAbort, { once: true });
-                    try {
-                        writeBridgeFrame(
-                            session.child,
-                            KIND_CTRL_IN,
-                            Buffer.from(
-                                JSON.stringify({
-                                    op: "answer",
-                                    sdp: answerSdp,
-                                    sessionId: session.sessionId,
-                                }),
-                                "utf8",
-                            ),
-                        );
-                        return await session.openPromise;
-                    } finally {
-                        signal?.removeEventListener("abort", onAbort);
-                    }
+                    writeBridgeFrame(
+                        session.child,
+                        KIND_CTRL_IN,
+                        Buffer.from(
+                            JSON.stringify({
+                                op: "answer",
+                                sdp: answerSdp,
+                                sessionId: session.sessionId,
+                            }),
+                            "utf8",
+                        ),
+                    );
+                    return await awaitWithAbort(
+                        session.openPromise,
+                        signal,
+                        "WebRTC bridge answer aborted.",
+                        () => session.cleanup(),
+                    );
                 },
                 abort() {
                     session.cleanup();
@@ -401,13 +403,12 @@ export function createWorkerBridgePeerDialer(
                         session.cleanup();
                         throw new Error("WebRTC bridge accept aborted.");
                     }
-                    const onAbort = () => session.cleanup();
-                    signal?.addEventListener("abort", onAbort, { once: true });
-                    try {
-                        return await session.openPromise;
-                    } finally {
-                        signal?.removeEventListener("abort", onAbort);
-                    }
+                    return await awaitWithAbort(
+                        session.openPromise,
+                        signal,
+                        "WebRTC bridge accept aborted.",
+                        () => session.cleanup(),
+                    );
                 },
                 abort() {
                     session.cleanup();
@@ -505,7 +506,7 @@ export function createPeerRoutedTerminalDialer(
         const seqOffset =
             activeGrantScope?.seqOffset ?? resolvedScope?.seqOffset;
         const transport = createTerminalTransport(options.endpoint, targetHost);
-        return await Promise.race([
+        return await attachWithAbort(
             transport.attach({
                 fromSeq: input.fromSeq,
                 generation: input.generation,
@@ -513,18 +514,9 @@ export function createPeerRoutedTerminalDialer(
                 takeover: input.takeover,
                 terminalId: input.terminalId,
             }),
-            new Promise<never>((_resolve, reject) => {
-                if (input.signal.aborted) {
-                    reject(new Error("Peer-routed terminal attach aborted."));
-                    return;
-                }
-                input.signal.addEventListener(
-                    "abort",
-                    () => reject(new Error("Peer-routed terminal attach aborted.")),
-                    { once: true },
-                );
-            }),
-        ]);
+            input.signal,
+            "Peer-routed terminal attach aborted.",
+        );
     };
 }
 
@@ -563,25 +555,16 @@ export function createTuiWebRtcDialer(
                 role: "opener",
             });
             const transport = createTerminalTransport(endpoint, options.instance);
-            const attachment = await Promise.race([
+            const attachment = await attachWithAbort(
                 transport.attach({
                     fromSeq: input.fromSeq,
                     generation: input.generation,
                     takeover: input.takeover,
                     terminalId: input.terminalId,
                 }),
-                new Promise<never>((_resolve, reject) => {
-                    if (input.signal.aborted) {
-                        reject(new Error("TUI WebRTC attach aborted."));
-                        return;
-                    }
-                    input.signal.addEventListener(
-                        "abort",
-                        () => reject(new Error("TUI WebRTC attach aborted.")),
-                        { once: true },
-                    );
-                }),
-            ]);
+                input.signal,
+                "TUI WebRTC attach aborted.",
+            );
             return {
                 ack: (identity, throughSeq) => attachment.ack(identity, throughSeq),
                 close: () => {
@@ -606,6 +589,57 @@ export function createTuiWebRtcDialer(
             throw error;
         }
     };
+}
+
+function awaitWithAbort<T>(
+    promise: Promise<T>,
+    signal: AbortSignal | undefined,
+    message: string,
+    onAbort?: () => void,
+): Promise<T> {
+    if (signal === undefined) return promise;
+    if (signal.aborted) {
+        onAbort?.();
+        return Promise.reject(new Error(message));
+    }
+    return new Promise<T>((resolve, reject) => {
+        const handleAbort = () => {
+            onAbort?.();
+            reject(new Error(message));
+        };
+        signal.addEventListener("abort", handleAbort, { once: true });
+        promise.then(
+            (value) => {
+                signal.removeEventListener("abort", handleAbort);
+                resolve(value);
+            },
+            (error) => {
+                signal.removeEventListener("abort", handleAbort);
+                reject(error);
+            },
+        );
+    });
+}
+
+async function attachWithAbort<T extends { close(): void }>(
+    attachPromise: Promise<T>,
+    signal: AbortSignal,
+    message: string,
+): Promise<T> {
+    let aborted = false;
+    try {
+        return await awaitWithAbort(attachPromise, signal, message, () => {
+            aborted = true;
+        });
+    } catch (error) {
+        if (aborted) {
+            void attachPromise.then(
+                (attachment) => attachment.close(),
+                () => undefined,
+            );
+        }
+        throw error;
+    }
 }
 
 function writeBridgeFrame(child: BridgeChild, kind: number, payload: Buffer): void {

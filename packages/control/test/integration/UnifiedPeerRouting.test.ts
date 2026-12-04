@@ -189,13 +189,21 @@ test(
         });
 
         // 2. Upgrade to direct Peer Route via Control + real UDP/DTLS + mutual HMAC auth.
+        const dialAbort = new AbortController();
         const status = await tuiPeerMgr.ensurePeer("alpha-worker", {
             allowedPorts: ["terminal"],
             metadata: { terminalId: "t-1" },
+            signal: dialAbort.signal,
         });
         assert.equal(status.state, "active", `expected active, got ${JSON.stringify(status)}`);
         assert.equal(status.mode, "direct");
         assert.ok(status.grantId);
+
+        // Aborting the dial-phase AbortSignal after DataChannel open MUST NOT
+        // tear down the established shared WebRTC bridge channel.
+        dialAbort.abort(new Error("initiating terminal closed"));
+        await new Promise((r) => setTimeout(r, 25));
+        assert.equal(tui.hasPeer("alpha-worker"), true);
 
         // 3. RPC and Stream now route directly over the verified UDP/DTLS Peer Route.
         assert.deepEqual(await tuiTermRpc.request("pingTerminal", {}), {
