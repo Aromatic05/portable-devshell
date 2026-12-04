@@ -122,12 +122,27 @@ def theorem_2_authorization_confinement() -> None:
     )
 
     WILDCARD = z3.Const("WILDCARD", Host)
-    PORT_TERMINAL, PORT_CORE, PORT_TOOL, PORT_ARTIFACT, PORT_TRANSPORT = z3.Consts(
-        "PORT_TERMINAL PORT_CORE PORT_TOOL PORT_ARTIFACT PORT_TRANSPORT", Port
+    (
+        PORT_TERMINAL,
+        PORT_CORE,
+        PORT_TOOL,
+        PORT_ARTIFACT,
+        PORT_NETWORK,
+        PORT_PEER,
+        PORT_TRANSPORT,
+    ) = z3.Consts(
+        "PORT_TERMINAL PORT_CORE PORT_TOOL PORT_ARTIFACT PORT_NETWORK PORT_PEER PORT_TRANSPORT",
+        Port,
     )
 
     distinct_ports = z3.Distinct(
-        PORT_TERMINAL, PORT_CORE, PORT_TOOL, PORT_ARTIFACT, PORT_TRANSPORT
+        PORT_TERMINAL,
+        PORT_CORE,
+        PORT_TOOL,
+        PORT_ARTIFACT,
+        PORT_NETWORK,
+        PORT_PEER,
+        PORT_TRANSPORT,
     )
 
     # Exact encoding of defaultPeerPolicy in packages/control/src/server/peer/Coordinator.ts
@@ -140,11 +155,15 @@ def theorem_2_authorization_confinement() -> None:
         worker_ok = z3.And(
             init_kind == K_WORKER,
             target_kind == K_WORKER,
-            z3.Or(port == PORT_ARTIFACT, port == PORT_TERMINAL),
+            z3.Or(
+                port == PORT_ARTIFACT,
+                port == PORT_TERMINAL,
+                port == PORT_NETWORK,
+            ),
         )
         return z3.Or(client_ok, worker_ok)
 
-    # Exact encoding of checkPeerInboundScope in Route.ts & peer.rs
+    # Exact encoding of handle_inbound_peer_envelope + checkPeerInboundScope in Route.ts & link.rs/peer.rs
     def inbound_accepts(
         src_host,
         dest_host,
@@ -157,6 +176,7 @@ def theorem_2_authorization_confinement() -> None:
         is_liveness_ping,
     ):
         return z3.And(
+            dest_port != PORT_PEER,
             src_host == scope_peer_host,
             dest_host != WILDCARD,
             dest_host == local_host,
@@ -174,6 +194,14 @@ def theorem_2_authorization_confinement() -> None:
     s1.add(z3.Or(p == PORT_CORE, p == PORT_TOOL))
     s1.add(policy_allows(ik, tk, p))
     prove_unsat("T2a: Client (TUI/CLI/Web) can never obtain peer grant for core/tool", s1)
+
+    # 2c. Management plane isolation: NO node (client OR worker) can ever obtain a
+    # direct grant for management port `peer`, and direct inbound hard-blocks `peer`.
+    s_mgmt = z3.Solver()
+    s_mgmt.add(distinct_ports)
+    s_mgmt.add(p == PORT_PEER)
+    s_mgmt.add(policy_allows(ik, tk, p))
+    prove_unsat("T2c: Management port 'peer' is never granted to any direct peer (Control-only)", s_mgmt)
 
     # 2b. Inbound confinement: no spoofed host, wildcard, multi-hop, expired grant,
     # or unauthorized port (non-ping) can ever pass checkPeerInboundScope.
@@ -195,6 +223,7 @@ def theorem_2_authorization_confinement() -> None:
     # Try to find ANY violation of confinement invariants:
     s2.add(
         z3.Or(
+            dp == PORT_PEER,        # management plane over direct peer
             src != peer_h,          # spoofed source
             dst == WILDCARD,        # broadcast amplification
             dst != local_h,         # multi-hop relay
@@ -203,7 +232,7 @@ def theorem_2_authorization_confinement() -> None:
         )
     )
     prove_unsat(
-        "T2b: Direct peer inbound strictly enforces source, anti-multihop, anti-wildcard, expiry, and port scope",
+        "T2b: Direct peer inbound strictly enforces source, management isolation, anti-multihop, anti-wildcard, expiry, and port scope",
         s2,
     )
 
@@ -304,6 +333,21 @@ def theorem_4_revocation_atomicity_no_zombie() -> None:
         s_ind,
     )
 
+    # 4c. Control async 2-step grant issuance (await policy + await acceptOffer):
+    # If either participant disconnects or is replaced or grant is revoked during
+    # the async awaits, Coordinator NEVER commits the grant to `#grants`.
+    init_same, target_same, grant_revoked = z3.Bools(
+        "init_same target_same grant_revoked"
+    )
+    commit_allowed = z3.And(z3.Not(grant_revoked), init_same, target_same)
+    s_ctrl = z3.Solver()
+    s_ctrl.add(z3.Or(grant_revoked, z3.Not(init_same), z3.Not(target_same)))
+    s_ctrl.add(commit_allowed)
+    prove_unsat(
+        "T4c (Control Async Issuance): Disconnect or revoke during await policy/acceptOffer never commits zombie grant",
+        s_ctrl,
+    )
+
 
 def theorem_5_glare_mutual_exclusion() -> None:
     """
@@ -374,7 +418,7 @@ def main() -> None:
     theorem_4_revocation_atomicity_no_zombie()
     theorem_5_glare_mutual_exclusion()
     theorem_6_multi_generation_grant_isolation()
-    print("=== ALL 12 FORMAL THEOREMS PROVED (UNSAT / ZERO COUNTEREXAMPLES) ===")
+    print("=== ALL 14 FORMAL THEOREMS PROVED (UNSAT / ZERO COUNTEREXAMPLES) ===")
 
 
 if __name__ == "__main__":

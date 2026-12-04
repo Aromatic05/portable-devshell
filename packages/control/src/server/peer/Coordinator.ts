@@ -83,11 +83,12 @@ export interface PeerCoordinatorOptions {
 
 const DEFAULT_GRANT_TTL_MS = 10 * 60_000;
 const CLIENT_ALLOWED_DIRECT_PORTS = new Set<PortName>(["terminal"]);
+// Data-plane ports only; the `peer` management port is strictly restricted to
+// the authenticated Control Gateway and is never granted to direct peers.
 const WORKER_ALLOWED_DIRECT_PORTS = new Set<PortName>([
     "artifact",
     "terminal",
     "network",
-    "peer",
 ]);
 
 export function defaultPeerPolicy(input: {
@@ -126,6 +127,11 @@ export function defaultPeerPolicy(input: {
 export class PeerCoordinator {
     readonly #nodes = new Map<Host, PeerNodeEntry>();
     readonly #grants = new Map<string, PeerGrant>();
+    readonly #pendingGrants = new Map<
+        string,
+        { readonly initiatorHost: Host; readonly targetHost: Host }
+    >();
+    readonly #revokedGrants = new Set<string>();
     readonly #inflightPairs = new Map<string, Host>();
     readonly #audit: PeerAuditEvent[] = [];
     readonly #defaultTtlMs: number;
@@ -270,9 +276,19 @@ export class PeerCoordinator {
         }
 
         this.#inflightPairs.set(key, request.initiatorHost);
+        const grantId = randomUUID();
         try {
+            // Re-verify node liveness after async policy evaluation.
+            if (
+                this.#nodes.get(request.initiatorHost) !== initiator ||
+                this.#nodes.get(request.targetHost) !== target
+            ) {
+                throw new Error(
+                    "Peer node disconnected or was replaced during policy evaluation.",
+                );
+            }
             const grant: PeerGrant = {
-                grantId: randomUUID(),
+                grantId,
                 initiatorHost: request.initiatorHost,
                 targetHost: request.targetHost,
                 allowedPorts: [...decision.allowedPorts],
@@ -282,11 +298,37 @@ export class PeerCoordinator {
                     ? {}
                     : { metadata: decision.metadata }),
             };
+            this.#pendingGrants.set(grantId, {
+                initiatorHost: grant.initiatorHost,
+                targetHost: grant.targetHost,
+            });
             const accepted = await target.acceptOffer(
                 grant,
                 request.offerSdp,
                 request.signal,
             );
+            // Re-verify after async target.acceptOffer: if either node
+            // disconnected/replaced or this grant was revoked mid-flight,
+            // do NOT register it and immediately clean up target.
+            if (
+                this.#revokedGrants.has(grantId) ||
+                this.#nodes.get(request.initiatorHost) !== initiator ||
+                this.#nodes.get(request.targetHost) !== target
+            ) {
+                this.#markRevoked(grantId);
+                try {
+                    const res = target.revokeGrant?.(
+                        grantId,
+                        "Peer grant invalidated during issuance.",
+                    );
+                    if (res instanceof Promise) void res.catch(() => undefined);
+                } catch {
+                    // Best-effort cleanup.
+                }
+                throw new Error(
+                    `Peer grant ${grantId} invalidated because a participant disconnected or revoked during issuance.`,
+                );
+            }
             this.#grants.set(grant.grantId, grant);
             this.#recordAudit({
                 event: "peer.grant.issued",
@@ -297,6 +339,7 @@ export class PeerCoordinator {
             });
             return { grant, answerSdp: accepted.answerSdp };
         } finally {
+            this.#pendingGrants.delete(grantId);
             if (this.#inflightPairs.get(key) === request.initiatorHost) {
                 this.#inflightPairs.delete(key);
             }
@@ -304,6 +347,19 @@ export class PeerCoordinator {
     }
 
     revokeGrant(grantId: string, reason = "Revoked by Control."): boolean {
+        this.#markRevoked(grantId);
+        const pending = this.#pendingGrants.get(grantId);
+        if (pending !== undefined) {
+            this.#pendingGrants.delete(grantId);
+            this.#notifyHostsRevoked(
+                grantId,
+                pending.initiatorHost,
+                pending.targetHost,
+                undefined,
+                reason,
+            );
+            return true;
+        }
         const grant = this.#grants.get(grantId);
         if (grant === undefined) return false;
         this.#grants.delete(grantId);
@@ -313,8 +369,23 @@ export class PeerCoordinator {
 
     revokeByHost(host: Host, reason = "Peer host disconnected."): number {
         let count = 0;
+        for (const [grantId, pending] of [...this.#pendingGrants]) {
+            if (pending.initiatorHost === host || pending.targetHost === host) {
+                this.#markRevoked(grantId);
+                this.#pendingGrants.delete(grantId);
+                this.#notifyHostsRevoked(
+                    grantId,
+                    pending.initiatorHost,
+                    pending.targetHost,
+                    undefined,
+                    reason,
+                );
+                count++;
+            }
+        }
         for (const [grantId, grant] of [...this.#grants]) {
             if (grant.initiatorHost === host || grant.targetHost === host) {
+                this.#markRevoked(grantId);
                 this.#grants.delete(grantId);
                 this.#notifyRevoked(grant, reason);
                 count++;
@@ -406,19 +477,35 @@ export class PeerCoordinator {
     }
 
     #notifyRevoked(grant: PeerGrant, reason: string): void {
+        this.#notifyHostsRevoked(
+            grant.grantId,
+            grant.initiatorHost,
+            grant.targetHost,
+            grant.allowedPorts,
+            reason,
+        );
+    }
+
+    #notifyHostsRevoked(
+        grantId: string,
+        initiatorHost: Host,
+        targetHost: Host,
+        ports: readonly PortName[] | undefined,
+        reason: string,
+    ): void {
         this.#recordAudit({
             event: "peer.grant.revoked",
-            grantId: grant.grantId,
-            initiatorHost: grant.initiatorHost,
-            targetHost: grant.targetHost,
-            ports: grant.allowedPorts,
+            grantId,
+            initiatorHost,
+            targetHost,
+            ...(ports === undefined ? {} : { ports }),
             reason,
         });
-        for (const host of [grant.initiatorHost, grant.targetHost]) {
+        for (const host of [initiatorHost, targetHost]) {
             const node = this.#nodes.get(host);
             if (node?.revokeGrant !== undefined) {
                 try {
-                    const result = node.revokeGrant(grant.grantId, reason);
+                    const result = node.revokeGrant(grantId, reason);
                     if (result instanceof Promise) {
                         void result.catch(() => undefined);
                     }
@@ -426,6 +513,14 @@ export class PeerCoordinator {
                     // Best-effort notification.
                 }
             }
+        }
+    }
+
+    #markRevoked(grantId: string): void {
+        this.#revokedGrants.add(grantId);
+        if (this.#revokedGrants.size > 1000) {
+            const oldest = this.#revokedGrants.values().next().value;
+            if (oldest !== undefined) this.#revokedGrants.delete(oldest);
         }
     }
 

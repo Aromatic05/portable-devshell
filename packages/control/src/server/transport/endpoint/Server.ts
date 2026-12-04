@@ -33,8 +33,17 @@ export interface ControlTransportRouteProvider {
 }
 
 export interface ControlTransportServerOptions {
+    authorizeForward?: (envelope: {
+        readonly source: { readonly host: string; readonly port: string };
+        readonly dest: { readonly host: string; readonly port: string };
+    }) => Promise<boolean> | boolean;
     listeners: readonly ControlTransportListener[];
     onConnectionDetached?: (connectionId: string) => void;
+    onSessionNegotiated?: (session: {
+        readonly connectionId: string;
+        readonly host: string;
+        readonly peer: ControlClientKind;
+    }) => void;
     routes: ControlTransportRouteProvider;
 }
 
@@ -71,11 +80,12 @@ interface ActiveConnection {
 }
 
 export class ControlTransportServer {
-    readonly #endpoint = new Endpoint({ host: "server" });
+    readonly #endpoint: Endpoint;
     readonly #ports = new Map<string, BoundPort>();
     readonly #sessions = new Map<Channel, Map<string, Session>>();
     readonly #connections = new Set<ActiveConnection>();
     readonly #onConnectionDetached: (connectionId: string) => void;
+    readonly #onSessionNegotiated?: ControlTransportServerOptions["onSessionNegotiated"];
     readonly #routes: ControlTransportRouteProvider;
     #unsubscribeRoutes?: () => void;
     #listeners: ControlTransportListener[];
@@ -91,8 +101,15 @@ export class ControlTransportServer {
                 "Control transport server requires at least one listener.",
             );
         this.#listeners = [...options.listeners];
+        this.#endpoint = new Endpoint({
+            host: "server",
+            ...(options.authorizeForward === undefined
+                ? {}
+                : { authorizeForward: options.authorizeForward }),
+        });
         this.#onConnectionDetached =
             options.onConnectionDetached ?? (() => undefined);
+        this.#onSessionNegotiated = options.onSessionNegotiated;
         this.#routes = options.routes;
         this.#syncPorts();
     }
@@ -519,6 +536,11 @@ export class ControlTransportServer {
                     if (ok) {
                         session.peer = pending.peer;
                         session.protocolVersion = pending.protocolVersion;
+                        this.#onSessionNegotiated?.({
+                            connectionId: session.connectionId,
+                            host: rpc.peer.host,
+                            peer: pending.peer,
+                        });
                     }
                     session.pending = undefined;
                 },

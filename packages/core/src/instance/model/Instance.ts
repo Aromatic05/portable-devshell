@@ -150,6 +150,14 @@ export class Instance {
         return this.#worker.execution.artifact;
     }
 
+    /** Underlying Control <-> Worker Endpoint and canonical worker host identity. */
+    get workerTransport(): { readonly endpoint: Endpoint; readonly workerHost: string } {
+        return {
+            endpoint: this.#worker.supervision.endpoint,
+            workerHost: `${this.#config.name}-worker`,
+        };
+    }
+
     openWorkerProcess(input: WorkerExecProcessInput, signal?: AbortSignal) {
         return this.#worker.execution.tunnel.execProcess(input, signal);
     }

@@ -303,4 +303,62 @@ describe("Control PeerCoordinator & ControlGatewayForwarder", () => {
         )) as { revoked: boolean };
         assert.equal(revoked.revoked, true);
     });
+
+    it("denies management port 'peer' to workers and prevents zombie grants on disconnect during async acceptOffer", async () => {
+        const coordinator = new PeerCoordinator();
+        let releaseAccept!: () => void;
+        const acceptGate = new Promise<void>((resolve) => {
+            releaseAccept = resolve;
+        });
+        const revokedIds: string[] = [];
+
+        coordinator.registerNode({
+            host: "worker-a",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+        });
+        coordinator.registerNode({
+            host: "worker-b",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            acceptOffer: async () => {
+                await acceptGate;
+                return { answerSdp: "ans-delayed" };
+            },
+            revokeGrant: (grantId) => {
+                revokedIds.push(grantId);
+            },
+        });
+
+        // P0-2: Worker-to-Worker must NOT be granted management port `peer`.
+        await assert.rejects(
+            () =>
+                coordinator.exchangeOffer({
+                    initiatorHost: "worker-a",
+                    targetHost: "worker-b",
+                    allowedPorts: ["peer"],
+                    offerSdp: "offer-mgmt",
+                }),
+            /denies port\(s\) \[peer\]/i,
+        );
+
+        // P1-5: Disconnect initiator while target.acceptOffer is in flight.
+        const pendingOffer = coordinator.exchangeOffer({
+            initiatorHost: "worker-a",
+            targetHost: "worker-b",
+            allowedPorts: ["artifact"],
+            offerSdp: "offer-race",
+        });
+        // Wait a microtask so exchangeOffer enters target.acceptOffer.
+        await new Promise((r) => setTimeout(r, 10));
+        coordinator.unregisterNode("worker-a", "worker-a disconnected mid-offer");
+        releaseAccept();
+
+        await assert.rejects(
+            () => pendingOffer,
+            /invalidated because a participant disconnected or revoked/i,
+        );
+        assert.equal(coordinator.activeGrants().length, 0);
+        assert.ok(revokedIds.length >= 1, "target must receive cleanup revokeGrant");
+    });
 });

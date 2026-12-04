@@ -1,4 +1,4 @@
-import { EnvelopeCodec } from "../envelope/Codec.js";
+import { EnvelopeCodec, type Envelope } from "../envelope/Codec.js";
 import { FrameProtocol } from "../frame/Protocol.js";
 import { FrameStreamChannel } from "../frame/Stream.js";
 import { Rpc } from "../packet/Rpc.js";
@@ -18,6 +18,8 @@ export interface EndpointOptions {
     readonly preserveAcceptedPeers?: boolean;
     /** Only the acceptor can authorize promotion of an unverified candidate. */
     authorizePeerPromotion?(host: Host, channel: Channel): boolean;
+    /** Optional policy hook invoked whenever this Endpoint forwards an inbound Envelope to another peer/gateway. */
+    authorizeForward?(envelope: Envelope): Promise<boolean> | boolean;
     connectChannel?(signal?: AbortSignal): Promise<Channel>;
     /** Authenticate a newly opened link before releasing regular RPC/stream requests. */
     initializeConnection?(connect: (host: Host, port: PortName) => Connection): Promise<void>;
@@ -48,7 +50,7 @@ export class Endpoint {
 
     constructor(options: EndpointOptions = {}) {
         this.host = options.host ?? createTransportId();
-        this.#route = new Route(this.host);
+        this.#route = new Route(this.host, options.authorizeForward);
         this.#connectChannel = options.connectChannel;
         this.#initializeConnection = options.initializeConnection;
         this.#preserveAcceptedPeers = options.preserveAcceptedPeers ?? false;

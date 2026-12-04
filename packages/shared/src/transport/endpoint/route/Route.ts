@@ -204,6 +204,7 @@ export class Port {
 
 export class Route {
     readonly #localHost?: Host;
+    readonly #authorizeForward?: (envelope: Envelope) => Promise<boolean> | boolean;
     readonly #ports = new Map<Host, Map<PortName, Port>>();
     readonly #peers = new Map<Host, EnvelopeCodec>();
     readonly #incomingCodecs = new WeakMap<Channel, EnvelopeCodec>();
@@ -223,8 +224,12 @@ export class Route {
     }>();
     #gateway?: EnvelopeCodec;
 
-    constructor(localHost?: Host) {
+    constructor(
+        localHost?: Host,
+        authorizeForward?: (envelope: Envelope) => Promise<boolean> | boolean,
+    ) {
         this.#localHost = localHost;
+        this.#authorizeForward = authorizeForward;
     }
 
     directFor(dest: Address): { codec: EnvelopeCodec; channel: Channel } | undefined {
@@ -616,10 +621,32 @@ export class Route {
             isPeerLivenessPing(envelope),
         );
         if (peer !== undefined && peer !== incoming) {
+            if (incoming !== undefined && this.#authorizeForward !== undefined) {
+                const allowed = await this.#authorizeForward(envelope);
+                if (!allowed) {
+                    await replyPeerScopeDenied(
+                        incoming,
+                        envelope,
+                        `Gateway forwarding denied from ${envelope.source.host} to ${envelope.dest.host}:${envelope.dest.port}.`,
+                    );
+                    return;
+                }
+            }
             await peer.send(envelope);
             return;
         }
         if (this.#gateway !== undefined && this.#gateway !== incoming) {
+            if (incoming !== undefined && this.#authorizeForward !== undefined) {
+                const allowed = await this.#authorizeForward(envelope);
+                if (!allowed) {
+                    await replyPeerScopeDenied(
+                        incoming,
+                        envelope,
+                        `Gateway forwarding denied from ${envelope.source.host} to ${envelope.dest.host}:${envelope.dest.port}.`,
+                    );
+                    return;
+                }
+            }
             await this.#gateway.send(envelope);
             return;
         }

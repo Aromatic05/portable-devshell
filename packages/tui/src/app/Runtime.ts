@@ -227,9 +227,22 @@ export class TuiRuntime {
         });
         this.keyDispatcher = new TuiKeyDispatcher();
         if (dependencies.terminal === undefined) {
+            const domainEndpoint =
+                "endpoint" in domains ? domains.endpoint : undefined;
+            const domainPeerManager =
+                "peerManager" in domains ? domains.peerManager : undefined;
             this.#controlTerminalPty = new TuiControlTerminalPtyFactory({
                 client: (instance) => domains.terminalTransport(instance),
                 direct: {
+                    ...(domainEndpoint === undefined ||
+                    domainPeerManager === undefined
+                        ? {}
+                        : {
+                              endpoint: domainEndpoint,
+                              peerManager: domainPeerManager,
+                              targetHostForInstance: (instance: string) =>
+                                  `${instance}-worker`,
+                          }),
                     stunServers: () =>
                         domains.config.state.view?.network
                             ?.stunServers ?? [],

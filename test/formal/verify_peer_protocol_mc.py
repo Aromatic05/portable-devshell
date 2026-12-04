@@ -22,12 +22,15 @@ import sys
 
 @dataclass(frozen=True)
 class DistributedState:
-    # Control state: "none" | "signaling" | "issued" | "revoked"
+    # Control state: "none" | "policy_eval" | "await_target" | "issued" | "revoked"
     ctrl: str
     # Initiator state: "idle" | "signaling" | "verifying" | "active" | "fallback" | "revoked"
     init: str
     # Target state: "idle" | "verifying" | "active" | "fallback" | "revoked"
     target: str
+    # Participant registration liveness on Control
+    init_online: bool
+    target_online: bool
     # Asynchronous Control -> Endpoint revoke notifications still in flight
     revoke_to_init: bool
     revoke_to_target: bool
@@ -50,7 +53,15 @@ def target_has_peer(s: DistributedState) -> bool:
 def check_safety(s: DistributedState, trace: tuple[str, ...]) -> None:
     # S1: Neither side can be active without Control having issued (or subsequently revoked) a grant
     if s.init == "active" or s.target == "active":
-        assert s.ctrl in ("issued", "revoked"), f"S1 violated: active without Control grant: {s} trace={trace}"
+        assert s.ctrl in ("await_target", "issued", "revoked"), (
+            f"S1 violated: active without Control grant: {s} trace={trace}"
+        )
+
+    # S1b: Control NEVER commits state "issued" if either participant is already offline
+    if s.ctrl == "issued":
+        assert s.init_online and s.target_online, (
+            f"S1b violated: Control committed grant while a participant is offline: {s} trace={trace}"
+        )
 
     # S2: Once Initiator processes Revoke, it is NEVER active again for this grant
     if s.init == "revoked":
@@ -82,26 +93,95 @@ def check_safety(s: DistributedState, trace: tuple[str, ...]) -> None:
 def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
     out: list[tuple[str, DistributedState]] = []
 
-    # 1. Initiator starts signaling to Control (requires live gateway)
-    if s.ctrl == "none" and s.init == "idle" and s.gw_alive:
+    # 1. Initiator sends Offer to Control -> Control starts async policy evaluation
+    if s.ctrl == "none" and s.init == "idle" and s.gw_alive and s.init_online and s.target_online:
         out.append((
             "InitSendOffer",
             DistributedState(
-                ctrl="signaling", init="signaling", target=s.target,
+                ctrl="policy_eval", init="signaling", target=s.target,
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=False, revoke_to_target=False,
                 direct_ch="closed", gw_alive=s.gw_alive, expired=False,
             ),
         ))
 
-    # 2. Control arbitrates, mints Grant, relays Offer to Target -> Target enters verifying,
-    #    Control returns Answer + Grant to Initiator -> Initiator enters verifying, channel opens
-    if s.ctrl == "signaling" and s.init == "signaling" and s.target == "idle":
+    # 2a. Control finishes async policy eval, re-verifies nodes online, sends Offer+Grant to Target
+    if s.ctrl == "policy_eval" and s.init == "signaling" and s.target == "idle":
+        if s.init_online and s.target_online:
+            out.append((
+                "ControlSendToTarget",
+                DistributedState(
+                    ctrl="await_target", init="signaling", target="verifying",
+                    init_online=s.init_online, target_online=s.target_online,
+                    revoke_to_init=False, revoke_to_target=False,
+                    direct_ch="closed", gw_alive=s.gw_alive, expired=False,
+                ),
+            ))
+        else:
+            out.append((
+                "ControlAbortPolicyDisconnect",
+                DistributedState(
+                    ctrl="revoked", init="fallback", target=s.target,
+                    init_online=s.init_online, target_online=s.target_online,
+                    revoke_to_init=False, revoke_to_target=False,
+                    direct_ch="closed", gw_alive=s.gw_alive, expired=False,
+                ),
+            ))
+
+    # 2b. Target returns Answer SDP; Control re-verifies liveness & non-revocation before committing Grant
+    if s.ctrl == "await_target" and s.init == "signaling":
+        if s.init_online and s.target_online and s.target == "verifying":
+            out.append((
+                "ControlCommitGrant",
+                DistributedState(
+                    ctrl="issued", init="verifying", target="verifying",
+                    init_online=s.init_online, target_online=s.target_online,
+                    revoke_to_init=False, revoke_to_target=False,
+                    direct_ch="open", gw_alive=s.gw_alive, expired=False,
+                ),
+            ))
+        else:
+            out.append((
+                "ControlAbortAcceptDisconnect",
+                DistributedState(
+                    ctrl="revoked", init="fallback", target=s.target,
+                    init_online=s.init_online, target_online=s.target_online,
+                    revoke_to_init=False, revoke_to_target=(s.target == "verifying"),
+                    direct_ch="closed", gw_alive=s.gw_alive, expired=False,
+                ),
+            ))
+
+    # 2c. Participant disconnects at ANY point -> Control unregisters node & revokes pending/active grants
+    if s.init_online and s.ctrl in ("policy_eval", "await_target", "issued"):
         out.append((
-            "ControlIssueGrant",
+            "InitDisconnectFromControl",
             DistributedState(
-                ctrl="issued", init="verifying", target="verifying",
-                revoke_to_init=False, revoke_to_target=False,
-                direct_ch="open", gw_alive=s.gw_alive, expired=False,
+                ctrl="revoked" if s.ctrl == "issued" else s.ctrl,
+                init="fallback",
+                target=s.target,
+                init_online=False,
+                target_online=s.target_online,
+                revoke_to_init=False,
+                revoke_to_target=(s.ctrl in ("await_target", "issued")),
+                direct_ch="closed",
+                gw_alive=s.gw_alive,
+                expired=s.expired,
+            ),
+        ))
+    if s.target_online and s.ctrl in ("policy_eval", "await_target", "issued"):
+        out.append((
+            "TargetDisconnectFromControl",
+            DistributedState(
+                ctrl="revoked" if s.ctrl == "issued" else s.ctrl,
+                init=s.init,
+                target="fallback",
+                init_online=s.init_online,
+                target_online=False,
+                revoke_to_init=(s.ctrl == "issued"),
+                revoke_to_target=False,
+                direct_ch="closed",
+                gw_alive=s.gw_alive,
+                expired=s.expired,
             ),
         ))
 
@@ -111,6 +191,7 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
             "TargetVerifyPromote",
             DistributedState(
                 ctrl=s.ctrl, init=s.init, target="active",
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
                 direct_ch=s.direct_ch, gw_alive=s.gw_alive, expired=s.expired,
             ),
@@ -122,6 +203,7 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
             "InitVerifyPromote",
             DistributedState(
                 ctrl=s.ctrl, init="active", target=s.target,
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
                 direct_ch=s.direct_ch, gw_alive=s.gw_alive, expired=s.expired,
             ),
@@ -133,6 +215,7 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
             "ControlRevoke",
             DistributedState(
                 ctrl="revoked", init=s.init, target=s.target,
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=True, revoke_to_target=True,
                 direct_ch=s.direct_ch, gw_alive=s.gw_alive, expired=s.expired,
             ),
@@ -144,6 +227,7 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
             "DeliverRevokeInit",
             DistributedState(
                 ctrl=s.ctrl, init="revoked", target=s.target,
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=False, revoke_to_target=s.revoke_to_target,
                 direct_ch="closed", gw_alive=s.gw_alive, expired=s.expired,
             ),
@@ -155,6 +239,7 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
             "DeliverRevokeTarget",
             DistributedState(
                 ctrl=s.ctrl, init=s.init, target="revoked",
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=s.revoke_to_init, revoke_to_target=False,
                 direct_ch="closed", gw_alive=s.gw_alive, expired=s.expired,
             ),
@@ -166,6 +251,7 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
             "DirectBlackhole",
             DistributedState(
                 ctrl=s.ctrl, init=s.init, target=s.target,
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
                 direct_ch="blackholed", gw_alive=s.gw_alive, expired=s.expired,
             ),
@@ -177,6 +263,7 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
             "InitDetectDropFallback",
             DistributedState(
                 ctrl=s.ctrl, init="fallback", target=s.target,
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
                 direct_ch="closed", gw_alive=s.gw_alive, expired=s.expired,
             ),
@@ -186,6 +273,7 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
             "TargetDetectDropFallback",
             DistributedState(
                 ctrl=s.ctrl, init=s.init, target="fallback",
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
                 direct_ch="closed", gw_alive=s.gw_alive, expired=s.expired,
             ),
@@ -199,6 +287,8 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
                 ctrl=s.ctrl,
                 init="revoked" if s.init in ("verifying", "active") else s.init,
                 target="revoked" if s.target in ("verifying", "active") else s.target,
+                init_online=s.init_online,
+                target_online=s.target_online,
                 revoke_to_init=s.revoke_to_init,
                 revoke_to_target=s.revoke_to_target,
                 direct_ch="closed",
@@ -213,6 +303,7 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
             "GatewayDrop",
             DistributedState(
                 ctrl=s.ctrl, init=s.init, target=s.target,
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
                 direct_ch=s.direct_ch, gw_alive=False, expired=s.expired,
             ),
@@ -222,6 +313,7 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
             "GatewayRestore",
             DistributedState(
                 ctrl=s.ctrl, init=s.init, target=s.target,
+                init_online=s.init_online, target_online=s.target_online,
                 revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
                 direct_ch=s.direct_ch, gw_alive=True, expired=s.expired,
             ),
@@ -276,6 +368,8 @@ def main() -> None:
         ctrl="none",
         init="idle",
         target="idle",
+        init_online=True,
+        target_online=True,
         revoke_to_init=False,
         revoke_to_target=False,
         direct_ch="closed",

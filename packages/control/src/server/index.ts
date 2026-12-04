@@ -1,7 +1,10 @@
-import type {
-    ControlConfig,
-    Endpoint,
+import {
+    PEER_CONTROL_PORT,
+    Rpc,
+    type ControlConfig,
+    type Endpoint,
 } from "@portable-devshell/shared";
+import type { Instance } from "@portable-devshell/core";
 
 import type { ArtifactRuntime } from "../artifact/Api.js";
 import type { CodeRuntime } from "../code/Api.js";
@@ -82,6 +85,7 @@ export class ControlServer {
     readonly #readConfig: () => ControlConfig;
     readonly #extensionRoutes: ControlExtensionRouteService;
     readonly #peer: PeerCoordinator;
+    readonly #unregisterPeerWorkers: Array<() => void> = [];
     readonly #internalControlEndpoint: Endpoint;
     readonly #mcp: McpControlModule;
     readonly #http: ControlHttpServer;
@@ -110,6 +114,14 @@ export class ControlServer {
         this.#reverseDirectHost = options.reverse.directHost;
         this.#reverseIngress = options.reverse.ingress;
         this.#peer = new PeerCoordinator();
+        for (const instance of options.instances.list()) {
+            this.#unregisterPeerWorkers.push(this.#registerPeerWorker(instance));
+        }
+        this.#unregisterPeerWorkers.push(
+            options.instances.onAdding((instance) =>
+                this.#registerPeerWorker(instance),
+            ),
+        );
 
         this.#extensionRoutes = new ControlExtensionRouteService(options.extensions);
         const tuiPages = new TuiExtensionPageService(options.extensions);
@@ -197,8 +209,33 @@ export class ControlServer {
         const listeners: ControlTransportListener[] = [this.#socketListener];
         if (this.#web.listener !== undefined) listeners.push(this.#web.listener);
         this.#transport = new ControlTransportServer({
+            authorizeForward: async (envelope) => {
+                const decision = await this.#peer.authorizeGatewayForward(
+                    envelope.source.host,
+                    envelope.dest.host,
+                    envelope.dest.port,
+                );
+                return decision.allowed;
+            },
             listeners,
-            onConnectionDetached: options.onConnectionDetached,
+            onConnectionDetached: (connectionId) => {
+                this.#peer.unregisterNode(
+                    connectionId,
+                    "Control client connection closed.",
+                );
+                options.onConnectionDetached?.(connectionId);
+            },
+            onSessionNegotiated: ({ connectionId, peer }) => {
+                const kind =
+                    peer === "tui" || peer === "cli" || peer === "web"
+                        ? peer
+                        : "cli";
+                this.#peer.registerNode({
+                    host: connectionId,
+                    kind,
+                    capabilities: ["peer_direct"],
+                });
+            },
             routes: this.#routes,
         });
         this.#config = new ControlServerConfig({
@@ -402,7 +439,50 @@ export class ControlServer {
         this.#ready = true;
     }
 
+    #registerPeerWorker(instance: Instance): () => void {
+        const { endpoint, workerHost } = instance.workerTransport;
+        return this.#peer.registerNode({
+            host: workerHost,
+            kind: "worker",
+            instance: instance.config.name,
+            capabilities: ["peer_direct"],
+            acceptOffer: async (grant, offerSdp, signal) => {
+                const conn = await endpoint.connect(
+                    workerHost,
+                    PEER_CONTROL_PORT,
+                    signal,
+                );
+                const rpc = new Rpc(conn);
+                try {
+                    const reply = (await rpc.request(
+                        "peer.acceptOffer",
+                        { grant, offerSdp },
+                        signal,
+                    )) as { answerSdp?: string };
+                    if (typeof reply?.answerSdp !== "string" || reply.answerSdp.length === 0) {
+                        throw new Error(`Worker ${workerHost} returned an invalid answerSdp.`);
+                    }
+                    return { answerSdp: reply.answerSdp };
+                } finally {
+                    rpc.close();
+                }
+            },
+            revokeGrant: async (grantId, reason) => {
+                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT);
+                const rpc = new Rpc(conn);
+                try {
+                    await rpc.request("peer.revoke", { grantId, reason });
+                } finally {
+                    rpc.close();
+                }
+            },
+        });
+    }
+
     async stop(): Promise<void> {
+        for (const unregister of this.#unregisterPeerWorkers.splice(0)) {
+            unregister();
+        }
         const failures: unknown[] = [];
         try { this.#artifactUninstall?.(); }
         catch (error) { failures.push(error); }

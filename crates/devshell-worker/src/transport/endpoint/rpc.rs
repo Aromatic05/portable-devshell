@@ -69,7 +69,10 @@ pub(super) fn dispatch_rpc(
             .cancel_request(&id)
             .map(|_| ())
             .map_err(|error| error.message),
-        RpcPacket::Reply { .. } | RpcPacket::Error { .. } => Ok(()),
+        RpcPacket::Reply { .. } | RpcPacket::Error { .. } => {
+            context.peer_router.resolve_rpc_reply(&packet);
+            Ok(())
+        }
     }
 }
 
@@ -169,6 +172,136 @@ fn route_peer_rpc(
     message: Option<Value>,
 ) -> RpcResponse {
     match method {
+        "peer.dial" => {
+            let body = packet::message_object(message);
+            let stun_servers: Vec<String> = body
+                .get("stunServers")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (offer_sdp, handle) =
+                match webrtc_bridge::dial_in_process(&stun_servers, &[], &[]) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        return RpcResponse::failure(
+                            id,
+                            WorkerRpcError::new("peer.dialFailed", err),
+                        );
+                    }
+                };
+            let dial_id = context.peer_router.store_pending_dial(handle);
+            RpcResponse::success(
+                id,
+                serde_json::json!({ "dialId": dial_id, "offerSdp": offer_sdp }),
+            )
+        }
+        "peer.completeDial" => {
+            let body = packet::message_object(message);
+            let Some(dial_id) = body.get("dialId").and_then(Value::as_str) else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("invalid_request", "Field 'dialId' is required."),
+                );
+            };
+            let Some(answer_sdp) = body.get("answerSdp").and_then(Value::as_str) else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("invalid_request", "Field 'answerSdp' is required."),
+                );
+            };
+            let Some(grant_val) = body.get("grant") else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("invalid_request", "Field 'grant' is required."),
+                );
+            };
+            let grant: PeerGrant = match serde_json::from_value(grant_val.clone()) {
+                Ok(g) => g,
+                Err(err) => {
+                    return RpcResponse::failure(
+                        id,
+                        WorkerRpcError::new("invalid_request", format!("Invalid peer grant: {err}")),
+                    );
+                }
+            };
+            let Some(handle) = context.peer_router.take_pending_dial(dial_id) else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("peer.dialNotFound", "Pending dial session not found."),
+                );
+            };
+            if let Err(err) = handle.sender().accept_answer(answer_sdp.to_string()) {
+                handle.close();
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("peer.answerFailed", err),
+                );
+            }
+            let peer_router = Arc::clone(&context.peer_router);
+            let ctx = context.clone();
+            thread::spawn(move || {
+                let _ = serve_direct_peer_channel(
+                    peer_router,
+                    ctx,
+                    grant,
+                    FrameRole::Opener,
+                    handle,
+                    None,
+                );
+            });
+            RpcResponse::success(id, serde_json::json!({ "started": true }))
+        }
+        "peer.call" => {
+            let body = packet::message_object(message);
+            let Some(dest_host) = body.get("destHost").and_then(Value::as_str) else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("invalid_request", "Field 'destHost' is required."),
+                );
+            };
+            let Some(dest_port) = body.get("destPort").and_then(Value::as_str) else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("invalid_request", "Field 'destPort' is required."),
+                );
+            };
+            let Some(rpc_method) = body.get("method").and_then(Value::as_str) else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("invalid_request", "Field 'method' is required."),
+                );
+            };
+            let timeout_ms = body
+                .get("timeoutMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(5_000)
+                .clamp(100, 30_000);
+            let payload = body.get("payload").cloned();
+            match context.peer_router.call_rpc(
+                dest_host,
+                dest_port,
+                rpc_method,
+                payload,
+                std::time::Duration::from_millis(timeout_ms),
+            ) {
+                Ok((target, result)) => RpcResponse::success(
+                    id,
+                    serde_json::json!({
+                        "route": target.as_label(),
+                        "result": result,
+                    }),
+                ),
+                Err(err) => RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("peer.callFailed", err),
+                ),
+            }
+        }
         "peer.acceptOffer" => {
             let body = packet::message_object(message);
             let Some(offer_sdp) = body.get("offerSdp").and_then(Value::as_str) else {
