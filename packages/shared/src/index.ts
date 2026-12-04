@@ -91,6 +91,7 @@ export { createPortClient, type PortClient } from "./transport/endpoint/PortClie
 export { type Channel, ChannelBase, StreamChannel } from "./transport/endpoint/channel/Channel.js";
 export { LocalChannel } from "./transport/endpoint/channel/Local.js";
 export { WebChannel, WebServerChannel, type WebSocketClientLike } from "./transport/endpoint/channel/Web.js";
+export { WebRtcDataChannel, connectBrowserControlChannel, connectWebRtcChannel, deriveWebRtcEndpoints, type BrowserControlChannelOptions, type BrowserIceCandidateType, type BrowserTransportLinkInfo, type BrowserTransportMode, type BrowserWebRtcDiagnostics, type RtcDataChannelLike, type RtcPeerConnectionFactory, type RtcPeerConnectionLike, type WebRtcConnectOptions, type WebRtcFetchLike } from "./transport/endpoint/channel/WebRtc.js";
 export { routeModule, requirePort, mergeControlPorts, mergeControlPortsByName, type ControlHostDefinition, type ControlPeerSubject, type ControlPortContext, type ControlPortDefinition, type ControlPortHandler, type ControlPortStreamHandler, type ControlStreamMessage } from "./control/server/Route.js";
 export { Port } from "./transport/endpoint/route/Route.js";
 export { Event } from "./transport/packet/Event.js";

@@ -3,7 +3,7 @@ import {
     CONTROL_WEB_RPC_SUBPROTOCOL,
     Endpoint,
     ServerSession,
-    WebChannel,
+    connectBrowserControlChannel,
     createPortClient,
     createServerTransport,
     type WebSocketClientLike,
@@ -25,7 +25,7 @@ function rpcUrl(): string {
 export class RemoteComputer {
     private readonly endpoint = new Endpoint({
         connectChannel: (signal) =>
-            WebChannel.connect(
+            connectBrowserControlChannel(
                 {
                     protocols: [CONTROL_WEB_RPC_SUBPROTOCOL],
                     url: rpcUrl(),

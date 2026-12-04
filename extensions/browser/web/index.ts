@@ -33,10 +33,18 @@ function input(args: unknown) {
     return queue;
 }
 
+function formatLinkSuffix(): string {
+    const link = api.link;
+    if (link === undefined) return "";
+    if (link.mode === "relay") return " · Relay";
+    const kind = link.candidateType === "host" ? "Direct" : link.candidateType === "srflx" || link.candidateType === "prflx" ? "P2P" : "WebRTC";
+    return ` · ${kind}`;
+}
+
 function renderChrome() {
     const connected = target !== undefined;
     document.body.dataset.connection = opening && !connected ? "opening" : connected ? "connected" : "idle";
-    get("connection-label").textContent = opening && !connected ? "Connecting" : connected ? "Connected" : "Disconnected";
+    get("connection-label").textContent = opening && !connected ? "Connecting" : connected ? `Connected${formatLinkSuffix()}` : "Disconnected";
     get("session-identity").textContent = connected ? target!.instance + " / " + target!.profile : "";
     get("empty-title").textContent = opening ? "Connecting to browser" : connected ? "Waiting for the first frame" : "Your remote browser";
     get("empty-description").textContent = opening ? (selectedSource.kind === "extension" ? "Approve the connection in the existing Chrome or Edge window." : "Opening the selected browser profile.") : connected ? "The live browser view will appear here." : "Choose a Worker and profile, then connect to open or resume a browser session.";
@@ -146,5 +154,6 @@ profile.addEventListener("change", () => { stop(); message("Select a profile and
 window.addEventListener("pagehide", stop);
 setInterval(() => { if (target) void state().catch(report); }, 1500);
 new Management(api, selection, refresh, stop);
+api.onLinkChange(() => renderChrome());
 renderChrome();
 void refresh().catch(report);

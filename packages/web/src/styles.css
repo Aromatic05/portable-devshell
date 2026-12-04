@@ -207,6 +207,22 @@ h4 {
 .connection.offline {
     background: #7f2837;
 }
+.connection-link {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0.1rem 0.4rem;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.14);
+    color: #e6f4ee;
+}
+.connection-link.webrtc {
+    background: rgba(52, 211, 153, 0.28);
+    color: #d1fae5;
+}
+.connection-link.relay {
+    background: rgba(251, 191, 36, 0.22);
+    color: #fef3c7;
+}
 .header-logout {
     flex: 0 0 auto;
     min-height: 34px;

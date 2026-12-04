@@ -5,7 +5,13 @@ import {
     Endpoint,
     Rpc,
     WebChannel,
+    WebRtcDataChannel,
+    connectBrowserControlChannel,
+    deriveWebRtcEndpoints,
+    type BrowserTransportLinkInfo,
     type Channel,
+    type RtcDataChannelLike,
+    type RtcPeerConnectionLike,
     type WebSocketClientLike,
 } from "@portable-devshell/shared";
 
@@ -139,6 +145,220 @@ describe("WebChannel", () => {
     });
 });
 
+describe("WebRtcDataChannel & connectBrowserControlChannel", () => {
+    it("derives WebRTC config and offer URLs from RPC WebSocket URL", () => {
+        expect(
+            deriveWebRtcEndpoints("wss://dev.example.com/devshell/web/rpc"),
+        ).toEqual({
+            configUrl: "https://dev.example.com/devshell/web/webrtc/config",
+            offerUrl: "https://dev.example.com/devshell/web/webrtc/offer",
+        });
+    });
+
+    it("chunks large writes into <=16 KiB SCTP messages and preserves order", async () => {
+        const dc = new FakeRtcDataChannel();
+        const pc = new FakeRtcPeerConnection(dc);
+        dc.open();
+        const channel = new WebRtcDataChannel(
+            pc as unknown as RtcPeerConnectionLike,
+            dc as unknown as RtcDataChannelLike,
+        );
+
+        const payload = new Uint8Array(40 * 1024);
+        for (let i = 0; i < payload.length; i += 1) payload[i] = i % 251;
+        await channel.write(payload);
+
+        expect(dc.sent.length).toBe(3);
+        expect(dc.sent[0]!.byteLength).toBe(16 * 1024);
+        expect(dc.sent[1]!.byteLength).toBe(16 * 1024);
+        expect(dc.sent[2]!.byteLength).toBe(8 * 1024);
+
+        const reassembled = new Uint8Array(40 * 1024);
+        reassembled.set(dc.sent[0]!, 0);
+        reassembled.set(dc.sent[1]!, 16 * 1024);
+        reassembled.set(dc.sent[2]!, 32 * 1024);
+        expect(reassembled).toEqual(payload);
+        channel.close();
+    });
+
+    it("prefers WebRTC DataChannel when enabled and reports direct candidate info", async () => {
+        const dc = new FakeRtcDataChannel();
+        const pc = new FakeRtcPeerConnection(dc, {
+            candidateType: "host",
+            rttSec: 0.002,
+        });
+        const links: BrowserTransportLinkInfo[] = [];
+        let wsCalls = 0;
+
+        const channel = await connectBrowserControlChannel({
+            fetch: async (url) => {
+                if (url.endsWith("/webrtc/config")) {
+                    return {
+                        json: async () => ({
+                            enabled: true,
+                            stunServers: ["stun:stun.example:3478"],
+                        }),
+                        ok: true,
+                        status: 200,
+                    };
+                }
+                queueMicrotask(() => dc.open());
+                return {
+                    json: async () => ({
+                        sdp: "v=0\r\nanswer",
+                        sessionId: "sess-1",
+                    }),
+                    ok: true,
+                    status: 200,
+                };
+            },
+            onLinkChange: (link) => links.push(link),
+            peerConnectionFactory: () =>
+                pc as unknown as RtcPeerConnectionLike,
+            protocols: ["devshell-control-rpc.v1"],
+            url: "wss://controller.test/web/rpc",
+            webSocketFactory: () => {
+                wsCalls += 1;
+                return new FakeSocket() as unknown as WebSocketClientLike;
+            },
+        });
+
+        expect(wsCalls).toBe(0);
+        expect(links).toHaveLength(1);
+        expect(links[0]).toMatchObject({
+            candidateType: "host",
+            mode: "webrtc",
+            rttMs: 2,
+        });
+        expect(links[0]?.diagnostics?.stunServers).toEqual([
+            "stun:stun.example:3478",
+        ]);
+        channel.close();
+    });
+
+    it("falls back seamlessly to WSS relay when WebRTC signaling fails", async () => {
+        const socket = new FakeSocket();
+        const links: BrowserTransportLinkInfo[] = [];
+
+        const channel = await connectBrowserControlChannel({
+            fetch: async () => ({
+                json: async () => ({ enabled: false, stunServers: [] }),
+                ok: true,
+                status: 200,
+            }),
+            onLinkChange: (link) => links.push(link),
+            peerConnectionFactory: () =>
+                new FakeRtcPeerConnection(
+                    new FakeRtcDataChannel(),
+                ) as unknown as RtcPeerConnectionLike,
+            protocols: ["devshell-control-rpc.v1"],
+            url: "wss://controller.test/web/rpc",
+            webSocketFactory: () => {
+                queueMicrotask(() => socket.open());
+                return socket as unknown as WebSocketClientLike;
+            },
+        });
+
+        expect(links).toHaveLength(1);
+        expect(links[0]?.mode).toBe("relay");
+        expect(links[0]?.fallbackReason).toContain("disabled");
+        channel.close();
+    });
+});
+
+class FakeRtcDataChannel extends EventTarget {
+    binaryType = "arraybuffer";
+    bufferedAmount = 0;
+    bufferedAmountLowThreshold = 0;
+    label = "devshell-rpc";
+    readyState = "connecting";
+    sent: Uint8Array[] = [];
+
+    open(): void {
+        this.readyState = "open";
+        this.dispatchEvent(new Event("open"));
+    }
+
+    send(data: ArrayBufferView | ArrayBuffer): void {
+        const bytes = ArrayBuffer.isView(data)
+            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+            : new Uint8Array(data);
+        this.sent.push(Uint8Array.from(bytes));
+    }
+
+    close(): void {
+        if (this.readyState === "closed") return;
+        this.readyState = "closed";
+        this.dispatchEvent(new Event("close"));
+    }
+}
+
+class FakeRtcPeerConnection extends EventTarget {
+    iceConnectionState = "new";
+    iceGatheringState = "complete";
+    localDescription: { sdp?: string; type: string } | null = null;
+    readonly #dc: FakeRtcDataChannel;
+    readonly #stats?: { candidateType: string; rttSec: number };
+
+    constructor(
+        dc: FakeRtcDataChannel,
+        stats?: { candidateType: string; rttSec: number },
+    ) {
+        super();
+        this.#dc = dc;
+        this.#stats = stats;
+    }
+
+    createDataChannel(): RtcDataChannelLike {
+        return this.#dc as unknown as RtcDataChannelLike;
+    }
+
+    async createOffer(): Promise<{ sdp?: string; type: string }> {
+        return { sdp: "v=0\r\noffer", type: "offer" };
+    }
+
+    async setLocalDescription(desc: {
+        sdp?: string;
+        type: string;
+    }): Promise<void> {
+        this.localDescription = desc;
+    }
+
+    async setRemoteDescription(): Promise<void> {
+        this.iceConnectionState = "connected";
+    }
+
+    async getStats(): Promise<Map<string, Record<string, unknown>>> {
+        const map = new Map<string, Record<string, unknown>>();
+        if (this.#stats !== undefined) {
+            map.set("remote-1", {
+                candidateType: this.#stats.candidateType,
+                id: "remote-1",
+                type: "remote-candidate",
+            });
+            map.set("local-1", {
+                candidateType: this.#stats.candidateType,
+                id: "local-1",
+                type: "local-candidate",
+            });
+            map.set("pair-1", {
+                currentRoundTripTime: this.#stats.rttSec,
+                id: "pair-1",
+                localCandidateId: "local-1",
+                remoteCandidateId: "remote-1",
+                selected: true,
+                state: "succeeded",
+                type: "candidate-pair",
+            });
+        }
+        return map;
+    }
+
+    close(): void {
+        this.iceConnectionState = "closed";
+    }
+}
+
 class FakeSocket extends EventTarget {
     static readonly CONNECTING = 0;
     static readonly OPEN = 1;
@@ -247,6 +467,65 @@ describe("web domain transport", () => {
         service.close();
         server.close();
         domains.close();
+    });
+
+    it("enters WebRTC cooldown after an unexpected WebRTC drop and clears it on manual reconnect", async () => {
+        const skipWebRtcFlags: boolean[] = [];
+        const activeServers: Array<{
+            channel: MemoryChannel;
+            server: Endpoint;
+            service: Rpc;
+        }> = [];
+        const createServerPair = () => {
+            const clientChannel = new MemoryChannel();
+            const serverChannel = new MemoryChannel();
+            clientChannel.connect(serverChannel);
+            serverChannel.connect(clientChannel);
+            const server = new Endpoint({ host: "control" });
+            void server.accept(serverChannel);
+            const service = new Rpc(server.bind("server", "@control"), {
+                hello: () => ({
+                    capabilities: ["request", "stream", "streamResume"],
+                    protocolVersion: CONTROL_PROTOCOL_VERSION,
+                }),
+                status: () => ({ instanceCount: 0, ok: true }),
+            });
+            activeServers.push({ channel: serverChannel, server, service });
+            return clientChannel;
+        };
+
+        const domains = createWebDomainSession(async (_signal, options) => {
+            const skip = options?.webrtc === false;
+            skipWebRtcFlags.push(skip);
+            options?.onLinkChange?.({
+                candidateType: skip ? undefined : "srflx",
+                mode: skip ? "relay" : "webrtc",
+                rttMs: skip ? undefined : 120,
+            });
+            return createServerPair();
+        });
+
+        await domains.server.connect();
+        expect(skipWebRtcFlags).toEqual([false]);
+        expect(domains.transportLink?.mode).toBe("webrtc");
+
+        // Unexpected mid-session WebRTC drop should trigger cooldown on next automatic connect.
+        activeServers[0]!.channel.close(new Error("sctp closed"));
+        await new Promise((resolve) => setTimeout(resolve, 25));
+
+        expect(skipWebRtcFlags).toEqual([false, true]);
+        expect(domains.transportLink?.mode).toBe("relay");
+
+        // Explicit user reconnect clears the cooldown so WebRTC is tried again.
+        await domains.reconnect();
+        expect(skipWebRtcFlags).toEqual([false, true, false]);
+        expect(domains.transportLink?.mode).toBe("webrtc");
+
+        domains.close();
+        for (const entry of activeServers) {
+            entry.service.close();
+            entry.server.close();
+        }
     });
 });
 

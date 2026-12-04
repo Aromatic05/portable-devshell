@@ -34,6 +34,7 @@ import {
     createToolTransport,
     createTuiPageTransport,
     createWebPageTransport,
+    type BrowserTransportLinkInfo,
     type Channel,
     type ConnectionTransport,
     type MessageTransport,
@@ -41,13 +42,21 @@ import {
     type TerminalTransport,
 } from "@portable-devshell/shared";
 
-export type WebChannelConnector = (signal?: AbortSignal) => Promise<Channel>;
+export type WebChannelConnector = (
+    signal?: AbortSignal,
+    options?: {
+        readonly onLinkChange?: (link: BrowserTransportLinkInfo) => void;
+        readonly webrtc?: boolean;
+    },
+) => Promise<Channel>;
 
 export interface WebDomainSessionOptions {
     connectChannel: WebChannelConnector;
     mcpPollIntervalMs?: number;
     overviewRefreshIntervalMs?: number;
 }
+
+const WEBRTC_FAILURE_COOLDOWN_MS = 60_000;
 
 export class WebDomainSession {
     readonly artifact: ArtifactViewModel;
@@ -72,13 +81,58 @@ export class WebDomainSession {
     readonly #endpoint: Endpoint;
     readonly #runtimes = new Map<string, ProcessViewModel>();
     readonly #messageTransport: MessageTransport;
+    readonly #transportLinkListeners = new Set<() => void>();
     readonly #unsubscribeInstances: () => void;
+    readonly #unsubscribeTransportClose: () => void;
+    #autoFailoverInProgress = false;
+    #webrtcCooldownUntilMs = 0;
+    #transportLink?: BrowserTransportLinkInfo;
     #knownInstances?: Map<string, string | undefined>;
     #generation = 0;
     #closed = false;
 
     constructor(options: WebDomainSessionOptions) {
-        this.#endpoint = new Endpoint({ connectChannel: options.connectChannel });
+        this.#endpoint = new Endpoint({
+            connectChannel: (signal) => {
+                const inCooldown = Date.now() < this.#webrtcCooldownUntilMs;
+                return options.connectChannel(signal, {
+                    onLinkChange: (link) => {
+                        if (
+                            link.mode === "relay" &&
+                            link.fallbackReason !== undefined
+                        ) {
+                            this.#webrtcCooldownUntilMs =
+                                Date.now() + WEBRTC_FAILURE_COOLDOWN_MS;
+                        } else if (link.mode === "webrtc") {
+                            this.#webrtcCooldownUntilMs = 0;
+                        }
+                        this.#setTransportLink(link);
+                    },
+                    ...(inCooldown ? { webrtc: false } : {}),
+                });
+            },
+        });
+        this.#unsubscribeTransportClose = this.#endpoint.onTransportClose(
+            () => {
+                if (
+                    this.#closed ||
+                    this.#autoFailoverInProgress ||
+                    this.#transportLink?.mode !== "webrtc"
+                ) {
+                    return;
+                }
+                // Automatic mid-session WebRTC-to-WSS failover when UDP path breaks,
+                // with a cooldown so subsequent retries don't stall on WebRTC timeouts.
+                this.#autoFailoverInProgress = true;
+                this.#webrtcCooldownUntilMs =
+                    Date.now() + WEBRTC_FAILURE_COOLDOWN_MS;
+                void this.#reconnectInternal()
+                    .catch(() => undefined)
+                    .finally(() => {
+                        this.#autoFailoverInProgress = false;
+                    });
+            },
+        );
         this.#messageTransport = createMessageTransport(this.#endpoint);
 
         this.server = new ServerSession(
@@ -217,6 +271,12 @@ export class WebDomainSession {
     }
 
     async reconnect(): Promise<void> {
+        // Explicit user-initiated reconnect clears WebRTC cooldown so direct/P2P can be retried.
+        this.#webrtcCooldownUntilMs = 0;
+        await this.#reconnectInternal();
+    }
+
+    async #reconnectInternal(): Promise<void> {
         if (this.#closed) return;
         const generation = ++this.#generation;
         await this.server.reconnect();
@@ -236,11 +296,28 @@ export class WebDomainSession {
         this.mcp.start();
     }
 
+    get transportLink(): BrowserTransportLinkInfo | undefined {
+        return this.#transportLink;
+    }
+
+    subscribeTransportLink(listener: () => void): () => void {
+        this.#transportLinkListeners.add(listener);
+        return () => this.#transportLinkListeners.delete(listener);
+    }
+
+    #setTransportLink(link: BrowserTransportLinkInfo): void {
+        if (this.#closed) return;
+        this.#transportLink = link;
+        for (const listener of [...this.#transportLinkListeners]) listener();
+    }
+
     close(): void {
         if (this.#closed) return;
         this.#closed = true;
         this.#generation += 1;
         this.#unsubscribeInstances();
+        this.#unsubscribeTransportClose();
+        this.#transportLinkListeners.clear();
         for (const owner of this.#instanceOwners.values()) owner.abort(new Error("Web session closed."));
         this.#instanceOwners.clear();
         for (const viewModel of this.#runtimes.values()) viewModel.close();
