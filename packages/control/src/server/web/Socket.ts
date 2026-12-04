@@ -155,7 +155,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
     async close(): Promise<void> {
         this.#started = false;
         this.#accept = undefined;
-        this.#sessions.clear();
+        this.#sessions.stop();
         this.#unsubscribeRevocation?.();
         this.#unsubscribeRevocation = undefined;
         this.#channelsByAccess.clear();

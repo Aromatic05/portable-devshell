@@ -1,3 +1,5 @@
+import { join } from "node:path";
+
 import {
     type McpOAuthProtectedResource,
     type McpOAuth2Config,
@@ -205,6 +207,7 @@ export class ControlWebRuntime {
             auth: this.#auth,
             basePath,
             secureCookie,
+            storageFile: join(this.#oauthDirectory, "web-sessions.json"),
         });
         const flow = this.#createOAuthFlow(
             http,
