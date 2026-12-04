@@ -6,7 +6,10 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const PENDING_DIAL_TTL: Duration = Duration::from_secs(30);
+const MAX_PENDING_DIALS: usize = 16;
 
 use serde_json::Value;
 use uuid::Uuid;
@@ -60,7 +63,7 @@ pub struct EndpointRouter {
     peers: Mutex<HashMap<String, PeerSlot>>,
     pending_grants: Mutex<HashMap<String, Arc<dyn Fn() + Send + Sync>>>,
     revoked_grants: Mutex<HashSet<String>>,
-    pending_dials: Mutex<HashMap<String, DirectChannelHandle>>,
+    pending_dials: Mutex<HashMap<String, (Instant, DirectChannelHandle)>>,
     pending_rpc: Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>,
 }
 
@@ -82,21 +85,48 @@ impl EndpointRouter {
         &self.local_host
     }
 
-    pub fn store_pending_dial(&self, handle: DirectChannelHandle) -> String {
+    pub fn store_pending_dial(&self, handle: DirectChannelHandle) -> Result<String, String> {
+        let now = Instant::now();
         let dial_id = Uuid::new_v4().to_string();
         let mut guard = self
             .pending_dials
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        guard.insert(dial_id.clone(), handle);
-        dial_id
+        prune_expired_dials(&mut guard, now);
+        if guard.len() >= MAX_PENDING_DIALS {
+            handle.close();
+            return Err("Maximum concurrent pending peer dials reached.".to_string());
+        }
+        guard.insert(dial_id.clone(), (now, handle));
+        Ok(dial_id)
     }
 
     pub fn take_pending_dial(&self, dial_id: &str) -> Option<DirectChannelHandle> {
-        self.pending_dials
+        let now = Instant::now();
+        let mut guard = self
+            .pending_dials
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(dial_id)
+            .unwrap_or_else(|e| e.into_inner());
+        prune_expired_dials(&mut guard, now);
+        guard.remove(dial_id).map(|(_, handle)| handle)
+    }
+
+    pub fn cancel_pending_dial(&self, dial_id: &str) -> bool {
+        let now = Instant::now();
+        let removed = {
+            let mut guard = self
+                .pending_dials
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            prune_expired_dials(&mut guard, now);
+            guard.remove(dial_id)
+        };
+        if let Some((_, handle)) = removed {
+            handle.close();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn set_gateway(
@@ -416,6 +446,23 @@ impl EndpointRouter {
                 false
             }
             _ => false,
+        }
+    }
+}
+
+fn prune_expired_dials(
+    dials: &mut HashMap<String, (Instant, DirectChannelHandle)>,
+    now: Instant,
+) {
+    let expired: Vec<String> = dials
+        .iter()
+        .filter_map(|(id, (created, _))| {
+            (now.saturating_duration_since(*created) >= PENDING_DIAL_TTL).then_some(id.clone())
+        })
+        .collect();
+    for id in expired {
+        if let Some((_, handle)) = dials.remove(&id) {
+            handle.close();
         }
     }
 }

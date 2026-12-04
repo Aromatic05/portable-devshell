@@ -207,6 +207,7 @@ export class Route {
     readonly #authorizeForward?: (envelope: Envelope) => Promise<boolean> | boolean;
     readonly #ports = new Map<Host, Map<PortName, Port>>();
     readonly #peers = new Map<Host, EnvelopeCodec>();
+    readonly #externalRoutes = new Map<Host, (envelope: Envelope) => Promise<void>>();
     readonly #incomingCodecs = new WeakMap<Channel, EnvelopeCodec>();
     // A second channel from the same Host is a candidate until the existing
     // channel actually closes. Verifier replies use their incoming channel.
@@ -382,8 +383,40 @@ export class Route {
             (dest.host !== "*" &&
                 this.#ports.get("*")?.has(dest.port) === true) ||
             this.#activePeerFor(dest.host, dest.port) !== undefined ||
+            this.#externalRoutes.has(dest.host) ||
             this.#gateway !== undefined
         );
+    }
+
+    /**
+     * Registers a transparent Envelope-level external route for `host` (used by
+     * Control to bridge separate Worker/Client Endpoints into one unified
+     * Envelope routing table for RPC, Event, and Stream traffic).
+     */
+    registerExternalRoute(
+        host: Host,
+        forward: (envelope: Envelope) => Promise<void>,
+    ): () => void {
+        this.#externalRoutes.set(host, forward);
+        this.#refreshReachability();
+        return () => {
+            if (this.#externalRoutes.get(host) === forward) {
+                this.#externalRoutes.delete(host);
+                this.#refreshReachability();
+            }
+        };
+    }
+
+    /**
+     * Dispatches a raw Envelope from another bridged Endpoint into this Route.
+     * Schedules delivery on a microtask to preserve non-blocking send semantics
+     * (matching physical Channels so stream.open() never deadlocks with remote onOpen).
+     */
+    forwardEnvelope(envelope: Envelope): Promise<void> {
+        queueMicrotask(() => {
+            void this.#dispatch(envelope).catch(() => undefined);
+        });
+        return Promise.resolve();
     }
 
     onUnreachable(
@@ -641,6 +674,22 @@ export class Route {
                 }
             }
             await peer.send(envelope);
+            return;
+        }
+        const external = this.#externalRoutes.get(envelope.dest.host);
+        if (external !== undefined) {
+            if (incoming !== undefined && this.#authorizeForward !== undefined) {
+                const allowed = await this.#authorizeForward(envelope);
+                if (!allowed) {
+                    await replyPeerScopeDenied(
+                        incoming,
+                        envelope,
+                        `Gateway forwarding denied from ${envelope.source.host} to ${envelope.dest.host}:${envelope.dest.port}.`,
+                    );
+                    return;
+                }
+            }
+            await external(envelope);
             return;
         }
         if (this.#gateway !== undefined && this.#gateway !== incoming) {

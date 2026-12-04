@@ -7,7 +7,6 @@ import {
 } from "@portable-devshell/shared";
 
 import type { PeerCoordinator } from "./Coordinator.js";
-import type { ControlGatewayForwarder } from "./Forwarder.js";
 
 function readRecord(value: unknown): Record<string, unknown> {
     if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -44,7 +43,6 @@ function readStringArray(value: unknown, field: string): string[] {
 
 export function createPeerRouteModule(
     coordinator: PeerCoordinator,
-    forwarder?: ControlGatewayForwarder,
 ): ControlPortDefinition {
     return routeModule(PEER_CONTROL_PORT, {
         discover: (request) => {
@@ -87,6 +85,17 @@ export function createPeerRouteModule(
             );
             const targetHost = readRequiredString(payload.targetHost, "targetHost");
             const allowedPorts = readStringArray(payload.allowedPorts, "allowedPorts");
+            // Only the initiator itself OR an authenticated local admin subject
+            // may orchestrate an active Worker-to-Worker peer connection.
+            const isSelfInitiator = context.sourceHost === initiatorHost;
+            const isLocalAdmin = context.subject?.kind === "local";
+            if (!isSelfInitiator && !isLocalAdmin) {
+                throw createRemoteError({
+                    code: "permission_denied",
+                    message: `Caller ${context.sourceHost} is not authorized to orchestrate peer.connect for ${initiatorHost}.`,
+                    retryable: false,
+                });
+            }
             const initiatorNode = coordinator.node(initiatorHost);
             if (initiatorNode?.kind !== "worker") {
                 throw createRemoteError({
@@ -106,6 +115,7 @@ export function createPeerRouteModule(
                 signal: context.signal,
             });
             return {
+                state: result.state,
                 grantId: result.grant.grantId,
                 initiatorHost: result.grant.initiatorHost,
                 targetHost: result.grant.targetHost,
@@ -146,27 +156,6 @@ export function createPeerRouteModule(
                     ...(g.metadata === undefined ? {} : { metadata: g.metadata }),
                 })),
             } as unknown as JsonValue;
-        },
-        forward: async (request, context) => {
-            if (forwarder === undefined) {
-                throw createRemoteError({
-                    code: "route_not_found",
-                    message: "Control Gateway forwarder is not enabled.",
-                    retryable: false,
-                });
-            }
-            const payload = readRecord(request.payload);
-            const destHost = readRequiredString(payload.destHost, "destHost");
-            const destPort = readRequiredString(payload.destPort, "destPort");
-            const method = readRequiredString(payload.method, "method");
-            return await forwarder.forwardRpc({
-                sourceHost: context.sourceHost,
-                destHost,
-                destPort,
-                method,
-                payload: payload.payload as JsonValue | undefined,
-                signal: context.signal,
-            });
         },
     });
 }

@@ -194,11 +194,30 @@ fn route_peer_rpc(
                         );
                     }
                 };
-            let dial_id = context.peer_router.store_pending_dial(handle);
+            let dial_id = match context.peer_router.store_pending_dial(handle) {
+                Ok(dial_id) => dial_id,
+                Err(err) => {
+                    return RpcResponse::failure(
+                        id,
+                        WorkerRpcError::new("peer.dialLimitReached", err),
+                    );
+                }
+            };
             RpcResponse::success(
                 id,
                 serde_json::json!({ "dialId": dial_id, "offerSdp": offer_sdp }),
             )
+        }
+        "peer.cancelDial" => {
+            let body = packet::message_object(message);
+            let Some(dial_id) = body.get("dialId").and_then(Value::as_str) else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("invalid_request", "Field 'dialId' is required."),
+                );
+            };
+            let cancelled = context.peer_router.cancel_pending_dial(dial_id);
+            RpcResponse::success(id, serde_json::json!({ "cancelled": cancelled }))
         }
         "peer.completeDial" => {
             let body = packet::message_object(message);
@@ -242,6 +261,12 @@ fn route_peer_rpc(
                     WorkerRpcError::new("peer.answerFailed", err),
                 );
             }
+            let wait_ready_ms = body
+                .get("waitReadyMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(10_000)
+                .clamp(500, 30_000);
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel();
             let peer_router = Arc::clone(&context.peer_router);
             let ctx = context.clone();
             thread::spawn(move || {
@@ -251,10 +276,26 @@ fn route_peer_rpc(
                     grant,
                     FrameRole::Opener,
                     handle,
-                    None,
+                    Some(ready_tx),
                 );
             });
-            RpcResponse::success(id, serde_json::json!({ "started": true }))
+            match ready_rx.recv_timeout(std::time::Duration::from_millis(wait_ready_ms)) {
+                Ok(Ok(())) => RpcResponse::success(
+                    id,
+                    serde_json::json!({ "state": "active" }),
+                ),
+                Ok(Err(err)) => RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("peer.handshakeFailed", err),
+                ),
+                Err(_) => RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new(
+                        "peer.handshakeTimeout",
+                        "Direct peer handshake timed out before activation.",
+                    ),
+                ),
+            }
         }
         "peer.call" => {
             let body = packet::message_object(message);

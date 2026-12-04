@@ -169,6 +169,17 @@ export class Endpoint {
         return this.#route.revokePeer(host, grantId, reason);
     }
 
+    registerExternalRoute(
+        host: Host,
+        forward: (envelope: Envelope) => Promise<void>,
+    ): () => void {
+        return this.#route.registerExternalRoute(host, forward);
+    }
+
+    forwardEnvelope(envelope: Envelope): Promise<void> {
+        return this.#route.forwardEnvelope(envelope);
+    }
+
     async accept(
         channel: Channel,
         lifecycle?: { attached(host: Host): void; detached(host: Host): void },

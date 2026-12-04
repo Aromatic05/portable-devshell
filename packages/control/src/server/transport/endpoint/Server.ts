@@ -126,6 +126,19 @@ export class ControlTransportServer {
         }
     }
 
+    registerExternalRoute(
+        host: string,
+        forward: (envelope: Parameters<Endpoint["forwardEnvelope"]>[0]) => Promise<void>,
+    ): () => void {
+        return this.#endpoint.registerExternalRoute(host, forward);
+    }
+
+    forwardEnvelope(
+        envelope: Parameters<Endpoint["forwardEnvelope"]>[0],
+    ): Promise<void> {
+        return this.#endpoint.forwardEnvelope(envelope);
+    }
+
     async #startAfterClose(): Promise<void> {
         const close = this.#closePromise;
         if (close !== undefined) await close;

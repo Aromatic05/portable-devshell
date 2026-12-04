@@ -32,7 +32,7 @@ import type {
 import { createOperationalOverviewRuntime } from "../overview/index.js";
 import { OperationalOverviewInstanceCollector } from "../overview/Public.js";
 import { ControlRouteRegistry } from "./Route.js";
-import { ControlGatewayForwarder, PeerCoordinator } from "./peer/index.js";
+import { PeerCoordinator } from "./peer/index.js";
 import { ControlHttpServer } from "./http/index.js";
 import type { ControlHttpLease } from "./http/Api.js";
 import type { McpControlModule } from "./mcp/Module.js";
@@ -85,7 +85,7 @@ export class ControlServer {
     readonly #readConfig: () => ControlConfig;
     readonly #extensionRoutes: ControlExtensionRouteService;
     readonly #peer: PeerCoordinator;
-    readonly #peerForwarder: ControlGatewayForwarder;
+    readonly #workerEndpoints = new Map<string, Endpoint>();
     readonly #clientPeerHosts = new Map<string, string>();
     readonly #peerWorkerCleanups = new Map<string, () => void>();
     readonly #unregisterPeerWorkers: Array<() => void> = [];
@@ -117,10 +117,6 @@ export class ControlServer {
         this.#reverseDirectHost = options.reverse.directHost;
         this.#reverseIngress = options.reverse.ingress;
         this.#peer = new PeerCoordinator();
-        this.#peerForwarder = new ControlGatewayForwarder(this.#peer);
-        for (const instance of options.instances.list()) {
-            this.#registerPeerWorker(instance);
-        }
         this.#unregisterPeerWorkers.push(
             options.instances.onAdding((instance) =>
                 this.#registerPeerWorker(instance),
@@ -205,7 +201,6 @@ export class ControlServer {
                 oauthApprovals: () => options.mcp.oauthApprovals,
             }),
             peer: this.#peer,
-            peerForwarder: this.#peerForwarder,
             restart: options.restart,
             reverse: this.#reverseCredentials,
             ...(options.extensionSandbox === false ? { sandboxEnabled: false } : {}),
@@ -247,6 +242,7 @@ export class ControlServer {
                     this.#peer.unregisterNode(
                         host,
                         "Control client connection closed.",
+                        connectionId,
                     );
                 }
                 options.onConnectionDetached?.(connectionId);
@@ -256,15 +252,26 @@ export class ControlServer {
                     peer === "tui" || peer === "cli" || peer === "web"
                         ? peer
                         : "cli";
-                this.#clientPeerHosts.set(connectionId, host);
-                this.#peer.registerNode({
-                    host,
-                    kind,
-                    capabilities: ["peer_direct"],
-                });
+                try {
+                    this.#peer.registerNode({
+                        host,
+                        kind,
+                        ownerToken: connectionId,
+                        capabilities: ["peer_direct"],
+                    });
+                    this.#clientPeerHosts.set(connectionId, host);
+                } catch (error) {
+                    console.warn(
+                        `Rejected duplicate peer host registration for ${host}:`,
+                        error instanceof Error ? error.message : String(error),
+                    );
+                }
             },
             routes: this.#routes,
         });
+        for (const instance of options.instances.list()) {
+            this.#registerPeerWorker(instance);
+        }
         this.#config = new ControlServerConfig({
             mcp: this.#mcp,
             replaceHttpRoutes: (config) => this.#replaceHttpRoutes(config),
@@ -469,10 +476,47 @@ export class ControlServer {
     #registerPeerWorker(instance: Instance): () => void {
         const { endpoint, workerHost } = instance.workerTransport;
         this.#peerWorkerCleanups.get(workerHost)?.();
-        const detachForwarder = this.#peerForwarder.attachEndpoint(
+        this.#workerEndpoints.set(workerHost, endpoint);
+        // Bridge raw Envelopes bidirectionally at the Route layer:
+        // 1. ControlTransportServer -> this Worker Endpoint
+        const detachFromControl = this.#transport.registerExternalRoute(
             workerHost,
-            endpoint,
+            async (envelope) => {
+                await endpoint.forwardEnvelope(envelope);
+            },
         );
+        // 2. Cross-bridge this Worker Endpoint <-> all other Worker Endpoints
+        //    with PeerCoordinator ACL enforcement on every forwarded Envelope.
+        const crossCleanups: Array<() => void> = [];
+        for (const [otherHost, otherEndpoint] of this.#workerEndpoints) {
+            if (otherHost === workerHost) continue;
+            crossCleanups.push(
+                endpoint.registerExternalRoute(otherHost, async (envelope) => {
+                    const decision = await this.#peer.authorizeGatewayForward(
+                        envelope.source.host,
+                        envelope.dest.host,
+                        envelope.dest.port,
+                        { isReply: isReplyEnvelope(envelope.packet) },
+                    );
+                    if (decision.allowed) {
+                        await otherEndpoint.forwardEnvelope(envelope);
+                    }
+                }),
+            );
+            crossCleanups.push(
+                otherEndpoint.registerExternalRoute(workerHost, async (envelope) => {
+                    const decision = await this.#peer.authorizeGatewayForward(
+                        envelope.source.host,
+                        envelope.dest.host,
+                        envelope.dest.port,
+                        { isReply: isReplyEnvelope(envelope.packet) },
+                    );
+                    if (decision.allowed) {
+                        await endpoint.forwardEnvelope(envelope);
+                    }
+                }),
+            );
+        }
         const offTransportClose = endpoint.onTransportClose(() => {
             this.#peer.revokeByHost(
                 workerHost,
@@ -483,7 +527,9 @@ export class ControlServer {
             host: workerHost,
             kind: "worker",
             instance: instance.config.name,
+            ownerToken: instance.incarnation,
             capabilities: ["peer_direct"],
+            isOnline: () => endpoint.connected,
             dialOffer: async (stunServers, signal) => {
                 const conn = await endpoint.connect(
                     workerHost,
@@ -527,6 +573,15 @@ export class ControlServer {
                     rpc.close();
                 }
             },
+            cancelDial: async (dialId) => {
+                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT);
+                const rpc = new Rpc(conn);
+                try {
+                    await rpc.request("peer.cancelDial", { dialId });
+                } finally {
+                    rpc.close();
+                }
+            },
             acceptOffer: async (grant, offerSdp, signal) => {
                 const conn = await endpoint.connect(
                     workerHost,
@@ -560,7 +615,11 @@ export class ControlServer {
         });
         const cleanup = () => {
             offTransportClose();
-            detachForwarder();
+            detachFromControl();
+            for (const off of crossCleanups.splice(0)) off();
+            if (this.#workerEndpoints.get(workerHost) === endpoint) {
+                this.#workerEndpoints.delete(workerHost);
+            }
             unregisterNode();
         };
         this.#peerWorkerCleanups.set(workerHost, cleanup);
@@ -617,4 +676,13 @@ export class ControlServer {
             );
         }
     }
+}
+
+function isReplyEnvelope(packet: unknown): boolean {
+    if (typeof packet !== "object" || packet === null) return false;
+    const p = packet as { protocol?: string; type?: string };
+    return (
+        (p.protocol === "rpc" && (p.type === "reply" || p.type === "error")) ||
+        (p.protocol === "stream" && (p.type === "close" || p.type === "cancel"))
+    );
 }

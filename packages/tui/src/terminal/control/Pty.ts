@@ -43,6 +43,8 @@ export interface TuiControlTerminalDirectOptions {
         mode: TuiDirectLinkMode,
     ) => void;
     readonly peerManager?: PeerLinkManager;
+    /** Opt-in to unified Peer Route for terminal:attach when the target Worker supports it. */
+    readonly preferUnifiedPeerRoute?: boolean;
     readonly stunServers?:
         | readonly string[]
         | (() => readonly string[]);
@@ -69,6 +71,7 @@ export class TuiControlTerminalPtyFactory {
         mode: TuiDirectLinkMode,
     ) => void;
     readonly #directPeerManager?: PeerLinkManager;
+    readonly #directPreferUnifiedPeerRoute: boolean;
     readonly #directStunServers?:
         | readonly string[]
         | (() => readonly string[]);
@@ -97,6 +100,8 @@ export class TuiControlTerminalPtyFactory {
         this.#directOnDirectError = options.direct?.onDirectError;
         this.#directOnLinkModeChange = options.direct?.onLinkModeChange;
         this.#directPeerManager = options.direct?.peerManager;
+        this.#directPreferUnifiedPeerRoute =
+            options.direct?.preferUnifiedPeerRoute ?? false;
         this.#directStunServers = options.direct?.stunServers;
         this.#directTargetHostForInstance =
             options.direct?.targetHostForInstance;
@@ -127,10 +132,15 @@ export class TuiControlTerminalPtyFactory {
                 typeof this.#directStunServers === "function"
                     ? this.#directStunServers()
                     : this.#directStunServers;
+            // Only prefer unified Peer Route for terminal:attach when explicitly
+            // enabled (or when legacy directOffer is absent) so existing Workers
+            // without generic terminal:attach stream support suffer zero regression.
             const useUnifiedPeerRoute =
                 this.#directEnabled &&
                 this.#directEndpoint !== undefined &&
-                this.#directPeerManager !== undefined;
+                this.#directPeerManager !== undefined &&
+                (this.#directPreferUnifiedPeerRoute ||
+                    baseClient.directOffer === undefined);
             const legacyDialer =
                 baseClient.directOffer === undefined
                     ? undefined

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { Endpoint, Rpc } from "@portable-devshell/shared";
+import { Endpoint, Rpc, Stream } from "@portable-devshell/shared";
 import {
     ControlGatewayForwarder,
     createPeerRouteModule,
@@ -424,5 +424,166 @@ describe("Control PeerCoordinator & ControlGatewayForwarder", () => {
             { isReply: true },
         );
         assert.equal(replyDenied.allowed, false);
+    });
+
+    it("enforces host ownership/generation, peer.connect caller authorization, isOnline status, cancelDial cleanup, and transparent Envelope bridging", async () => {
+        const coordinator = new PeerCoordinator();
+        let workerBOnline = true;
+        const cancelledDials: string[] = [];
+
+        // P0-1: Host ownership & generation protection.
+        coordinator.registerNode({
+            host: "tui-1",
+            kind: "tui",
+            ownerToken: "conn-1",
+            capabilities: ["peer_direct"],
+        });
+        assert.throws(
+            () =>
+                coordinator.registerNode({
+                    host: "tui-1",
+                    kind: "tui",
+                    ownerToken: "conn-2",
+                    capabilities: ["peer_direct"],
+                }),
+            /already owned by another active session/i,
+        );
+        // Stale connection token cannot unregister current owner.
+        assert.equal(
+            coordinator.unregisterNode("tui-1", "stale close", "conn-stale"),
+            false,
+        );
+        assert.equal(coordinator.discover("tui-1").online, true);
+
+        // P1-4: Accurate Worker online/offline discovery via isOnline().
+        coordinator.registerNode({
+            host: "worker-a",
+            kind: "worker",
+            ownerToken: "inc-a",
+            capabilities: ["peer_direct"],
+            dialOffer: async () => ({ dialId: "dial-fail-1", offerSdp: "offer-1" }),
+            completeDial: async () => undefined,
+            cancelDial: (dialId) => {
+                cancelledDials.push(dialId);
+            },
+        });
+        coordinator.registerNode({
+            host: "worker-b",
+            kind: "worker",
+            ownerToken: "inc-b",
+            capabilities: ["peer_direct"],
+            isOnline: () => workerBOnline,
+            acceptOffer: async () => ({ answerSdp: "ans-1" }),
+        });
+
+        assert.equal(coordinator.discover("worker-b").online, true);
+        workerBOnline = false;
+        assert.equal(coordinator.discover("worker-b").online, false);
+        assert.equal(coordinator.discover("worker-b").peerDirect, false);
+
+        // P1-3: When exchangeOffer fails (target offline), connectPeers cleans up pending dial.
+        await assert.rejects(
+            () =>
+                coordinator.connectPeers({
+                    initiatorHost: "worker-a",
+                    targetHost: "worker-b",
+                    allowedPorts: ["artifact"],
+                }),
+            /offline/i,
+        );
+        assert.deepEqual(cancelledDials, ["dial-fail-1"]);
+        workerBOnline = true;
+
+        // P0-2: peer.connect rejects unprivileged remote caller trying to control worker-a.
+        const portDef = createPeerRouteModule(coordinator);
+        const connectOp = portDef.operations.find((o) => o.name === "connect")!.handle;
+        await assert.rejects(
+            async () =>
+                await connectOp(
+                    {
+                        id: "c-1",
+                        name: "connect",
+                        payload: {
+                            initiatorHost: "worker-a",
+                            targetHost: "worker-b",
+                            allowedPorts: ["artifact"],
+                        },
+                    },
+                    {
+                        connectionId: "conn-1",
+                        sourceHost: "tui-1",
+                        peer: "tui",
+                        subject: { id: "remote-user", kind: "bearer" },
+                        signal: new AbortController().signal,
+                        afterReply: () => undefined,
+                    } as never,
+                ),
+            /not authorized to orchestrate peer\.connect/i,
+        );
+
+        // Authorized local admin succeeds and returns active state.
+        const connected = (await connectOp(
+            {
+                id: "c-2",
+                name: "connect",
+                payload: {
+                    initiatorHost: "worker-a",
+                    targetHost: "worker-b",
+                    allowedPorts: ["artifact"],
+                },
+            },
+            {
+                connectionId: "conn-local",
+                sourceHost: "local-cli",
+                peer: "cli",
+                subject: { id: "local", kind: "local" },
+                signal: new AbortController().signal,
+                afterReply: () => undefined,
+            } as never,
+        )) as { state: string };
+        assert.equal(connected.state, "active");
+
+        // P0-3: Transparent Envelope-level bridging between separate Endpoints (RPC + Stream).
+        const epA = new Endpoint({ host: "worker-a" });
+        const epB = new Endpoint({ host: "worker-b" });
+        epA.registerExternalRoute("worker-b", async (env) => {
+            const dec = await coordinator.authorizeGatewayForward(
+                env.source.host,
+                env.dest.host,
+                env.dest.port,
+            );
+            if (dec.allowed) await epB.forwardEnvelope(env);
+        });
+        epB.registerExternalRoute("worker-a", async (env) => {
+            await epA.forwardEnvelope(env);
+        });
+
+        const artRpcB = new Rpc(epB.bind("artifact"));
+        artRpcB.handle("stat", (p) => ({ ok: true, p }));
+        const artStreamB = new Stream(epB.bind("artifact"));
+        artStreamB.onOpen(async (s) => {
+            const msg = await s.readMessage();
+            await s.send({ echoed: msg.type === "data" ? msg.message : null });
+            await s.close();
+        });
+
+        const rpcFromA = new Rpc(epA.bind("artifact").connect("worker-b", "artifact"));
+        assert.deepEqual(await rpcFromA.request("stat", { id: 1 }), {
+            ok: true,
+            p: { id: 1 },
+        });
+        const streamFromA = new Stream(epA.bind("artifact").connect("worker-b", "artifact"));
+        const st = await streamFromA.open("artifact.pull", {});
+        await st.send({ chunk: 42 });
+        const stReply = await st.readMessage();
+        assert.equal(stReply.type, "data");
+        assert.deepEqual(stReply.message, { echoed: { chunk: 42 } });
+
+        rpcFromA.close();
+        streamFromA.close();
+        artRpcB.close();
+        artStreamB.close();
+        epA.close();
+        epB.close();
     });
 });

@@ -8,8 +8,12 @@ export interface PeerNodeEntry {
     readonly host: Host;
     readonly kind: PeerNodeKind;
     readonly instance?: string;
+    /** Generation/session token proving ownership of `host` (e.g. connectionId or instance incarnation). */
+    readonly ownerToken?: string;
     readonly capabilities: readonly string[];
     readonly connectedAt: number;
+    /** Optional live transport connectivity probe (defaults to true when omitted). */
+    isOnline?(): boolean;
     dialOffer?(
         stunServers?: readonly string[],
         signal?: AbortSignal,
@@ -20,6 +24,7 @@ export interface PeerNodeEntry {
         answerSdp: string,
         signal?: AbortSignal,
     ): Promise<void>;
+    cancelDial?(dialId: string): Promise<void> | void;
     acceptOffer?(
         grant: PeerGrant,
         offerSdp: string,
@@ -157,6 +162,22 @@ export class PeerCoordinator {
     }
 
     registerNode(entry: Omit<PeerNodeEntry, "connectedAt"> & { connectedAt?: number }): () => void {
+        const existing = this.#nodes.get(entry.host);
+        if (existing !== undefined) {
+            const sameOwner =
+                entry.ownerToken !== undefined &&
+                existing.ownerToken !== undefined &&
+                entry.ownerToken === existing.ownerToken;
+            const allowReplaceUnowned =
+                entry.ownerToken === undefined &&
+                existing.ownerToken === undefined &&
+                existing.kind === entry.kind;
+            if (!sameOwner && !allowReplaceUnowned) {
+                throw new Error(
+                    `Peer host ${entry.host} is already owned by another active session.`,
+                );
+            }
+        }
         const record: PeerNodeEntry = {
             ...entry,
             connectedAt: entry.connectedAt ?? this.#now(),
@@ -164,14 +185,33 @@ export class PeerCoordinator {
         this.#nodes.set(record.host, record);
         return () => {
             if (this.#nodes.get(record.host) === record) {
-                this.unregisterNode(record.host, "Peer node disconnected.");
+                this.unregisterNode(
+                    record.host,
+                    "Peer node disconnected.",
+                    record.ownerToken,
+                );
             }
         };
     }
 
-    unregisterNode(host: Host, reason = "Peer node unregistered."): void {
+    unregisterNode(
+        host: Host,
+        reason = "Peer node unregistered.",
+        expectedOwnerToken?: string,
+    ): boolean {
+        const existing = this.#nodes.get(host);
+        if (existing === undefined) return false;
+        if (
+            expectedOwnerToken !== undefined &&
+            existing.ownerToken !== undefined &&
+            existing.ownerToken !== expectedOwnerToken
+        ) {
+            // Stale connection disconnect must never evict a newer session owning `host`.
+            return false;
+        }
         this.#nodes.delete(host);
         this.revokeByHost(host, reason);
+        return true;
     }
 
     node(host: Host): PeerNodeEntry | undefined {
@@ -183,12 +223,14 @@ export class PeerCoordinator {
         if (node === undefined) {
             return { host: targetHost, online: false, peerDirect: false };
         }
+        const online = node.isOnline === undefined ? true : node.isOnline();
         return {
             host: node.host,
-            online: true,
+            online,
             kind: node.kind,
             ...(node.instance === undefined ? {} : { instance: node.instance }),
             peerDirect:
+                online &&
                 node.capabilities.includes("peer_direct") &&
                 node.acceptOffer !== undefined,
         };
@@ -220,18 +262,18 @@ export class PeerCoordinator {
             throw new Error("Offer SDP must be non-empty.");
         }
         const initiator = this.#nodes.get(request.initiatorHost);
-        if (initiator === undefined) {
+        if (initiator === undefined || initiator.isOnline?.() === false) {
             this.#recordAudit({
                 event: "peer.grant.denied",
                 initiatorHost: request.initiatorHost,
                 targetHost: request.targetHost,
                 ports: request.allowedPorts,
-                reason: `Initiator ${request.initiatorHost} is not registered.`,
+                reason: `Initiator ${request.initiatorHost} is offline or not registered.`,
             });
-            throw new Error(`Initiator host ${request.initiatorHost} is not registered.`);
+            throw new Error(`Initiator host ${request.initiatorHost} is offline or not registered.`);
         }
         const target = this.#nodes.get(request.targetHost);
-        if (target === undefined) {
+        if (target === undefined || target.isOnline?.() === false) {
             this.#recordAudit({
                 event: "peer.grant.denied",
                 initiatorHost: request.initiatorHost,
@@ -431,10 +473,11 @@ export class PeerCoordinator {
         readonly stunServers?: readonly string[];
         readonly metadata?: Readonly<Record<string, unknown>>;
         readonly signal?: AbortSignal;
-    }): Promise<PeerOfferResponse> {
+    }): Promise<PeerOfferResponse & { readonly state: "active" }> {
         const initiator = this.#nodes.get(input.initiatorHost);
         if (
             initiator === undefined ||
+            initiator.isOnline?.() === false ||
             initiator.dialOffer === undefined ||
             initiator.completeDial === undefined
         ) {
@@ -446,14 +489,25 @@ export class PeerCoordinator {
             input.stunServers,
             input.signal,
         );
-        const exchanged = await this.exchangeOffer({
-            initiatorHost: input.initiatorHost,
-            targetHost: input.targetHost,
-            allowedPorts: input.allowedPorts,
-            offerSdp,
-            metadata: input.metadata,
-            signal: input.signal,
-        });
+        let exchanged: PeerOfferResponse;
+        try {
+            exchanged = await this.exchangeOffer({
+                initiatorHost: input.initiatorHost,
+                targetHost: input.targetHost,
+                allowedPorts: input.allowedPorts,
+                offerSdp,
+                metadata: input.metadata,
+                signal: input.signal,
+            });
+        } catch (error) {
+            try {
+                const cancelled = initiator.cancelDial?.(dialId);
+                if (cancelled instanceof Promise) void cancelled.catch(() => undefined);
+            } catch {
+                // Best-effort pending dial cleanup.
+            }
+            throw error;
+        }
         try {
             await initiator.completeDial(
                 dialId,
@@ -461,7 +515,7 @@ export class PeerCoordinator {
                 exchanged.answerSdp,
                 input.signal,
             );
-            return exchanged;
+            return { ...exchanged, state: "active" };
         } catch (error) {
             this.revokeGrant(
                 exchanged.grant.grantId,

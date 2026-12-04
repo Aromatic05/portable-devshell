@@ -45,11 +45,7 @@ import {
     type WebApplicationCatalogPort,
     type WebPagePort,
 } from "./web/extension/application/Route.js";
-import {
-    createPeerRouteModule,
-    type ControlGatewayForwarder,
-    type PeerCoordinator,
-} from "./peer/index.js";
+import { createPeerRouteModule, type PeerCoordinator } from "./peer/index.js";
 
 export interface ServerRouteModuleOptions {
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
@@ -172,7 +168,6 @@ export interface ControlRouteRegistryOptions {
     oauthApprovals?: () => McpOAuthApprovalService | undefined;
     overview: OperationalOverviewApi;
     peer?: PeerCoordinator;
-    peerForwarder?: ControlGatewayForwarder;
     restart?: () => Promise<void> | void;
     reverse?: ReverseCredentials;
     sandboxEnabled?: boolean;
@@ -310,12 +305,7 @@ export class ControlRouteRegistry {
                     createArtifactRouteModule(this.#options.artifact),
                     ...(this.#options.peer === undefined
                         ? []
-                        : [
-                              createPeerRouteModule(
-                                  this.#options.peer,
-                                  this.#options.peerForwarder,
-                              ),
-                          ]),
+                        : [createPeerRouteModule(this.#options.peer)]),
                 ]),
             },
         ];
