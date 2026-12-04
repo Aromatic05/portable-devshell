@@ -430,7 +430,7 @@ export class ComputerRuntime {
         signal?: AbortSignal,
     ): Promise<ExtensionJsonValue> {
         const session = await this.session(instance);
-        return await session.request(
+        const reply = await session.request(
             "webrtcOffer",
             {
                 ...(args.advertiseIps === undefined ? {} : { advertiseIps: args.advertiseIps }),
@@ -440,6 +440,8 @@ export class ComputerRuntime {
             },
             signal === undefined ? {} : { signal },
         );
+        session.addWebRtcViewer(args.viewerId);
+        return reply;
     }
 
     async webrtcClose(
@@ -450,6 +452,7 @@ export class ComputerRuntime {
         const pending = this.#sessions.get(instance);
         if (pending === undefined) return { closed: true };
         const session = await pending;
+        session.removeWebRtcViewer(viewerId);
         if (session.closed) return { closed: true };
         return await session.request(
             "webrtcClose",

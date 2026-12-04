@@ -58,6 +58,7 @@ export class ComputerSession {
     #frameSequence = 0;
     #frame?: { sequence: number; bytes: Uint8Array };
     #viewers = 0;
+    readonly #webrtcViewers = new Set<string>();
     #cast: Promise<ExtensionJsonValue> = Promise.resolve(null);
     #castActive = false;
     #castAcked = false;
@@ -93,7 +94,15 @@ export class ComputerSession {
     }
 
     get viewers(): number {
-        return this.#viewers;
+        return this.#viewers + this.#webrtcViewers.size;
+    }
+
+    addWebRtcViewer(viewerId: string): void {
+        if (!this.#closed) this.#webrtcViewers.add(viewerId);
+    }
+
+    removeWebRtcViewer(viewerId: string): void {
+        this.#webrtcViewers.delete(viewerId);
     }
 
     get activeWindowId(): string | undefined {
@@ -105,7 +114,7 @@ export class ComputerSession {
             ...(this.#activeWindowId === undefined ? {} : { activeWindowId: this.#activeWindowId }),
             controlMode: this.#controlMode,
             revision: this.#revision,
-            viewers: this.#viewers,
+            viewers: this.viewers,
         };
     }
 
@@ -374,6 +383,7 @@ export class ComputerSession {
 
     #end(error: Error): void {
         this.#closed = true;
+        this.#webrtcViewers.clear();
         for (const pending of this.#pending.values()) pending.reject(error);
         this.#pending.clear();
         for (const wake of this.#waiters) wake();

@@ -15,6 +15,43 @@ import { createComputerCodeObject } from "./ComputerCodeObject.js";
 import { runComputerScript } from "./ComputerScriptRunner.js";
 import { ComputerStore, type ComputerControlMode } from "./Store.js";
 
+const DEFAULT_WEBRTC_STUN_SERVERS = ["stun:stun.cloudflare.com:3478"];
+
+async function readTrustedWebRtcConfig(context: ExtensionContext): Promise<{
+    advertiseIps: string[];
+    stunServers: string[];
+}> {
+    const coreConfig = context.capabilities.configCore;
+    let stunServers: string[] = [];
+    let advertiseIps: string[] = [];
+    if (coreConfig !== undefined) {
+        try {
+            const rawStun = await coreConfig.get("network.stunServers");
+            if (Array.isArray(rawStun)) {
+                stunServers = rawStun.filter(
+                    (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+                );
+            }
+        } catch {
+            // Fall back to default STUN when core config is unavailable.
+        }
+        try {
+            const rawAdvertise = await coreConfig.get("network.advertisePorts");
+            if (Array.isArray(rawAdvertise)) {
+                advertiseIps = rawAdvertise.filter(
+                    (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+                );
+            }
+        } catch {
+            // Optional network.advertisePorts.
+        }
+    }
+    return {
+        advertiseIps,
+        stunServers: stunServers.length > 0 ? stunServers : [...DEFAULT_WEBRTC_STUN_SERVERS],
+    };
+}
+
 let runtime: ComputerRuntime | undefined;
 
 const usage = [
@@ -389,6 +426,10 @@ export async function activate(context: ExtensionContext): Promise<void> {
             const assets = requireCapability(context.capabilities.assets, "assets");
             return (await assets.listBundles()).map((bundle) => bundle.generation);
         }
+        if (body.op === "webrtcConfig") {
+            const net = await readTrustedWebRtcConfig(context);
+            return { stunServers: net.stunServers };
+        }
         const instance = requireString(body.instance, "instance");
         if (body.op === "useRuntime") {
             return await computer.useRuntime(
@@ -421,24 +462,13 @@ export async function activate(context: ExtensionContext): Promise<void> {
             return await computer.input(instance, body.args, invocation.signal);
         }
         if (body.op === "webrtcOffer") {
+            const trusted = await readTrustedWebRtcConfig(context);
             return await computer.webrtcOffer(
                 instance,
                 {
-                    ...(Array.isArray(body.advertiseIps)
-                        ? {
-                              advertiseIps: body.advertiseIps.filter(
-                                  (entry): entry is string => typeof entry === "string",
-                              ),
-                          }
-                        : {}),
+                    advertiseIps: trusted.advertiseIps,
                     sdp: requireString(body.sdp, "sdp"),
-                    ...(Array.isArray(body.stunServers)
-                        ? {
-                              stunServers: body.stunServers.filter(
-                                  (entry): entry is string => typeof entry === "string",
-                              ),
-                          }
-                        : {}),
+                    stunServers: trusted.stunServers,
                     viewerId: requireString(body.viewerId, "viewerId"),
                 },
                 invocation.signal,

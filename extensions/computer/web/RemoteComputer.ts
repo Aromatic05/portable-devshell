@@ -10,6 +10,11 @@ import {
 } from "@portable-devshell/shared";
 import { WireDecoder, WireKind, decodeFrame, type DecodedFrame } from "../src/Wire.js";
 
+const DEFAULT_STUN_SERVERS = ["stun:stun.cloudflare.com:3478"];
+const ICE_GATHER_TIMEOUT_MS = 2_000;
+const WEBRTC_CONNECT_TIMEOUT_MS = 5_000;
+const ICE_DISCONNECT_GRACE_MS = 2_500;
+
 function rpcUrl(): string {
     const segments = location.pathname.split("/");
     const index = segments.lastIndexOf(CONTROL_WEB_BASE_PATH.slice(1));
@@ -84,16 +89,23 @@ export class RemoteComputer {
 
         let relayController: AbortController | undefined;
         let webrtcActive = false;
+        let settled = false;
         let resolveWatchDone!: () => void;
         let rejectWatchDone!: (error: Error) => void;
         const watchDone = new Promise<void>((resolve, reject) => {
             resolveWatchDone = resolve;
             rejectWatchDone = reject;
         });
-        controller.signal.addEventListener("abort", () => {
+        const finishWatch = (error?: Error) => {
+            if (settled) return;
+            settled = true;
             relayController?.abort();
             this.closeWebRtc();
-            resolveWatchDone();
+            if (error !== undefined) rejectWatchDone(error);
+            else resolveWatchDone();
+        };
+        controller.signal.addEventListener("abort", () => {
+            finishWatch();
         });
 
         const startRelay = async () => {
@@ -101,9 +113,10 @@ export class RemoteComputer {
             relayController?.abort();
             const currentRelay = (relayController = new AbortController());
             onLinkChange?.("relay");
-            const stream = await this.port.open("frames", { instance }, currentRelay.signal);
-            const decoder = new WireDecoder();
+            let stream: Awaited<ReturnType<typeof this.port.open>> | undefined;
             try {
+                stream = await this.port.open("frames", { instance }, currentRelay.signal);
+                const decoder = new WireDecoder();
                 while (!currentRelay.signal.aborted && !controller.signal.aborted) {
                     const data = await stream.read();
                     if (data === undefined) break;
@@ -114,12 +127,14 @@ export class RemoteComputer {
                 }
             } catch (error) {
                 if (!currentRelay.signal.aborted && !controller.signal.aborted && !webrtcActive) {
-                    rejectWatchDone(error instanceof Error ? error : new Error(String(error)));
+                    finishWatch(error instanceof Error ? error : new Error(String(error)));
                 }
             } finally {
-                await stream.close().catch(() => undefined);
+                if (stream !== undefined) {
+                    await stream.close().catch(() => undefined);
+                }
                 if (!currentRelay.signal.aborted && !controller.signal.aborted && !webrtcActive) {
-                    resolveWatchDone();
+                    finishWatch();
                 }
             }
         };
@@ -130,7 +145,17 @@ export class RemoteComputer {
                 typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
                     ? crypto.randomUUID()
                     : `viewer-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-            const stunServers = ["stun:stun.cloudflare.com:3478"];
+            let stunServers = DEFAULT_STUN_SERVERS;
+            try {
+                const cfg = await this.request<{ stunServers?: string[] }>("webrtcConfig");
+                if (Array.isArray(cfg?.stunServers) && cfg.stunServers.length > 0) {
+                    stunServers = cfg.stunServers;
+                }
+            } catch {
+                // Use default STUN servers if older Control does not expose webrtcConfig.
+            }
+            if (controller.signal.aborted) return;
+
             const pc = new RTCPeerConnection({
                 iceServers: stunServers.map((urls) => ({ urls })),
             });
@@ -140,23 +165,35 @@ export class RemoteComputer {
             dc.binaryType = "arraybuffer";
             const webrtcDecoder = new WireDecoder();
 
-            const fallbackToRelay = () => {
+            let disconnectGraceTimer: number | undefined;
+            const clearTimers = () => {
                 window.clearTimeout(connectTimeout);
+                if (disconnectGraceTimer !== undefined) {
+                    window.clearTimeout(disconnectGraceTimer);
+                    disconnectGraceTimer = undefined;
+                }
+            };
+
+            const fallbackToRelay = () => {
+                clearTimers();
                 const wasActive = webrtcActive;
                 webrtcActive = false;
                 this.closeWebRtc();
-                if (wasActive && !controller.signal.aborted) {
+                if (wasActive && !controller.signal.aborted && !settled) {
                     void startRelay();
                 }
             };
             const connectTimeout = window.setTimeout(() => {
                 if (!webrtcActive && !controller.signal.aborted) {
+                    clearTimers();
                     this.closeWebRtc();
                 }
-            }, 5_000);
+            }, WEBRTC_CONNECT_TIMEOUT_MS);
+
+            controller.signal.addEventListener("abort", clearTimers, { once: true });
 
             dc.onmessage = (event) => {
-                if (controller.signal.aborted) return;
+                if (controller.signal.aborted || settled) return;
                 const bytes =
                     event.data instanceof ArrayBuffer
                         ? new Uint8Array(event.data)
@@ -164,46 +201,73 @@ export class RemoteComputer {
                             ? event.data
                             : undefined;
                 if (bytes === undefined) return;
-                for (const record of webrtcDecoder.push(bytes)) {
-                    if (record.kind === WireKind.frame) {
-                        if (!webrtcActive) {
-                            window.clearTimeout(connectTimeout);
-                            webrtcActive = true;
-                            onLinkChange?.("webrtc");
-                            relayController?.abort();
+                try {
+                    for (const record of webrtcDecoder.push(bytes)) {
+                        if (record.kind === WireKind.frame) {
+                            const frame = decodeFrame(record.data);
+                            if (!webrtcActive) {
+                                window.clearTimeout(connectTimeout);
+                                webrtcActive = true;
+                                onLinkChange?.("webrtc");
+                                relayController?.abort();
+                            }
+                            onFrame(frame);
                         }
-                        onFrame(decodeFrame(record.data));
                     }
+                } catch {
+                    // Corrupted or desynchronized DataChannel stream: fall back to Relay immediately.
+                    fallbackToRelay();
                 }
             };
             dc.onclose = fallbackToRelay;
             pc.oniceconnectionstatechange = () => {
-                if (pc.iceConnectionState === "failed" || pc.iceConnectionState === "disconnected") {
+                const state = pc.iceConnectionState;
+                if (state === "failed" || state === "closed") {
                     fallbackToRelay();
+                } else if (state === "disconnected") {
+                    if (disconnectGraceTimer === undefined) {
+                        disconnectGraceTimer = window.setTimeout(() => {
+                            disconnectGraceTimer = undefined;
+                            if (
+                                pc.iceConnectionState === "disconnected" ||
+                                pc.iceConnectionState === "failed" ||
+                                pc.iceConnectionState === "closed"
+                            ) {
+                                fallbackToRelay();
+                            }
+                        }, ICE_DISCONNECT_GRACE_MS);
+                    }
+                } else if (state === "connected" || state === "completed") {
+                    if (disconnectGraceTimer !== undefined) {
+                        window.clearTimeout(disconnectGraceTimer);
+                        disconnectGraceTimer = undefined;
+                    }
                 }
             };
 
             try {
                 const offer = await pc.createOffer();
                 await pc.setLocalDescription(offer);
-                await waitForIceGathering(pc, 800);
+                await waitForIceGathering(pc, ICE_GATHER_TIMEOUT_MS);
                 if (controller.signal.aborted || pc.localDescription?.sdp === undefined) {
+                    clearTimers();
                     this.closeWebRtc();
                     return;
                 }
                 const answer = await this.request<{ sdp: string }>("webrtcOffer", {
                     instance,
                     sdp: pc.localDescription.sdp,
-                    stunServers,
                     viewerId,
                 });
                 if (controller.signal.aborted) {
+                    clearTimers();
                     this.closeWebRtc();
                     return;
                 }
                 await pc.setRemoteDescription({ sdp: answer.sdp, type: "answer" });
             } catch {
                 // WebRTC upgrade is best-effort; relay remains active.
+                clearTimers();
                 this.closeWebRtc();
             }
         };

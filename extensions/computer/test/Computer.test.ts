@@ -568,4 +568,99 @@ describe("Computer extension code.objects and CLI run JS sandbox", () => {
                 (err as { code?: string }).code === "computer.agent_focus",
         );
     });
+
+    it("uses trusted core [network] STUN config for WebRTC and tracks WebRTC viewers in status", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "devshell-computer-webrtc-"));
+        tempDirs.push(dir);
+        const db = createSqliteConnection();
+        const store = new ComputerStore(db);
+        await store.initialize();
+        await store.setRuntime({
+            executable: "bin/devshell-computer-helper",
+            generation: "g1",
+            instance: "niri-box",
+        });
+
+        let capturedOfferArgs: Record<string, unknown> | undefined;
+        const helper = new FakeHelperProcess((req, push) => {
+            if (req.op === "webrtcOffer") {
+                capturedOfferArgs = req.args as Record<string, unknown>;
+                push(
+                    encodeMessage({
+                        id: req.id,
+                        result: { sdp: "v=0\r\n", viewerId: capturedOfferArgs?.viewerId },
+                    }),
+                );
+                return;
+            }
+            push(encodeMessage({ id: req.id, result: { closed: true } }));
+        });
+
+        const coreValues: Record<string, ExtensionJsonValue> = {
+            "network.advertisePorts": ["10.10.20.100:17890"],
+            "network.stunServers": ["stun:stun.example.internal:3478"],
+        };
+        const { context, getBinding } = createMockContext(dir, {
+            configCore: {
+                async get(path: string) {
+                    return coreValues[path];
+                },
+                onChange() {
+                    return () => {};
+                },
+                async update() {},
+            },
+            database: { async open() { return db; } },
+            workerProcesses: {
+                async start() {
+                    return helper;
+                },
+            },
+        });
+        await activate(context);
+
+        const routeHandler = getBinding<
+            (req: { payload: Record<string, unknown> }, inv: { peer: string; signal: AbortSignal }) => Promise<unknown>
+        >(routes, "computer-request");
+        assert.ok(routeHandler);
+        const signal = new AbortController().signal;
+
+        const cfg = (await routeHandler({ payload: { op: "webrtcConfig" } }, { peer: "web", signal })) as {
+            stunServers: string[];
+        };
+        assert.deepEqual(cfg.stunServers, ["stun:stun.example.internal:3478"]);
+
+        // Client-supplied untrusted stunServers/advertiseIps must be ignored.
+        await routeHandler(
+            {
+                payload: {
+                    advertiseIps: ["169.254.169.254"],
+                    instance: "niri-box",
+                    op: "webrtcOffer",
+                    sdp: "v=0\r\n",
+                    stunServers: ["stun:evil.invalid:9999"],
+                    viewerId: "viewer-abc",
+                },
+            },
+            { peer: "web", signal },
+        );
+        assert.deepEqual(capturedOfferArgs?.stunServers, ["stun:stun.example.internal:3478"]);
+        assert.deepEqual(capturedOfferArgs?.advertiseIps, ["10.10.20.100:17890"]);
+
+        const statusWithWebRtc = (await routeHandler(
+            { payload: { instance: "niri-box", op: "status" } },
+            { peer: "web", signal },
+        )) as { viewers: number };
+        assert.equal(statusWithWebRtc.viewers, 1);
+
+        await routeHandler(
+            { payload: { instance: "niri-box", op: "webrtcClose", viewerId: "viewer-abc" } },
+            { peer: "web", signal },
+        );
+        const statusAfterClose = (await routeHandler(
+            { payload: { instance: "niri-box", op: "status" } },
+            { peer: "web", signal },
+        )) as { viewers: number };
+        assert.equal(statusAfterClose.viewers, 0);
+    });
 });
