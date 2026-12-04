@@ -17,7 +17,7 @@ use crate::transport::webrtc_bridge::{DirectChannelEvent, DirectChannelHandle, D
 use super::peer::{
     PEER_AUTH_METHOD, PEER_AUTH_PORT, PEER_PING_METHOD, PeerGrant, PeerScope,
     build_peer_scope_denied_reply, check_peer_inbound_scope, compute_peer_auth_proof,
-    generate_peer_nonce, now_epoch_ms, verify_peer_auth_proof,
+    generate_peer_nonce, is_peer_liveness_ping, now_epoch_ms, verify_peer_auth_proof,
 };
 use super::rpc::dispatch_rpc;
 use super::stream::{
@@ -202,22 +202,29 @@ impl EndpointRouter {
             return Ok(RouteTarget::Local);
         }
 
-        // 1. Prefer an active, non-expired direct Peer Route.
+        // 1. Prefer an active, non-expired direct Peer Route when the destination
+        //    port is permitted by the peer's scope (or is a liveness ping).
         let now = now_epoch_ms();
         let peer_candidate = {
             let mut guard = self.peers.lock().unwrap_or_else(|e| e.into_inner());
             match guard.get(&envelope.dest.host) {
-                Some(slot) if !slot.scope.is_expired(now) => Some((
-                    slot.link.id,
-                    slot.scope.grant_id.clone(),
-                    slot.link.outbound.clone(),
-                )),
-                Some(_) => {
+                Some(slot) if slot.scope.is_expired(now) => {
                     if let Some(expired) = guard.remove(&envelope.dest.host) {
                         (expired.link.close)();
                     }
                     None
                 }
+                Some(slot)
+                    if slot.scope.allows_port(&envelope.dest.port)
+                        || is_peer_liveness_ping(&envelope) =>
+                {
+                    Some((
+                        slot.link.id,
+                        slot.scope.grant_id.clone(),
+                        slot.link.outbound.clone(),
+                    ))
+                }
+                Some(_) => None,
                 None => None,
             }
         };
@@ -469,6 +476,14 @@ pub fn serve_direct_peer_channel(
 ) -> Result<(), String> {
     let scope = grant.scope_for(router.local_host())?;
     let sender = handle.sender();
+    if scope.is_expired(now_epoch_ms()) {
+        sender.close();
+        let err = format!("Peer grant {} has expired.", scope.grant_id);
+        if let Some(tx) = ready_signal {
+            let _ = tx.send(Err(err.clone()));
+        }
+        return Err(err);
+    }
     let deadline = Instant::now() + DIRECT_HANDSHAKE_TIMEOUT;
 
     // 1. Wait for DataChannel Open.
@@ -509,13 +524,16 @@ pub fn serve_direct_peer_channel(
         FrameRole::Opener => run_opener_handshake(&mut link, &handle.rx, &grant, deadline),
         FrameRole::Acceptor => run_acceptor_handshake(&mut link, &handle.rx, &grant, deadline),
     };
-    if let Err(err) = auth_result {
-        sender.close();
-        if let Some(tx) = ready_signal {
-            let _ = tx.send(Err(err.clone()));
+    let trailing_envelopes = match auth_result {
+        Ok(trailing) => trailing,
+        Err(err) => {
+            sender.close();
+            if let Some(tx) = ready_signal {
+                let _ = tx.send(Err(err.clone()));
+            }
+            return Err(err);
         }
-        return Err(err);
-    }
+    };
 
     // 3. Register verified peer into EndpointRouter.
     let (outbound_tx, outbound_rx) = mpsc::channel::<Envelope>();
@@ -533,6 +551,19 @@ pub fn serve_direct_peer_channel(
     let (events_tx, events_rx) = mpsc::channel::<EndpointEvent>();
     let mut streams: HashMap<String, ActiveStream> = HashMap::new();
     let run_result = (|| -> Result<(), String> {
+        // Dispatch any pipelined envelopes that arrived in the same chunk as
+        // the final authentication frame.
+        for envelope in trailing_envelopes {
+            handle_inbound_peer_envelope(
+                &router,
+                &context,
+                &scope,
+                &mut link,
+                &mut streams,
+                &events_tx,
+                envelope,
+            )?;
+        }
         loop {
             while let Ok(env) = outbound_rx.try_recv() {
                 link.queue_envelope(&env)?;
@@ -742,7 +773,7 @@ fn run_opener_handshake(
     rx: &mpsc::Receiver<DirectChannelEvent>,
     grant: &PeerGrant,
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<VecDeque<Envelope>, String> {
     link.open_envelope_stream()?;
     // Wait for acceptor's initial WINDOW credit before sending data.
     let mut env_buf = VecDeque::new();
@@ -856,7 +887,7 @@ fn run_opener_handshake(
     if confirm_obj.get("authenticated").and_then(Value::as_bool) != Some(true) {
         return Err("Peer target rejected initiator authentication.".to_string());
     }
-    Ok(())
+    Ok(env_buf)
 }
 
 fn run_acceptor_handshake(
@@ -864,7 +895,7 @@ fn run_acceptor_handshake(
     rx: &mpsc::Receiver<DirectChannelEvent>,
     grant: &PeerGrant,
     deadline: Instant,
-) -> Result<(), String> {
+) -> Result<VecDeque<Envelope>, String> {
     let mut env_buf = VecDeque::new();
     let challenge_env = recv_next_envelope(link, rx, &mut env_buf, deadline)?;
     let (challenge_id, challenge_msg) = expect_auth_request(&challenge_env, "challenge", grant)?;
@@ -946,7 +977,8 @@ fn run_acceptor_handshake(
             id: confirm_id,
             message: Some(json!({ "authenticated": true })),
         }),
-    })
+    })?;
+    Ok(env_buf)
 }
 
 fn expect_rpc_reply(envelope: &Envelope, expected_id: &str) -> Result<Value, String> {
@@ -1155,7 +1187,10 @@ mod tests {
         let (ready_b_tx, ready_b_rx) = mpsc::channel();
 
         let ra = Arc::clone(&router_a);
-        let ga = grant.clone();
+        // Simulate a compromised initiator widening its own local scope to try
+        // sending `core` over the direct peer link; beta's inbound PeerScope MUST deny it.
+        let mut ga = grant.clone();
+        ga.allowed_ports.push("core".to_string());
         let th_a = thread::spawn(move || {
             let _ = serve_direct_peer_channel(
                 ra,

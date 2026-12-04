@@ -39,7 +39,7 @@ export class Endpoint {
     readonly #closeListeners = new Set<(error?: Error) => void>();
     readonly #openListeners = new Set<() => void>();
     readonly #ports = new Map<string, Port>();
-    readonly #route = new Route();
+    readonly #route: Route;
     readonly #links = new Set<Link>();
     #gateway?: Link;
     #standbyGateway?: Link;
@@ -48,6 +48,7 @@ export class Endpoint {
 
     constructor(options: EndpointOptions = {}) {
         this.host = options.host ?? createTransportId();
+        this.#route = new Route(this.host);
         this.#connectChannel = options.connectChannel;
         this.#initializeConnection = options.initializeConnection;
         this.#preserveAcceptedPeers = options.preserveAcceptedPeers ?? false;
@@ -80,7 +81,7 @@ export class Endpoint {
     ): Promise<Connection> {
         const lifecycle = this.#lifecycle;
         signal?.throwIfAborted();
-        if (host !== this.host && !this.#route.hasPeer(host)) {
+        if (host !== this.host && !this.#route.hasPeer(host, port)) {
             await this.#connect(signal);
         }
         lifecycle.signal.throwIfAborted();
@@ -88,8 +89,8 @@ export class Endpoint {
         return this.bind(port).connect(host, port);
     }
 
-    hasPeer(host: Host): boolean {
-        return this.#route.hasPeer(host);
+    hasPeer(host: Host, port?: PortName): boolean {
+        return this.#route.hasPeer(host, port);
     }
 
     peerScopeFor(host: Host): PeerScope | undefined {

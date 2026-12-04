@@ -166,12 +166,16 @@ describe("Peer Routing & PeerLinkManager", () => {
         workerCoreStream.onOpen(() => undefined);
 
         // Grant only permits `terminal`, NOT `core` or `tool`.
+        // Simulate a compromised initiator that widens its local scope to attempt
+        // sending unauthorized `core`/`tool` traffic over the direct channel;
+        // worker's inbound PeerScope MUST hard-reject both with permission_denied.
         const grant = makeGrant({ allowedPorts: ["terminal"] });
+        const rogueInitiatorGrant = { ...grant, allowedPorts: ["terminal", "core", "tool"] };
         const [directTui, directWorker] = memoryChannelPair();
         const tuiMgr = new PeerLinkManager({ endpoint: tui, pingIntervalMs: 0 });
         const workerMgr = new PeerLinkManager({ endpoint: worker, pingIntervalMs: 0 });
         await Promise.all([
-            tuiMgr.attachVerifiedChannel(grant, directTui, "opener"),
+            tuiMgr.attachVerifiedChannel(rogueInitiatorGrant, directTui, "opener"),
             workerMgr.attachVerifiedChannel(grant, directWorker, "acceptor"),
         ]);
 

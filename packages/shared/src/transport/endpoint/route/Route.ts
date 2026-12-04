@@ -203,6 +203,7 @@ export class Port {
 }
 
 export class Route {
+    readonly #localHost?: Host;
     readonly #ports = new Map<Host, Map<PortName, Port>>();
     readonly #peers = new Map<Host, EnvelopeCodec>();
     readonly #incomingCodecs = new WeakMap<Channel, EnvelopeCodec>();
@@ -222,9 +223,13 @@ export class Route {
     }>();
     #gateway?: EnvelopeCodec;
 
+    constructor(localHost?: Host) {
+        this.#localHost = localHost;
+    }
+
     directFor(dest: Address): { codec: EnvelopeCodec; channel: Channel } | undefined {
         if (this.#ports.get(dest.host)?.has(dest.port)) return undefined;
-        const peer = this.#activePeerFor(dest.host);
+        const peer = this.#activePeerFor(dest.host, dest.port);
         const codec = peer ?? this.#gateway;
         if (codec === undefined) return undefined;
         return { codec, channel: this.#acceptedChannels.get(codec)! };
@@ -234,8 +239,8 @@ export class Route {
         return this.#incomingCodecs.get(channel);
     }
 
-    hasPeer(host: Host): boolean {
-        return this.#activePeerFor(host) !== undefined;
+    hasPeer(host: Host, port?: PortName): boolean {
+        return this.#activePeerFor(host, port) !== undefined;
     }
 
     peerScopeFor(host: Host): PeerScope | undefined {
@@ -296,7 +301,11 @@ export class Route {
 
         const offEnvelope = codec.onEnvelope((envelope) => {
             if (scope !== undefined) {
-                const violation = checkPeerInboundScope(envelope, scope);
+                const violation = checkPeerInboundScope(
+                    envelope,
+                    scope,
+                    this.#localHost,
+                );
                 if (violation !== undefined) {
                     void replyPeerScopeDenied(codec, envelope, violation).catch((err) =>
                         codec.close(normalizeError(err)),
@@ -360,7 +369,7 @@ export class Route {
             this.#ports.get(dest.host)?.has(dest.port) === true ||
             (dest.host !== "*" &&
                 this.#ports.get("*")?.has(dest.port) === true) ||
-            this.#activePeerFor(dest.host) !== undefined ||
+            this.#activePeerFor(dest.host, dest.port) !== undefined ||
             this.#gateway !== undefined
         );
     }
@@ -594,7 +603,11 @@ export class Route {
             );
             return;
         }
-        const peer = this.#activePeerFor(envelope.dest.host);
+        const peer = this.#activePeerFor(
+            envelope.dest.host,
+            envelope.dest.port,
+            isPeerLivenessPing(envelope),
+        );
         if (peer !== undefined && peer !== incoming) {
             await peer.send(envelope);
             return;
@@ -663,12 +676,26 @@ export class Route {
         }
     }
 
-    #activePeerFor(host: Host): EnvelopeCodec | undefined {
+    #activePeerFor(
+        host: Host,
+        port?: PortName,
+        allowLivenessPing = false,
+    ): EnvelopeCodec | undefined {
         const codec = this.#peers.get(host);
         if (codec === undefined) return undefined;
         const scope = this.#peerScopes.get(codec);
         if (scope !== undefined && isPeerScopeExpired(scope)) {
             this.revokePeer(host, scope.grantId, `Peer grant ${scope.grantId} expired.`);
+            return undefined;
+        }
+        if (
+            scope !== undefined &&
+            port !== undefined &&
+            !allowLivenessPing &&
+            !isPeerPortAllowed(scope, port)
+        ) {
+            // Port is outside this direct peer's authorized scope; fall back
+            // to Control Gateway rather than sending over the restricted link.
             return undefined;
         }
         return codec;
@@ -693,9 +720,16 @@ function isPeerLivenessPing(envelope: Envelope): boolean {
 function checkPeerInboundScope(
     envelope: Envelope,
     scope: PeerScope,
+    localHost?: Host,
 ): string | undefined {
     if (envelope.source.host !== scope.peerHost) {
         return `Peer source host ${envelope.source.host} does not match authenticated host ${scope.peerHost}.`;
+    }
+    if (envelope.dest.host === "*") {
+        return "Direct peer links do not permit wildcard broadcast destinations.";
+    }
+    if (localHost !== undefined && envelope.dest.host !== localHost) {
+        return `Direct peer link cannot forward envelope to non-local host ${envelope.dest.host}.`;
     }
     if (isPeerScopeExpired(scope)) {
         return `Peer grant ${scope.grantId} has expired.`;

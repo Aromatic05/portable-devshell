@@ -58,10 +58,9 @@ export function createPeerRouteModule(
             const targetHost = readRequiredString(payload.targetHost, "targetHost");
             const offerSdp = readRequiredString(payload.offerSdp, "offerSdp");
             const allowedPorts = readStringArray(payload.allowedPorts, "allowedPorts");
-            const initiatorHost =
-                typeof payload.initiatorHost === "string" && payload.initiatorHost.length > 0
-                    ? payload.initiatorHost
-                    : context.connectionId;
+            // Never trust a caller-supplied initiatorHost; bind strictly to
+            // the authenticated Control connection identity.
+            const initiatorHost = context.connectionId;
             const metadata =
                 typeof payload.metadata === "object" &&
                 payload.metadata !== null &&
@@ -78,28 +77,38 @@ export function createPeerRouteModule(
             });
             return result as unknown as JsonValue;
         },
-        revoke: (request) => {
+        revoke: (request, context) => {
             const payload = readRecord(request.payload);
             const grantId = readRequiredString(payload.grantId, "grantId");
             const reason =
                 typeof payload.reason === "string" ? payload.reason : undefined;
+            const callerHost = context.connectionId;
+            const owned = coordinator
+                .activeGrants(callerHost)
+                .some((g) => g.grantId === grantId);
+            if (!owned) {
+                throw createRemoteError({
+                    code: "permission_denied",
+                    message: `Caller ${callerHost} is not authorized to revoke grant ${grantId}.`,
+                    retryable: false,
+                });
+            }
             return {
                 revoked: coordinator.revokeGrant(grantId, reason),
             };
         },
-        grants: (request, context) => {
-            const payload =
-                typeof request.payload === "object" &&
-                request.payload !== null &&
-                !Array.isArray(request.payload)
-                    ? (request.payload as Record<string, unknown>)
-                    : undefined;
-            const host =
-                typeof payload?.host === "string" && payload.host.length > 0
-                    ? payload.host
-                    : context.connectionId;
+        grants: (_request, context) => {
+            // Scope strictly to the authenticated caller and redact sessionSecret.
+            const host = context.connectionId;
             return {
-                grants: coordinator.activeGrants(host),
+                grants: coordinator.activeGrants(host).map((g) => ({
+                    grantId: g.grantId,
+                    initiatorHost: g.initiatorHost,
+                    targetHost: g.targetHost,
+                    allowedPorts: g.allowedPorts,
+                    expiresAt: g.expiresAt,
+                    ...(g.metadata === undefined ? {} : { metadata: g.metadata }),
+                })),
             } as unknown as JsonValue;
         },
     });

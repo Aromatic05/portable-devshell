@@ -6,6 +6,7 @@ export const PEER_AUTH_METHOD = "transport.peer.auth";
 export const PEER_PING_METHOD = "transport.peer.ping";
 
 const PEER_AUTH_DOMAIN = "devshell-peer-auth-v1";
+const MIN_SESSION_SECRET_BYTES = 16;
 
 export type PeerRouteState =
     | "idle"
@@ -58,6 +59,16 @@ export function peerScopeFromGrant(
     grant: PeerGrant,
     localHost: Host,
 ): PeerScope {
+    if (grant.initiatorHost === grant.targetHost) {
+        throw new Error(
+            `Peer grant ${grant.grantId} cannot connect host ${grant.initiatorHost} to itself.`,
+        );
+    }
+    if (fromBase64Url(grant.sessionSecret).byteLength < MIN_SESSION_SECRET_BYTES) {
+        throw new Error(
+            `Peer grant ${grant.grantId} sessionSecret must be at least ${MIN_SESSION_SECRET_BYTES} bytes.`,
+        );
+    }
     const peerHost =
         localHost === grant.initiatorHost
             ? grant.targetHost
@@ -103,6 +114,11 @@ export async function computePeerAuthProof(input: {
     readonly targetNonce: string;
 }): Promise<string> {
     const keyBytes = fromBase64Url(input.sessionSecret);
+    if (keyBytes.byteLength < MIN_SESSION_SECRET_BYTES) {
+        throw new Error(
+            `Peer sessionSecret must be at least ${MIN_SESSION_SECRET_BYTES} bytes.`,
+        );
+    }
     const message = new TextEncoder().encode(
         [
             PEER_AUTH_DOMAIN,

@@ -13,6 +13,7 @@ pub const PEER_AUTH_PORT: &str = "transport";
 pub const PEER_AUTH_METHOD: &str = "transport.peer.auth";
 pub const PEER_PING_METHOD: &str = "transport.peer.ping";
 const PEER_AUTH_DOMAIN: &str = "devshell-peer-auth-v1";
+const MIN_SESSION_SECRET_BYTES: usize = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +41,22 @@ pub struct PeerGrant {
 
 impl PeerGrant {
     pub fn scope_for(&self, local_host: &str) -> Result<PeerScope, String> {
+        if self.initiator_host == self.target_host {
+            return Err(format!(
+                "Peer grant {} cannot connect host {} to itself.",
+                self.grant_id, self.initiator_host
+            ));
+        }
+        let secret_len = URL_SAFE_NO_PAD
+            .decode(self.session_secret.as_bytes())
+            .map_err(|err| format!("invalid base64url sessionSecret: {err}"))?
+            .len();
+        if secret_len < MIN_SESSION_SECRET_BYTES {
+            return Err(format!(
+                "Peer grant {} sessionSecret must be at least {MIN_SESSION_SECRET_BYTES} bytes.",
+                self.grant_id
+            ));
+        }
         let peer_host = if local_host == self.initiator_host {
             self.target_host.clone()
         } else if local_host == self.target_host {
@@ -95,6 +112,11 @@ pub fn compute_peer_auth_proof(
     let key = URL_SAFE_NO_PAD
         .decode(session_secret.as_bytes())
         .map_err(|err| format!("invalid base64url sessionSecret: {err}"))?;
+    if key.len() < MIN_SESSION_SECRET_BYTES {
+        return Err(format!(
+            "Peer sessionSecret must be at least {MIN_SESSION_SECRET_BYTES} bytes."
+        ));
+    }
     let message = format!(
         "{PEER_AUTH_DOMAIN}\n{grant_id}\n{role}\n{initiator_host}\n{target_host}\n{initiator_nonce}\n{target_nonce}"
     );
@@ -134,6 +156,9 @@ pub fn check_peer_inbound_scope(
             "Peer source host {} does not match authenticated host {}.",
             envelope.source.host, scope.peer_host
         ));
+    }
+    if envelope.dest.host == "*" {
+        return Err("Direct peer links do not permit wildcard broadcast destinations.".to_string());
     }
     if scope.is_expired(now_ms) {
         return Err(format!("Peer grant {} has expired.", scope.grant_id));
@@ -188,7 +213,7 @@ pub fn build_peer_scope_denied_reply(envelope: &Envelope, message: String) -> Op
     }
 }
 
-fn is_peer_liveness_ping(envelope: &Envelope) -> bool {
+pub fn is_peer_liveness_ping(envelope: &Envelope) -> bool {
     if envelope.dest.port != PEER_AUTH_PORT {
         return false;
     }

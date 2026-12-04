@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { Endpoint, Rpc } from "@portable-devshell/shared";
 import {
     ControlGatewayForwarder,
+    createPeerRouteModule,
     PeerCoordinator,
 } from "../../src/server/peer/index.js";
 
@@ -177,5 +178,94 @@ describe("Control PeerCoordinator & ControlGatewayForwarder", () => {
         artifactRpc.close();
         coreRpc.close();
         workerB.close();
+    });
+
+    it("@control:peer route binds initiator to authenticated connectionId, redacts sessionSecret, and blocks cross-tenant revoke", async () => {
+        const coordinator = new PeerCoordinator();
+        coordinator.registerNode({
+            host: "tui-conn-1",
+            kind: "tui",
+            capabilities: ["peer_direct"],
+        });
+        coordinator.registerNode({
+            host: "tui-conn-2",
+            kind: "tui",
+            capabilities: ["peer_direct"],
+        });
+        coordinator.registerNode({
+            host: "worker-a",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            acceptOffer: async () => ({ answerSdp: "ans-1" }),
+        });
+
+        const portDef = createPeerRouteModule(coordinator);
+        const op = (name: string) => {
+            const found = portDef.operations.find((o) => o.name === name);
+            assert.ok(found, `missing operation ${name}`);
+            return found.handle;
+        };
+        const makeCtx = (connectionId: string) =>
+            ({
+                connectionId,
+                peer: "tui",
+                signal: new AbortController().signal,
+                afterReply: () => undefined,
+            }) as never;
+
+        // 1. Spoofing initiatorHost="worker-a" in payload must NOT bypass tui-conn-1 identity.
+        const issued = (await op("offer")(
+            {
+                id: "req-1",
+                name: "offer",
+                payload: {
+                    initiatorHost: "worker-a",
+                    targetHost: "worker-a",
+                    allowedPorts: ["terminal"],
+                    offerSdp: "offer-1",
+                },
+            },
+            makeCtx("tui-conn-1"),
+        )) as { grant: { grantId: string; initiatorHost: string } };
+        assert.equal(issued.grant.initiatorHost, "tui-conn-1");
+
+        // 2. grants must redact sessionSecret and scope strictly to the caller.
+        const ownGrants = (await op("grants")(
+            { id: "req-2", name: "grants", payload: { host: "worker-a" } },
+            makeCtx("tui-conn-1"),
+        )) as { grants: Array<Record<string, unknown>> };
+        assert.equal(ownGrants.grants.length, 1);
+        assert.equal("sessionSecret" in ownGrants.grants[0]!, false);
+
+        const otherGrants = (await op("grants")(
+            { id: "req-3", name: "grants", payload: { host: "tui-conn-1" } },
+            makeCtx("tui-conn-2"),
+        )) as { grants: Array<Record<string, unknown>> };
+        assert.equal(otherGrants.grants.length, 0);
+
+        // 3. Another caller cannot revoke tui-conn-1's grant.
+        await assert.rejects(
+            async () =>
+                await op("revoke")(
+                    {
+                        id: "req-4",
+                        name: "revoke",
+                        payload: { grantId: issued.grant.grantId },
+                    },
+                    makeCtx("tui-conn-2"),
+                ),
+            /not authorized to revoke grant/i,
+        );
+
+        // 4. Owner can revoke its own grant.
+        const revoked = (await op("revoke")(
+            {
+                id: "req-5",
+                name: "revoke",
+                payload: { grantId: issued.grant.grantId },
+            },
+            makeCtx("tui-conn-1"),
+        )) as { revoked: boolean };
+        assert.equal(revoked.revoked, true);
     });
 });

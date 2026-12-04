@@ -109,7 +109,16 @@ test(
                     : "gateway",
         }));
         const workerCoreRpc = new Rpc(worker.bind("core"));
-        workerCoreRpc.handle("privilegedOp", () => ({ leaked: true }));
+        const workerCoreSeen: string[] = [];
+        workerCoreRpc.handle("privilegedOp", (_payload, context) => {
+            const via =
+                context.incoming !== undefined &&
+                worker.peerScopeForChannel(context.incoming) !== undefined
+                    ? "direct"
+                    : "gateway";
+            workerCoreSeen.push(via);
+            return { via };
+        });
         const workerTermStream = new Stream(worker.bind("terminal"));
         workerTermStream.onOpen(async (stream) => {
             const incoming = await stream.readMessage();
@@ -200,12 +209,14 @@ test(
         assert.deepEqual(reply.message, { echo: { hello: "world" }, direct: true });
         tuiStreamClient.close();
 
-        // 4. Security boundary: TUI cannot access privileged `core` port over direct Peer Route.
+        // 4. Security boundary & backward compat: `core` is outside the terminal-only
+        //    direct PeerScope, so outbound traffic stays on Control Gateway (never
+        //    escalates onto the direct Peer Route).
         const coreRpc = new Rpc(await tui.connect("alpha-worker", "core"));
-        await assert.rejects(
-            () => coreRpc.request("privilegedOp", {}),
-            /does not permit port core/i,
-        );
+        assert.deepEqual(await coreRpc.request("privilegedOp", {}), {
+            via: "gateway",
+        });
+        assert.deepEqual(workerCoreSeen, ["gateway"]);
         coreRpc.close();
 
         // 5. Control revokes grant -> immediate teardown & transparent fallback to Control Gateway.
