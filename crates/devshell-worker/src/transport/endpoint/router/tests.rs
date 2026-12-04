@@ -662,3 +662,116 @@ fn pending_dials_are_actively_reaped_upon_ttl_expiry() {
         "expired pending dial should be actively reaped without subsequent operations"
     );
 }
+
+#[test]
+fn peer_accept_offer_synchronously_rejects_expired_wrong_host_and_revoked_grants() {
+    let (_dir, ctx) = test_context("gamma-box");
+    let (events_tx, events_rx) = mpsc::channel();
+    let secret = format!(
+        "{}{}",
+        generate_peer_nonce().unwrap(),
+        generate_peer_nonce().unwrap()
+    );
+
+    let send_accept = |id: &str, grant: Value| {
+        crate::transport::endpoint::rpc::dispatch_rpc(
+            Address {
+                host: "control".to_string(),
+                port: "peer".to_string(),
+            },
+            Address {
+                host: "gamma-box-worker".to_string(),
+                port: "peer".to_string(),
+            },
+            RpcPacket::Request {
+                id: id.to_string(),
+                method: "peer.acceptOffer".to_string(),
+                message: Some(json!({
+                    "offerSdp": "v=0-fake",
+                    "grant": grant,
+                })),
+            },
+            &events_tx,
+            &ctx,
+        )
+        .expect("dispatch_rpc");
+        match events_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("rpc response")
+        {
+            crate::transport::endpoint::EndpointEvent::Outbound(env) => match env.packet {
+                Packet::Rpc(RpcPacket::Error { error, .. }) => error.code,
+                other => panic!("expected Rpc Error for {id}, got {other:?}"),
+            },
+            _ => panic!("expected Outbound event"),
+        }
+    };
+
+    // 1. Expired grant rejected synchronously before opening UDP socket.
+    assert_eq!(
+        send_accept(
+            "expired",
+            json!({
+                "grantId": "g-exp",
+                "initiatorHost": "tui-1",
+                "targetHost": "gamma-box-worker",
+                "allowedPorts": ["terminal"],
+                "expiresAt": 1,
+                "sessionSecret": secret,
+            }),
+        )
+        .as_deref(),
+        Some("peer.grantExpired")
+    );
+
+    // 2. Wrong targetHost rejected synchronously.
+    assert_eq!(
+        send_accept(
+            "wrong-host",
+            json!({
+                "grantId": "g-wrong",
+                "initiatorHost": "tui-1",
+                "targetHost": "other-worker",
+                "allowedPorts": ["terminal"],
+                "expiresAt": now_epoch_ms() + 60_000,
+                "sessionSecret": secret,
+            }),
+        )
+        .as_deref(),
+        Some("peer.invalidGrant")
+    );
+
+    // 3. Pre-revoked grant rejected synchronously.
+    ctx.peer_router.revoke_by_grant_id("g-revoked");
+    assert_eq!(
+        send_accept(
+            "revoked",
+            json!({
+                "grantId": "g-revoked",
+                "initiatorHost": "tui-1",
+                "targetHost": "gamma-box-worker",
+                "allowedPorts": ["terminal"],
+                "expiresAt": now_epoch_ms() + 60_000,
+                "sessionSecret": secret,
+            }),
+        )
+        .as_deref(),
+        Some("peer.grantRevoked")
+    );
+
+    // 4. Liveness ping exemption requires both source.port and dest.port == "transport".
+    assert!(!crate::transport::endpoint::peer::is_peer_liveness_ping(&Envelope {
+        source: Address {
+            host: "tui-1".to_string(),
+            port: "core".to_string(),
+        },
+        dest: Address {
+            host: "gamma-box-worker".to_string(),
+            port: "transport".to_string(),
+        },
+        packet: Packet::Rpc(RpcPacket::Reply {
+            id: "r-1".to_string(),
+            message: None,
+        }),
+    }));
+}

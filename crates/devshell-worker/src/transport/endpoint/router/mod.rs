@@ -402,6 +402,14 @@ impl EndpointRouter {
             .is_some()
     }
 
+    pub fn is_grant_revoked(&self, grant_id: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .revoked_grants
+            .contains(grant_id)
+    }
+
     pub fn begin_pending_grant(
         &self,
         grant_id: &str,

@@ -208,7 +208,7 @@ pub fn build_peer_scope_denied_reply(envelope: &Envelope, message: String) -> Op
 }
 
 pub fn is_peer_liveness_ping(envelope: &Envelope) -> bool {
-    if envelope.dest.port != PEER_AUTH_PORT {
+    if envelope.dest.port != PEER_AUTH_PORT || envelope.source.port != PEER_AUTH_PORT {
         return false;
     }
     matches!(

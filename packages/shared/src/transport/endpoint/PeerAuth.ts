@@ -117,6 +117,7 @@ async function runInitiatorAuthHandshake(
             },
         },
         challengeId,
+        grant,
         signal,
     );
 
@@ -165,6 +166,7 @@ async function runInitiatorAuthHandshake(
             },
         },
         confirmId,
+        grant,
         signal,
     );
     if (confirmReply.authenticated !== true) {
@@ -268,11 +270,20 @@ async function sendAuthRpc(
     codec: EnvelopeCodec,
     envelope: Envelope,
     requestId: string,
+    grant: PeerGrant,
     signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
     const replyPromise = nextEnvelope(codec, signal);
     await codec.send(envelope);
     const replyEnv = await replyPromise;
+    if (
+        replyEnv.source.host !== grant.targetHost ||
+        replyEnv.dest.host !== grant.initiatorHost ||
+        replyEnv.source.port !== PEER_AUTH_PORT ||
+        replyEnv.dest.port !== PEER_AUTH_PORT
+    ) {
+        throw new Error("Unexpected peer auth reply envelope addressing.");
+    }
     const packet = replyEnv.packet as {
         protocol?: string;
         type?: string;

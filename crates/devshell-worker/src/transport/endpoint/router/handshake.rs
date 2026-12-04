@@ -196,7 +196,7 @@ pub(super) fn run_opener_handshake(
     })?;
 
     let challenge_reply = recv_next_envelope(link, rx, &mut env_buf, deadline)?;
-    let reply_obj = expect_rpc_reply(&challenge_reply, &challenge_id)?;
+    let reply_obj = expect_rpc_reply(&challenge_reply, &challenge_id, grant)?;
     let target_nonce = reply_obj
         .get("targetNonce")
         .and_then(Value::as_str)
@@ -253,7 +253,7 @@ pub(super) fn run_opener_handshake(
     })?;
 
     let confirm_reply = recv_next_envelope(link, rx, &mut env_buf, deadline)?;
-    let confirm_obj = expect_rpc_reply(&confirm_reply, &confirm_id)?;
+    let confirm_obj = expect_rpc_reply(&confirm_reply, &confirm_id, grant)?;
     if confirm_obj.get("authenticated").and_then(Value::as_bool) != Some(true) {
         return Err("Peer target rejected initiator authentication.".to_string());
     }
@@ -381,7 +381,18 @@ fn recv_next_envelope(
     }
 }
 
-fn expect_rpc_reply(envelope: &Envelope, expected_id: &str) -> Result<Value, String> {
+fn expect_rpc_reply(
+    envelope: &Envelope,
+    expected_id: &str,
+    grant: &PeerGrant,
+) -> Result<Value, String> {
+    if envelope.source.host != grant.target_host
+        || envelope.dest.host != grant.initiator_host
+        || envelope.source.port != PEER_AUTH_PORT
+        || envelope.dest.port != PEER_AUTH_PORT
+    {
+        return Err("Unexpected peer auth reply envelope addressing.".to_string());
+    }
     match &envelope.packet {
         Packet::Rpc(RpcPacket::Reply { id, message }) if id == expected_id => {
             Ok(message.clone().unwrap_or(Value::Null))

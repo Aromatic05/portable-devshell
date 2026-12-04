@@ -917,7 +917,12 @@ export class Route {
 }
 
 function isPeerLivenessPing(envelope: Envelope): boolean {
-    if (envelope.dest.port !== PEER_AUTH_PORT) return false;
+    if (
+        envelope.dest.port !== PEER_AUTH_PORT ||
+        envelope.source.port !== PEER_AUTH_PORT
+    ) {
+        return false;
+    }
     const packet = envelope.packet as {
         protocol?: string;
         type?: string;
