@@ -26,6 +26,8 @@ enum Command {
     ProcessHost(InstanceArgs),
     #[command(name = "_upgrade-restart", hide = true)]
     UpgradeRestart(UpgradeRestartArgs),
+    #[command(name = "_webrtc-bridge", hide = true)]
+    WebRtcBridge,
 }
 
 #[derive(Args, Debug)]
@@ -81,6 +83,7 @@ pub fn run() -> Result<String, String> {
             Ok(String::new())
         }
         Command::UpgradeRestart(args) => crate::host::lifecycle::update::restart(args),
+        Command::WebRtcBridge => crate::transport::webrtc_bridge::run_stdio(),
     }
 }
 
