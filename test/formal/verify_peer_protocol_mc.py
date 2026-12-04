@@ -16,7 +16,7 @@ Explores the ENTIRE reachable distributed state space via BFS and checks:
 """
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import sys
 
 
@@ -40,6 +40,8 @@ class DistributedState:
     gw_alive: bool
     # Grant expiration flag
     expired: bool
+    # Outbound pinned direct stream state: "none" | "direct" | "cancelled"
+    stream_state: str = "none"
 
 
 def init_has_peer(s: DistributedState) -> bool:
@@ -88,6 +90,13 @@ def check_safety(s: DistributedState, trace: tuple[str, ...]) -> None:
     if s.gw_alive:
         reachable = init_has_peer(s) or s.gw_alive
         assert reachable, f"S6 violated: unreachable despite live gateway: {s}"
+
+    # S7: Pinned Direct Stream Safety: an active pinned direct stream can NEVER exist
+    # once the initiator's direct peer route is inactive or expired (no silent gateway spill).
+    if s.stream_state == "direct":
+        assert init_has_peer(s), (
+            f"S7 violated: pinned direct stream remained live after direct link loss: {s} trace={trace}"
+        )
 
 
 def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
@@ -155,81 +164,60 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
     if s.init_online and s.ctrl in ("policy_eval", "await_target", "issued"):
         out.append((
             "InitDisconnectFromControl",
-            DistributedState(
+            replace(
+                s,
                 ctrl="revoked" if s.ctrl == "issued" else s.ctrl,
                 init="fallback",
-                target=s.target,
                 init_online=False,
-                target_online=s.target_online,
                 revoke_to_init=False,
                 revoke_to_target=(s.ctrl in ("await_target", "issued")),
                 direct_ch="closed",
-                gw_alive=s.gw_alive,
-                expired=s.expired,
+                stream_state="cancelled" if s.stream_state == "direct" else s.stream_state,
             ),
         ))
     if s.target_online and s.ctrl in ("policy_eval", "await_target", "issued"):
         out.append((
             "TargetDisconnectFromControl",
-            DistributedState(
+            replace(
+                s,
                 ctrl="revoked" if s.ctrl == "issued" else s.ctrl,
-                init=s.init,
                 target="fallback",
-                init_online=s.init_online,
                 target_online=False,
                 revoke_to_init=(s.ctrl == "issued"),
                 revoke_to_target=False,
                 direct_ch="closed",
-                gw_alive=s.gw_alive,
-                expired=s.expired,
             ),
         ))
 
     # 3. Direct channel mutual HMAC handshake succeeds on Target (happens-before confirmReply)
     if s.target == "verifying" and s.direct_ch == "open" and not s.expired:
-        out.append((
-            "TargetVerifyPromote",
-            DistributedState(
-                ctrl=s.ctrl, init=s.init, target="active",
-                init_online=s.init_online, target_online=s.target_online,
-                revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
-                direct_ch=s.direct_ch, gw_alive=s.gw_alive, expired=s.expired,
-            ),
-        ))
+        out.append(("TargetVerifyPromote", replace(s, target="active")))
 
     # 4. Direct channel mutual HMAC handshake succeeds on Initiator (after Target verified)
     if s.init == "verifying" and s.target == "active" and s.direct_ch == "open" and not s.expired:
-        out.append((
-            "InitVerifyPromote",
-            DistributedState(
-                ctrl=s.ctrl, init="active", target=s.target,
-                init_online=s.init_online, target_online=s.target_online,
-                revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
-                direct_ch=s.direct_ch, gw_alive=s.gw_alive, expired=s.expired,
-            ),
-        ))
+        out.append(("InitVerifyPromote", replace(s, init="active")))
+
+    # 4b. Initiator opens an outbound pinned stream over active direct peer
+    if init_has_peer(s) and s.stream_state == "none":
+        out.append(("OpenPinnedDirectStream", replace(s, stream_state="direct")))
 
     # 5. Control revokes grant at ANY time after issuance (even mid-handshake!)
     if s.ctrl == "issued":
         out.append((
             "ControlRevoke",
-            DistributedState(
-                ctrl="revoked", init=s.init, target=s.target,
-                init_online=s.init_online, target_online=s.target_online,
-                revoke_to_init=True, revoke_to_target=True,
-                direct_ch=s.direct_ch, gw_alive=s.gw_alive, expired=s.expired,
-            ),
+            replace(s, ctrl="revoked", revoke_to_init=True, revoke_to_target=True),
         ))
 
-    # 6. Asynchronous delivery of Revoke to Initiator (aborts verifying OR revokes active)
+    # 6. Asynchronous delivery of Revoke to Initiator (aborts verifying OR revokes active & cancels pinned stream)
     if s.revoke_to_init:
         out.append((
             "DeliverRevokeInit",
-            DistributedState(
-                ctrl=s.ctrl, init="revoked", target=s.target,
-                init_online=s.init_online, target_online=s.target_online,
-                revoke_to_init=False, revoke_to_target=s.revoke_to_target,
-                direct_ch="closed", gw_alive=s.gw_alive, expired=s.expired,
+            replace(
+                s,
+                init="revoked",
+                revoke_to_init=False,
+                direct_ch="closed",
+                stream_state="cancelled" if s.stream_state == "direct" else s.stream_state,
             ),
         ))
 
@@ -237,87 +225,46 @@ def transitions(s: DistributedState) -> list[tuple[str, DistributedState]]:
     if s.revoke_to_target:
         out.append((
             "DeliverRevokeTarget",
-            DistributedState(
-                ctrl=s.ctrl, init=s.init, target="revoked",
-                init_online=s.init_online, target_online=s.target_online,
-                revoke_to_init=s.revoke_to_init, revoke_to_target=False,
-                direct_ch="closed", gw_alive=s.gw_alive, expired=s.expired,
-            ),
+            replace(s, target="revoked", revoke_to_target=False, direct_ch="closed"),
         ))
 
     # 8. Direct channel silently blackholes
     if s.direct_ch == "open":
-        out.append((
-            "DirectBlackhole",
-            DistributedState(
-                ctrl=s.ctrl, init=s.init, target=s.target,
-                init_online=s.init_online, target_online=s.target_online,
-                revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
-                direct_ch="blackholed", gw_alive=s.gw_alive, expired=s.expired,
-            ),
-        ))
+        out.append(("DirectBlackhole", replace(s, direct_ch="blackholed")))
 
-    # 9. Direct-pinned liveness ping timeout or channel close detects blackhole/drop -> fallback
+    # 9. Direct-pinned liveness ping timeout or channel close detects blackhole/drop -> fallback & cancel pinned stream
     if s.direct_ch in ("blackholed", "closed") and s.init in ("verifying", "active"):
         out.append((
             "InitDetectDropFallback",
-            DistributedState(
-                ctrl=s.ctrl, init="fallback", target=s.target,
-                init_online=s.init_online, target_online=s.target_online,
-                revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
-                direct_ch="closed", gw_alive=s.gw_alive, expired=s.expired,
+            replace(
+                s,
+                init="fallback",
+                direct_ch="closed",
+                stream_state="cancelled" if s.stream_state == "direct" else s.stream_state,
             ),
         ))
     if s.direct_ch in ("blackholed", "closed") and s.target in ("verifying", "active"):
-        out.append((
-            "TargetDetectDropFallback",
-            DistributedState(
-                ctrl=s.ctrl, init=s.init, target="fallback",
-                init_online=s.init_online, target_online=s.target_online,
-                revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
-                direct_ch="closed", gw_alive=s.gw_alive, expired=s.expired,
-            ),
-        ))
+        out.append(("TargetDetectDropFallback", replace(s, target="fallback", direct_ch="closed")))
 
-    # 10. Grant TTL expires
+    # 10. Grant TTL expires -> cancels active pinned stream via fail_link_dependents
     if s.ctrl in ("issued", "revoked") and not s.expired:
         out.append((
             "GrantExpire",
-            DistributedState(
-                ctrl=s.ctrl,
+            replace(
+                s,
                 init="revoked" if s.init in ("verifying", "active") else s.init,
                 target="revoked" if s.target in ("verifying", "active") else s.target,
-                init_online=s.init_online,
-                target_online=s.target_online,
-                revoke_to_init=s.revoke_to_init,
-                revoke_to_target=s.revoke_to_target,
                 direct_ch="closed",
-                gw_alive=s.gw_alive,
                 expired=True,
+                stream_state="cancelled" if s.stream_state == "direct" else s.stream_state,
             ),
         ))
 
     # 11. Control Gateway transient drop & recovery
     if s.gw_alive:
-        out.append((
-            "GatewayDrop",
-            DistributedState(
-                ctrl=s.ctrl, init=s.init, target=s.target,
-                init_online=s.init_online, target_online=s.target_online,
-                revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
-                direct_ch=s.direct_ch, gw_alive=False, expired=s.expired,
-            ),
-        ))
+        out.append(("GatewayDrop", replace(s, gw_alive=False)))
     else:
-        out.append((
-            "GatewayRestore",
-            DistributedState(
-                ctrl=s.ctrl, init=s.init, target=s.target,
-                init_online=s.init_online, target_online=s.target_online,
-                revoke_to_init=s.revoke_to_init, revoke_to_target=s.revoke_to_target,
-                direct_ch=s.direct_ch, gw_alive=True, expired=s.expired,
-            ),
-        ))
+        out.append(("GatewayRestore", replace(s, gw_alive=True)))
 
     return out
 
@@ -420,6 +367,9 @@ def main() -> None:
             )
             assert not (s.direct_ch == "blackholed" and (s.init == "active" or s.target == "active")), (
                 f"Liveness violated: blackholed direct peer never fell back: {s}"
+            )
+            assert not (s.direct_ch != "open" and s.stream_state == "direct"), (
+                f"Liveness violated: pinned direct stream stuck open on dead channel: {s}"
             )
 
     print(f"  [PROVED / LIVENESS] Checked {len(sccs)} SCCs ({len(bsccs)} terminal BSCCs); 0 deadlocks, 0 stuck handshakes, 0 zombie peers.")
