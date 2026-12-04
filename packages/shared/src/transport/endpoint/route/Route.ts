@@ -593,6 +593,14 @@ export class Route {
                         ),
                     );
             }
+            const canForwardBroadcast =
+                incoming === undefined ||
+                this.#authorizeForward === undefined ||
+                (await this.#authorizeForward(envelope));
+            if (!canForwardBroadcast) {
+                await Promise.all(deliveries);
+                return;
+            }
             for (const [host, peer] of this.#peers) {
                 if (host === envelope.source.host || peer === incoming) continue;
                 deliveries.push(peer.send(envelope));

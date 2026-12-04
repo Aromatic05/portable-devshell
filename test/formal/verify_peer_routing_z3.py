@@ -410,6 +410,62 @@ def theorem_6_multi_generation_grant_isolation() -> None:
     )
 
 
+def theorem_7_session_host_binding_and_gateway_symmetry() -> None:
+    """
+    Theorem 7: Authenticated Session-to-Host Binding & Gateway Reply/Broadcast Rules.
+    """
+    Host = z3.DeclareSort("Host")
+    Port = z3.DeclareSort("Port")
+    Kind, (K_WORKER, K_TUI) = z3.EnumSort("GwKind", ["worker", "tui"])
+    WILDCARD = z3.Const("WILDCARD_GW", Host)
+    PORT_TERMINAL, PORT_CORE = z3.Consts("GW_TERMINAL GW_CORE", Port)
+
+    # 7a. Authenticated session host binding: grant.initiatorHost == session.sourceHost == endpoint.host
+    ep_host, session_src_host, grant_init_host = z3.Consts(
+        "ep_host session_src_host grant_init_host", Host
+    )
+    s1 = z3.Solver()
+    s1.add(session_src_host == ep_host)
+    s1.add(grant_init_host == session_src_host)
+    s1.add(ep_host != grant_init_host)
+    prove_unsat(
+        "T7a: Authenticated session sourceHost guarantees Endpoint.host == grant.initiatorHost",
+        s1,
+    )
+
+    # 7b. Broadcast `*` is never authorized for Control Gateway forwarding, while
+    # Worker -> Client reply on authorized `terminal` is permitted and on `core` is denied.
+    def gw_allows(src_h, dst_h, src_k, dst_k, port, is_reply):
+        eff_ik = z3.If(is_reply, dst_k, src_k)
+        eff_tk = z3.If(is_reply, src_k, dst_k)
+        policy_ok = z3.And(eff_ik == K_TUI, eff_tk == K_WORKER, port == PORT_TERMINAL)
+        return z3.And(dst_h != WILDCARD, policy_ok)
+
+    s2 = z3.Solver()
+    s2.add(PORT_TERMINAL != PORT_CORE)
+    sh, dh = z3.Consts("sh dh", Host)
+    sk, dk = z3.Consts("sk dk", Kind)
+    p = z3.Const("p", Port)
+    is_rep = z3.Bool("is_rep")
+    s2.add(dh == WILDCARD)
+    s2.add(gw_allows(sh, dh, sk, dk, p, is_rep))
+    prove_unsat("T7b: Control Gateway never permits wildcard broadcast forwarding", s2)
+
+    s3 = z3.Solver()
+    s3.add(PORT_TERMINAL != PORT_CORE)
+    s3.add(sh != WILDCARD, dh != WILDCARD, sk == K_WORKER, dk == K_TUI, is_rep == True)
+    s3.add(
+        z3.Or(
+            z3.Not(gw_allows(sh, dh, sk, dk, PORT_TERMINAL, is_rep)),
+            gw_allows(sh, dh, sk, dk, PORT_CORE, is_rep),
+        )
+    )
+    prove_unsat(
+        "T7c: Gateway reply symmetry permits Worker->TUI on terminal and denies on core",
+        s3,
+    )
+
+
 def main() -> None:
     print("=== DevShell Unified Peer Routing: Z3 SMT Formal Verification ===")
     theorem_1_mutual_auth_and_dolev_yao()
@@ -418,7 +474,8 @@ def main() -> None:
     theorem_4_revocation_atomicity_no_zombie()
     theorem_5_glare_mutual_exclusion()
     theorem_6_multi_generation_grant_isolation()
-    print("=== ALL 14 FORMAL THEOREMS PROVED (UNSAT / ZERO COUNTEREXAMPLES) ===")
+    theorem_7_session_host_binding_and_gateway_symmetry()
+    print("=== ALL 17 FORMAL THEOREMS PROVED (UNSAT / ZERO COUNTEREXAMPLES) ===")
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@ import type { Instance } from "@portable-devshell/core";
 export class InstanceRegistry {
     readonly #instances = new Map<string, Instance>();
     readonly #adding = new Set<(instance: Instance) => () => void>();
+    readonly #detached = new Set<(instance: Instance) => void>();
 
     constructor(instances: readonly Instance[]) {
         for (const instance of instances) {
@@ -18,6 +19,12 @@ export class InstanceRegistry {
     onAdding(install: (instance: Instance) => () => void): () => void {
         this.#adding.add(install);
         return () => this.#adding.delete(install);
+    }
+
+    /** Notify listeners synchronously whenever an instance is detached. */
+    onDetached(listener: (instance: Instance) => void): () => void {
+        this.#detached.add(listener);
+        return () => this.#detached.delete(listener);
     }
 
     add(instance: Instance): void {
@@ -71,6 +78,13 @@ export class InstanceRegistry {
         // handled. The original promise remains available for error reporting.
         void retirement.catch(() => undefined);
         this.#instances.delete(name);
+        for (const listener of [...this.#detached]) {
+            try {
+                listener(instance);
+            } catch {
+                // Best-effort detachment notification.
+            }
+        }
         onRemoved?.();
         return { instance, retirement };
     }

@@ -32,7 +32,7 @@ import type {
 import { createOperationalOverviewRuntime } from "../overview/index.js";
 import { OperationalOverviewInstanceCollector } from "../overview/Public.js";
 import { ControlRouteRegistry } from "./Route.js";
-import { PeerCoordinator } from "./peer/index.js";
+import { ControlGatewayForwarder, PeerCoordinator } from "./peer/index.js";
 import { ControlHttpServer } from "./http/index.js";
 import type { ControlHttpLease } from "./http/Api.js";
 import type { McpControlModule } from "./mcp/Module.js";
@@ -85,6 +85,9 @@ export class ControlServer {
     readonly #readConfig: () => ControlConfig;
     readonly #extensionRoutes: ControlExtensionRouteService;
     readonly #peer: PeerCoordinator;
+    readonly #peerForwarder: ControlGatewayForwarder;
+    readonly #clientPeerHosts = new Map<string, string>();
+    readonly #peerWorkerCleanups = new Map<string, () => void>();
     readonly #unregisterPeerWorkers: Array<() => void> = [];
     readonly #internalControlEndpoint: Endpoint;
     readonly #mcp: McpControlModule;
@@ -114,13 +117,21 @@ export class ControlServer {
         this.#reverseDirectHost = options.reverse.directHost;
         this.#reverseIngress = options.reverse.ingress;
         this.#peer = new PeerCoordinator();
+        this.#peerForwarder = new ControlGatewayForwarder(this.#peer);
         for (const instance of options.instances.list()) {
-            this.#unregisterPeerWorkers.push(this.#registerPeerWorker(instance));
+            this.#registerPeerWorker(instance);
         }
         this.#unregisterPeerWorkers.push(
             options.instances.onAdding((instance) =>
                 this.#registerPeerWorker(instance),
             ),
+        );
+        this.#unregisterPeerWorkers.push(
+            options.instances.onDetached((instance) => {
+                const workerHost = `${instance.config.name}-worker`;
+                this.#peerWorkerCleanups.get(workerHost)?.();
+                this.#peerWorkerCleanups.delete(workerHost);
+            }),
         );
 
         this.#extensionRoutes = new ControlExtensionRouteService(options.extensions);
@@ -194,6 +205,7 @@ export class ControlServer {
                 oauthApprovals: () => options.mcp.oauthApprovals,
             }),
             peer: this.#peer,
+            peerForwarder: this.#peerForwarder,
             restart: options.restart,
             reverse: this.#reverseCredentials,
             ...(options.extensionSandbox === false ? { sandboxEnabled: false } : {}),
@@ -210,28 +222,43 @@ export class ControlServer {
         if (this.#web.listener !== undefined) listeners.push(this.#web.listener);
         this.#transport = new ControlTransportServer({
             authorizeForward: async (envelope) => {
+                const packet = envelope.packet as
+                    | { protocol?: string; type?: string }
+                    | null
+                    | undefined;
+                const isReply =
+                    (packet?.protocol === "rpc" &&
+                        (packet.type === "reply" || packet.type === "error")) ||
+                    (packet?.protocol === "stream" &&
+                        (packet.type === "close" || packet.type === "cancel"));
                 const decision = await this.#peer.authorizeGatewayForward(
                     envelope.source.host,
                     envelope.dest.host,
                     envelope.dest.port,
+                    { isReply },
                 );
                 return decision.allowed;
             },
             listeners,
             onConnectionDetached: (connectionId) => {
-                this.#peer.unregisterNode(
-                    connectionId,
-                    "Control client connection closed.",
-                );
+                const host = this.#clientPeerHosts.get(connectionId);
+                if (host !== undefined) {
+                    this.#clientPeerHosts.delete(connectionId);
+                    this.#peer.unregisterNode(
+                        host,
+                        "Control client connection closed.",
+                    );
+                }
                 options.onConnectionDetached?.(connectionId);
             },
-            onSessionNegotiated: ({ connectionId, peer }) => {
+            onSessionNegotiated: ({ connectionId, host, peer }) => {
                 const kind =
                     peer === "tui" || peer === "cli" || peer === "web"
                         ? peer
                         : "cli";
+                this.#clientPeerHosts.set(connectionId, host);
                 this.#peer.registerNode({
-                    host: connectionId,
+                    host,
                     kind,
                     capabilities: ["peer_direct"],
                 });
@@ -441,11 +468,65 @@ export class ControlServer {
 
     #registerPeerWorker(instance: Instance): () => void {
         const { endpoint, workerHost } = instance.workerTransport;
-        return this.#peer.registerNode({
+        this.#peerWorkerCleanups.get(workerHost)?.();
+        const detachForwarder = this.#peerForwarder.attachEndpoint(
+            workerHost,
+            endpoint,
+        );
+        const offTransportClose = endpoint.onTransportClose(() => {
+            this.#peer.revokeByHost(
+                workerHost,
+                `Worker ${workerHost} transport disconnected.`,
+            );
+        });
+        const unregisterNode = this.#peer.registerNode({
             host: workerHost,
             kind: "worker",
             instance: instance.config.name,
             capabilities: ["peer_direct"],
+            dialOffer: async (stunServers, signal) => {
+                const conn = await endpoint.connect(
+                    workerHost,
+                    PEER_CONTROL_PORT,
+                    signal,
+                );
+                const rpc = new Rpc(conn);
+                try {
+                    const reply = (await rpc.request(
+                        "peer.dial",
+                        stunServers === undefined ? {} : { stunServers },
+                        signal,
+                    )) as { dialId?: string; offerSdp?: string };
+                    if (
+                        typeof reply?.dialId !== "string" ||
+                        typeof reply?.offerSdp !== "string"
+                    ) {
+                        throw new Error(
+                            `Worker ${workerHost} returned an invalid peer.dial response.`,
+                        );
+                    }
+                    return { dialId: reply.dialId, offerSdp: reply.offerSdp };
+                } finally {
+                    rpc.close();
+                }
+            },
+            completeDial: async (dialId, grant, answerSdp, signal) => {
+                const conn = await endpoint.connect(
+                    workerHost,
+                    PEER_CONTROL_PORT,
+                    signal,
+                );
+                const rpc = new Rpc(conn);
+                try {
+                    await rpc.request(
+                        "peer.completeDial",
+                        { dialId, grant, answerSdp },
+                        signal,
+                    );
+                } finally {
+                    rpc.close();
+                }
+            },
             acceptOffer: async (grant, offerSdp, signal) => {
                 const conn = await endpoint.connect(
                     workerHost,
@@ -477,9 +558,21 @@ export class ControlServer {
                 }
             },
         });
+        const cleanup = () => {
+            offTransportClose();
+            detachForwarder();
+            unregisterNode();
+        };
+        this.#peerWorkerCleanups.set(workerHost, cleanup);
+        return cleanup;
     }
 
     async stop(): Promise<void> {
+        for (const cleanup of this.#peerWorkerCleanups.values()) {
+            cleanup();
+        }
+        this.#peerWorkerCleanups.clear();
+        this.#clientPeerHosts.clear();
         for (const unregister of this.#unregisterPeerWorkers.splice(0)) {
             unregister();
         }

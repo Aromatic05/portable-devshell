@@ -36,6 +36,7 @@ export interface ControlTransportServerOptions {
     authorizeForward?: (envelope: {
         readonly source: { readonly host: string; readonly port: string };
         readonly dest: { readonly host: string; readonly port: string };
+        readonly packet?: unknown;
     }) => Promise<boolean> | boolean;
     listeners: readonly ControlTransportListener[];
     onConnectionDetached?: (connectionId: string) => void;

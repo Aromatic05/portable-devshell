@@ -215,7 +215,7 @@ describe("Control PeerCoordinator & ControlGatewayForwarder", () => {
         workerB.close();
     });
 
-    it("@control:peer route binds initiator to authenticated connectionId, redacts sessionSecret, and blocks cross-tenant revoke", async () => {
+    it("@control:peer route binds initiator to authenticated sourceHost, redacts sessionSecret, and blocks cross-tenant revoke", async () => {
         const coordinator = new PeerCoordinator();
         coordinator.registerNode({
             host: "tui-conn-1",
@@ -240,9 +240,10 @@ describe("Control PeerCoordinator & ControlGatewayForwarder", () => {
             assert.ok(found, `missing operation ${name}`);
             return found.handle;
         };
-        const makeCtx = (connectionId: string) =>
+        const makeCtx = (sourceHost: string) =>
             ({
-                connectionId,
+                connectionId: `conn-${sourceHost}`,
+                sourceHost,
                 peer: "tui",
                 signal: new AbortController().signal,
                 afterReply: () => undefined,
@@ -360,5 +361,68 @@ describe("Control PeerCoordinator & ControlGatewayForwarder", () => {
         );
         assert.equal(coordinator.activeGrants().length, 0);
         assert.ok(revokedIds.length >= 1, "target must receive cleanup revokeGrant");
+    });
+
+    it("orchestrates active Worker-to-Worker connectPeers, denies broadcast *, and allows symmetric reply-direction gateway forwarding", async () => {
+        const coordinator = new PeerCoordinator();
+        let completedDial: { dialId: string; grantId: string; answerSdp: string } | undefined;
+
+        coordinator.registerNode({
+            host: "tui-1",
+            kind: "tui",
+            capabilities: ["peer_direct"],
+        });
+        coordinator.registerNode({
+            host: "worker-a",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            dialOffer: async () => ({ dialId: "dial-1", offerSdp: "offer-w2w" }),
+            completeDial: async (dialId, grant, answerSdp) => {
+                completedDial = { dialId, grantId: grant.grantId, answerSdp };
+            },
+        });
+        coordinator.registerNode({
+            host: "worker-b",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            acceptOffer: async (_grant, offerSdp) => ({
+                answerSdp: `answer-for:${offerSdp}`,
+            }),
+        });
+
+        // 1. Worker-to-Worker active orchestration: dialOffer -> exchangeOffer -> completeDial.
+        const res = await coordinator.connectPeers({
+            initiatorHost: "worker-a",
+            targetHost: "worker-b",
+            allowedPorts: ["artifact"],
+        });
+        assert.equal(res.answerSdp, "answer-for:offer-w2w");
+        assert.deepEqual(completedDial, {
+            dialId: "dial-1",
+            grantId: res.grant.grantId,
+            answerSdp: "answer-for:offer-w2w",
+        });
+
+        // 2. Broadcast `*` forwarding over Control Gateway is strictly denied.
+        const bc = await coordinator.authorizeGatewayForward("tui-1", "*", "terminal");
+        assert.equal(bc.allowed, false);
+
+        // 3. Reply-direction Worker -> Client forwarding on `terminal` is allowed symmetrically.
+        const replyAllowed = await coordinator.authorizeGatewayForward(
+            "worker-b",
+            "tui-1",
+            "terminal",
+            { isReply: true },
+        );
+        assert.equal(replyAllowed.allowed, true);
+
+        // 4. Reply-direction Worker -> Client on privileged `core` is still denied.
+        const replyDenied = await coordinator.authorizeGatewayForward(
+            "worker-b",
+            "tui-1",
+            "core",
+            { isReply: true },
+        );
+        assert.equal(replyDenied.allowed, false);
     });
 });

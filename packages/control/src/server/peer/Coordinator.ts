@@ -10,6 +10,16 @@ export interface PeerNodeEntry {
     readonly instance?: string;
     readonly capabilities: readonly string[];
     readonly connectedAt: number;
+    dialOffer?(
+        stunServers?: readonly string[],
+        signal?: AbortSignal,
+    ): Promise<{ readonly dialId: string; readonly offerSdp: string }>;
+    completeDial?(
+        dialId: string,
+        grant: PeerGrant,
+        answerSdp: string,
+        signal?: AbortSignal,
+    ): Promise<void>;
     acceptOffer?(
         grant: PeerGrant,
         offerSdp: string,
@@ -410,15 +420,81 @@ export class PeerCoordinator {
     }
 
     /**
+     * Orchestrates an active Worker-to-Worker (or peer-to-peer) direct link
+     * end-to-end: initiator `peer.dial` -> Control policy/glare arbitration &
+     * target `peer.acceptOffer` -> initiator `peer.completeDial`.
+     */
+    async connectPeers(input: {
+        readonly initiatorHost: Host;
+        readonly targetHost: Host;
+        readonly allowedPorts: readonly PortName[];
+        readonly stunServers?: readonly string[];
+        readonly metadata?: Readonly<Record<string, unknown>>;
+        readonly signal?: AbortSignal;
+    }): Promise<PeerOfferResponse> {
+        const initiator = this.#nodes.get(input.initiatorHost);
+        if (
+            initiator === undefined ||
+            initiator.dialOffer === undefined ||
+            initiator.completeDial === undefined
+        ) {
+            throw new Error(
+                `Initiator host ${input.initiatorHost} does not support active peer dialing.`,
+            );
+        }
+        const { dialId, offerSdp } = await initiator.dialOffer(
+            input.stunServers,
+            input.signal,
+        );
+        const exchanged = await this.exchangeOffer({
+            initiatorHost: input.initiatorHost,
+            targetHost: input.targetHost,
+            allowedPorts: input.allowedPorts,
+            offerSdp,
+            metadata: input.metadata,
+            signal: input.signal,
+        });
+        try {
+            await initiator.completeDial(
+                dialId,
+                exchanged.grant,
+                exchanged.answerSdp,
+                input.signal,
+            );
+            return exchanged;
+        } catch (error) {
+            this.revokeGrant(
+                exchanged.grant.grantId,
+                "Initiator failed to complete active peer dial.",
+            );
+            throw error;
+        }
+    }
+
+    /**
      * Authorizes Control Gateway fallback forwarding between two hosts for a
      * destination port using the same policy boundary as direct peer links.
+     * When `options.isReply` is true, evaluates policy in the reverse direction
+     * so Worker -> Client responses over Control Gateway are permitted symmetrically.
      */
     async authorizeGatewayForward(
         sourceHost: Host,
         destHost: Host,
         destPort: PortName,
+        options?: { readonly isReply?: boolean },
     ): Promise<{ readonly allowed: boolean; readonly reason?: string }> {
         this.#pruneExpired();
+        if (destHost === "*") {
+            const reason = "Control Gateway does not permit wildcard broadcast forwarding.";
+            this.#recordAudit({
+                event: "peer.gateway.denied",
+                initiatorHost: sourceHost,
+                targetHost: destHost,
+                ports: [destPort],
+                reason,
+            });
+            return { allowed: false, reason };
+        }
         // 1. If an active grant already covers (sourceHost <-> destHost, destPort), allow.
         for (const grant of this.#grants.values()) {
             const matchesPair =
@@ -436,13 +512,15 @@ export class PeerCoordinator {
             }
         }
         // 2. Otherwise evaluate policy dynamically for initial gateway fallback before upgrade.
-        const initiator = this.#nodes.get(sourceHost);
-        const target = this.#nodes.get(destHost);
+        const effectiveInitiatorHost = options?.isReply ? destHost : sourceHost;
+        const effectiveTargetHost = options?.isReply ? sourceHost : destHost;
+        const initiator = this.#nodes.get(effectiveInitiatorHost);
+        const target = this.#nodes.get(effectiveTargetHost);
         if (initiator === undefined || target === undefined) {
             const reason =
                 initiator === undefined
-                    ? `Source host ${sourceHost} is not registered.`
-                    : `Destination host ${destHost} is offline.`;
+                    ? `Host ${effectiveInitiatorHost} is not registered.`
+                    : `Host ${effectiveTargetHost} is offline.`;
             this.#recordAudit({
                 event: "peer.gateway.denied",
                 initiatorHost: sourceHost,
