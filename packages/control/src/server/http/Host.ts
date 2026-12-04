@@ -92,6 +92,7 @@ export class Host {
     private listening?: Promise<void>;
     private closing?: Promise<void>;
     private sockets = new Set<import("node:stream").Duplex>();
+    #pendingMuxSockets = new Set<Socket>();
     constructor(
         readonly key: string,
         readonly host: string,
@@ -195,7 +196,11 @@ export class Host {
     }
     private routeMuxSocket(socket: Socket): void {
         this.sockets.add(socket);
-        socket.once("close", () => this.sockets.delete(socket));
+        this.#pendingMuxSockets.add(socket);
+        socket.once("close", () => {
+            this.sockets.delete(socket);
+            this.#pendingMuxSockets.delete(socket);
+        });
         let routed = false;
         const timer = setTimeout(() => {
             if (!routed) socket.destroy();
@@ -203,8 +208,10 @@ export class Host {
         timer.unref();
         const cleanup = () => {
             clearTimeout(timer);
+            this.#pendingMuxSockets.delete(socket);
             socket.off("readable", onReadable);
             socket.off("error", onError);
+            socket.off("close", cleanup);
         };
         const onError = () => {
             cleanup();
@@ -226,13 +233,19 @@ export class Host {
             }
             const checkLoopback = mux?.isLoopback ?? isLoopbackAddress;
             if (mux?.loopbackOnlyPlaintext === true && !checkLoopback(socket.remoteAddress)) {
-                socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+                // Drain/discard any unread bytes (socket is in paused mode after peek)
+                // and destroy once the 403 response flushes so the socket never lingers half-open.
+                socket.resume();
+                socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n", () => {
+                    if (!socket.destroyed) socket.destroy();
+                });
                 return;
             }
             this.server.emit("connection", socket);
         };
         socket.on("readable", onReadable);
         socket.once("error", onError);
+        socket.once("close", cleanup);
     }
     async stop(lease: Lease): Promise<void> {
         this.leases.delete(lease);
@@ -256,7 +269,9 @@ export class Host {
                         this.listening = undefined;
                         resolvePromise();
                     });
-                    for (const socket of this.sockets) socket.destroy();
+                    for (const socket of this.#pendingMuxSockets) socket.destroy();
+                    this.#pendingMuxSockets.clear();
+                    this.server.closeIdleConnections?.();
                     return;
                 }
                 this.server.close(() => {

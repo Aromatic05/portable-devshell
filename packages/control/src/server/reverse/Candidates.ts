@@ -23,6 +23,7 @@ export interface CollectDirectCandidatesOptions {
     readonly excludeInterfaces?: readonly string[];
     readonly includeInterfaces?: readonly string[];
     readonly interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>;
+    readonly listenHost?: string;
     readonly listenPort: number;
 }
 
@@ -63,6 +64,7 @@ export function collectDirectCandidates(
     const excludeSet = new Set(
         (options.excludeInterfaces ?? []).map((name) => name.trim()).filter(Boolean),
     );
+    const specificBindHost = normalizeSpecificListenHost(options.listenHost);
     const ifaces = options.interfaces ?? networkInterfaces();
 
     for (const [name, entries] of Object.entries(ifaces)) {
@@ -74,6 +76,7 @@ export function collectDirectCandidates(
         for (const entry of entries) {
             if (entry.internal) continue;
             if (entry.family !== "IPv4") continue;
+            if (specificBindHost !== undefined && entry.address !== specificBindHost) continue;
             const classified = classifyIpv4(entry.address);
             if (classified === undefined) continue;
             addCandidate(
@@ -86,6 +89,20 @@ export function collectDirectCandidates(
 
     candidates.sort((left, right) => right.priority - left.priority);
     return candidates.slice(0, MAX_CANDIDATES);
+}
+
+function normalizeSpecificListenHost(listenHost: string | undefined): string | undefined {
+    const trimmed = listenHost?.trim();
+    if (
+        trimmed === undefined ||
+        trimmed.length === 0 ||
+        trimmed === "0.0.0.0" ||
+        trimmed === "::" ||
+        trimmed === "*"
+    ) {
+        return undefined;
+    }
+    return trimmed.replace(/^\[|\]$/gu, "");
 }
 
 function isExcludedInterface(name: string): boolean {

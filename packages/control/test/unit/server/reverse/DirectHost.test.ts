@@ -14,6 +14,9 @@ import {
     validateConfigSemantics,
 } from "@portable-devshell/shared";
 
+import { Control } from "../../../../src/Control.ts";
+import { ControlFactory } from "../../../../src/Factory.ts";
+import { ControlConfigStore } from "../../../../src/config/store/index.ts";
 import { ControlHttpServer } from "../../../../src/server/http/index.ts";
 import { collectDirectCandidates } from "../../../../src/server/reverse/Candidates.ts";
 import {
@@ -184,6 +187,87 @@ test("Control config preserves legacy defaults and enforces unified [network] co
         }),
     );
     assert.throws(() => validateConfigSemantics(unauthWeb), /web\.auth/iu);
+
+    // 5. Legacy mode rejects direct listener port colliding with mcp.listenPort.
+    const legacyConflict = normalizeConfigDraft(
+        parseConfigDraft({
+            mcp: { enabled: true, listenHost: "0.0.0.0", listenPort: 17890 },
+            network: { direct: true, listenHost: "0.0.0.0", listenPort: 17890, mode: "legacy" },
+        }),
+    );
+    assert.throws(() => validateConfigSemantics(legacyConflict), /conflicts with mcp\.listenPort/iu);
+});
+
+test("Candidates respects specific listenHost instead of advertising unrelated NICs", () => {
+    const candidates = collectDirectCandidates({
+        interfaces: {
+            eth0: [
+                { address: "192.168.10.20", cidr: "192.168.10.20/24", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.255.0" },
+            ],
+            wlan0: [
+                { address: "10.0.0.5", cidr: "10.0.0.5/24", family: "IPv4", internal: false, mac: "00:00:00:00:00:00", netmask: "255.255.255.0" },
+            ],
+        },
+        listenHost: "192.168.10.20",
+        listenPort: 18443,
+    });
+    assert.equal(candidates.length, 1);
+    assert.equal(candidates[0]?.url, "wss://192.168.10.20:18443/reverse/v1/connect");
+});
+
+test("Control.start() activates single-port TLS-peek mux before MCP starts in unified mode", async (t) => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-control-unified-"));
+    const port = await new Promise<number>((resolvePort, rejectPort) => {
+        const probe = http.createServer();
+        probe.once("error", rejectPort);
+        probe.listen(0, "127.0.0.1", () => {
+            const addr = probe.address();
+            const chosen = typeof addr === "object" && addr !== null ? addr.port : 0;
+            probe.close(() => resolvePort(chosen));
+        });
+    });
+    const config = normalizeConfigDraft(
+        parseConfigDraft({
+            mcp: { enabled: true },
+            network: {
+                advertisePorts: [`127.0.0.1:${port}`],
+                direct: true,
+                listenHost: "127.0.0.1",
+                listenPort: port,
+                mode: "unified",
+                publicBaseUrl: `http://127.0.0.1:${port}`,
+            },
+            web: { enabled: false },
+        }),
+    );
+    const store = new ControlConfigStore();
+    await store.write(config, home);
+    const control = new Control({
+        configStore: store,
+        factory: new ControlFactory({ builtinExtensionSources: [] }),
+        homeDirectory: home,
+        xdgRuntimeDir: home,
+    });
+    t.after(async () => {
+        await control.stop();
+        await rm(home, { force: true, recursive: true });
+    });
+
+    await control.start();
+
+    // Loopback plaintext HTTP works on the unified port (Reverse enroll returns 400 on empty body).
+    const enrollRes = await fetch(`http://127.0.0.1:${port}/reverse/v1/enroll`, {
+        body: "{}",
+        headers: { "content-type": "application/json" },
+        method: "POST",
+    });
+    assert.equal(enrollRes.status, 400);
+
+    // TLS ClientHello (0x16) on the EXACT SAME port is routed to ReverseDirectHost!
+    // Unauthenticated /reverse/v1/probe returns 403 over valid pinned TLS (not plain HTTP parse error).
+    const tlsRes = await httpsGetStatus(port, "/reverse/v1/probe", {});
+    assert.equal(tlsRes.status, 403);
+    assert.ok(tlsRes.peerSpkiSha256 !== undefined && tlsRes.peerSpkiSha256.length > 0);
 });
 
 test("Unified single-port TLS-peek mux serves loopback HTTP, blocks non-loopback plaintext with 403, and routes TLS to DirectHost", async () => {

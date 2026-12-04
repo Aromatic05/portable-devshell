@@ -236,6 +236,13 @@ export class ControlServer {
     }
 
     async startHosts(): Promise<void> {
+        // Unified single-port TLS-peek mux MUST be registered on ControlHttpServer
+        // before MCP or Web starts the shared Host listener; otherwise Host.start()
+        // binds a plain http.Server and ignores the mux.
+        await this.#configureUnifiedNetworkMux(this.#readConfig()).catch((error) => {
+            this.#startupFailures.add("http");
+            console.warn("Unified network TLS mux preparation failed:", error);
+        });
         await this.#mcp.start().then(
             () => this.#startupFailures.delete("mcp"),
             (error) => {
@@ -260,10 +267,43 @@ export class ControlServer {
             );
     }
 
+    async #configureUnifiedNetworkMux(config: ControlConfig): Promise<void> {
+        const networkConfig = config.network;
+        if (networkConfig !== undefined) {
+            this.#reverseDirectHost?.updateConfig(networkConfig);
+        }
+        const isUnified = networkConfig?.mode === "unified";
+        const listenHost = networkConfig?.listenHost ?? config.mcp.listenHost;
+        const listenPort = networkConfig?.listenPort ?? config.mcp.listenPort;
+        const address = { listenHost, listenPort };
+        if (isUnified) {
+            if (this.#reverseDirectHost !== undefined) {
+                await this.#reverseDirectHost.prepareShared(listenPort);
+            }
+            this.#http.setTlsMux(address, {
+                ...(this.#reverseDirectHost === undefined
+                    ? {}
+                    : {
+                          handleTlsSocket: (socket) =>
+                              this.#reverseDirectHost?.handleTlsSocket(socket),
+                      }),
+                loopbackOnlyPlaintext: true,
+            });
+        } else {
+            this.#http.setTlsMux(
+                { listenHost: config.mcp.listenHost, listenPort: config.mcp.listenPort },
+                undefined,
+            );
+        }
+    }
+
     /** Control owns the Artifact and Reverse routes, independently of MCP generations. */
     async #replaceHttpRoutes(config: ControlConfig): Promise<void> {
         const endpoint = config.mcp;
         const current = this.#httpRoutesConfig;
+        if (config.network !== undefined) {
+            this.#reverseDirectHost?.updateConfig(config.network);
+        }
         if (current !== undefined &&
             current.enabled === endpoint.enabled &&
             current.listenHost === endpoint.listenHost &&
@@ -277,26 +317,10 @@ export class ControlServer {
         let nextReverse: ControlHttpLease | undefined;
         let nextUninstall: (() => void) | undefined;
         try {
+            await this.#configureUnifiedNetworkMux(config);
             if (endpoint.enabled) {
                 const address = { listenHost: endpoint.listenHost, listenPort: endpoint.listenPort };
-                const networkConfig = config.network;
-                const isUnified = networkConfig?.mode === "unified";
-                if (isUnified) {
-                    if (this.#reverseDirectHost !== undefined) {
-                        await this.#reverseDirectHost.prepareShared(endpoint.listenPort);
-                    }
-                    this.#http.setTlsMux(address, {
-                        ...(this.#reverseDirectHost === undefined
-                            ? {}
-                            : {
-                                  handleTlsSocket: (socket) =>
-                                      this.#reverseDirectHost?.handleTlsSocket(socket),
-                              }),
-                        loopbackOnlyPlaintext: true,
-                    });
-                } else {
-                    this.#http.setTlsMux(address, undefined);
-                }
+                const isUnified = config.network?.mode === "unified";
                 nextArtifact = this.#http.acquire(address);
                 nextUninstall = this.#artifact.installHttpRoute(nextArtifact, endpoint.publicBaseUrl);
                 await nextArtifact.start();

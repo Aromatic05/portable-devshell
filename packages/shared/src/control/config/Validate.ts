@@ -359,6 +359,34 @@ function validateNetwork(config: ControlConfig): void {
                 'unified network mode does not allow web.auth = "none"; configure "oauth2" or "token"',
             );
         }
+    } else if (network.direct) {
+        const directHost = network.listenHost ?? "0.0.0.0";
+        const directPort = network.listenPort ?? 18443;
+        if (directPort !== 0) {
+            const conflicts = (other: { listenHost: string; listenPort: number }): boolean =>
+                other.listenPort === directPort &&
+                (other.listenHost === directHost ||
+                    directHost === "0.0.0.0" ||
+                    directHost === "::" ||
+                    other.listenHost === "0.0.0.0" ||
+                    other.listenHost === "::");
+            if (config.mcp.enabled && conflicts(config.mcp)) {
+                throw configInputError(
+                    "semantic",
+                    ["network", "listenPort"],
+                    "config.network.directPortConflict",
+                    'legacy direct listener port conflicts with mcp.listenPort; use a distinct port or switch to network.mode = "unified"',
+                );
+            }
+            if (config.web.enabled && conflicts(config.web)) {
+                throw configInputError(
+                    "semantic",
+                    ["network", "listenPort"],
+                    "config.network.directPortConflict",
+                    'legacy direct listener port conflicts with web.listenPort; use a distinct port or switch to network.mode = "unified"',
+                );
+            }
+        }
     }
     for (const [index, entry] of network.advertisePorts.entries()) {
         const trimmed = entry.trim();

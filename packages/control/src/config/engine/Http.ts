@@ -15,11 +15,13 @@ export class HttpEndpointPreflight {
         const active = new Set([
             ...(previous.mcp.enabled ? [endpointId(previous.mcp)] : []),
             ...(previous.web.enabled ? [endpointId(previous.web)] : []),
+            ...legacyDirectEndpoints(previous).map(endpointId),
         ]);
         const checked = new Set<string>();
         for (const endpoint of [
             ...(next.mcp.enabled ? [next.mcp] : []),
             ...(next.web.enabled ? [next.web] : []),
+            ...legacyDirectEndpoints(next),
         ]) {
             const id = endpointId(endpoint);
             if (active.has(id) || checked.has(id)) continue;
@@ -27,6 +29,22 @@ export class HttpEndpointPreflight {
             await assertBindable(endpoint);
         }
     }
+}
+
+function legacyDirectEndpoints(config: ControlConfig): BindEndpoint[] {
+    if (
+        !config.mcp.enabled ||
+        config.network?.direct !== true ||
+        config.network.mode === "unified"
+    ) {
+        return [];
+    }
+    return [
+        {
+            listenHost: config.network.listenHost ?? "0.0.0.0",
+            listenPort: config.network.listenPort ?? 18443,
+        },
+    ];
 }
 
 async function assertBindable(endpoint: BindEndpoint): Promise<void> {

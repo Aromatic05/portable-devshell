@@ -148,6 +148,7 @@ export class ReverseDirectHost {
             advertisePorts: this.#config.advertisePorts,
             excludeInterfaces: this.#config.excludeInterfaces,
             includeInterfaces: this.#config.includeInterfaces,
+            listenHost: this.#config.listenHost,
             listenPort: port,
         });
         if (candidates.length === 0) return undefined;

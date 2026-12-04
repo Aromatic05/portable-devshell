@@ -77,6 +77,9 @@ export class ConfigBatchEditor {
             normalizeConfigGlobalDraft({
                 control: currentConfig.control,
                 mcp: applyConfigMcpPatch(currentConfig.mcp, request.mcp ?? {}),
+                ...(currentConfig.network === undefined
+                    ? {}
+                    : { network: currentConfig.network }),
                 web: applyConfigWebPatch(currentConfig.web, request.web ?? {}),
             }),
         );

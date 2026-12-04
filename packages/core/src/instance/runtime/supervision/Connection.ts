@@ -72,6 +72,7 @@ export class WorkerInstanceConnection {
     readonly #transportConnection: TransportConnection;
     readonly #tunnel: WorkerTunnel;
     readonly #unsubscribeAttach: () => void;
+    readonly #unsubscribeTelemetry: () => void;
     #closed = false;
     #handshake?: WorkerHandshakeResult;
     #intentionalTransportCloseDepth = 0;
@@ -96,16 +97,20 @@ export class WorkerInstanceConnection {
         this.#unsubscribeAttach = this.#transportConnection.onAttach((input) =>
             this.#acceptAttachedReverseChannel(input),
         );
-        this.#transportConnection.onTelemetry((update) => {
+        this.#unsubscribeTelemetry = this.#transportConnection.onTelemetry((update) => {
             if (
                 this.#reverseStatus !== undefined &&
                 this.#reverseStatus.generation === update.generation
             ) {
+                const previousRtt = this.#reverseStatus.rttMs;
                 this.#reverseStatus = {
                     ...this.#reverseStatus,
                     lastSeenAt: new Date().toISOString(),
                     rttMs: update.rttMs,
                 };
+                if (previousRtt !== update.rttMs) {
+                    this.#metadataChanged();
+                }
             }
         });
         if (this.#config.managementMode === "selfManaged") {
@@ -196,6 +201,7 @@ export class WorkerInstanceConnection {
         if (this.#reverseUpdate !== undefined) clearTimeout(this.#reverseUpdate.timer);
         this.#reverseUpdate = undefined;
         this.#unsubscribeAttach();
+        this.#unsubscribeTelemetry();
         this.closeTransport();
         this.#handshake = undefined;
         if (this.#config.managementMode === "selfManaged") {
