@@ -4,8 +4,9 @@ use serde_json::json;
 
 use crate::capability::rpc::router::{ControlHandler, control_handler, parse_params, serialize};
 use crate::capability::terminal::{
-    TerminalAttachInput, TerminalCommandInput, TerminalControlInput, TerminalInspectInput,
-    TerminalManager, TerminalOpenInput, TerminalResizeInput, TerminalWriteInput,
+    TerminalAttachInput, TerminalCommandInput, TerminalControlInput, TerminalDirectOfferInput,
+    TerminalInspectInput, TerminalManager, TerminalOpenInput, TerminalResizeInput,
+    TerminalWriteInput,
 };
 
 pub fn open(manager: TerminalManager) -> Arc<dyn ControlHandler> {
@@ -55,5 +56,22 @@ pub fn control(manager: TerminalManager) -> Arc<dyn ControlHandler> {
 pub fn inspect(manager: TerminalManager) -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
         serialize(manager.inspect(parse_params::<TerminalInspectInput>(request)?)?)
+    })
+}
+
+pub fn direct_offer(manager: TerminalManager) -> Arc<dyn ControlHandler> {
+    control_handler(move |request| {
+        serialize(manager.direct_offer(parse_params::<TerminalDirectOfferInput>(request)?)?)
+    })
+}
+
+pub fn direct_invalidate(manager: TerminalManager) -> Arc<dyn ControlHandler> {
+    control_handler(move |request| {
+        let params = request.params.as_object();
+        let terminal_id = params
+            .and_then(|obj| obj.get("terminalId"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        Ok(manager.direct_invalidate(terminal_id))
     })
 }

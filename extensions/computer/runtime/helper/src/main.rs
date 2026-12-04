@@ -1,6 +1,7 @@
 mod backend;
 #[cfg(target_os = "linux")]
 mod wayland_vkbd;
+mod webrtc;
 mod wire;
 #[cfg(target_os = "linux")]
 mod x11_fallback;
@@ -20,6 +21,7 @@ use tokio::task::JoinHandle;
 use crate::backend::{
     as_obj, extract_window_id, ActiveBackend, DesktopBackend,
 };
+use crate::webrtc::WebRtcHub;
 use crate::wire::{
     encode_frame, encode_message, read_record, write_packet, FRAME_ENCODING_JPEG, WIRE_KIND_MESSAGE,
 };
@@ -37,10 +39,12 @@ struct HelperState {
     artifact_dir: PathBuf,
     shot_seq: AtomicU64,
     casting: Arc<AtomicBool>,
+    cast_relay: Arc<AtomicBool>,
     cast_task: Mutex<Option<JoinHandle<()>>>,
     cast_credits: Arc<AtomicUsize>,
     cast_credit_notify: Arc<Notify>,
     cast_ack_seen: Arc<AtomicBool>,
+    webrtc: Arc<WebRtcHub>,
 }
 
 impl HelperState {
@@ -57,15 +61,18 @@ impl HelperState {
             artifact_dir,
             shot_seq: AtomicU64::new(1),
             casting: Arc::new(AtomicBool::new(false)),
+            cast_relay: Arc::new(AtomicBool::new(false)),
             cast_task: Mutex::new(None),
             cast_credits: Arc::new(AtomicUsize::new(0)),
             cast_credit_notify: Arc::new(Notify::new()),
             cast_ack_seen: Arc::new(AtomicBool::new(false)),
+            webrtc: Arc::new(WebRtcHub::new()),
         })
     }
 
     async fn stop_cast(&self) {
         self.casting.store(false, Ordering::SeqCst);
+        self.cast_relay.store(false, Ordering::SeqCst);
         self.cast_credit_notify.notify_waiters();
         if let Some(handle) = self.cast_task.lock().await.take() {
             handle.abort();
@@ -104,6 +111,7 @@ async fn dispatch_op(
     match op {
         "probe" => Ok(state.backend.probe()),
         "close" => {
+            state.webrtc.close_all().await;
             state.stop_cast().await;
             state.backend.release_viewer_input().await?;
             state.backend.shutdown();
@@ -190,87 +198,183 @@ async fn dispatch_op(
         }
         "clipboard" => state.backend.clipboard(obj).await,
         "input" => state.backend.viewer_input(&args).await,
+        "webrtcOffer" => {
+            let viewer_id = obj
+                .get("viewerId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "webrtcOffer requires viewerId".to_string())?
+                .to_string();
+            let sdp = obj
+                .get("sdp")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "webrtcOffer requires sdp".to_string())?;
+            let advertise_ips: Vec<String> = obj
+                .get("advertiseIps")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let stun_servers: Vec<String> = obj
+                .get("stunServers")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let notify = Arc::clone(&state.cast_credit_notify);
+            let closed_writer = Arc::clone(writer);
+            let (answer_sdp, session_id) = state
+                .webrtc
+                .accept_offer(
+                    viewer_id.clone(),
+                    sdp,
+                    &advertise_ips,
+                    &stun_servers,
+                    Arc::new(move || notify.notify_one()),
+                    Arc::new(move |closed_vid, closed_sid| {
+                        let w = Arc::clone(&closed_writer);
+                        tokio::spawn(async move {
+                            if let Ok(packet) = encode_message(&json!({
+                                "event": "webrtc_viewer_closed",
+                                "viewerId": closed_vid,
+                                "sessionId": closed_sid,
+                            })) {
+                                let mut locked = w.lock().await;
+                                let _ = write_packet(&mut *locked, &packet).await;
+                            }
+                        });
+                    }),
+                )
+                .await?;
+            let fps = obj
+                .get("fps")
+                .and_then(Value::as_u64)
+                .unwrap_or(10)
+                .clamp(1, 30);
+            ensure_cast_loop(state, writer, fps).await;
+            Ok(json!({ "viewerId": viewer_id, "sessionId": session_id, "sdp": answer_sdp }))
+        }
+        "webrtcClose" => {
+            let viewer_id = obj
+                .get("viewerId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "webrtcClose requires viewerId".to_string())?;
+            state.webrtc.close_viewer(viewer_id).await;
+            if !state.cast_relay.load(Ordering::SeqCst) && !state.webrtc.has_viewers().await {
+                state.stop_cast().await;
+            }
+            Ok(json!({ "closed": true }))
+        }
         "cast" => {
             let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(false);
             if !enabled {
+                state.cast_relay.store(false, Ordering::SeqCst);
+                if state.webrtc.has_viewers().await {
+                    return Ok(json!({ "enabled": true, "relay": false }));
+                }
                 state.stop_cast().await;
                 state.backend.release_viewer_input().await?;
                 return Ok(json!({ "enabled": false }));
             }
+            state.cast_relay.store(true, Ordering::SeqCst);
             if state.casting.swap(true, Ordering::SeqCst) {
-                return Ok(json!({ "enabled": true }));
+                state.cast_credits.store(2, Ordering::SeqCst);
+                state.cast_ack_seen.store(false, Ordering::SeqCst);
+                state.cast_credit_notify.notify_one();
+                return Ok(json!({ "enabled": true, "relay": true, "acked": true }));
             }
             let fps = obj
                 .get("fps")
                 .and_then(Value::as_u64)
                 .unwrap_or(10)
                 .clamp(1, 30);
-            let frame_period = Duration::from_millis((1000 / fps).max(33));
             let scale = state.backend.primary_display_scale().await;
-            state.cast_credits.store(2, Ordering::SeqCst);
-            state.cast_ack_seen.store(false, Ordering::SeqCst);
-            state.backend.on_cast_start(fps).await;
-            let casting_flag = Arc::clone(&state.casting);
-            let backend_ref = Arc::clone(&state.backend);
-            let out_writer = Arc::clone(writer);
-            let credits = Arc::clone(&state.cast_credits);
-            let credit_notify = Arc::clone(&state.cast_credit_notify);
-            let ack_seen = Arc::clone(&state.cast_ack_seen);
-            let handle = tokio::spawn(async move {
-                let mut interval = tokio::time::interval(frame_period);
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                while casting_flag.load(Ordering::SeqCst) {
-                    interval.tick().await;
-                    // Credit-based backpressure: keep at most 2 frames in flight on the wire
-                    // so slow/tunneled links never build up multi-second bufferbloat or starve input RPCs.
-                    while casting_flag.load(Ordering::SeqCst) {
-                        let cur = credits.load(Ordering::SeqCst);
-                        if cur > 0 {
-                            if credits
-                                .compare_exchange(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst)
-                                .is_ok()
-                            {
-                                break;
-                            }
-                            continue;
-                        }
-                        let wait_ms = if ack_seen.load(Ordering::Relaxed) { 1500 } else { 400 };
-                        let timed_out = tokio::time::timeout(
-                            Duration::from_millis(wait_ms),
-                            credit_notify.notified(),
-                        )
-                        .await
-                        .is_err();
-                        if timed_out {
-                            // Watchdog refill: prevents deadlock with legacy clients that don't send castAck.
-                            break;
-                        }
-                    }
-                    if !casting_flag.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    if let Some((w, h, frame_scale, jpeg)) = backend_ref.capture_cast_frame().await {
-                        if let Ok(packet) =
-                            encode_frame(w, h, frame_scale, FRAME_ENCODING_JPEG, &jpeg)
-                        {
-                            let mut locked = out_writer.lock().await;
-                            if write_packet(&mut *locked, &packet).await.is_err() {
-                                break;
-                            }
-                        }
-                    } else {
-                        // No frame sent; refund the consumed credit.
-                        let _ = credits.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
-                            Some((c + 1).min(2))
-                        });
-                    }
-                }
-            });
-            *state.cast_task.lock().await = Some(handle);
+            spawn_cast_loop(state, writer, fps).await;
             Ok(json!({ "enabled": true, "fps": fps, "scale": scale, "acked": true }))
         }
         other => Err(format!("unknown computer helper op: {other}")),
     }
+}
+
+async fn ensure_cast_loop(state: &Arc<HelperState>, writer: &Arc<Mutex<Stdout>>, fps: u64) {
+    if !state.casting.swap(true, Ordering::SeqCst) {
+        spawn_cast_loop(state, writer, fps).await;
+    }
+}
+
+async fn spawn_cast_loop(state: &Arc<HelperState>, writer: &Arc<Mutex<Stdout>>, fps: u64) {
+    let frame_period = Duration::from_millis((1000 / fps).max(33));
+    state.cast_credits.store(2, Ordering::SeqCst);
+    state.cast_ack_seen.store(false, Ordering::SeqCst);
+    state.backend.on_cast_start(fps).await;
+    let casting_flag = Arc::clone(&state.casting);
+    let relay_flag = Arc::clone(&state.cast_relay);
+    let webrtc_ref = Arc::clone(&state.webrtc);
+    let backend_ref = Arc::clone(&state.backend);
+    let out_writer = Arc::clone(writer);
+    let credits = Arc::clone(&state.cast_credits);
+    let credit_notify = Arc::clone(&state.cast_credit_notify);
+    let ack_seen = Arc::clone(&state.cast_ack_seen);
+    let handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(frame_period);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        while casting_flag.load(Ordering::SeqCst) {
+            interval.tick().await;
+            if !relay_flag.load(Ordering::SeqCst) && !webrtc_ref.has_viewers().await {
+                if !relay_flag.load(Ordering::SeqCst) && !webrtc_ref.has_viewers().await {
+                    casting_flag.store(false, Ordering::SeqCst);
+                    backend_ref.on_cast_stop().await;
+                    break;
+                }
+            }
+            while casting_flag.load(Ordering::SeqCst) && relay_flag.load(Ordering::SeqCst) {
+                let cur = credits.load(Ordering::SeqCst);
+                if cur > 0 {
+                    if credits
+                        .compare_exchange(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                let wait_ms = if ack_seen.load(Ordering::Relaxed) { 1500 } else { 400 };
+                let timed_out = tokio::time::timeout(
+                    Duration::from_millis(wait_ms),
+                    credit_notify.notified(),
+                )
+                .await
+                .is_err();
+                if timed_out {
+                    break;
+                }
+            }
+            if !casting_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Some((w, h, frame_scale, jpeg)) = backend_ref.capture_cast_frame().await {
+                if let Ok(packet) = encode_frame(w, h, frame_scale, FRAME_ENCODING_JPEG, &jpeg) {
+                    webrtc_ref.broadcast_frame(&packet).await;
+                    if relay_flag.load(Ordering::SeqCst) {
+                        let mut locked = out_writer.lock().await;
+                        if write_packet(&mut *locked, &packet).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            } else if relay_flag.load(Ordering::SeqCst) {
+                let _ = credits.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
+                    Some((c + 1).min(2))
+                });
+            }
+        }
+    });
+    *state.cast_task.lock().await = Some(handle);
 }
 
 #[tokio::main]
@@ -298,6 +402,23 @@ async fn main() -> Result<()> {
         };
         if req.op == "castAck" {
             state.grant_cast_credit();
+            continue;
+        }
+        if req.op == "webrtcOffer" {
+            // Run WebRTC offer/STUN negotiation asynchronously so DNS/UDP
+            // timeouts never block castAck, viewer input, or desktop ops.
+            let state = Arc::clone(&state);
+            let writer = Arc::clone(&writer);
+            tokio::spawn(async move {
+                let response = match dispatch_op(&state, &writer, &req.op, req.args).await {
+                    Ok(result) => json!({ "id": req.id, "ok": true, "result": result }),
+                    Err(error) => json!({ "id": req.id, "ok": false, "error": error }),
+                };
+                if let Ok(packet) = encode_message(&response) {
+                    let mut locked = writer.lock().await;
+                    let _ = write_packet(&mut *locked, &packet).await;
+                }
+            });
             continue;
         }
         let is_close = req.op == "close";

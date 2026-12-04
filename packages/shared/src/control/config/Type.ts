@@ -1,5 +1,7 @@
 export type {
     ControlConfig,
+    ControlNetworkConfig,
+    ControlNetworkMode,
     ControlInstanceConfig,
     ControlExecutionConfig,
     ControlSecurityMode,

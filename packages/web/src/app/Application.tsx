@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
+import type { BrowserTransportLinkInfo } from "@portable-devshell/shared";
 
 import {
     WebDomainProvider,
@@ -70,6 +71,14 @@ function ApplicationBody({
     );
     const domains = useWebDomains();
     const server = useDomainSnapshot(domains.server);
+    const transportLink = useSyncExternalStore(
+        (listener) =>
+            typeof domains.subscribeTransportLink === "function"
+                ? domains.subscribeTransportLink(listener)
+                : () => undefined,
+        () => domains.transportLink,
+        () => domains.transportLink,
+    );
     const overviewState = useDomainSnapshot(domains.overview);
     const extension = useDomainSnapshot(domains.extension);
     const config = useDomainSnapshot(domains.config);
@@ -137,6 +146,14 @@ function ApplicationBody({
                 />
                 <div className={`connection ${server.status}`}>
                     <span>{connectionLabel(server.status)}</span>
+                    {server.status === "online" && transportLink !== undefined ? (
+                        <span
+                            className={`connection-link ${transportLink.mode}`}
+                            title={transportLinkTitle(transportLink)}
+                        >
+                            {transportLinkLabel(transportLink)}
+                        </span>
+                    ) : null}
                     {server.status === "online" ? null : (
                         <button
                             disabled={busy !== undefined}
@@ -241,6 +258,32 @@ function connectionLabel(
     if (connection === "online") return "Online";
     if (connection === "connecting") return "Connecting…";
     return "Offline";
+}
+
+function transportLinkLabel(link: BrowserTransportLinkInfo): string {
+    if (link.mode === "relay") return "Relay";
+    const base =
+        link.candidateType === "host"
+            ? "Direct"
+            : link.candidateType === "srflx" || link.candidateType === "prflx"
+              ? "P2P"
+              : "WebRTC";
+    return link.rttMs !== undefined ? `${base} · ${link.rttMs}ms` : base;
+}
+
+function transportLinkTitle(link: BrowserTransportLinkInfo): string {
+    if (link.mode === "relay") {
+        return link.fallbackReason !== undefined
+            ? `Connected via WebSocket relay (${link.fallbackReason})`
+            : "Connected via WebSocket relay";
+    }
+    if (link.candidateType === "host") {
+        return "Direct LAN WebRTC DataChannel";
+    }
+    if (link.candidateType === "srflx" || link.candidateType === "prflx") {
+        return "NAT-traversed P2P WebRTC DataChannel";
+    }
+    return "WebRTC DataChannel";
 }
 
 const pageLabels: Record<WebRoute["page"], string> = {

@@ -131,6 +131,19 @@ export function createCoreConfigRegistry(): ConfigRegistry {
             id: "web",
             owner: { kind: "core" },
         },
+        {
+            exports: {
+                advertisePorts: "read",
+                direct: "read",
+                listenHost: "read",
+                listenPort: "read",
+                mode: "read",
+                publicBaseUrl: "read",
+                stunServers: "read",
+            },
+            id: "network",
+            owner: { kind: "core" },
+        },
     ]);
 }
 

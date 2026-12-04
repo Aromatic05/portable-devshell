@@ -60,7 +60,7 @@ const instancePatchKeys = instanceKeys.filter((key) => key !== "name");
 
 export function parseConfigDraft(value: unknown): ConfigDraft {
     const record = readRecord(value, []);
-    assertKnownKeys(record, ["control", "instances", "mcp", "web"], []);
+    assertKnownKeys(record, ["control", "instances", "mcp", "network", "web"], []);
 
     return {
         control:
@@ -78,6 +78,10 @@ export function parseConfigDraft(value: unknown): ConfigDraft {
             record.mcp === undefined
                 ? undefined
                 : parseGlobalMcpDraft(record.mcp, ["mcp"]),
+        network:
+            record.network === undefined
+                ? undefined
+                : parseGlobalNetworkDraft(record.network, ["network"]),
         web:
             record.web === undefined
                 ? undefined
@@ -87,7 +91,7 @@ export function parseConfigDraft(value: unknown): ConfigDraft {
 
 export function parseConfigGlobalDraft(value: unknown): ConfigGlobalDraft {
     const record = readRecord(value, []);
-    assertKnownKeys(record, ["control", "mcp", "web"], []);
+    assertKnownKeys(record, ["control", "mcp", "network", "web"], []);
 
     return {
         control:
@@ -98,6 +102,10 @@ export function parseConfigGlobalDraft(value: unknown): ConfigGlobalDraft {
             record.mcp === undefined
                 ? undefined
                 : parseGlobalMcpDraft(record.mcp, ["mcp"]),
+        network:
+            record.network === undefined
+                ? undefined
+                : parseGlobalNetworkDraft(record.network, ["network"]),
         web:
             record.web === undefined
                 ? undefined
@@ -406,6 +414,84 @@ function parseControlDraft(
             ...path,
             "logLevel",
         ]),
+    };
+}
+
+function parseGlobalNetworkDraft(
+    value: unknown,
+    path: readonly ConfigPathSegment[],
+): NonNullable<ConfigGlobalDraft["network"]> {
+    const record = readRecord(value, path);
+    assertKnownKeys(
+        record,
+        [
+            "advertisePorts",
+            "direct",
+            "excludeInterfaces",
+            "includeInterfaces",
+            "listenHost",
+            "listenPort",
+            "mode",
+            "publicBaseUrl",
+            "stunServers",
+        ],
+        path,
+    );
+    const rawMode = readOptionalTrimmedString(record.mode, [...path, "mode"]);
+    if (rawMode !== undefined && rawMode !== "legacy" && rawMode !== "unified") {
+        throw configInputError(
+            "parse",
+            [...path, "mode"],
+            "config.network.mode",
+            'must be "legacy" or "unified"',
+        );
+    }
+    return {
+        advertisePorts:
+            record.advertisePorts === undefined
+                ? undefined
+                : readStringArray(record.advertisePorts, [
+                      ...path,
+                      "advertisePorts",
+                  ]),
+        direct: readOptionalBoolean(record.direct, [...path, "direct"]),
+        excludeInterfaces:
+            record.excludeInterfaces === undefined
+                ? undefined
+                : readStringArray(record.excludeInterfaces, [
+                      ...path,
+                      "excludeInterfaces",
+                  ]),
+        includeInterfaces:
+            record.includeInterfaces === undefined
+                ? undefined
+                : readStringArray(record.includeInterfaces, [
+                      ...path,
+                      "includeInterfaces",
+                  ]),
+        listenHost: readOptionalTrimmedString(record.listenHost, [
+            ...path,
+            "listenHost",
+        ]),
+        listenPort: readOptionalInteger(record.listenPort, [
+            ...path,
+            "listenPort",
+        ]),
+        mode: rawMode,
+        publicBaseUrl:
+            record.publicBaseUrl === null
+                ? null
+                : readOptionalTrimmedString(record.publicBaseUrl, [
+                      ...path,
+                      "publicBaseUrl",
+                  ]),
+        stunServers:
+            record.stunServers === undefined
+                ? undefined
+                : readStringArray(record.stunServers, [
+                      ...path,
+                      "stunServers",
+                  ]),
     };
 }
 

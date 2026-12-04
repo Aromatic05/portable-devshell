@@ -1,5 +1,7 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { dirname } from "node:path";
 
 import type { ControlHttpLease } from "../../http/Api.js";
 type HttpHost = Pick<ControlHttpLease, "registerRawRoute">;
@@ -8,7 +10,8 @@ import {
     type ControlWebAuthConfig,
 } from "@portable-devshell/shared";
 
-const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1_000;
+const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
+const MAX_TIMER_DELAY_MS = 24 * 60 * 60 * 1_000;
 const DEFAULT_MAX_SESSIONS = 16;
 const SESSION_COOKIE_NAME = "devshell_web_session";
 
@@ -19,11 +22,13 @@ export interface ControlWebSessionServiceOptions {
     now?: () => number;
     secureCookie?: boolean;
     sessionTtlMs?: number;
+    storageFile?: string;
     tokenFactory?: () => string;
 }
 
 export class ControlWebSessionService {
     readonly #auth: ControlWebAuthConfig;
+    readonly #authFingerprint: string;
     readonly #basePath: string;
     readonly #expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
     readonly #maxSessions: number;
@@ -31,12 +36,14 @@ export class ControlWebSessionService {
     readonly #revocationListeners = new Set<(token: string) => void>();
     readonly #secureCookie: boolean;
     readonly #sessionTtlMs: number;
+    readonly #storageFile?: string;
     readonly #tokenFactory: () => string;
     readonly #sessions = new Map<string, number>();
     #installed = false;
 
     constructor(options: ControlWebSessionServiceOptions = {}) {
         this.#auth = options.auth ?? { mode: "none" };
+        this.#authFingerprint = computeAuthFingerprint(this.#auth);
         this.#basePath = normalizeBasePath(
             options.basePath ?? CONTROL_WEB_BASE_PATH,
         );
@@ -57,9 +64,11 @@ export class ControlWebSessionService {
                 "Control web sessionTtlMs must be a positive safe integer.",
             );
         }
+        this.#storageFile = options.storageFile;
         this.#tokenFactory =
             options.tokenFactory ??
             (() => randomBytes(32).toString("base64url"));
+        this.#loadPersistedSessions();
     }
 
     get auth(): ControlWebAuthConfig {
@@ -176,6 +185,15 @@ export class ControlWebSessionService {
         }
     }
 
+    /** Stops in-memory expiry timers during server shutdown without deleting persisted sessions. */
+    stop(): void {
+        for (const timer of this.#expiryTimers.values()) {
+            clearTimeout(timer);
+        }
+        this.#expiryTimers.clear();
+        this.#sessions.clear();
+    }
+
     #create(response: ServerResponse): void {
         this.setSessionCookie(response);
         writeJson(response, 200, { authenticated: true });
@@ -195,12 +213,35 @@ export class ControlWebSessionService {
         this.#deleteSession(token);
         const expiresAt = this.#now() + this.#sessionTtlMs;
         this.#sessions.set(token, expiresAt);
-        const expiryTimer = setTimeout(() => {
-            this.#deleteSession(token);
-        }, this.#sessionTtlMs);
-        expiryTimer.unref?.();
-        this.#expiryTimers.set(token, expiryTimer);
+        this.#scheduleExpiry(token, expiresAt);
+        this.#persistSessions();
         return token;
+    }
+
+    #scheduleExpiry(token: string, expiresAt: number): void {
+        const existing = this.#expiryTimers.get(token);
+        if (existing !== undefined) {
+            clearTimeout(existing);
+            this.#expiryTimers.delete(token);
+        }
+        const remaining = expiresAt - this.#now();
+        if (remaining <= 0) {
+            this.#deleteSession(token);
+            return;
+        }
+        // Clamp timer delay below Node's 32-bit signed int cap (2^31 - 1 ms ~ 24.8 days)
+        // so 30-day sessions never overflow into an immediate 1ms expiration.
+        const delay = Math.min(remaining, MAX_TIMER_DELAY_MS);
+        const timer = setTimeout(() => {
+            if (this.#sessions.get(token) !== expiresAt) return;
+            if (this.#now() >= expiresAt) {
+                this.#deleteSession(token);
+            } else {
+                this.#scheduleExpiry(token, expiresAt);
+            }
+        }, delay);
+        timer.unref?.();
+        this.#expiryTimers.set(token, timer);
     }
 
     #revoke(request: IncomingMessage): void {
@@ -228,6 +269,7 @@ export class ControlWebSessionService {
             clearTimeout(expiryTimer);
             this.#expiryTimers.delete(token);
         }
+        this.#persistSessions();
         for (const listener of [...this.#revocationListeners]) {
             try {
                 listener(token);
@@ -239,12 +281,80 @@ export class ControlWebSessionService {
         }
     }
 
+    #loadPersistedSessions(): void {
+        if (this.#storageFile === undefined) return;
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(readFileSync(this.#storageFile, "utf8"));
+        } catch {
+            return;
+        }
+        if (
+            typeof parsed !== "object" ||
+            parsed === null ||
+            (parsed as { version?: unknown }).version !== 1 ||
+            (parsed as { authMode?: unknown }).authMode !== this.#auth.mode ||
+            (parsed as { authFingerprint?: unknown }).authFingerprint !==
+                this.#authFingerprint ||
+            !Array.isArray((parsed as { sessions?: unknown }).sessions)
+        ) {
+            return;
+        }
+        const now = this.#now();
+        const entries = (parsed as { sessions: unknown[] }).sessions;
+        for (const entry of entries) {
+            if (this.#sessions.size >= this.#maxSessions) break;
+            if (typeof entry !== "object" || entry === null) continue;
+            const token = (entry as { token?: unknown }).token;
+            const expiresAt = (entry as { expiresAt?: unknown }).expiresAt;
+            if (
+                typeof token !== "string" ||
+                token.length === 0 ||
+                typeof expiresAt !== "number" ||
+                !Number.isFinite(expiresAt) ||
+                expiresAt <= now
+            ) {
+                continue;
+            }
+            this.#sessions.set(token, expiresAt);
+            this.#scheduleExpiry(token, expiresAt);
+        }
+    }
+
+    #persistSessions(): void {
+        if (this.#storageFile === undefined) return;
+        try {
+            mkdirSync(dirname(this.#storageFile), { mode: 0o700, recursive: true });
+            const now = this.#now();
+            const sessions: Array<{ expiresAt: number; token: string }> = [];
+            for (const [token, expiresAt] of this.#sessions) {
+                if (expiresAt > now) {
+                    sessions.push({ expiresAt, token });
+                }
+            }
+            const payload = JSON.stringify({
+                authFingerprint: this.#authFingerprint,
+                authMode: this.#auth.mode,
+                sessions,
+                version: 1,
+            });
+            const tmpFile = `${this.#storageFile}.${process.pid}.${Date.now()}.tmp`;
+            writeFileSync(tmpFile, payload, { mode: 0o600 });
+            renameSync(tmpFile, this.#storageFile);
+        } catch (error) {
+            console.warn(
+                "Failed to persist web sessions:",
+                error instanceof Error ? error.message : String(error),
+            );
+        }
+    }
+
     #cookie(value: string, maxAgeSeconds: number): string {
         return [
             `${SESSION_COOKIE_NAME}=${value}`,
             `Path=${this.#basePath}`,
             "HttpOnly",
-            "SameSite=Strict",
+            "SameSite=Lax",
             `Max-Age=${maxAgeSeconds}`,
             ...(this.#secureCookie ? ["Secure"] : []),
         ].join("; ");
@@ -258,6 +368,24 @@ function normalizeBasePath(value: string): string {
         );
     }
     return value.replace(/\/+$/u, "");
+}
+
+function computeAuthFingerprint(auth: ControlWebAuthConfig): string {
+    if (auth.mode === "none") return "none";
+    const hash = createHash("sha256");
+    if (auth.mode === "token") {
+        hash.update("token:");
+        hash.update(auth.token);
+        return hash.digest("hex");
+    }
+    hash.update("oauth2:");
+    hash.update(
+        JSON.stringify({
+            requiredScopes: [...auth.oauth2.requiredScopes].sort(),
+            resourceName: auth.oauth2.resourceName,
+        }),
+    );
+    return hash.digest("hex");
 }
 
 function constantTimeEquals(left: string, right: string): boolean {

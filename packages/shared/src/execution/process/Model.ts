@@ -5,18 +5,24 @@
 import type { InstanceName } from "../../types/Instance.js";
 
 export type ReverseTransport = "wss" | "sse";
+export type ReverseLinkMode = "relay" | "direct" | "p2p";
+export type ReverseEndpointScope = "public" | "lan" | "campus" | "mesh";
 export type ReverseEnrollmentState = "pending" | "enrolled" | "revoked";
 export type ReverseAvailability = "offline" | "online";
 
 export interface ReverseInstanceStatus {
     availability: ReverseAvailability;
     connectedAt?: string;
+    directEndpoint?: string;
+    endpointScope?: ReverseEndpointScope;
     enrollmentState: ReverseEnrollmentState;
     generation?: number;
     lastErrorCode?: string;
     lastErrorMessage?: string;
     lastSeenAt?: string;
+    linkMode?: ReverseLinkMode;
     managementMode: "selfManaged";
+    rttMs?: number;
     transport?: ReverseTransport;
 }
 

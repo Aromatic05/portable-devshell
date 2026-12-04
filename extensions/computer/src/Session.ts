@@ -23,9 +23,11 @@ interface Reply {
     result?: ExtensionJsonValue;
     error?: string;
     code?: string;
-    event?: "desktop_changed" | "window_changed";
+    event?: "desktop_changed" | "window_changed" | "webrtc_viewer_closed";
     revision?: number;
     activeWindowId?: string;
+    sessionId?: number;
+    viewerId?: string;
 }
 
 interface Pending {
@@ -58,6 +60,7 @@ export class ComputerSession {
     #frameSequence = 0;
     #frame?: { sequence: number; bytes: Uint8Array };
     #viewers = 0;
+    readonly #webrtcViewers = new Map<string, number | undefined>();
     #cast: Promise<ExtensionJsonValue> = Promise.resolve(null);
     #castActive = false;
     #castAcked = false;
@@ -93,7 +96,21 @@ export class ComputerSession {
     }
 
     get viewers(): number {
-        return this.#viewers;
+        return this.#viewers + this.#webrtcViewers.size;
+    }
+
+    addWebRtcViewer(viewerId: string, sessionId?: number): void {
+        if (!this.#closed) this.#webrtcViewers.set(viewerId, sessionId);
+    }
+
+    removeWebRtcViewer(viewerId: string, sessionId?: number): void {
+        if (
+            sessionId !== undefined &&
+            this.#webrtcViewers.get(viewerId) !== sessionId
+        ) {
+            return;
+        }
+        this.#webrtcViewers.delete(viewerId);
     }
 
     get activeWindowId(): string | undefined {
@@ -105,7 +122,7 @@ export class ComputerSession {
             ...(this.#activeWindowId === undefined ? {} : { activeWindowId: this.#activeWindowId }),
             controlMode: this.#controlMode,
             revision: this.#revision,
-            viewers: this.#viewers,
+            viewers: this.viewers,
         };
     }
 
@@ -340,6 +357,18 @@ export class ComputerSession {
                     continue;
                 }
                 const reply = decodeMessage(record) as Reply;
+                if (
+                    reply.event === "webrtc_viewer_closed" &&
+                    typeof reply.viewerId === "string"
+                ) {
+                    this.removeWebRtcViewer(
+                        reply.viewerId,
+                        typeof reply.sessionId === "number"
+                            ? reply.sessionId
+                            : undefined,
+                    );
+                    continue;
+                }
                 if (reply.event === "desktop_changed" || reply.event === "window_changed") {
                     if (typeof reply.activeWindowId === "string") {
                         this.#activeWindowId = reply.activeWindowId;
@@ -374,6 +403,7 @@ export class ComputerSession {
 
     #end(error: Error): void {
         this.#closed = true;
+        this.#webrtcViewers.clear();
         for (const pending of this.#pending.values()) pending.reject(error);
         this.#pending.clear();
         for (const wake of this.#waiters) wake();

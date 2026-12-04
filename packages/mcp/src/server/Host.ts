@@ -39,6 +39,7 @@ export interface McpHostConfig {
     storageDir?: string;
     toolProvenance?: McpToolProvenanceRecorder;
     toolSource: McpToolSource;
+    trustProxy?: boolean;
     mcpAppLeaseFile?: string;
     requestLogger?: (line: string) => void;
 }
@@ -61,7 +62,7 @@ export class McpHost {
         this.#runtimeState = state;
         this.#contexts = state.context;
         const configuredOAuth = oauthConfig(config.instances);
-        const trustProxy = isLoopbackHost(config.listenHost);
+        const trustProxy = config.trustProxy ?? isLoopbackHost(config.listenHost);
         const localBindOrigins = buildLocalBindOrigins(
             config.listenHost,
             config.listenPort,

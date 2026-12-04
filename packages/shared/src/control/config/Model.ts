@@ -181,6 +181,18 @@ export type ControlWebAuthConfig =
     | { mode: "none"; oauth2?: undefined; token?: undefined }
     | { mode: "token"; oauth2?: undefined; token: string }
     | { mode: "oauth2"; oauth2: ControlWebOAuth2Config; token?: undefined };
+export type ControlNetworkMode = "legacy" | "unified";
+export interface ControlNetworkConfig {
+    advertisePorts: string[];
+    direct: boolean;
+    excludeInterfaces: string[];
+    includeInterfaces: string[];
+    listenHost?: string;
+    listenPort?: number;
+    mode: ControlNetworkMode;
+    publicBaseUrl?: string;
+    stunServers: string[];
+}
 export interface ControlGlobalConfig {
     control: {
         artifactDirectTransfer: boolean;
@@ -195,6 +207,7 @@ export interface ControlGlobalConfig {
         oauth2: ControlMcpOAuth2ApprovalConfig;
         publicBaseUrl?: string;
     };
+    network?: ControlNetworkConfig;
     web: {
         auth: ControlWebAuthConfig;
         enabled: boolean;
@@ -416,6 +429,17 @@ export interface ConfigGlobalDraft {
         oauth2?: ConfigGlobalMcpOAuth2Draft;
         publicBaseUrl?: string | null;
     };
+    network?: {
+        advertisePorts?: string[];
+        direct?: boolean;
+        excludeInterfaces?: string[];
+        includeInterfaces?: string[];
+        listenHost?: string;
+        listenPort?: number;
+        mode?: ControlNetworkMode;
+        publicBaseUrl?: string | null;
+        stunServers?: string[];
+    };
     web?: {
         auth?: ControlWebAuthMode;
         enabled?: boolean;
@@ -575,6 +599,7 @@ export interface ConfigView {
     control: ControlGlobalConfig["control"];
     instances: ConfigInstanceView[];
     mcp: ControlGlobalConfig["mcp"];
+    network?: ControlNetworkConfig;
     restartControlRequired: boolean;
     web: ConfigWebView;
 }

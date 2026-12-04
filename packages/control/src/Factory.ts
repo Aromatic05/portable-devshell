@@ -54,6 +54,7 @@ import { InstanceCreateCoordinator } from "./instance/editor/create/index.js";
 import { ReverseCredentials } from "./instance/reverse/Credentials.js";
 import { ReverseCredentialStore } from "./instance/reverse/credential/Store.js";
 import { ReverseIngress } from "./server/reverse/Ingress.js";
+import { ReverseDirectHost } from "./server/reverse/DirectHost.js";
 
 export interface ControlFactoryOptions {
     builtinExtensionSources?: readonly BuiltinExtensionSource[];
@@ -410,6 +411,9 @@ export class ControlFactory {
                 http,
                 config: options.config.require(),
                 extensions,
+                ...(options.homeDirectory === undefined
+                    ? {}
+                    : { homeDirectory: options.homeDirectory }),
                 mcp,
                 oauthDirectory: join(controlPaths.oauthDir, "web"),
             });
@@ -422,6 +426,7 @@ export class ControlFactory {
             let reverseConnections: ReverseConnections | undefined;
             let reverseCredentials: ReverseCredentials | undefined;
             let reverseIngress: ReverseIngress | undefined;
+            let reverseDirectHost: ReverseDirectHost | undefined;
             if (!reverseConfig.mcp.enabled || reversePublicBaseUrl === undefined) {
                 if (hasReverseInstance) {
                     throw createRemoteError({
@@ -451,6 +456,19 @@ export class ControlFactory {
                     credentials: reverseCredentials,
                     publicBaseUrl: reversePublicBaseUrl,
                 });
+                const networkConfig = reverseConfig.network;
+                if (networkConfig?.direct === true) {
+                    const ingress = reverseIngress;
+                    reverseDirectHost = new ReverseDirectHost({
+                        config: networkConfig,
+                        homeDirectory: options.homeDirectory,
+                        onUpgrade: (request, socket, head) =>
+                            ingress.handleDirectWebSocketUpgrade(request, socket, head),
+                    });
+                    ingress.setDirectEndpointsProvider(() =>
+                        reverseDirectHost?.createEndpointsMessage(),
+                    );
+                }
             }
             instanceEditor.registerInstanceDeleteRetirement(async (instance) => {
                 if (instance.provider !== "reverse") return;
@@ -527,6 +545,7 @@ export class ControlFactory {
                 restart: options.restart,
                 reverse: {
                     credentials: reverseCredentials,
+                    directHost: reverseDirectHost,
                     ingress: reverseIngress,
                 },
                 shutdown: options.shutdown,

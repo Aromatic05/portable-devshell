@@ -1,18 +1,33 @@
-import type { Channel, ReverseTransport, ReverseWorkerConnectionState } from "@portable-devshell/shared";
+import type {
+    Channel,
+    ReverseEndpointScope,
+    ReverseLinkMode,
+    ReverseTransport,
+    ReverseWorkerConnectionState,
+} from "@portable-devshell/shared";
 
 export interface ReverseAttachment {
     connectedAt?: string;
     credentialReplacement?: boolean;
+    directEndpoint?: string;
+    endpointScope?: ReverseEndpointScope;
     generation: number;
     handshakeCompleted?: () => void;
+    linkMode?: ReverseLinkMode;
     signalState?(state: ReverseWorkerConnectionState): void;
     transport: ReverseTransport;
     signal?: AbortSignal;
 }
 
+export interface ReverseTelemetryUpdate {
+    generation: number;
+    rttMs: number;
+}
+
 export class TransportConnection {
     readonly #connect?: (signal?: AbortSignal) => Promise<Channel>;
     readonly #attachListeners = new Set<(input: ReverseAttachment) => Promise<unknown>>();
+    readonly #telemetryListeners = new Set<(update: ReverseTelemetryUpdate) => void>();
     #attached?: Channel;
 
     constructor(connect?: (signal?: AbortSignal) => Promise<Channel>) {
@@ -22,6 +37,15 @@ export class TransportConnection {
     onAttach(listener: (input: ReverseAttachment) => Promise<unknown>): () => void {
         this.#attachListeners.add(listener);
         return () => this.#attachListeners.delete(listener);
+    }
+
+    onTelemetry(listener: (update: ReverseTelemetryUpdate) => void): () => void {
+        this.#telemetryListeners.add(listener);
+        return () => this.#telemetryListeners.delete(listener);
+    }
+
+    reportTelemetry(update: ReverseTelemetryUpdate): void {
+        for (const listener of this.#telemetryListeners) listener(update);
     }
 
     async attach(channel: Channel, input?: ReverseAttachment): Promise<boolean> {

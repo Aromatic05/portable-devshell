@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
 
 export type HttpAddress = AddressInfo | string | null;
 export type HttpMethod = "delete" | "get" | "head" | "options" | "post";
@@ -29,4 +29,10 @@ export interface ControlHttpServerOptions {
     listenHost: string;
     listenPort: number;
     shutdownGraceMs?: number;
+}
+
+export interface ControlHttpTlsMux {
+    handleTlsSocket?: (socket: Socket) => void;
+    isLoopback?: (remoteAddress: string | undefined) => boolean;
+    loopbackOnlyPlaintext: boolean;
 }

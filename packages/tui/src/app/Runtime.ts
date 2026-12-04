@@ -229,6 +229,11 @@ export class TuiRuntime {
         if (dependencies.terminal === undefined) {
             this.#controlTerminalPty = new TuiControlTerminalPtyFactory({
                 client: (instance) => domains.terminalTransport(instance),
+                direct: {
+                    stunServers: () =>
+                        domains.config.state.view?.network
+                            ?.stunServers ?? [],
+                },
                 workspaceForInstance: (instance) =>
                     this.#requireInstanceHome(instance),
             });
@@ -589,6 +594,18 @@ export class TuiRuntime {
     }
     selectTerminalTab(tab: TuiTerminalTab): void {
         this.#terminalController.selectTab(tab);
+    }
+
+    subscribeTerminalLinkMode(listener: () => void): () => void {
+        return (
+            this.#controlTerminalPty?.subscribeLinkMode(listener) ??
+            (() => undefined)
+        );
+    }
+
+    terminalLinkMode(instance?: string): "relay" | "direct" | undefined {
+        if (instance === undefined) return undefined;
+        return this.#controlTerminalPty?.linkMode(instance);
     }
 
     async stop(): Promise<void> {

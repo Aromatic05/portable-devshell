@@ -7,6 +7,7 @@ import type { ControlConfigValidator } from "./Validator.js";
 export interface ConfigRuntimeChangeSet {
     instanceAuth: boolean;
     mcp: boolean;
+    network?: boolean;
     web: boolean;
 }
 

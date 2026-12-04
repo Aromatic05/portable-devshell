@@ -12,6 +12,11 @@ import type {
     TuiTerminalPtyFactory,
     TuiTerminalPtyOptions,
 } from "../emulation/Model.js";
+import {
+    TuiDirectTerminalClient,
+    type TuiDirectLinkMode,
+} from "./Direct.js";
+import { createTuiWebRtcDialer } from "./WebRtcDialer.js";
 
 const OPERATION_ACK_TIMEOUT_MS = 30_000;
 const MAX_GAP_RECONNECTS = 5;
@@ -21,7 +26,21 @@ export type TuiControlTerminalClient = Pick<
     TerminalTransport,
     "attach" | "kill" | "open"
 > &
-    Partial<Pick<TerminalTransport, "list">>;
+    Partial<Pick<TerminalTransport, "list" | "directOffer">>;
+
+export interface TuiControlTerminalDirectOptions {
+    readonly connectTimeoutMs?: number;
+    readonly enabled?: boolean;
+    readonly onDirectError?: (instance: string, error: Error) => void;
+    readonly onLinkModeChange?: (
+        instance: string,
+        mode: TuiDirectLinkMode,
+    ) => void;
+    readonly stunServers?:
+        | readonly string[]
+        | (() => readonly string[]);
+    readonly workerExecutable?: string;
+}
 
 interface StoredTerminalIdentity extends TerminalSessionDescriptor {}
 
@@ -33,6 +52,19 @@ interface PendingOperation {
 
 export class TuiControlTerminalPtyFactory {
     readonly #client: (instance: string) => TuiControlTerminalClient;
+    readonly #directConnectTimeoutMs?: number;
+    readonly #directEnabled: boolean;
+    readonly #directOnDirectError?: (instance: string, error: Error) => void;
+    readonly #directOnLinkModeChange?: (
+        instance: string,
+        mode: TuiDirectLinkMode,
+    ) => void;
+    readonly #directStunServers?:
+        | readonly string[]
+        | (() => readonly string[]);
+    readonly #directWorkerExecutable?: string;
+    readonly #linkModeListeners = new Set<() => void>();
+    readonly #linkModes = new Map<string, TuiDirectLinkMode>();
     readonly #operationAckTimeoutMs: number;
     readonly #workspaceForInstance: (instance: string) => string;
     readonly #sessions = new Map<string, StoredTerminalIdentity>();
@@ -41,11 +73,19 @@ export class TuiControlTerminalPtyFactory {
 
     constructor(options: {
         client(instance: string): TuiControlTerminalClient;
+        direct?: TuiControlTerminalDirectOptions;
         operationAckTimeoutMs?: number;
         workspaceForInstance(instance: string): string;
     }) {
         this.#client = options.client;
         this.#workspaceForInstance = options.workspaceForInstance;
+        this.#directEnabled =
+            options.direct?.enabled ?? process.env.DEVSHELL_TUI_DIRECT !== "0";
+        this.#directConnectTimeoutMs = options.direct?.connectTimeoutMs;
+        this.#directOnDirectError = options.direct?.onDirectError;
+        this.#directOnLinkModeChange = options.direct?.onLinkModeChange;
+        this.#directStunServers = options.direct?.stunServers;
+        this.#directWorkerExecutable = options.direct?.workerExecutable;
         this.#operationAckTimeoutMs =
             options.operationAckTimeoutMs ?? OPERATION_ACK_TIMEOUT_MS;
         if (
@@ -67,11 +107,76 @@ export class TuiControlTerminalPtyFactory {
                 terminalId === undefined
                     ? targetInstance
                     : `${targetInstance}:${terminalId}`;
+            const baseClient = this.#client(targetInstance);
+            const resolvedStunServers =
+                typeof this.#directStunServers === "function"
+                    ? this.#directStunServers()
+                    : this.#directStunServers;
+            const effectiveClient =
+                this.#directEnabled && baseClient.directOffer !== undefined
+                    ? new TuiDirectTerminalClient({
+                          ...(this.#directConnectTimeoutMs === undefined
+                              ? {}
+                              : {
+                                    connectTimeoutMs:
+                                        this.#directConnectTimeoutMs,
+                                }),
+                          dialDirect: createTuiWebRtcDialer({
+                              instance: targetInstance,
+                              signalOffer: async (offerInput) =>
+                                  await baseClient.directOffer!({
+                                      fromSeq: offerInput.fromSeq,
+                                      generation: offerInput.generation,
+                                      sdp: offerInput.sdp,
+                                      ...(resolvedStunServers === undefined
+                                          ? {}
+                                          : {
+                                                stunServers:
+                                                    resolvedStunServers,
+                                            }),
+                                      ...(offerInput.takeover === undefined
+                                          ? {}
+                                          : { takeover: offerInput.takeover }),
+                                      terminalId: offerInput.terminalId,
+                                  }),
+                              ...(resolvedStunServers === undefined
+                                  ? {}
+                                  : { stunServers: resolvedStunServers }),
+                              ...(this.#directWorkerExecutable === undefined
+                                  ? {}
+                                  : {
+                                        workerExecutable:
+                                            this.#directWorkerExecutable,
+                                    }),
+                          }),
+                          onLinkModeChange: (mode) =>
+                              this.#setLinkMode(targetInstance, mode),
+                          ...(this.#directOnDirectError === undefined
+                              ? {}
+                              : {
+                                    onDirectError: (error) =>
+                                        this.#directOnDirectError?.(
+                                            targetInstance,
+                                            error,
+                                        ),
+                                }),
+                          relay: baseClient,
+                      })
+                    : baseClient;
             const pty = new TuiControlTerminalPty({
-                client: this.#client(targetInstance),
+                client: effectiveClient,
                 onDispose: () => {
                     if (this.#activePtys.get(key) === pty)
                         this.#activePtys.delete(key);
+                    const hasRemaining = [...this.#activePtys.keys()].some(
+                        (activeKey) =>
+                            activeKey === targetInstance ||
+                            activeKey.startsWith(`${targetInstance}:`),
+                    );
+                    if (!hasRemaining && this.#linkModes.delete(targetInstance)) {
+                        for (const listener of this.#linkModeListeners)
+                            listener();
+                    }
                 },
                 operationAckTimeoutMs: this.#operationAckTimeoutMs,
                 options,
@@ -84,6 +189,24 @@ export class TuiControlTerminalPtyFactory {
             this.#activePtys.set(key, pty);
             return pty;
         };
+    }
+
+    linkMode(instance: string): TuiDirectLinkMode | undefined {
+        return this.#linkModes.get(instance);
+    }
+
+    subscribeLinkMode(listener: () => void): () => void {
+        this.#linkModeListeners.add(listener);
+        return () => {
+            this.#linkModeListeners.delete(listener);
+        };
+    }
+
+    #setLinkMode(instance: string, mode: TuiDirectLinkMode): void {
+        if (this.#linkModes.get(instance) === mode) return;
+        this.#linkModes.set(instance, mode);
+        this.#directOnLinkModeChange?.(instance, mode);
+        for (const listener of this.#linkModeListeners) listener();
     }
 
     async setControl(

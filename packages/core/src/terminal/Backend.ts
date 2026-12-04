@@ -21,6 +21,8 @@ import type {
 } from "./Api.js";
 
 export class WorkerTerminalBackend implements TerminalBackend {
+    readonly #processes = new Map<string, WorkerTerminalProcess>();
+
     constructor(private readonly options: { worker: WorkerTerminalPort }) {}
 
     async open(
@@ -41,7 +43,13 @@ export class WorkerTerminalBackend implements TerminalBackend {
         const process = new WorkerTerminalProcess(
             this.options.worker,
             descriptor,
+            () => {
+                if (this.#processes.get(descriptor.terminalId) === process) {
+                    this.#processes.delete(descriptor.terminalId);
+                }
+            },
         );
+        this.#processes.set(descriptor.terminalId, process);
         try {
             await process.initialize();
         } catch (error) {
@@ -65,7 +73,7 @@ export class WorkerTerminalBackend implements TerminalBackend {
         );
         const sessions = descriptors.map((descriptor) => ({
             identity: remoteIdentity(descriptor),
-            process: new WorkerTerminalProcess(this.options.worker, descriptor),
+            process: this.#trackProcess(descriptor),
         }));
         try {
             await Promise.all(sessions.map(({ process }) => process.initialize()));
@@ -78,6 +86,44 @@ export class WorkerTerminalBackend implements TerminalBackend {
 
     async listMetadata(): Promise<readonly TerminalBackendSessionIdentity[]> {
         return (await this.options.worker.list()).map(remoteIdentity);
+    }
+
+    async directOffer(input: {
+        fromSeq: number;
+        generation: number;
+        instance: string;
+        sdp: string;
+        seqOffset?: number;
+        stunServers?: readonly string[];
+        takeover?: boolean;
+        terminalId: string;
+    }): Promise<{ sdp: string }> {
+        if (this.options.worker.directOffer === undefined) {
+            throw new Error("Worker does not support terminal directOffer.");
+        }
+        const seqOffset = input.seqOffset ?? this.seqOffset(input.terminalId);
+        return await this.options.worker.directOffer({
+            ...input,
+            seqOffset,
+        });
+    }
+
+    seqOffset(terminalId: string): number {
+        return this.#processes.get(terminalId)?.seqOffset() ?? 0;
+    }
+
+    #trackProcess(descriptor: WorkerTerminalDescriptor): WorkerTerminalProcess {
+        const process = new WorkerTerminalProcess(
+            this.options.worker,
+            descriptor,
+            () => {
+                if (this.#processes.get(descriptor.terminalId) === process) {
+                    this.#processes.delete(descriptor.terminalId);
+                }
+            },
+        );
+        this.#processes.set(descriptor.terminalId, process);
+        return process;
     }
 }
 
@@ -97,6 +143,7 @@ class WorkerTerminalProcess implements TerminalProcess {
     readonly #unsubscribeDisconnected: () => void;
     readonly #unsubscribeNotification: () => void;
     readonly #worker: WorkerTerminalPort;
+    readonly #onDispose?: () => void;
     #clientSeq = 0;
     #connectionEpoch = 0;
     #closed = false;
@@ -113,9 +160,11 @@ class WorkerTerminalProcess implements TerminalProcess {
     constructor(
         worker: WorkerTerminalPort,
         descriptor: WorkerTerminalDescriptor,
+        onDispose?: () => void,
     ) {
         this.#worker = worker;
         this.#descriptor = descriptor;
+        this.#onDispose = onDispose;
         this.#unsubscribeNotification = worker.onNotification(
             (notification) => {
                 this.#acceptNotification(notification);
@@ -141,7 +190,12 @@ class WorkerTerminalProcess implements TerminalProcess {
         if (this.#closed) return;
         this.#closed = true;
         this.#disposeSubscriptions();
+        this.#onDispose?.();
         void this.releaseControl().catch(() => undefined);
+    }
+
+    seqOffset(): number {
+        return this.#localSeq - this.#lastSeq;
     }
 
     async acquireControl(): Promise<TerminalRestore> {
@@ -489,11 +543,20 @@ class WorkerTerminalProcess implements TerminalProcess {
             // localSeq contiguously by 1 so downstream attachments receive the
             // full screen reset frame without tripping a fatal sequence gap.
             this.#decoder.end();
+            const previousOffset = this.#localSeq - this.#lastSeq;
             this.#lastSeq = attached.snapshot.seq;
             this.#localSeq =
                 this.#localSeq === 0
                     ? attached.snapshot.seq + 1
                     : this.#localSeq + 1;
+            const nextOffset = this.#localSeq - this.#lastSeq;
+            if (nextOffset !== previousOffset) {
+                void this.#worker
+                    .directInvalidate?.({
+                        terminalId: this.#descriptor.terminalId,
+                    })
+                    .catch(() => undefined);
+            }
             this.#emitData(attached.snapshot.data, this.#localSeq);
         } else if (
             this.#descriptor.pty === false &&

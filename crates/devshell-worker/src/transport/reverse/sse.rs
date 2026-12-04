@@ -2,7 +2,7 @@ use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -12,10 +12,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::daemon::log::append_log;
 
+use super::websocket::{DirectUpgradeChannel, PromotedDirectWss};
 use super::{ReverseConnector, reverse_endpoint};
 
 impl ReverseConnector {
-    pub(super) fn run_sse(&self, client: &Client, generation: u64) -> Result<(), String> {
+    pub(super) fn run_sse(
+        &self,
+        client: &Client,
+        generation: u64,
+        upgrade: DirectUpgradeChannel<'_>,
+    ) -> Result<Option<PromotedDirectWss>, String> {
+        let session_started = Instant::now();
         let endpoint = reverse_endpoint(&self.config.controller_url, "/reverse/v1/events", false)?;
         let response = client
             .get(endpoint)
@@ -57,8 +64,11 @@ impl ReverseConnector {
         let reader = BufReader::new(response);
 
         for line in reader.lines() {
+            if let Ok(promoted) = upgrade.rx.try_recv() {
+                return Ok(Some(promoted));
+            }
             if self.bridge.is_stopping() {
-                return Ok(());
+                return Ok(None);
             }
             if self.reconnect_requested.swap(false, Ordering::SeqCst) {
                 return Err("reverse reconnect requested".to_string());
@@ -77,8 +87,17 @@ impl ReverseConnector {
                         None,
                     )?;
                 }
-                if event_name == "state" && self.accept_control_state("sse", &data)? {
-                    return Ok(());
+                if event_name == "state" && self.accept_control_state(generation, "sse", &data)? {
+                    return Ok(None);
+                }
+                if event_name == "ctrl" && !data.is_empty() {
+                    self.handle_sse_control_frame(
+                        &data,
+                        session_started,
+                        Arc::clone(&self.bridge),
+                        upgrade.tx.clone(),
+                        Arc::clone(&upgrade.in_flight),
+                    );
                 }
                 if event_name == "frame" && !data.is_empty() {
                     let frame = BASE64
@@ -106,6 +125,9 @@ impl ReverseConnector {
         }
 
         drop(uploader);
+        if let Ok(promoted) = upgrade.rx.try_recv() {
+            return Ok(Some(promoted));
+        }
         if let Some(error) = take_upload_error(&upload_error)? {
             return Err(error);
         }

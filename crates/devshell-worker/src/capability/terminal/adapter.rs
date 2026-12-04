@@ -105,6 +105,26 @@ impl TerminalManager {
             .ok_or_else(|| RpcError::new("instance.missing", "Process Host does not exist"))
     }
 
+    pub(super) fn instance_name(&self) -> &str {
+        self.instance.as_str()
+    }
+
+    pub(super) fn require_client(&self) -> Result<ProcessHostClient, RpcError> {
+        self.require()
+    }
+
+    pub fn direct_offer(
+        &self,
+        input: TerminalDirectOfferInput,
+    ) -> Result<TerminalDirectOfferResult, RpcError> {
+        super::direct::accept_direct_offer(self, input)
+    }
+
+    pub fn direct_invalidate(&self, terminal_id: &str) -> Value {
+        let closed = super::direct::invalidate_direct_sessions(terminal_id);
+        json!({ "closed": closed })
+    }
+
     pub fn open(&self, input: TerminalOpenInput) -> Result<TerminalDescriptor, RpcError> {
         validate_dimensions(input.cols, input.rows)?;
         resolve_cwd(

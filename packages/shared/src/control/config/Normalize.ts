@@ -59,8 +59,21 @@ export function normalizeConfigDraft(
 export function normalizeConfigGlobalDraft(
     draft: ConfigGlobalDraft,
 ): ControlGlobalConfig {
-    const mcpListenHost = draft.mcp?.listenHost ?? "127.0.0.1";
-    const mcpListenPort = draft.mcp?.listenPort ?? 17890;
+    const isUnified = draft.network?.mode === "unified";
+    const networkListenHost = isUnified
+        ? (draft.network?.listenHost ?? draft.mcp?.listenHost ?? "0.0.0.0")
+        : draft.network?.listenHost;
+    const networkListenPort = isUnified
+        ? (draft.network?.listenPort ?? draft.mcp?.listenPort ?? 17890)
+        : draft.network?.listenPort;
+    const networkPublicBaseUrl =
+        draft.network?.publicBaseUrl === null
+            ? undefined
+            : draft.network?.publicBaseUrl?.trim() || undefined;
+    const mcpListenHost =
+        draft.mcp?.listenHost ?? (isUnified ? networkListenHost! : "127.0.0.1");
+    const mcpListenPort =
+        draft.mcp?.listenPort ?? (isUnified ? networkListenPort! : 17890);
     const webListenHost = draft.web?.listenHost ?? mcpListenHost;
     const webListenPort = draft.web?.listenPort ?? mcpListenPort;
     return {
@@ -85,18 +98,43 @@ export function normalizeConfigGlobalDraft(
             }),
             oauth2: normalizeGlobalMcpOAuth2(draft.mcp?.oauth2),
             publicBaseUrl: normalizeMcpPublicBaseUrl(
-                draft.mcp?.publicBaseUrl,
+                draft.mcp?.publicBaseUrl === undefined && isUnified
+                    ? networkPublicBaseUrl
+                    : draft.mcp?.publicBaseUrl,
                 mcpListenHost,
                 mcpListenPort,
             ),
         },
+        ...(draft.network === undefined
+            ? {}
+            : {
+                  network: {
+                      advertisePorts: [...(draft.network.advertisePorts ?? [])],
+                      direct: draft.network.direct ?? false,
+                      excludeInterfaces: [...(draft.network.excludeInterfaces ?? [])],
+                      includeInterfaces: [...(draft.network.includeInterfaces ?? [])],
+                      ...(networkListenHost === undefined
+                          ? {}
+                          : { listenHost: networkListenHost }),
+                      ...(networkListenPort === undefined
+                          ? {}
+                          : { listenPort: networkListenPort }),
+                      mode: draft.network.mode ?? "legacy",
+                      ...(networkPublicBaseUrl === undefined
+                          ? {}
+                          : { publicBaseUrl: networkPublicBaseUrl }),
+                      stunServers: [...(draft.network.stunServers ?? [])],
+                  },
+              }),
         web: {
             auth: normalizeWebAuth(draft.web),
             enabled: draft.web?.enabled ?? false,
             listenHost: webListenHost,
             listenPort: webListenPort,
             publicBaseUrl: normalizePublicBaseUrl(
-                draft.web?.publicBaseUrl,
+                draft.web?.publicBaseUrl === undefined && isUnified
+                    ? networkPublicBaseUrl
+                    : draft.web?.publicBaseUrl,
                 webListenHost,
                 webListenPort,
             ),
@@ -430,6 +468,17 @@ export function toConfigView(
                       }
                     : { ...config.mcp.oauth2 },
         },
+        ...(config.network === undefined
+            ? {}
+            : {
+                  network: {
+                      ...config.network,
+                      advertisePorts: [...config.network.advertisePorts],
+                      excludeInterfaces: [...config.network.excludeInterfaces],
+                      includeInterfaces: [...config.network.includeInterfaces],
+                      stunServers: [...config.network.stunServers],
+                  },
+              }),
         restartControlRequired,
         web: toWebView(config.web),
     };

@@ -1,12 +1,18 @@
 {
-    "schemaVersion": "1.1.0",
+    "schemaVersion": "1.2.0",
     "apiVersion": "5.0.0",
     "activation": "lazy",
     "id": "computer",
     "name": "portable-devshell Computer",
     "version": "0.1.0",
     "entry": "index.js",
-    "capabilities": ["assets", "database", "worker.process", "artifacts", "instance.observe"],
+    "capabilities": ["assets", "database", "worker.process", "artifacts", "instance.observe", "config.core"],
+    "config": {
+        "coreAccess": {
+            "network.advertisePorts": "read",
+            "network.stunServers": "read"
+        }
+    },
     "hostDependencies": {
         "@jitl/quickjs-ng-wasmfile-release-sync": "^0.32.0",
         "quickjs-emscripten": "^0.32.0"

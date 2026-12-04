@@ -33,6 +33,7 @@ import { ControlHttpServer } from "./http/index.js";
 import type { ControlHttpLease } from "./http/Api.js";
 import type { McpControlModule } from "./mcp/Module.js";
 import type { ReverseIngress } from "./reverse/Ingress.js";
+import type { ReverseDirectHost } from "./reverse/DirectHost.js";
 import type { ControlTransportListener } from "./transport/channel/Listener.js";
 import { ControlSocketListener } from "./transport/channel/Socket.js";
 import { ControlTransportServer } from "./transport/endpoint/Server.js";
@@ -66,6 +67,7 @@ export interface ControlServerOptions {
     restart: () => Promise<void>;
     reverse: {
         credentials?: ReverseCredentials;
+        directHost?: ReverseDirectHost;
         ingress?: ReverseIngress;
     };
     shutdown: () => Promise<void>;
@@ -86,6 +88,7 @@ export class ControlServer {
     #reverseHttp?: ControlHttpLease;
     #httpRoutesConfig?: Pick<ControlConfig["mcp"], "enabled" | "listenHost" | "listenPort" | "publicBaseUrl">;
     readonly #reverseCredentials?: ReverseCredentials;
+    readonly #reverseDirectHost?: ReverseDirectHost;
     readonly #reverseIngress?: ReverseIngress;
     readonly #routes: ControlRouteRegistry;
     readonly #socketListener: ControlSocketListener;
@@ -102,6 +105,7 @@ export class ControlServer {
         this.#mcp = options.mcp;
         this.#http = options.http;
         this.#reverseCredentials = options.reverse.credentials;
+        this.#reverseDirectHost = options.reverse.directHost;
         this.#reverseIngress = options.reverse.ingress;
 
         this.#extensionRoutes = new ControlExtensionRouteService(options.extensions);
@@ -232,6 +236,13 @@ export class ControlServer {
     }
 
     async startHosts(): Promise<void> {
+        // Unified single-port TLS-peek mux MUST be registered on ControlHttpServer
+        // before MCP or Web starts the shared Host listener; otherwise Host.start()
+        // binds a plain http.Server and ignores the mux.
+        await this.#configureUnifiedNetworkMux(this.#readConfig()).catch((error) => {
+            this.#startupFailures.add("http");
+            console.warn("Unified network TLS mux preparation failed:", error);
+        });
         await this.#mcp.start().then(
             () => this.#startupFailures.delete("mcp"),
             (error) => {
@@ -256,10 +267,43 @@ export class ControlServer {
             );
     }
 
+    async #configureUnifiedNetworkMux(config: ControlConfig): Promise<void> {
+        const networkConfig = config.network;
+        if (networkConfig !== undefined) {
+            this.#reverseDirectHost?.updateConfig(networkConfig);
+        }
+        const isUnified = networkConfig?.mode === "unified";
+        const listenHost = networkConfig?.listenHost ?? config.mcp.listenHost;
+        const listenPort = networkConfig?.listenPort ?? config.mcp.listenPort;
+        const address = { listenHost, listenPort };
+        if (isUnified) {
+            if (this.#reverseDirectHost !== undefined) {
+                await this.#reverseDirectHost.prepareShared(listenPort);
+            }
+            this.#http.setTlsMux(address, {
+                ...(this.#reverseDirectHost === undefined
+                    ? {}
+                    : {
+                          handleTlsSocket: (socket) =>
+                              this.#reverseDirectHost?.handleTlsSocket(socket),
+                      }),
+                loopbackOnlyPlaintext: true,
+            });
+        } else {
+            this.#http.setTlsMux(
+                { listenHost: config.mcp.listenHost, listenPort: config.mcp.listenPort },
+                undefined,
+            );
+        }
+    }
+
     /** Control owns the Artifact and Reverse routes, independently of MCP generations. */
     async #replaceHttpRoutes(config: ControlConfig): Promise<void> {
         const endpoint = config.mcp;
         const current = this.#httpRoutesConfig;
+        if (config.network !== undefined) {
+            this.#reverseDirectHost?.updateConfig(config.network);
+        }
         if (current !== undefined &&
             current.enabled === endpoint.enabled &&
             current.listenHost === endpoint.listenHost &&
@@ -273,11 +317,19 @@ export class ControlServer {
         let nextReverse: ControlHttpLease | undefined;
         let nextUninstall: (() => void) | undefined;
         try {
+            await this.#configureUnifiedNetworkMux(config);
             if (endpoint.enabled) {
                 const address = { listenHost: endpoint.listenHost, listenPort: endpoint.listenPort };
+                const isUnified = config.network?.mode === "unified";
                 nextArtifact = this.#http.acquire(address);
                 nextUninstall = this.#artifact.installHttpRoute(nextArtifact, endpoint.publicBaseUrl);
                 await nextArtifact.start();
+                if (isUnified && this.#reverseDirectHost !== undefined) {
+                    const bound = nextArtifact.address;
+                    if (bound !== null && typeof bound === "object") {
+                        this.#reverseDirectHost.setSharedPort(bound.port);
+                    }
+                }
                 if (this.#reverseIngress !== undefined) {
                     nextReverse = this.#http.acquire(address);
                     await nextReverse.start();
@@ -290,8 +342,12 @@ export class ControlServer {
                         this.#reverseIngress.setPublicBaseUrl(endpoint.publicBaseUrl);
                     }
                     this.#reverseIngress.install(nextReverse);
+                    if (this.#reverseDirectHost !== undefined && config.network?.mode !== "unified") {
+                        await this.#reverseDirectHost.start();
+                    }
                 } else {
                     this.#reverseIngress.uninstall();
+                    await this.#reverseDirectHost?.stop();
                 }
             }
         } catch (error) {
@@ -349,6 +405,7 @@ export class ControlServer {
         this.#artifactUninstall = undefined;
         try { this.#reverseIngress?.uninstall(); }
         catch (error) { failures.push(error); }
+        await this.#reverseDirectHost?.stop().catch((error) => failures.push(error));
         await this.#artifactHttp?.dispose().catch((error) => failures.push(error));
         await this.#reverseHttp?.dispose().catch((error) => failures.push(error));
         this.#artifactHttp = undefined;

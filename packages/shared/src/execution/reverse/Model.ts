@@ -16,6 +16,29 @@ export interface ReverseWorkerConnectionState {
     message?: string;
 }
 
+export interface ReverseDirectCandidate {
+    priority: number;
+    probeUrl: string;
+    scope: "lan" | "campus" | "mesh";
+    url: string;
+}
+
+export interface ReverseDirectEndpointsControlMessage {
+    candidates: ReverseDirectCandidate[];
+    probeToken: string;
+    spkiSha256: string;
+    ttlSec: number;
+    type: "endpoints";
+    version: 1;
+}
+
+export type ReverseControlMessage =
+    | ReverseDirectEndpointsControlMessage
+    | {
+          [key: string]: unknown;
+          type: string;
+      };
+
 export interface ReverseDeviceCodeResult {
     controllerUrl: string;
     deviceCode: string;

@@ -10,6 +10,7 @@ import { secretExtensionDirectory } from "@portable-devshell/secret-extension";
 import { skillExtensionDirectory } from "@portable-devshell/skill-extension";
 import {
     createToolCallRuntime,
+    normalizeConfigDraft,
     type JsonValue,
     type ToolDefinition,
 } from "@portable-devshell/shared";
@@ -152,7 +153,27 @@ test("Code Mode loads computer and browser extensions, emits dynamic devshell.* 
         },
     };
     const instances = new InstanceRegistry([fakeInstance as never]);
+    const configRegistry = createCoreConfigRegistry();
+    const configChanges = new ConfigChangeHub();
+    const configMutations = {
+        runExclusive: async <T>(operation: () => Promise<T>) =>
+            await operation(),
+    };
+    const defaultConfig = normalizeConfigDraft({});
     const extensions = createExtensionRuntime({
+        configFactory: ({ declaration, extensionId, generation, stateDirectory }) =>
+            new ExtensionConfigControl({
+                changeHub: configChanges,
+                declaration,
+                extensionId,
+                generation,
+                mutationRunner: configMutations,
+                readCoreConfig: () => defaultConfig,
+                registry: configRegistry,
+                stateDirectory,
+                updateCoreConfig: async () => undefined,
+            }),
+        configRegistry,
         instanceRuntime: () => {
             throw new Error("unused worker spawn for status/profiles");
         },
@@ -302,3 +323,6 @@ test("Code Mode loads computer and browser extensions, emits dynamic devshell.* 
     });
     assert.equal(nativeResult.meta.toolCalls, 1);
 });
+import { ConfigChangeHub } from "../../../src/config/change/Config.js";
+import { createCoreConfigRegistry } from "../../../src/config/domain/Registry.js";
+import { ExtensionConfigControl } from "../../../src/extension/api/cap/config/index.js";

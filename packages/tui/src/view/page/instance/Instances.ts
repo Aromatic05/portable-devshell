@@ -105,6 +105,24 @@ export function buildInstancesPageBoxes(
                                   "transport",
                                   snapshot.reverse.transport ?? "-",
                               ),
+                              ...(snapshot.reverse.linkMode === undefined
+                                  ? []
+                                  : [
+                                        formatField(
+                                            "link",
+                                            snapshot.reverse.endpointScope === undefined
+                                                ? snapshot.reverse.linkMode
+                                                : `${snapshot.reverse.linkMode} (${snapshot.reverse.endpointScope})`,
+                                        ),
+                                    ]),
+                              ...(snapshot.reverse.rttMs === undefined
+                                  ? []
+                                  : [
+                                        formatField(
+                                            "rtt",
+                                            `${snapshot.reverse.rttMs}ms`,
+                                        ),
+                                    ]),
                               formatField(
                                   "generation",
                                   String(snapshot.reverse.generation ?? "-"),

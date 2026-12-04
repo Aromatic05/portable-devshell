@@ -108,6 +108,56 @@ export function createTerminalRouteModule(
                     input.version,
                 )) as unknown as JsonValue;
             },
+            directOffer: async (request) => {
+                await ensureRecovered();
+                const payload = readRecord(request.payload);
+                const input = readAttachInput(request.payload);
+                const sdp = readString(payload.sdp, "sdp");
+                if (sdp.trim().length === 0) {
+                    throw invalidInput("Terminal sdp must be a non-empty string.");
+                }
+                const rawStun = payload.stunServers;
+                let stunServers: string[] | undefined;
+                if (rawStun !== undefined) {
+                    if (
+                        !Array.isArray(rawStun) ||
+                        !rawStun.every((item) => typeof item === "string")
+                    ) {
+                        throw invalidInput(
+                            "Terminal stunServers must be an array of strings.",
+                        );
+                    }
+                    stunServers = rawStun;
+                }
+                const current = options.sessions.get(input.terminalId);
+                assertInstance(current.instance, options.instance);
+                assertGeneration(
+                    current.generation,
+                    input.generation,
+                    input.terminalId,
+                );
+                if (current.pty === false && input.takeover === true) {
+                    throw invalidInput(
+                        "Pipe tasks are read-only and do not support takeover.",
+                    );
+                }
+                if (options.backend.directOffer === undefined) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.methodNotFound,
+                        message:
+                            "Direct terminal offload is not supported by this worker.",
+                        retryable: false,
+                    });
+                }
+                const result = await options.backend.directOffer({
+                    ...input,
+                    instance: options.instance,
+                    sdp,
+                    seqOffset: options.backend.seqOffset?.(input.terminalId) ?? 0,
+                    ...(stunServers === undefined ? {} : { stunServers }),
+                });
+                return result as unknown as JsonValue;
+            },
         },
         {
             attach: async (stream, request, context) => {

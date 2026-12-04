@@ -59,7 +59,11 @@ export class ConfigGlobalPatch {
             const controlChanged =
                 diffConfigPaths(previous.control, validated.control, "control")
                     .length > 0;
-            if (!mcpChanged && !webChanged && !controlChanged) return;
+            const networkChanged =
+                JSON.stringify(previous.network) !==
+                JSON.stringify(validated.network);
+            if (!mcpChanged && !webChanged && !controlChanged && !networkChanged)
+                return;
             await this.#commit(
                 previous,
                 validated,
@@ -75,9 +79,22 @@ export class ConfigGlobalPatch {
                     ...(webChanged
                         ? [{ kind: "web.updated" as const, target: "web" }]
                         : []),
+                    ...(networkChanged
+                        ? [
+                              {
+                                  kind: "network.updated" as const,
+                                  target: "network",
+                              },
+                          ]
+                        : []),
                 ],
-                { instanceAuth: false, mcp: mcpChanged, web: webChanged },
-                mcpChanged || webChanged,
+                {
+                    instanceAuth: false,
+                    mcp: mcpChanged,
+                    network: networkChanged,
+                    web: webChanged,
+                },
+                mcpChanged || webChanged || networkChanged,
             );
         });
     }
@@ -98,6 +115,9 @@ export class ConfigGlobalPatch {
             normalizeConfigGlobalDraft({
                 control: currentConfig.control,
                 mcp: applyConfigMcpPatch(currentConfig.mcp, request.patch),
+                ...(currentConfig.network === undefined
+                    ? {}
+                    : { network: currentConfig.network }),
             }),
         );
         const nextConfig: ControlConfig = {
@@ -129,6 +149,9 @@ export class ConfigGlobalPatch {
             normalizeConfigGlobalDraft({
                 control: currentConfig.control,
                 mcp: currentConfig.mcp,
+                ...(currentConfig.network === undefined
+                    ? {}
+                    : { network: currentConfig.network }),
                 web: applyConfigWebPatch(currentConfig.web, request.patch),
             }),
         );

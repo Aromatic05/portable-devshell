@@ -84,6 +84,9 @@ export class McpRuntimeFactory {
                     ? {}
                     : { toolProvenance: options.toolProvenance }),
                 toolSource: options.toolSource,
+                ...(config.network?.mode === "unified"
+                    ? { trustProxy: true }
+                    : {}),
                 ...(options?.mcpAppLeaseFile === undefined
                     ? {}
                     : {

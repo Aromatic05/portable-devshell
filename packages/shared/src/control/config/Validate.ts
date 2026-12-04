@@ -43,6 +43,7 @@ export function validateConfigSemantics(config: ControlConfig): ControlConfig {
     }
 
     validateGlobalMcp(config);
+    validateNetwork(config);
     validateWeb(config);
     return config;
 }
@@ -295,6 +296,143 @@ function validateWeb(config: ControlConfig): void {
             "oauth2",
             "documentationUrl",
         ]);
+    }
+}
+
+function validateNetwork(config: ControlConfig): void {
+    const network = config.network;
+    if (network === undefined) return;
+    if (
+        network.listenPort !== undefined &&
+        (!Number.isSafeInteger(network.listenPort) ||
+            network.listenPort < 0 ||
+            network.listenPort > 65535)
+    ) {
+        throw configInputError(
+            "semantic",
+            ["network", "listenPort"],
+            "config.network.listenPort",
+            "must be an integer between 0 and 65535",
+        );
+    }
+    if (network.listenHost !== undefined && network.listenHost.trim().length === 0) {
+        throw configInputError(
+            "semantic",
+            ["network", "listenHost"],
+            "config.network.listenHost",
+            "must not be empty",
+        );
+    }
+    if (network.publicBaseUrl !== undefined) {
+        parseUrl(network.publicBaseUrl, ["network", "publicBaseUrl"]);
+    }
+    if (network.mode === "unified") {
+        const host = network.listenHost ?? config.mcp.listenHost;
+        const port = network.listenPort ?? config.mcp.listenPort;
+        if (
+            config.mcp.enabled &&
+            (config.mcp.listenHost !== host || config.mcp.listenPort !== port)
+        ) {
+            throw configInputError(
+                "semantic",
+                ["mcp", "listenPort"],
+                "config.network.unifiedEndpointMismatch",
+                "unified network mode requires mcp to share the [network] listenHost and listenPort",
+            );
+        }
+        if (
+            config.web.enabled &&
+            (config.web.listenHost !== host || config.web.listenPort !== port)
+        ) {
+            throw configInputError(
+                "semantic",
+                ["web", "listenPort"],
+                "config.network.unifiedEndpointMismatch",
+                "unified network mode requires web to share the [network] listenHost and listenPort",
+            );
+        }
+        if (config.web.enabled && config.web.auth.mode === "none") {
+            throw configInputError(
+                "semantic",
+                ["web", "auth"],
+                "config.network.unifiedAuthRequired",
+                'unified network mode does not allow web.auth = "none"; configure "oauth2" or "token"',
+            );
+        }
+    } else if (network.direct) {
+        const directHost = network.listenHost ?? "0.0.0.0";
+        const directPort = network.listenPort ?? 18443;
+        if (directPort !== 0) {
+            const conflicts = (other: { listenHost: string; listenPort: number }): boolean =>
+                other.listenPort === directPort &&
+                (other.listenHost === directHost ||
+                    directHost === "0.0.0.0" ||
+                    directHost === "::" ||
+                    other.listenHost === "0.0.0.0" ||
+                    other.listenHost === "::");
+            if (config.mcp.enabled && conflicts(config.mcp)) {
+                throw configInputError(
+                    "semantic",
+                    ["network", "listenPort"],
+                    "config.network.directPortConflict",
+                    'legacy direct listener port conflicts with mcp.listenPort; use a distinct port or switch to network.mode = "unified"',
+                );
+            }
+            if (config.web.enabled && conflicts(config.web)) {
+                throw configInputError(
+                    "semantic",
+                    ["network", "listenPort"],
+                    "config.network.directPortConflict",
+                    'legacy direct listener port conflicts with web.listenPort; use a distinct port or switch to network.mode = "unified"',
+                );
+            }
+        }
+    }
+    for (const [index, entry] of network.advertisePorts.entries()) {
+        const trimmed = entry.trim();
+        if (trimmed.length === 0) {
+            throw configInputError(
+                "semantic",
+                ["network", "advertisePorts", index],
+                "config.network.advertisePorts",
+                "must not be empty",
+            );
+        }
+        const withScheme = /^(?:https?|wss?):\/\//iu.test(trimmed)
+            ? trimmed
+            : trimmed.includes(":") && !trimmed.startsWith("[") && trimmed.indexOf(":") !== trimmed.lastIndexOf(":")
+                ? `wss://[${trimmed}]`
+                : `wss://${trimmed}`;
+        let parsed: URL;
+        try {
+            parsed = new URL(withScheme);
+        } catch {
+            throw configInputError(
+                "semantic",
+                ["network", "advertisePorts", index],
+                "config.network.advertisePorts",
+                "must be a valid host, host:port, or [ipv6]:port",
+            );
+        }
+        if (parsed.hostname.length === 0) {
+            throw configInputError(
+                "semantic",
+                ["network", "advertisePorts", index],
+                "config.network.advertisePorts",
+                "must include a hostname or IP address",
+            );
+        }
+        if (parsed.port.length > 0) {
+            const port = Number(parsed.port);
+            if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+                throw configInputError(
+                    "semantic",
+                    ["network", "advertisePorts", index],
+                    "config.network.advertisePorts",
+                    "port must be an integer between 1 and 65535",
+                );
+            }
+        }
     }
 }
 
