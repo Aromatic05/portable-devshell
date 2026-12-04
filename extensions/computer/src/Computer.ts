@@ -419,6 +419,45 @@ export class ComputerRuntime {
         return await this.#serializeWrite(instance, execute);
     }
 
+    async webrtcOffer(
+        instance: string,
+        args: {
+            advertiseIps?: string[];
+            sdp: string;
+            stunServers?: string[];
+            viewerId: string;
+        },
+        signal?: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
+        const session = await this.session(instance);
+        return await session.request(
+            "webrtcOffer",
+            {
+                ...(args.advertiseIps === undefined ? {} : { advertiseIps: args.advertiseIps }),
+                sdp: args.sdp,
+                ...(args.stunServers === undefined ? {} : { stunServers: args.stunServers }),
+                viewerId: args.viewerId,
+            },
+            signal === undefined ? {} : { signal },
+        );
+    }
+
+    async webrtcClose(
+        instance: string,
+        viewerId: string,
+        signal?: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
+        const pending = this.#sessions.get(instance);
+        if (pending === undefined) return { closed: true };
+        const session = await pending;
+        if (session.closed) return { closed: true };
+        return await session.request(
+            "webrtcClose",
+            { viewerId },
+            signal === undefined ? {} : { signal },
+        );
+    }
+
     close(instance: string): Promise<void> {
         return this.#serializeWrite(instance, () => this.#transition(instance, () => this.#close(instance)));
     }

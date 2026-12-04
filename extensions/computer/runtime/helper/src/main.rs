@@ -1,6 +1,7 @@
 mod backend;
 #[cfg(target_os = "linux")]
 mod wayland_vkbd;
+mod webrtc;
 mod wire;
 #[cfg(target_os = "linux")]
 mod x11_fallback;
@@ -20,6 +21,7 @@ use tokio::task::JoinHandle;
 use crate::backend::{
     as_obj, extract_window_id, ActiveBackend, DesktopBackend,
 };
+use crate::webrtc::WebRtcHub;
 use crate::wire::{
     encode_frame, encode_message, read_record, write_packet, FRAME_ENCODING_JPEG, WIRE_KIND_MESSAGE,
 };
@@ -37,10 +39,12 @@ struct HelperState {
     artifact_dir: PathBuf,
     shot_seq: AtomicU64,
     casting: Arc<AtomicBool>,
+    cast_relay: Arc<AtomicBool>,
     cast_task: Mutex<Option<JoinHandle<()>>>,
     cast_credits: Arc<AtomicUsize>,
     cast_credit_notify: Arc<Notify>,
     cast_ack_seen: Arc<AtomicBool>,
+    webrtc: Arc<WebRtcHub>,
 }
 
 impl HelperState {
@@ -57,15 +61,18 @@ impl HelperState {
             artifact_dir,
             shot_seq: AtomicU64::new(1),
             casting: Arc::new(AtomicBool::new(false)),
+            cast_relay: Arc::new(AtomicBool::new(false)),
             cast_task: Mutex::new(None),
             cast_credits: Arc::new(AtomicUsize::new(0)),
             cast_credit_notify: Arc::new(Notify::new()),
             cast_ack_seen: Arc::new(AtomicBool::new(false)),
+            webrtc: Arc::new(WebRtcHub::new()),
         })
     }
 
     async fn stop_cast(&self) {
         self.casting.store(false, Ordering::SeqCst);
+        self.cast_relay.store(false, Ordering::SeqCst);
         self.cast_credit_notify.notify_waiters();
         if let Some(handle) = self.cast_task.lock().await.take() {
             handle.abort();
@@ -104,6 +111,7 @@ async fn dispatch_op(
     match op {
         "probe" => Ok(state.backend.probe()),
         "close" => {
+            state.webrtc.close_all().await;
             state.stop_cast().await;
             state.backend.release_viewer_input().await?;
             state.backend.shutdown();
@@ -190,15 +198,72 @@ async fn dispatch_op(
         }
         "clipboard" => state.backend.clipboard(obj).await,
         "input" => state.backend.viewer_input(&args).await,
+        "webrtcOffer" => {
+            let viewer_id = obj
+                .get("viewerId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "webrtcOffer requires viewerId".to_string())?
+                .to_string();
+            let sdp = obj
+                .get("sdp")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "webrtcOffer requires sdp".to_string())?;
+            let advertise_ips: Vec<String> = obj
+                .get("advertiseIps")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let stun_servers: Vec<String> = obj
+                .get("stunServers")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let notify = Arc::clone(&state.cast_credit_notify);
+            let answer_sdp = state
+                .webrtc
+                .accept_offer(
+                    viewer_id.clone(),
+                    sdp,
+                    &advertise_ips,
+                    &stun_servers,
+                    Arc::new(move || notify.notify_one()),
+                )
+                .await?;
+            Ok(json!({ "viewerId": viewer_id, "sdp": answer_sdp }))
+        }
+        "webrtcClose" => {
+            let viewer_id = obj
+                .get("viewerId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "webrtcClose requires viewerId".to_string())?;
+            state.webrtc.close_viewer(viewer_id).await;
+            if !state.cast_relay.load(Ordering::SeqCst) && !state.webrtc.has_viewers().await {
+                state.stop_cast().await;
+            }
+            Ok(json!({ "closed": true }))
+        }
         "cast" => {
             let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(false);
             if !enabled {
+                state.cast_relay.store(false, Ordering::SeqCst);
+                if state.webrtc.has_viewers().await {
+                    return Ok(json!({ "enabled": true, "relay": false }));
+                }
                 state.stop_cast().await;
                 state.backend.release_viewer_input().await?;
                 return Ok(json!({ "enabled": false }));
             }
+            state.cast_relay.store(true, Ordering::SeqCst);
             if state.casting.swap(true, Ordering::SeqCst) {
-                return Ok(json!({ "enabled": true }));
+                return Ok(json!({ "enabled": true, "relay": true }));
             }
             let fps = obj
                 .get("fps")
@@ -211,6 +276,8 @@ async fn dispatch_op(
             state.cast_ack_seen.store(false, Ordering::SeqCst);
             state.backend.on_cast_start(fps).await;
             let casting_flag = Arc::clone(&state.casting);
+            let relay_flag = Arc::clone(&state.cast_relay);
+            let webrtc_ref = Arc::clone(&state.webrtc);
             let backend_ref = Arc::clone(&state.backend);
             let out_writer = Arc::clone(writer);
             let credits = Arc::clone(&state.cast_credits);
@@ -221,9 +288,9 @@ async fn dispatch_op(
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 while casting_flag.load(Ordering::SeqCst) {
                     interval.tick().await;
-                    // Credit-based backpressure: keep at most 2 frames in flight on the wire
-                    // so slow/tunneled links never build up multi-second bufferbloat or starve input RPCs.
-                    while casting_flag.load(Ordering::SeqCst) {
+                    // Credit-based backpressure applies to the tunneled stdout relay path;
+                    // WebRTC viewers manage their own bounded 2-frame channel without blocking on WSS castAck.
+                    while casting_flag.load(Ordering::SeqCst) && relay_flag.load(Ordering::SeqCst) {
                         let cur = credits.load(Ordering::SeqCst);
                         if cur > 0 {
                             if credits
@@ -253,9 +320,12 @@ async fn dispatch_op(
                         if let Ok(packet) =
                             encode_frame(w, h, frame_scale, FRAME_ENCODING_JPEG, &jpeg)
                         {
-                            let mut locked = out_writer.lock().await;
-                            if write_packet(&mut *locked, &packet).await.is_err() {
-                                break;
+                            webrtc_ref.broadcast_frame(&packet).await;
+                            if relay_flag.load(Ordering::SeqCst) {
+                                let mut locked = out_writer.lock().await;
+                                if write_packet(&mut *locked, &packet).await.is_err() {
+                                    break;
+                                }
                             }
                         }
                     } else {

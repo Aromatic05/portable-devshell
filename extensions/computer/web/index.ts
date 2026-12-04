@@ -60,6 +60,7 @@ async function detectTargetShortcuts(instance: string): Promise<void> {
 }
 
 let activeInstance = "";
+let activeLinkMode: "relay" | "webrtc" = "relay";
 let statusPollTimer: number | undefined;
 
 function setConnectedUi(connected: boolean): void {
@@ -150,10 +151,19 @@ connectBtn.addEventListener("click", () => {
     void detectTargetShortcuts(selected);
     startStatusPoll();
     void remote
-        .watch(selected, (frame) => {
-            frameView.push(frame);
-            report(`Streaming ${selected} (${frame.width}x${frame.height} @ ${frame.scale}x) — Shift+Esc releases canvas focus`);
-        })
+        .watch(
+            selected,
+            (frame) => {
+                frameView.push(frame);
+                const linkLabel = activeLinkMode === "webrtc" ? "WebRTC Direct" : "Relay";
+                report(
+                    `Streaming ${selected} [${linkLabel}] (${frame.width}x${frame.height} @ ${frame.scale}x) — Shift+Esc releases canvas focus`,
+                );
+            },
+            (mode) => {
+                activeLinkMode = mode;
+            },
+        )
         .catch((error) => {
             report(`Stream ended: ${error instanceof Error ? error.message : String(error)}`);
         })

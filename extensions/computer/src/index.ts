@@ -420,6 +420,37 @@ export async function activate(context: ExtensionContext): Promise<void> {
         if (body.op === "input") {
             return await computer.input(instance, body.args, invocation.signal);
         }
+        if (body.op === "webrtcOffer") {
+            return await computer.webrtcOffer(
+                instance,
+                {
+                    ...(Array.isArray(body.advertiseIps)
+                        ? {
+                              advertiseIps: body.advertiseIps.filter(
+                                  (entry): entry is string => typeof entry === "string",
+                              ),
+                          }
+                        : {}),
+                    sdp: requireString(body.sdp, "sdp"),
+                    ...(Array.isArray(body.stunServers)
+                        ? {
+                              stunServers: body.stunServers.filter(
+                                  (entry): entry is string => typeof entry === "string",
+                              ),
+                          }
+                        : {}),
+                    viewerId: requireString(body.viewerId, "viewerId"),
+                },
+                invocation.signal,
+            );
+        }
+        if (body.op === "webrtcClose") {
+            return await computer.webrtcClose(
+                instance,
+                requireString(body.viewerId, "viewerId"),
+                invocation.signal,
+            );
+        }
         if (body.op === "actions") {
             return await store.actions(instance);
         }
