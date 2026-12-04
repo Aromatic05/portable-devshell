@@ -15,6 +15,7 @@ import {
 
 export const PEER_PROMOTION_PORT = "transport";
 export const PEER_PROMOTION_METHOD = "transport.peer.promote";
+export type ExternalForwardResult = "forwarded" | "denied" | "unroutable";
 
 export type PacketListener = (
     packet: Packet,
@@ -208,6 +209,7 @@ export class Route {
     readonly #ports = new Map<Host, Map<PortName, Port>>();
     readonly #peers = new Map<Host, EnvelopeCodec>();
     readonly #externalRoutes = new Map<Host, (envelope: Envelope) => Promise<void>>();
+    #externalForwarder?: (envelope: Envelope) => Promise<ExternalForwardResult>;
     readonly #incomingCodecs = new WeakMap<Channel, EnvelopeCodec>();
     // A second channel from the same Host is a candidate until the existing
     // channel actually closes. Verifier replies use their incoming channel.
@@ -384,6 +386,7 @@ export class Route {
                 this.#ports.get("*")?.has(dest.port) === true) ||
             this.#activePeerFor(dest.host, dest.port) !== undefined ||
             this.#externalRoutes.has(dest.host) ||
+            this.#externalForwarder !== undefined ||
             this.#gateway !== undefined
         );
     }
@@ -405,6 +408,17 @@ export class Route {
                 this.#refreshReachability();
             }
         };
+    }
+
+    /**
+     * Sets an O(N) star-topology external forwarder invoked when an Envelope
+     * has no local port, direct peer, or static external route.
+     */
+    setExternalForwarder(
+        forwarder?: (envelope: Envelope) => Promise<ExternalForwardResult>,
+    ): void {
+        this.#externalForwarder = forwarder;
+        this.#refreshReachability();
     }
 
     /**
@@ -691,6 +705,31 @@ export class Route {
             }
             await external(envelope);
             return;
+        }
+        if (this.#externalForwarder !== undefined) {
+            if (incoming !== undefined && this.#authorizeForward !== undefined) {
+                const allowed = await this.#authorizeForward(envelope);
+                if (!allowed) {
+                    await replyPeerScopeDenied(
+                        incoming,
+                        envelope,
+                        `Gateway forwarding denied from ${envelope.source.host} to ${envelope.dest.host}:${envelope.dest.port}.`,
+                    );
+                    return;
+                }
+            }
+            const result = await this.#externalForwarder(envelope);
+            if (result === "forwarded") return;
+            if (result === "denied") {
+                if (incoming !== undefined) {
+                    await replyPeerScopeDenied(
+                        incoming,
+                        envelope,
+                        `Gateway forwarding denied from ${envelope.source.host} to ${envelope.dest.host}:${envelope.dest.port}.`,
+                    );
+                }
+                return;
+            }
         }
         if (this.#gateway !== undefined && this.#gateway !== incoming) {
             if (incoming !== undefined && this.#authorizeForward !== undefined) {

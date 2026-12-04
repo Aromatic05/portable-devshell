@@ -133,6 +133,12 @@ export class ControlTransportServer {
         return this.#endpoint.registerExternalRoute(host, forward);
     }
 
+    setExternalForwarder(
+        forwarder?: Parameters<Endpoint["setExternalForwarder"]>[0],
+    ): void {
+        this.#endpoint.setExternalForwarder(forwarder);
+    }
+
     forwardEnvelope(
         envelope: Parameters<Endpoint["forwardEnvelope"]>[0],
     ): Promise<void> {

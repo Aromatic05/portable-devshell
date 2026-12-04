@@ -12,8 +12,4 @@ export {
     type PeerPolicyDecision,
     type PeerPolicyEvaluator,
 } from "./Coordinator.js";
-export {
-    ControlGatewayForwarder,
-    type ControlGatewayEndpointBinding,
-} from "./Forwarder.js";
 export { createPeerRouteModule } from "./Route.js";

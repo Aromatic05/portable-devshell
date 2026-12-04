@@ -3,12 +3,11 @@ import { describe, it } from "node:test";
 
 import { Endpoint, Rpc, Stream } from "@portable-devshell/shared";
 import {
-    ControlGatewayForwarder,
     createPeerRouteModule,
     PeerCoordinator,
 } from "../../src/server/peer/index.js";
 
-describe("Control PeerCoordinator & ControlGatewayForwarder", () => {
+describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
     it("discovers nodes, issues scoped grants, enforces policy boundaries, and audits events", async () => {
         const coordinator = new PeerCoordinator();
         const revokedAtWorker: string[] = [];
@@ -165,10 +164,8 @@ describe("Control PeerCoordinator & ControlGatewayForwarder", () => {
         assert.equal(resB.answerSdp, "answer-a-2");
     });
 
-    it("forwards fallback RPC through ControlGatewayForwarder under the same policy boundary", async () => {
+    it("forwards fallback RPC through O(N) star-switch setExternalForwarder under the same policy boundary", async () => {
         const coordinator = new PeerCoordinator();
-        const forwarder = new ControlGatewayForwarder(coordinator);
-
         coordinator.registerNode({
             host: "worker-a",
             kind: "worker",
@@ -180,38 +177,63 @@ describe("Control PeerCoordinator & ControlGatewayForwarder", () => {
             capabilities: ["peer_direct"],
         });
 
+        const workerA = new Endpoint({ host: "worker-a" });
         const workerB = new Endpoint({ host: "worker-b" });
+        const endpoints = new Map<string, Endpoint>([
+            ["worker-a", workerA],
+            ["worker-b", workerB],
+        ]);
+        for (const endpoint of endpoints.values()) {
+            endpoint.setExternalForwarder(async (envelope) => {
+                const target = endpoints.get(envelope.dest.host);
+                if (target === undefined || target === endpoint) return "unroutable";
+                const packet =
+                    typeof envelope.packet === "object" && envelope.packet !== null
+                        ? (envelope.packet as { type?: unknown })
+                        : undefined;
+                const isReply = packet?.type === "reply" || packet?.type === "error";
+                const decision = await coordinator.authorizeGatewayForward(
+                    envelope.source.host,
+                    envelope.dest.host,
+                    envelope.dest.port,
+                    { isReply },
+                );
+                if (!decision.allowed) return "denied";
+                await target.forwardEnvelope(envelope);
+                return "forwarded";
+            });
+        }
+
         const artifactRpc = new Rpc(workerB.bind("artifact"));
         artifactRpc.handle("stat", (payload) => ({ ok: true, payload }));
         const coreRpc = new Rpc(workerB.bind("core"));
-        coreRpc.handle("admin", () => ({ secret: true }));
-
-        forwarder.attachEndpoint("worker-b", workerB);
-
-        // Allowed port forwards cleanly.
-        const ok = await forwarder.forwardRpc({
-            sourceHost: "worker-a",
-            destHost: "worker-b",
-            destPort: "artifact",
-            method: "stat",
-            payload: { id: "art-1" },
+        let coreCalled = false;
+        coreRpc.handle("admin", () => {
+            coreCalled = true;
+            return { secret: true };
         });
+
+        // Allowed port forwards cleanly over star switch.
+        const clientArtifact = new Rpc(
+            workerA.bind("artifact").connect("worker-b", "artifact"),
+        );
+        const ok = await clientArtifact.request("stat", { id: "art-1" });
         assert.deepEqual(ok, { ok: true, payload: { id: "art-1" } });
 
-        // Privileged port denied even over Control Gateway fallback.
-        await assert.rejects(
-            () =>
-                forwarder.forwardRpc({
-                    sourceHost: "worker-a",
-                    destHost: "worker-b",
-                    destPort: "core",
-                    method: "admin",
-                }),
-            /denies port\(s\) \[core\]/i,
+        // Privileged port denied by Control Gateway policy.
+        const denyDecision = await coordinator.authorizeGatewayForward(
+            "worker-a",
+            "worker-b",
+            "core",
         );
+        assert.equal(denyDecision.allowed, false);
+        assert.match(denyDecision.reason ?? "", /denies port\(s\) \[core\]/i);
+        assert.equal(coreCalled, false);
 
+        clientArtifact.close();
         artifactRpc.close();
         coreRpc.close();
+        workerA.close();
         workerB.close();
     });
 

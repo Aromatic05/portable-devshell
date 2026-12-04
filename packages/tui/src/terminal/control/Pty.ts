@@ -1,7 +1,5 @@
 import {
     STREAM_GAP_CODE,
-    type Endpoint,
-    type PeerLinkManager,
     type TerminalAttachment,
     type TerminalSessionDescriptor,
     type TerminalStreamMessage,
@@ -19,7 +17,6 @@ import {
     type TuiDirectLinkMode,
 } from "./Direct.js";
 import {
-    createPeerRoutedTerminalDialer,
     createTuiWebRtcDialer,
 } from "./WebRtcDialer.js";
 
@@ -36,19 +33,14 @@ export type TuiControlTerminalClient = Pick<
 export interface TuiControlTerminalDirectOptions {
     readonly connectTimeoutMs?: number;
     readonly enabled?: boolean;
-    readonly endpoint?: Endpoint;
     readonly onDirectError?: (instance: string, error: Error) => void;
     readonly onLinkModeChange?: (
         instance: string,
         mode: TuiDirectLinkMode,
     ) => void;
-    readonly peerManager?: PeerLinkManager;
-    /** Opt-in to unified Peer Route for terminal:attach when the target Worker supports it. */
-    readonly preferUnifiedPeerRoute?: boolean;
     readonly stunServers?:
         | readonly string[]
         | (() => readonly string[]);
-    readonly targetHostForInstance?: (instance: string) => string;
     readonly workerExecutable?: string;
 }
 
@@ -64,18 +56,14 @@ export class TuiControlTerminalPtyFactory {
     readonly #client: (instance: string) => TuiControlTerminalClient;
     readonly #directConnectTimeoutMs?: number;
     readonly #directEnabled: boolean;
-    readonly #directEndpoint?: Endpoint;
     readonly #directOnDirectError?: (instance: string, error: Error) => void;
     readonly #directOnLinkModeChange?: (
         instance: string,
         mode: TuiDirectLinkMode,
     ) => void;
-    readonly #directPeerManager?: PeerLinkManager;
-    readonly #directPreferUnifiedPeerRoute: boolean;
     readonly #directStunServers?:
         | readonly string[]
         | (() => readonly string[]);
-    readonly #directTargetHostForInstance?: (instance: string) => string;
     readonly #directWorkerExecutable?: string;
     readonly #linkModeListeners = new Set<() => void>();
     readonly #linkModes = new Map<string, TuiDirectLinkMode>();
@@ -96,15 +84,9 @@ export class TuiControlTerminalPtyFactory {
         this.#directEnabled =
             options.direct?.enabled ?? process.env.DEVSHELL_TUI_DIRECT !== "0";
         this.#directConnectTimeoutMs = options.direct?.connectTimeoutMs;
-        this.#directEndpoint = options.direct?.endpoint;
         this.#directOnDirectError = options.direct?.onDirectError;
         this.#directOnLinkModeChange = options.direct?.onLinkModeChange;
-        this.#directPeerManager = options.direct?.peerManager;
-        this.#directPreferUnifiedPeerRoute =
-            options.direct?.preferUnifiedPeerRoute ?? false;
         this.#directStunServers = options.direct?.stunServers;
-        this.#directTargetHostForInstance =
-            options.direct?.targetHostForInstance;
         this.#directWorkerExecutable = options.direct?.workerExecutable;
         this.#operationAckTimeoutMs =
             options.operationAckTimeoutMs ?? OPERATION_ACK_TIMEOUT_MS;
@@ -132,64 +114,8 @@ export class TuiControlTerminalPtyFactory {
                 typeof this.#directStunServers === "function"
                     ? this.#directStunServers()
                     : this.#directStunServers;
-            // Only prefer unified Peer Route for terminal:attach when explicitly
-            // enabled (or when legacy directOffer is absent) so existing Workers
-            // without generic terminal:attach stream support suffer zero regression.
-            const useUnifiedPeerRoute =
-                this.#directEnabled &&
-                this.#directEndpoint !== undefined &&
-                this.#directPeerManager !== undefined &&
-                (this.#directPreferUnifiedPeerRoute ||
-                    baseClient.directOffer === undefined);
-            const legacyDialer =
-                baseClient.directOffer === undefined
-                    ? undefined
-                    : createTuiWebRtcDialer({
-                          instance: targetInstance,
-                          signalOffer: async (offerInput) =>
-                              await baseClient.directOffer!({
-                                  fromSeq: offerInput.fromSeq,
-                                  generation: offerInput.generation,
-                                  sdp: offerInput.sdp,
-                                  ...(resolvedStunServers === undefined
-                                      ? {}
-                                      : { stunServers: resolvedStunServers }),
-                                  ...(offerInput.takeover === undefined
-                                      ? {}
-                                      : { takeover: offerInput.takeover }),
-                                  terminalId: offerInput.terminalId,
-                              }),
-                          ...(resolvedStunServers === undefined
-                              ? {}
-                              : { stunServers: resolvedStunServers }),
-                          ...(this.#directWorkerExecutable === undefined
-                              ? {}
-                              : {
-                                    workerExecutable:
-                                        this.#directWorkerExecutable,
-                                }),
-                      });
-            const unifiedDialer = useUnifiedPeerRoute
-                ? createPeerRoutedTerminalDialer({
-                      endpoint: this.#directEndpoint!,
-                      instance: targetInstance,
-                      peerManager: this.#directPeerManager!,
-                      ...(resolvedStunServers === undefined
-                          ? {}
-                          : { stunServers: resolvedStunServers }),
-                      ...(this.#directTargetHostForInstance === undefined
-                          ? {}
-                          : {
-                                targetHost:
-                                    this.#directTargetHostForInstance(
-                                        targetInstance,
-                                    ),
-                            }),
-                  })
-                : undefined;
             const effectiveClient =
-                useUnifiedPeerRoute ||
-                (this.#directEnabled && baseClient.directOffer !== undefined)
+                this.#directEnabled && baseClient.directOffer !== undefined
                     ? new TuiDirectTerminalClient({
                           ...(this.#directConnectTimeoutMs === undefined
                               ? {}
@@ -197,21 +123,31 @@ export class TuiControlTerminalPtyFactory {
                                     connectTimeoutMs:
                                         this.#directConnectTimeoutMs,
                                 }),
-                          dialDirect: async (dialInput) => {
-                              if (unifiedDialer !== undefined) {
-                                  try {
-                                      return await unifiedDialer(dialInput);
-                                  } catch (unifiedError) {
-                                      if (
-                                          legacyDialer === undefined ||
-                                          dialInput.signal.aborted
-                                      ) {
-                                          throw unifiedError;
-                                      }
-                                  }
-                              }
-                              return await legacyDialer!(dialInput);
-                          },
+                          dialDirect: createTuiWebRtcDialer({
+                              instance: targetInstance,
+                              signalOffer: async (offerInput) =>
+                                  await baseClient.directOffer!({
+                                      fromSeq: offerInput.fromSeq,
+                                      generation: offerInput.generation,
+                                      sdp: offerInput.sdp,
+                                      ...(resolvedStunServers === undefined
+                                          ? {}
+                                          : { stunServers: resolvedStunServers }),
+                                      ...(offerInput.takeover === undefined
+                                          ? {}
+                                          : { takeover: offerInput.takeover }),
+                                      terminalId: offerInput.terminalId,
+                                  }),
+                              ...(resolvedStunServers === undefined
+                                  ? {}
+                                  : { stunServers: resolvedStunServers }),
+                              ...(this.#directWorkerExecutable === undefined
+                                  ? {}
+                                  : {
+                                        workerExecutable:
+                                            this.#directWorkerExecutable,
+                                    }),
+                          }),
                           onLinkModeChange: (mode) =>
                               this.#setLinkMode(targetInstance, mode),
                           ...(this.#directOnDirectError === undefined

@@ -7,6 +7,7 @@ import type { Channel } from "./channel/Channel.js";
 import type { PeerScope } from "./PeerGrant.js";
 import {
     Connection, Port, Route, PEER_PROMOTION_METHOD, PEER_PROMOTION_PORT,
+    type ExternalForwardResult,
 } from "./route/Route.js";
 
 const ENVELOPE_SERVICE = "envelope";
@@ -174,6 +175,12 @@ export class Endpoint {
         forward: (envelope: Envelope) => Promise<void>,
     ): () => void {
         return this.#route.registerExternalRoute(host, forward);
+    }
+
+    setExternalForwarder(
+        forwarder?: (envelope: Envelope) => Promise<ExternalForwardResult>,
+    ): void {
+        this.#route.setExternalForwarder(forwarder);
     }
 
     forwardEnvelope(envelope: Envelope): Promise<void> {

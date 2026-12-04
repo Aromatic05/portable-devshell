@@ -139,13 +139,13 @@ export function defaultPeerPolicy(input: {
     };
 }
 
+type GrantRecord =
+    | { readonly status: "pending"; readonly grant: PeerGrant }
+    | { readonly status: "active"; readonly grant: PeerGrant };
+
 export class PeerCoordinator {
     readonly #nodes = new Map<Host, PeerNodeEntry>();
-    readonly #grants = new Map<string, PeerGrant>();
-    readonly #pendingGrants = new Map<
-        string,
-        { readonly initiatorHost: Host; readonly targetHost: Host }
-    >();
+    readonly #grants = new Map<string, GrantRecord>();
     readonly #revokedGrants = new Set<string>();
     readonly #inflightPairs = new Map<string, Host>();
     readonly #audit: PeerAuditEvent[] = [];
@@ -242,7 +242,9 @@ export class PeerCoordinator {
 
     activeGrants(host?: Host): readonly PeerGrant[] {
         this.#pruneExpired();
-        const grants = [...this.#grants.values()];
+        const grants = [...this.#grants.values()]
+            .filter((record) => record.status === "active")
+            .map((record) => record.grant);
         if (host === undefined) return grants;
         return grants.filter(
             (g) => g.initiatorHost === host || g.targetHost === host,
@@ -350,10 +352,7 @@ export class PeerCoordinator {
                     ? {}
                     : { metadata: decision.metadata }),
             };
-            this.#pendingGrants.set(grantId, {
-                initiatorHost: grant.initiatorHost,
-                targetHost: grant.targetHost,
-            });
+            this.#grants.set(grantId, { status: "pending", grant });
             const accepted = await target.acceptOffer(
                 grant,
                 request.offerSdp,
@@ -364,6 +363,7 @@ export class PeerCoordinator {
             // do NOT register it and immediately clean up target.
             if (
                 this.#revokedGrants.has(grantId) ||
+                this.#grants.get(grantId)?.status !== "pending" ||
                 this.#nodes.get(request.initiatorHost) !== initiator ||
                 this.#nodes.get(request.targetHost) !== target
             ) {
@@ -381,7 +381,7 @@ export class PeerCoordinator {
                     `Peer grant ${grantId} invalidated because a participant disconnected or revoked during issuance.`,
                 );
             }
-            this.#grants.set(grant.grantId, grant);
+            this.#grants.set(grant.grantId, { status: "active", grant });
             this.#recordAudit({
                 event: "peer.grant.issued",
                 grantId: grant.grantId,
@@ -391,7 +391,9 @@ export class PeerCoordinator {
             });
             return { grant, answerSdp: accepted.answerSdp };
         } finally {
-            this.#pendingGrants.delete(grantId);
+            if (this.#grants.get(grantId)?.status === "pending") {
+                this.#grants.delete(grantId);
+            }
             if (this.#inflightPairs.get(key) === request.initiatorHost) {
                 this.#inflightPairs.delete(key);
             }
@@ -400,42 +402,17 @@ export class PeerCoordinator {
 
     revokeGrant(grantId: string, reason = "Revoked by Control."): boolean {
         this.#markRevoked(grantId);
-        const pending = this.#pendingGrants.get(grantId);
-        if (pending !== undefined) {
-            this.#pendingGrants.delete(grantId);
-            this.#notifyHostsRevoked(
-                grantId,
-                pending.initiatorHost,
-                pending.targetHost,
-                undefined,
-                reason,
-            );
-            return true;
-        }
-        const grant = this.#grants.get(grantId);
-        if (grant === undefined) return false;
+        const record = this.#grants.get(grantId);
+        if (record === undefined) return false;
         this.#grants.delete(grantId);
-        this.#notifyRevoked(grant, reason);
+        this.#notifyRevoked(record.grant, reason);
         return true;
     }
 
     revokeByHost(host: Host, reason = "Peer host disconnected."): number {
         let count = 0;
-        for (const [grantId, pending] of [...this.#pendingGrants]) {
-            if (pending.initiatorHost === host || pending.targetHost === host) {
-                this.#markRevoked(grantId);
-                this.#pendingGrants.delete(grantId);
-                this.#notifyHostsRevoked(
-                    grantId,
-                    pending.initiatorHost,
-                    pending.targetHost,
-                    undefined,
-                    reason,
-                );
-                count++;
-            }
-        }
-        for (const [grantId, grant] of [...this.#grants]) {
+        for (const [grantId, record] of [...this.#grants]) {
+            const { grant } = record;
             if (grant.initiatorHost === host || grant.targetHost === host) {
                 this.#markRevoked(grantId);
                 this.#grants.delete(grantId);
@@ -451,10 +428,11 @@ export class PeerCoordinator {
         reason = "Peer grant invalidated.",
     ): number {
         let count = 0;
-        for (const [grantId, grant] of [...this.#grants]) {
-            if (predicate(grant)) {
+        for (const [grantId, record] of [...this.#grants]) {
+            if (record.status === "active" && predicate(record.grant)) {
+                this.#markRevoked(grantId);
                 this.#grants.delete(grantId);
-                this.#notifyRevoked(grant, reason);
+                this.#notifyRevoked(record.grant, reason);
                 count++;
             }
         }
@@ -550,7 +528,9 @@ export class PeerCoordinator {
             return { allowed: false, reason };
         }
         // 1. If an active grant already covers (sourceHost <-> destHost, destPort), allow.
-        for (const grant of this.#grants.values()) {
+        for (const record of this.#grants.values()) {
+            if (record.status !== "active") continue;
+            const { grant } = record;
             const matchesPair =
                 (grant.initiatorHost === sourceHost && grant.targetHost === destHost) ||
                 (grant.initiatorHost === destHost && grant.targetHost === sourceHost);
@@ -609,35 +589,19 @@ export class PeerCoordinator {
     }
 
     #notifyRevoked(grant: PeerGrant, reason: string): void {
-        this.#notifyHostsRevoked(
-            grant.grantId,
-            grant.initiatorHost,
-            grant.targetHost,
-            grant.allowedPorts,
-            reason,
-        );
-    }
-
-    #notifyHostsRevoked(
-        grantId: string,
-        initiatorHost: Host,
-        targetHost: Host,
-        ports: readonly PortName[] | undefined,
-        reason: string,
-    ): void {
         this.#recordAudit({
             event: "peer.grant.revoked",
-            grantId,
-            initiatorHost,
-            targetHost,
-            ...(ports === undefined ? {} : { ports }),
+            grantId: grant.grantId,
+            initiatorHost: grant.initiatorHost,
+            targetHost: grant.targetHost,
+            ports: grant.allowedPorts,
             reason,
         });
-        for (const host of [initiatorHost, targetHost]) {
+        for (const host of [grant.initiatorHost, grant.targetHost]) {
             const node = this.#nodes.get(host);
             if (node?.revokeGrant !== undefined) {
                 try {
-                    const result = node.revokeGrant(grantId, reason);
+                    const result = node.revokeGrant(grant.grantId, reason);
                     if (result instanceof Promise) {
                         void result.catch(() => undefined);
                     }
@@ -658,10 +622,10 @@ export class PeerCoordinator {
 
     #pruneExpired(): void {
         const now = this.#now();
-        for (const [grantId, grant] of [...this.#grants]) {
-            if (now >= grant.expiresAt) {
+        for (const [grantId, record] of [...this.#grants]) {
+            if (record.status === "active" && now >= record.grant.expiresAt) {
                 this.#grants.delete(grantId);
-                this.#notifyRevoked(grant, "Peer grant expired.");
+                this.#notifyRevoked(record.grant, "Peer grant expired.");
             }
         }
     }

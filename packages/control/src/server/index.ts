@@ -269,6 +269,9 @@ export class ControlServer {
             },
             routes: this.#routes,
         });
+        this.#transport.setExternalForwarder((envelope) =>
+            this.#forwardAcrossEndpoints(envelope, this.#transport, true),
+        );
         for (const instance of options.instances.list()) {
             this.#registerPeerWorker(instance);
         }
@@ -477,46 +480,11 @@ export class ControlServer {
         const { endpoint, workerHost } = instance.workerTransport;
         this.#peerWorkerCleanups.get(workerHost)?.();
         this.#workerEndpoints.set(workerHost, endpoint);
-        // Bridge raw Envelopes bidirectionally at the Route layer:
-        // 1. ControlTransportServer -> this Worker Endpoint
-        const detachFromControl = this.#transport.registerExternalRoute(
-            workerHost,
-            async (envelope) => {
-                await endpoint.forwardEnvelope(envelope);
-            },
+        // Star-topology switch: hook this Worker Endpoint once into the central
+        // Control Envelope forwarder (O(N) wiring instead of O(N^2) pairwise routes).
+        endpoint.setExternalForwarder((envelope) =>
+            this.#forwardAcrossEndpoints(envelope, endpoint, false),
         );
-        // 2. Cross-bridge this Worker Endpoint <-> all other Worker Endpoints
-        //    with PeerCoordinator ACL enforcement on every forwarded Envelope.
-        const crossCleanups: Array<() => void> = [];
-        for (const [otherHost, otherEndpoint] of this.#workerEndpoints) {
-            if (otherHost === workerHost) continue;
-            crossCleanups.push(
-                endpoint.registerExternalRoute(otherHost, async (envelope) => {
-                    const decision = await this.#peer.authorizeGatewayForward(
-                        envelope.source.host,
-                        envelope.dest.host,
-                        envelope.dest.port,
-                        { isReply: isReplyEnvelope(envelope.packet) },
-                    );
-                    if (decision.allowed) {
-                        await otherEndpoint.forwardEnvelope(envelope);
-                    }
-                }),
-            );
-            crossCleanups.push(
-                otherEndpoint.registerExternalRoute(workerHost, async (envelope) => {
-                    const decision = await this.#peer.authorizeGatewayForward(
-                        envelope.source.host,
-                        envelope.dest.host,
-                        envelope.dest.port,
-                        { isReply: isReplyEnvelope(envelope.packet) },
-                    );
-                    if (decision.allowed) {
-                        await endpoint.forwardEnvelope(envelope);
-                    }
-                }),
-            );
-        }
         const offTransportClose = endpoint.onTransportClose(() => {
             this.#peer.revokeByHost(
                 workerHost,
@@ -615,8 +583,7 @@ export class ControlServer {
         });
         const cleanup = () => {
             offTransportClose();
-            detachFromControl();
-            for (const off of crossCleanups.splice(0)) off();
+            endpoint.setExternalForwarder(undefined);
             if (this.#workerEndpoints.get(workerHost) === endpoint) {
                 this.#workerEndpoints.delete(workerHost);
             }
@@ -624,6 +591,33 @@ export class ControlServer {
         };
         this.#peerWorkerCleanups.set(workerHost, cleanup);
         return cleanup;
+    }
+
+    async #forwardAcrossEndpoints(
+        envelope: Parameters<Endpoint["forwardEnvelope"]>[0],
+        sourceEndpoint: Endpoint | ControlTransportServer,
+        alreadyAuthorized: boolean,
+    ): Promise<"forwarded" | "denied" | "unroutable"> {
+        const destWorker = this.#workerEndpoints.get(envelope.dest.host);
+        const target =
+            destWorker !== undefined && destWorker !== sourceEndpoint
+                ? destWorker
+                : sourceEndpoint !== this.#transport &&
+                    this.#peer.node(envelope.dest.host) !== undefined
+                  ? this.#transport
+                  : undefined;
+        if (target === undefined) return "unroutable";
+        if (!alreadyAuthorized) {
+            const decision = await this.#peer.authorizeGatewayForward(
+                envelope.source.host,
+                envelope.dest.host,
+                envelope.dest.port,
+                { isReply: isReplyEnvelope(envelope.packet) },
+            );
+            if (!decision.allowed) return "denied";
+        }
+        await target.forwardEnvelope(envelope);
+        return "forwarded";
     }
 
     async stop(): Promise<void> {

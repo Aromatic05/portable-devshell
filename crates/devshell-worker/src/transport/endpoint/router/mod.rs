@@ -50,6 +50,13 @@ struct PeerSlot {
     scope: PeerScope,
 }
 
+struct RouterState {
+    gateway: Option<LinkSlot>,
+    peers: HashMap<String, PeerSlot>,
+    pending_grants: HashMap<String, Arc<dyn Fn() + Send + Sync>>,
+    revoked_grants: HashSet<String>,
+}
+
 /// Process-level shared application-layer Endpoint router for the Rust Worker.
 ///
 /// Mirrors TypeScript `Route`'s `ports / peers / gateway` hierarchy:
@@ -59,10 +66,7 @@ struct PeerSlot {
 pub struct EndpointRouter {
     local_host: String,
     next_link_id: AtomicU64,
-    gateway: Mutex<Option<LinkSlot>>,
-    peers: Mutex<HashMap<String, PeerSlot>>,
-    pending_grants: Mutex<HashMap<String, Arc<dyn Fn() + Send + Sync>>>,
-    revoked_grants: Mutex<HashSet<String>>,
+    state: Mutex<RouterState>,
     pending_dials: Mutex<HashMap<String, (Instant, DirectChannelHandle)>>,
     pending_rpc: Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>,
 }
@@ -72,10 +76,12 @@ impl EndpointRouter {
         Self {
             local_host: local_host.into(),
             next_link_id: AtomicU64::new(1),
-            gateway: Mutex::new(None),
-            peers: Mutex::new(HashMap::new()),
-            pending_grants: Mutex::new(HashMap::new()),
-            revoked_grants: Mutex::new(HashSet::new()),
+            state: Mutex::new(RouterState {
+                gateway: None,
+                peers: HashMap::new(),
+                pending_grants: HashMap::new(),
+                revoked_grants: HashSet::new(),
+            }),
             pending_dials: Mutex::new(HashMap::new()),
             pending_rpc: Mutex::new(HashMap::new()),
         }
@@ -135,22 +141,23 @@ impl EndpointRouter {
         close: Arc<dyn Fn() + Send + Sync>,
     ) -> u64 {
         let id = self.next_link_id.fetch_add(1, Ordering::AcqRel);
-        let mut guard = self.gateway.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(LinkSlot { id, outbound, close });
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.gateway = Some(LinkSlot { id, outbound, close });
         id
     }
 
     pub fn clear_gateway(&self, link_id: u64) {
-        let mut guard = self.gateway.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.as_ref().is_some_and(|slot| slot.id == link_id) {
-            *guard = None;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.gateway.as_ref().is_some_and(|slot| slot.id == link_id) {
+            state.gateway = None;
         }
     }
 
     pub fn has_gateway(&self) -> bool {
-        self.gateway
+        self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .gateway
             .is_some()
     }
 
@@ -159,27 +166,17 @@ impl EndpointRouter {
         grant_id: &str,
         close: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
-        let revoked = self
-            .revoked_grants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if revoked.contains(grant_id) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.revoked_grants.contains(grant_id) {
             return Err(format!("Peer grant {grant_id} was already revoked."));
         }
-        let mut pending = self
-            .pending_grants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        pending.insert(grant_id.to_string(), close);
+        state.pending_grants.insert(grant_id.to_string(), close);
         Ok(())
     }
 
     pub fn clear_pending_grant(&self, grant_id: &str) {
-        let mut pending = self
-            .pending_grants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        pending.remove(grant_id);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending_grants.remove(grant_id);
     }
 
     pub fn register_peer(
@@ -192,22 +189,14 @@ impl EndpointRouter {
         let peer_host = scope.peer_host.clone();
         let grant_id = scope.grant_id.clone();
         let replaced = {
-            let revoked = self
-                .revoked_grants
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if revoked.contains(&grant_id) {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.revoked_grants.contains(&grant_id) {
                 return Err(format!(
                     "Peer grant {grant_id} was revoked during handshake."
                 ));
             }
-            let mut pending = self
-                .pending_grants
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            pending.remove(&grant_id);
-            let mut guard = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-            guard.insert(
+            state.pending_grants.remove(&grant_id);
+            state.peers.insert(
                 peer_host,
                 PeerSlot {
                     link: LinkSlot { id, outbound, close },
@@ -222,34 +211,37 @@ impl EndpointRouter {
     }
 
     pub fn unregister_peer(&self, peer_host: &str, link_id: u64) {
-        let mut guard = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-        if guard
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state
+            .peers
             .get(peer_host)
             .is_some_and(|slot| slot.link.id == link_id)
         {
-            guard.remove(peer_host);
+            state.peers.remove(peer_host);
         }
     }
 
     pub fn has_peer(&self, peer_host: &str) -> bool {
         let now = now_epoch_ms();
-        let mut guard = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-        match guard.get(peer_host) {
-            Some(slot) if !slot.scope.is_expired(now) => true,
-            Some(_) => {
-                if let Some(expired) = guard.remove(peer_host) {
-                    (expired.link.close)();
-                }
-                false
+        let expired = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            match state.peers.get(peer_host) {
+                Some(slot) if !slot.scope.is_expired(now) => return true,
+                Some(_) => state.peers.remove(peer_host),
+                None => None,
             }
-            None => false,
+        };
+        if let Some(expired) = expired {
+            (expired.link.close)();
         }
+        false
     }
 
     pub fn peer_scope(&self, peer_host: &str) -> Option<PeerScope> {
         let now = now_epoch_ms();
-        let guard = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-        guard
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state
+            .peers
             .get(peer_host)
             .filter(|slot| !slot.scope.is_expired(now))
             .map(|slot| slot.scope.clone())
@@ -257,12 +249,12 @@ impl EndpointRouter {
 
     pub fn revoke_peer(&self, peer_host: &str, grant_id: Option<&str>) -> bool {
         let removed = {
-            let mut guard = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-            let matches = guard.get(peer_host).is_some_and(|slot| {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let matches = state.peers.get(peer_host).is_some_and(|slot| {
                 grant_id.is_none_or(|expected| slot.scope.grant_id == expected)
             });
             if matches {
-                guard.remove(peer_host)
+                state.peers.remove(peer_host)
             } else {
                 None
             }
@@ -276,32 +268,24 @@ impl EndpointRouter {
     }
 
     pub fn revoke_by_grant_id(&self, grant_id: &str) -> bool {
-        {
-            let mut revoked = self
-                .revoked_grants
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if revoked.len() > 1000 {
-                revoked.clear();
+        let (pending_close, removed) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.revoked_grants.len() > 1000 {
+                state.revoked_grants.clear();
             }
-            revoked.insert(grant_id.to_string());
-        }
-        let pending_close = self
-            .pending_grants
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(grant_id);
-        if let Some(close) = &pending_close {
-            close();
-        }
-        let removed = {
-            let mut guard = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-            let host = guard
+            state.revoked_grants.insert(grant_id.to_string());
+            let pending_close = state.pending_grants.remove(grant_id);
+            let host = state
+                .peers
                 .iter()
                 .find(|(_, slot)| slot.scope.grant_id == grant_id)
                 .map(|(host, _)| host.clone());
-            host.and_then(|h| guard.remove(&h))
+            let removed = host.and_then(|h| state.peers.remove(&h));
+            (pending_close, removed)
         };
+        if let Some(close) = &pending_close {
+            close();
+        }
         if let Some(slot) = removed {
             (slot.link.close)();
             true
@@ -317,13 +301,12 @@ impl EndpointRouter {
         }
 
         let now = now_epoch_ms();
-        let peer_candidate = {
-            let mut guard = self.peers.lock().unwrap_or_else(|e| e.into_inner());
-            match guard.get(&envelope.dest.host) {
+        let (expired, peer_candidate, gw_tx) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut expired = None;
+            let peer_candidate = match state.peers.get(&envelope.dest.host) {
                 Some(slot) if slot.scope.is_expired(now) => {
-                    if let Some(expired) = guard.remove(&envelope.dest.host) {
-                        (expired.link.close)();
-                    }
+                    expired = state.peers.remove(&envelope.dest.host);
                     None
                 }
                 Some(slot)
@@ -338,19 +321,19 @@ impl EndpointRouter {
                 }
                 Some(_) => None,
                 None => None,
-            }
+            };
+            let gw_tx = state.gateway.as_ref().map(|slot| slot.outbound.clone());
+            (expired, peer_candidate, gw_tx)
         };
+        if let Some(expired) = expired {
+            (expired.link.close)();
+        }
         if let Some((link_id, grant_id, tx)) = peer_candidate {
             if tx.send(envelope.clone()).is_ok() {
                 return Ok(RouteTarget::Peer { grant_id });
             }
             self.unregister_peer(&envelope.dest.host, link_id);
         }
-
-        let gw_tx = {
-            let guard = self.gateway.lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().map(|slot| slot.outbound.clone())
-        };
         if let Some(tx) = gw_tx {
             if tx.send(envelope.clone()).is_ok() {
                 return Ok(RouteTarget::Gateway);
