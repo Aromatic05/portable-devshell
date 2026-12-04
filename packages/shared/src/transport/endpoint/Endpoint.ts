@@ -4,6 +4,7 @@ import { FrameStreamChannel } from "../frame/Stream.js";
 import { Rpc } from "../packet/Rpc.js";
 import { createTransportId, type Host, type PortName } from "./Address.js";
 import type { Channel } from "./channel/Channel.js";
+import type { PeerScope } from "./PeerGrant.js";
 import {
     Connection, Port, Route, PEER_PROMOTION_METHOD, PEER_PROMOTION_PORT,
 } from "./route/Route.js";
@@ -79,10 +80,90 @@ export class Endpoint {
     ): Promise<Connection> {
         const lifecycle = this.#lifecycle;
         signal?.throwIfAborted();
-        if (host !== this.host) await this.#connect(signal);
+        if (host !== this.host && !this.#route.hasPeer(host)) {
+            await this.#connect(signal);
+        }
         lifecycle.signal.throwIfAborted();
         signal?.throwIfAborted();
         return this.bind(port).connect(host, port);
+    }
+
+    hasPeer(host: Host): boolean {
+        return this.#route.hasPeer(host);
+    }
+
+    peerScopeFor(host: Host): PeerScope | undefined {
+        return this.#route.peerScopeFor(host);
+    }
+
+    peerScopeForChannel(channel: Channel): PeerScope | undefined {
+        return this.#route.peerScopeForChannel(channel);
+    }
+
+    /**
+     * Opens or accepts the Frame `envelope` stream on a direct peer channel and
+     * registers it as a Peer Route for `host`.
+     */
+    async registerPeerChannel(
+        host: Host,
+        channel: Channel,
+        options: {
+            readonly role: "opener" | "acceptor";
+            readonly scope?: PeerScope;
+            readonly onDetached?: (error?: Error) => void;
+        },
+    ): Promise<() => void> {
+        const frame = new FrameProtocol(channel, { role: options.role });
+        let codec: EnvelopeCodec;
+        try {
+            if (options.role === "opener") {
+                codec = new EnvelopeCodec(
+                    new FrameStreamChannel(await frame.open(ENVELOPE_SERVICE)),
+                );
+            } else {
+                const request = await frame.nextOpen();
+                if (request === undefined || request.service !== ENVELOPE_SERVICE) {
+                    frame.close();
+                    throw new Error(`Expected ${ENVELOPE_SERVICE} service.`);
+                }
+                codec = new EnvelopeCodec(
+                    new FrameStreamChannel(await request.accept()),
+                );
+            }
+        } catch (error) {
+            frame.close();
+            throw error;
+        }
+        return this.registerVerifiedPeer(
+            host,
+            frame,
+            codec,
+            channel,
+            options.scope,
+            options.onDetached,
+        );
+    }
+
+    /**
+     * Promotes an already-framed and authenticated direct peer link into the
+     * Route table under `host`.
+     */
+    registerVerifiedPeer(
+        host: Host,
+        frame: FrameProtocol,
+        codec: EnvelopeCodec,
+        channel: Channel,
+        scope?: PeerScope,
+        onDetached?: (error?: Error) => void,
+    ): () => void {
+        const detach = this.#route.registerPeer(host, codec, channel, scope, {
+            detached: (_peerHost, error) => onDetached?.(error),
+        });
+        return this.#link(frame, codec, detach);
+    }
+
+    revokePeer(host: Host, grantId?: string, reason?: string): boolean {
+        return this.#route.revokePeer(host, grantId, reason);
     }
 
     async accept(

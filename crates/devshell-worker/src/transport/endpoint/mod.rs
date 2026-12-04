@@ -1,4 +1,6 @@
 pub mod channel;
+pub mod peer;
+pub mod router;
 mod output_budget;
 mod rpc;
 mod stream;

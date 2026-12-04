@@ -10,6 +10,10 @@ import {
     Endpoint,
     createTerminalTransport,
     type Channel,
+    type PeerAcceptSession,
+    type PeerDialSession,
+    type PeerDirectDialer,
+    type PeerLinkManager,
     type TerminalAttachInput,
 } from "@portable-devshell/shared";
 
@@ -23,7 +27,6 @@ const MAX_FRAME_BYTES = 16 * 1024 * 1024 + 4096;
 export interface TuiWebRtcOfferSignalerInput extends TerminalAttachInput {
     readonly sdp: string;
     readonly sessionId: string;
-    readonly signal: AbortSignal;
 }
 
 export interface TuiWebRtcDialerOptions {
@@ -31,48 +34,60 @@ export interface TuiWebRtcDialerOptions {
     readonly instance: string;
     readonly signalOffer: (
         input: TuiWebRtcOfferSignalerInput,
-    ) => Promise<{ sdp: string }>;
+    ) => Promise<{ readonly sdp: string }>;
     readonly stunServers?: readonly string[];
     readonly workerExecutable?: string;
+}
+
+export interface WorkerBridgePeerDialerOptions {
+    readonly homeDirectory?: string;
+    readonly stunServers?: readonly string[];
+    readonly workerExecutable?: string;
+}
+
+export interface PeerRoutedTerminalDialerOptions {
+    readonly endpoint: Endpoint;
+    readonly instance: string;
+    readonly peerManager: PeerLinkManager;
+    readonly stunServers?: readonly string[];
+    readonly targetHost?: string;
 }
 
 type BridgeChild = ChildProcessByStdio<Writable, Readable, Readable>;
 
 class BridgeDataChannel extends ChannelBase {
-    readonly #onClose: () => void;
-    readonly #pendingIncoming: Uint8Array[] = [];
     readonly #sendData: (data: Uint8Array) => Promise<void>;
-    #subscribed = false;
+    readonly #onCloseTransport: () => void;
     #writeTail: Promise<void> = Promise.resolve();
+    readonly #pendingIncoming: Uint8Array[] = [];
+    #hasDataListener = false;
 
     constructor(
         sendData: (data: Uint8Array) => Promise<void>,
-        onClose: () => void,
+        onCloseTransport: () => void,
     ) {
         super();
         this.#sendData = sendData;
-        this.#onClose = onClose;
+        this.#onCloseTransport = onCloseTransport;
     }
 
     override onData(listener: (data: Uint8Array) => void): () => void {
         const off = super.onData(listener);
-        this.#subscribed = true;
-        if (this.#pendingIncoming.length > 0) {
-            queueMicrotask(() => {
-                while (!this.closed && this.#pendingIncoming.length > 0) {
-                    const next = this.#pendingIncoming.shift()!;
-                    this.emitData(next);
-                }
-            });
+        if (!this.#hasDataListener) {
+            this.#hasDataListener = true;
+            while (this.#pendingIncoming.length > 0 && !this.closed) {
+                const chunk = this.#pendingIncoming.shift()!;
+                this.emitData(chunk);
+            }
         }
         return off;
     }
 
     async write(data: Uint8Array): Promise<void> {
-        if (this.closed) throw this.closeError("WebRTC channel is closed.");
+        if (this.closed) throw this.closeError("WebRTC bridge channel closed.");
         const copy = Uint8Array.from(data);
         const op = this.#writeTail.then(async () => {
-            if (this.closed) throw this.closeError("WebRTC channel is closed.");
+            if (this.closed) throw this.closeError("WebRTC bridge channel closed.");
             await this.#sendData(copy);
         });
         this.#writeTail = op.catch(() => undefined);
@@ -81,7 +96,7 @@ class BridgeDataChannel extends ChannelBase {
 
     deliverIncoming(data: Uint8Array): void {
         if (this.closed) return;
-        if (!this.#subscribed) {
+        if (!this.#hasDataListener) {
             this.#pendingIncoming.push(data);
             return;
         }
@@ -95,177 +110,358 @@ class BridgeDataChannel extends ChannelBase {
 
     close(error?: Error): void {
         if (this.closed) return;
-        this.#pendingIncoming.length = 0;
+        this.#onCloseTransport();
         this.finish(error);
-        this.#onClose();
     }
 }
 
-/**
- * Creates a TUI direct terminal dialer backed by `devshell-worker _webrtc-bridge`
- * (`Dial` -> Control SDP signaling -> `Answer` -> standard Endpoint/TerminalAttachment).
- */
-export function createTuiWebRtcDialer(
-    options: TuiWebRtcDialerOptions,
-): TuiDirectDialer {
-    return async (input) => {
-        const executable = resolveWorkerExecutable({
-            homeDirectory: options.homeDirectory,
-            workerExecutable: options.workerExecutable,
-        });
-        const sessionId = randomUUID();
-        const child = spawn(executable, ["_webrtc-bridge"], {
-            stdio: ["pipe", "pipe", "pipe"],
-        }) as BridgeChild;
+interface SpawnedBridgeSession {
+    readonly child: BridgeChild;
+    readonly sessionId: string;
+    readonly offerPromise: Promise<string>;
+    readonly answerPromise: Promise<string>;
+    readonly openPromise: Promise<Channel>;
+    cleanup(): void;
+}
 
-        let closed = false;
-        let channel: BridgeDataChannel | undefined;
-        let endpoint: Endpoint | undefined;
-        let resolveOffer!: (sdp: string) => void;
-        let rejectOffer!: (error: Error) => void;
-        const offerPromise = new Promise<string>((resolveFn, rejectFn) => {
-            resolveOffer = resolveFn;
-            rejectOffer = rejectFn;
-        });
-        let resolveOpen!: (ch: Channel) => void;
-        let rejectOpen!: (error: Error) => void;
-        const openPromise = new Promise<Channel>((resolveFn, rejectFn) => {
-            resolveOpen = resolveFn;
-            rejectOpen = rejectFn;
-        });
+function spawnBridgeSession(
+    executable: string,
+    signal?: AbortSignal,
+): SpawnedBridgeSession {
+    const sessionId = randomUUID();
+    const child = spawn(executable, ["_webrtc-bridge"], {
+        stdio: ["pipe", "pipe", "pipe"],
+    }) as BridgeChild;
 
-        const cleanup = () => {
-            if (closed) return;
-            closed = true;
-            endpoint?.close();
-            channel?.remoteClose("TUI WebRTC dialer closed.");
-            try {
-                writeBridgeFrame(child, KIND_CTRL_IN, Buffer.from(JSON.stringify({ op: "close", sessionId }), "utf8"));
-            } catch {
-                // Ignore close send failure.
-            }
-            try {
-                child.stdin.end();
-                child.kill("SIGTERM");
-                child.unref();
-            } catch {
-                // Ignore kill errors.
-            }
-        };
+    let closed = false;
+    let channel: BridgeDataChannel | undefined;
+    let resolveOffer!: (sdp: string) => void;
+    let rejectOffer!: (error: Error) => void;
+    const offerPromise = new Promise<string>((resolveFn, rejectFn) => {
+        resolveOffer = resolveFn;
+        rejectOffer = rejectFn;
+    });
+    let resolveAnswer!: (sdp: string) => void;
+    let rejectAnswer!: (error: Error) => void;
+    const answerPromise = new Promise<string>((resolveFn, rejectFn) => {
+        resolveAnswer = resolveFn;
+        rejectAnswer = rejectFn;
+    });
+    let resolveOpen!: (ch: Channel) => void;
+    let rejectOpen!: (error: Error) => void;
+    const openPromise = new Promise<Channel>((resolveFn, rejectFn) => {
+        resolveOpen = resolveFn;
+        rejectOpen = rejectFn;
+    });
+    // Prevent unhandled rejection if caller only awaits one branch.
+    offerPromise.catch(() => undefined);
+    answerPromise.catch(() => undefined);
+    openPromise.catch(() => undefined);
 
-        const onAbort = () => {
-            rejectOffer(new Error("TUI WebRTC dial aborted."));
-            rejectOpen(new Error("TUI WebRTC open aborted."));
-            cleanup();
-        };
-        if (input.signal.aborted) {
-            onAbort();
-            throw new Error("TUI WebRTC dial aborted.");
-        }
-        input.signal.addEventListener("abort", onAbort, { once: true });
-
-        let buffer = Buffer.alloc(0);
-        child.stdout.on("data", (chunk: Buffer) => {
-            buffer = Buffer.concat([buffer, chunk]);
-            while (buffer.length >= 4) {
-                const frameLen = buffer.readUInt32BE(0);
-                if (frameLen === 0 || frameLen > MAX_FRAME_BYTES) {
-                    cleanup();
-                    return;
-                }
-                if (buffer.length < 4 + frameLen) break;
-                const kind = buffer[4]!;
-                const payload = buffer.subarray(5, 4 + frameLen);
-                buffer = buffer.subarray(4 + frameLen);
-                if (kind === KIND_CTRL_OUT) {
-                    const event = JSON.parse(payload.toString("utf8")) as {
-                        event: string;
-                        message?: string;
-                        reason?: string;
-                        sdp?: string;
-                        sessionId?: string;
-                    };
-                    if (event.sessionId !== sessionId) continue;
-                    if (event.event === "offer" && event.sdp !== undefined) {
-                        resolveOffer(event.sdp);
-                    } else if (event.event === "open") {
-                        channel = new BridgeDataChannel(
-                            async (data) => {
-                                const idBuf = Buffer.from(sessionId, "utf8");
-                                const header = Buffer.alloc(2);
-                                header.writeUInt16BE(idBuf.length, 0);
-                                writeBridgeFrame(
-                                    child,
-                                    KIND_DATA,
-                                    Buffer.concat([header, idBuf, Buffer.from(data)]),
-                                );
-                            },
-                            cleanup,
-                        );
-                        resolveOpen(channel);
-                    } else if (event.event === "error") {
-                        const err = new Error(event.message ?? "WebRTC bridge error.");
-                        rejectOffer(err);
-                        rejectOpen(err);
-                        cleanup();
-                    } else if (event.event === "closed") {
-                        channel?.remoteClose(event.reason ?? "WebRTC closed.");
-                        cleanup();
-                    }
-                } else if (kind === KIND_DATA && payload.length >= 2) {
-                    const idLen = payload.readUInt16BE(0);
-                    if (payload.length < 2 + idLen) continue;
-                    const frameSession = payload.subarray(2, 2 + idLen).toString("utf8");
-                    if (frameSession !== sessionId) continue;
-                    channel?.deliverIncoming(Uint8Array.from(payload.subarray(2 + idLen)));
-                }
-            }
-        });
-        child.once("error", (error) => {
-            rejectOffer(error);
-            rejectOpen(error);
-            cleanup();
-        });
-        child.once("exit", () => {
-            rejectOffer(new Error("WebRTC bridge exited before offer."));
-            rejectOpen(new Error("WebRTC bridge exited before open."));
-            channel?.remoteClose("WebRTC bridge exited.");
-        });
-
+    const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        signal?.removeEventListener("abort", onAbort);
+        channel?.remoteClose("WebRTC bridge closed.");
         try {
             writeBridgeFrame(
                 child,
                 KIND_CTRL_IN,
-                Buffer.from(
-                    JSON.stringify({
-                        op: "dial",
-                        sessionId,
-                        stunServers: [...(options.stunServers ?? [])],
-                    }),
-                    "utf8",
-                ),
+                Buffer.from(JSON.stringify({ op: "close", sessionId }), "utf8"),
             );
-            const offerSdp = await offerPromise;
-            const { sdp: answerSdp } = await options.signalOffer({
-                ...input,
-                sdp: offerSdp,
-                sessionId,
-            });
+        } catch {
+            // Ignore close send failure.
+        }
+        try {
+            child.stdin.end();
+            child.stdin.destroy();
+            child.stdout.destroy();
+            child.stderr.destroy();
+            child.kill("SIGTERM");
+            child.unref();
+        } catch {
+            // Ignore kill errors.
+        }
+    };
+
+    const failAll = (error: Error) => {
+        rejectOffer(error);
+        rejectAnswer(error);
+        rejectOpen(error);
+        cleanup();
+    };
+
+    const onAbort = () => {
+        failAll(new Error("WebRTC bridge dial aborted."));
+    };
+    if (signal?.aborted) {
+        onAbort();
+    } else {
+        signal?.addEventListener("abort", onAbort, { once: true });
+    }
+
+    let buffer = Buffer.alloc(0);
+    child.stdout.on("data", (chunk: Buffer) => {
+        buffer = Buffer.concat([buffer, chunk]);
+        while (buffer.length >= 4) {
+            const frameLen = buffer.readUInt32BE(0);
+            if (frameLen === 0 || frameLen > MAX_FRAME_BYTES) {
+                cleanup();
+                return;
+            }
+            if (buffer.length < 4 + frameLen) break;
+            const kind = buffer[4]!;
+            const payload = buffer.subarray(5, 4 + frameLen);
+            buffer = buffer.subarray(4 + frameLen);
+            if (kind === KIND_CTRL_OUT) {
+                const event = JSON.parse(payload.toString("utf8")) as {
+                    event: string;
+                    message?: string;
+                    reason?: string;
+                    sdp?: string;
+                    sessionId?: string;
+                };
+                if (event.sessionId !== sessionId) continue;
+                if (event.event === "offer" && event.sdp !== undefined) {
+                    resolveOffer(event.sdp);
+                } else if (event.event === "answer" && event.sdp !== undefined) {
+                    resolveAnswer(event.sdp);
+                } else if (event.event === "open") {
+                    channel = new BridgeDataChannel(
+                        async (data) => {
+                            const idBuf = Buffer.from(sessionId, "utf8");
+                            const header = Buffer.alloc(2);
+                            header.writeUInt16BE(idBuf.length, 0);
+                            writeBridgeFrame(
+                                child,
+                                KIND_DATA,
+                                Buffer.concat([header, idBuf, Buffer.from(data)]),
+                            );
+                        },
+                        cleanup,
+                    );
+                    resolveOpen(channel);
+                } else if (event.event === "error") {
+                    failAll(new Error(event.message ?? "WebRTC bridge error."));
+                } else if (event.event === "closed") {
+                    channel?.remoteClose(event.reason ?? "WebRTC closed.");
+                    cleanup();
+                }
+            } else if (kind === KIND_DATA && payload.length >= 2) {
+                const idLen = payload.readUInt16BE(0);
+                if (payload.length < 2 + idLen) continue;
+                const frameSession = payload.subarray(2, 2 + idLen).toString("utf8");
+                if (frameSession !== sessionId) continue;
+                channel?.deliverIncoming(Uint8Array.from(payload.subarray(2 + idLen)));
+            }
+        }
+    });
+    child.once("error", (error) => failAll(error));
+    child.once("exit", () => {
+        const err = new Error("WebRTC bridge exited before open.");
+        rejectOffer(err);
+        rejectAnswer(err);
+        rejectOpen(err);
+        channel?.remoteClose("WebRTC bridge exited.");
+    });
+
+    return {
+        child,
+        sessionId,
+        offerPromise,
+        answerPromise,
+        openPromise,
+        cleanup,
+    };
+}
+
+/**
+ * Business-agnostic `PeerDirectDialer` backed by `devshell-worker _webrtc-bridge`.
+ * Used by `PeerLinkManager` for unified direct Peer Routes (TUI <-> Worker, CLI <-> Worker, etc.).
+ */
+export function createWorkerBridgePeerDialer(
+    options: WorkerBridgePeerDialerOptions = {},
+): PeerDirectDialer {
+    const executable = resolveWorkerExecutable({
+        homeDirectory: options.homeDirectory,
+        workerExecutable: options.workerExecutable,
+    });
+    return {
+        async createOffer(callOptions): Promise<PeerDialSession> {
+            const session = spawnBridgeSession(executable, callOptions?.signal);
+            const stunServers = [
+                ...(callOptions?.stunServers ?? options.stunServers ?? []),
+            ];
             writeBridgeFrame(
-                child,
+                session.child,
                 KIND_CTRL_IN,
                 Buffer.from(
                     JSON.stringify({
-                        op: "answer",
-                        sdp: answerSdp,
-                        sessionId,
+                        op: "dial",
+                        sessionId: session.sessionId,
+                        stunServers,
                     }),
                     "utf8",
                 ),
             );
-            const openChannel = await openPromise;
-            endpoint = new Endpoint({
-                connectChannel: async () => openChannel,
+            const offerSdp = await session.offerPromise;
+            return {
+                offerSdp,
+                async completeAnswer(answerSdp, signal): Promise<Channel> {
+                    if (signal?.aborted) {
+                        session.cleanup();
+                        throw new Error("WebRTC bridge answer aborted.");
+                    }
+                    const onAbort = () => session.cleanup();
+                    signal?.addEventListener("abort", onAbort, { once: true });
+                    try {
+                        writeBridgeFrame(
+                            session.child,
+                            KIND_CTRL_IN,
+                            Buffer.from(
+                                JSON.stringify({
+                                    op: "answer",
+                                    sdp: answerSdp,
+                                    sessionId: session.sessionId,
+                                }),
+                                "utf8",
+                            ),
+                        );
+                        return await session.openPromise;
+                    } finally {
+                        signal?.removeEventListener("abort", onAbort);
+                    }
+                },
+                abort() {
+                    session.cleanup();
+                },
+            };
+        },
+        async acceptOffer(offerSdp, callOptions): Promise<PeerAcceptSession> {
+            const session = spawnBridgeSession(executable, callOptions?.signal);
+            const stunServers = [
+                ...(callOptions?.stunServers ?? options.stunServers ?? []),
+            ];
+            writeBridgeFrame(
+                session.child,
+                KIND_CTRL_IN,
+                Buffer.from(
+                    JSON.stringify({
+                        op: "offer",
+                        sdp: offerSdp,
+                        sessionId: session.sessionId,
+                        stunServers,
+                    }),
+                    "utf8",
+                ),
+            );
+            const answerSdp = await session.answerPromise;
+            return {
+                answerSdp,
+                async waitOpen(signal): Promise<Channel> {
+                    if (signal?.aborted) {
+                        session.cleanup();
+                        throw new Error("WebRTC bridge accept aborted.");
+                    }
+                    const onAbort = () => session.cleanup();
+                    signal?.addEventListener("abort", onAbort, { once: true });
+                    try {
+                        return await session.openPromise;
+                    } finally {
+                        signal?.removeEventListener("abort", onAbort);
+                    }
+                },
+                abort() {
+                    session.cleanup();
+                },
+            };
+        },
+    };
+}
+
+/**
+ * Unified Endpoint/Route-backed TUI direct terminal dialer.
+ * Delegates signaling, ICE/DTLS establishment, mutual HMAC authentication,
+ * liveness probing, cooldowns, and revocation to `PeerLinkManager`, then opens
+ * the standard `TerminalTransport` directly over the registered Peer Route.
+ */
+export function createPeerRoutedTerminalDialer(
+    options: PeerRoutedTerminalDialerOptions,
+): TuiDirectDialer {
+    const targetHost = options.targetHost ?? options.instance;
+    return async (input) => {
+        const status = await options.peerManager.ensurePeer(targetHost, {
+            allowedPorts: ["terminal"],
+            metadata: {
+                terminalId: input.terminalId,
+                generation: input.generation,
+                takeover: input.takeover,
+                fromSeq: input.fromSeq,
+            },
+            stunServers: options.stunServers,
+            signal: input.signal,
+        });
+        if (status.state !== "active" || !options.endpoint.hasPeer(targetHost)) {
+            throw new Error(
+                status.reason ?? `Direct peer route to ${targetHost} is unavailable.`,
+            );
+        }
+        const transport = createTerminalTransport(options.endpoint, targetHost);
+        return await Promise.race([
+            transport.attach({
+                fromSeq: input.fromSeq,
+                generation: input.generation,
+                takeover: input.takeover,
+                terminalId: input.terminalId,
+            }),
+            new Promise<never>((_resolve, reject) => {
+                if (input.signal.aborted) {
+                    reject(new Error("Peer-routed terminal attach aborted."));
+                    return;
+                }
+                input.signal.addEventListener(
+                    "abort",
+                    () => reject(new Error("Peer-routed terminal attach aborted.")),
+                    { once: true },
+                );
+            }),
+        ]);
+    };
+}
+
+/**
+ * Legacy-compatible TUI direct terminal dialer backed by `devshell-worker _webrtc-bridge`
+ * and `terminal.directOffer`, now reusing `createWorkerBridgePeerDialer` and
+ * `Endpoint.registerPeerChannel` instead of duplicating bridge framing.
+ */
+export function createTuiWebRtcDialer(
+    options: TuiWebRtcDialerOptions,
+): TuiDirectDialer {
+    const peerDialer = createWorkerBridgePeerDialer({
+        homeDirectory: options.homeDirectory,
+        stunServers: options.stunServers,
+        workerExecutable: options.workerExecutable,
+    });
+    return async (input) => {
+        const sessionId = randomUUID();
+        const dialSession = await peerDialer.createOffer({
+            stunServers: options.stunServers,
+            signal: input.signal,
+        });
+        let endpoint: Endpoint | undefined;
+        try {
+            const { sdp: answerSdp } = await options.signalOffer({
+                ...input,
+                sdp: dialSession.offerSdp,
+                sessionId,
+            });
+            const openChannel = await dialSession.completeAnswer(
+                answerSdp,
+                input.signal,
+            );
+            endpoint = new Endpoint();
+            await endpoint.registerPeerChannel(options.instance, openChannel, {
+                role: "opener",
             });
             const transport = createTerminalTransport(endpoint, options.instance);
             const attachment = await Promise.race([
@@ -287,13 +483,12 @@ export function createTuiWebRtcDialer(
                     );
                 }),
             ]);
-            input.signal.removeEventListener("abort", onAbort);
-
             return {
                 ack: (identity, throughSeq) => attachment.ack(identity, throughSeq),
                 close: () => {
                     attachment.close();
-                    cleanup();
+                    endpoint?.close();
+                    dialSession.abort();
                 },
                 next: () => attachment.next(),
                 ...(attachment.sendControl === undefined
@@ -307,8 +502,8 @@ export function createTuiWebRtcDialer(
                     attachment.sendResize(cols, rows, command),
             };
         } catch (error) {
-            input.signal.removeEventListener("abort", onAbort);
-            cleanup();
+            endpoint?.close();
+            dialSession.abort(error instanceof Error ? error : new Error(String(error)));
             throw error;
         }
     };
@@ -325,13 +520,17 @@ function resolveWorkerExecutable(options: {
     homeDirectory?: string;
     workerExecutable?: string;
 }): string {
-    if (options.workerExecutable !== undefined) return options.workerExecutable;
-    const binaryName = process.platform === "win32" ? "devshell-worker.exe" : "devshell-worker";
-    const candidates = [
-        resolve(options.homeDirectory ?? homedir(), ".devshell", "bin", binaryName),
-        resolve(process.cwd(), "target", "debug", binaryName),
-        resolve(process.cwd(), "target", "release", binaryName),
-    ];
+    const candidates: string[] = [];
+    if (options.workerExecutable !== undefined && options.workerExecutable.length > 0) {
+        candidates.push(options.workerExecutable);
+    }
+    const envBin = process.env.DEVSHELL_WORKER_BIN?.trim();
+    if (envBin !== undefined && envBin.length > 0) {
+        candidates.push(envBin);
+    }
+    const home = options.homeDirectory ?? homedir();
+    const ext = process.platform === "win32" ? ".exe" : "";
+    candidates.push(resolve(home, ".devshell", "bin", `devshell-worker${ext}`));
     for (const candidate of candidates) {
         try {
             accessSync(candidate, constants.X_OK);
@@ -340,5 +539,5 @@ function resolveWorkerExecutable(options: {
             // Try next candidate.
         }
     }
-    return binaryName;
+    return `devshell-worker${ext}`;
 }

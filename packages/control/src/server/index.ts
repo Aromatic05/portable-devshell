@@ -29,6 +29,7 @@ import type {
 import { createOperationalOverviewRuntime } from "../overview/index.js";
 import { OperationalOverviewInstanceCollector } from "../overview/Public.js";
 import { ControlRouteRegistry } from "./Route.js";
+import { PeerCoordinator } from "./peer/index.js";
 import { ControlHttpServer } from "./http/index.js";
 import type { ControlHttpLease } from "./http/Api.js";
 import type { McpControlModule } from "./mcp/Module.js";
@@ -80,6 +81,7 @@ export class ControlServer {
     readonly #config: ControlServerConfig;
     readonly #readConfig: () => ControlConfig;
     readonly #extensionRoutes: ControlExtensionRouteService;
+    readonly #peer: PeerCoordinator;
     readonly #internalControlEndpoint: Endpoint;
     readonly #mcp: McpControlModule;
     readonly #http: ControlHttpServer;
@@ -107,6 +109,7 @@ export class ControlServer {
         this.#reverseCredentials = options.reverse.credentials;
         this.#reverseDirectHost = options.reverse.directHost;
         this.#reverseIngress = options.reverse.ingress;
+        this.#peer = new PeerCoordinator();
 
         this.#extensionRoutes = new ControlExtensionRouteService(options.extensions);
         const tuiPages = new TuiExtensionPageService(options.extensions);
@@ -178,6 +181,7 @@ export class ControlServer {
                 instances: options.instances,
                 oauthApprovals: () => options.mcp.oauthApprovals,
             }),
+            peer: this.#peer,
             restart: options.restart,
             reverse: this.#reverseCredentials,
             ...(options.extensionSandbox === false ? { sandboxEnabled: false } : {}),

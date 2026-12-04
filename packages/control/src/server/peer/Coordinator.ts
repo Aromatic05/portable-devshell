@@ -1,0 +1,461 @@
+import { randomBytes, randomUUID } from "node:crypto";
+
+import type { Host, PeerGrant, PortName } from "@portable-devshell/shared";
+
+export type PeerNodeKind = "worker" | "tui" | "cli" | "web";
+
+export interface PeerNodeEntry {
+    readonly host: Host;
+    readonly kind: PeerNodeKind;
+    readonly instance?: string;
+    readonly capabilities: readonly string[];
+    readonly connectedAt: number;
+    acceptOffer?(
+        grant: PeerGrant,
+        offerSdp: string,
+        signal?: AbortSignal,
+    ): Promise<{ readonly answerSdp: string }>;
+    revokeGrant?(grantId: string, reason: string): Promise<void> | void;
+}
+
+export type PeerPolicyDecision =
+    | {
+          readonly allowed: true;
+          readonly allowedPorts: readonly PortName[];
+          readonly ttlMs?: number;
+          readonly metadata?: Readonly<Record<string, unknown>>;
+      }
+    | {
+          readonly allowed: false;
+          readonly reason: string;
+      };
+
+export type PeerPolicyEvaluator = (input: {
+    readonly initiator: PeerNodeEntry;
+    readonly target: PeerNodeEntry;
+    readonly requestedPorts: readonly PortName[];
+    readonly metadata?: Readonly<Record<string, unknown>>;
+}) => Promise<PeerPolicyDecision> | PeerPolicyDecision;
+
+export interface PeerAuditEvent {
+    readonly event:
+        | "peer.grant.issued"
+        | "peer.grant.denied"
+        | "peer.grant.revoked"
+        | "peer.gateway.forwarded"
+        | "peer.gateway.denied";
+    readonly timestamp: string;
+    readonly grantId?: string;
+    readonly initiatorHost: Host;
+    readonly targetHost: Host;
+    readonly ports?: readonly PortName[];
+    readonly reason?: string;
+}
+
+export interface PeerOfferRequest {
+    readonly initiatorHost: Host;
+    readonly targetHost: Host;
+    readonly allowedPorts: readonly PortName[];
+    readonly offerSdp: string;
+    readonly metadata?: Readonly<Record<string, unknown>>;
+    readonly signal?: AbortSignal;
+}
+
+export interface PeerOfferResponse {
+    readonly grant: PeerGrant;
+    readonly answerSdp: string;
+}
+
+export interface PeerDiscoveryInfo {
+    readonly host: Host;
+    readonly online: boolean;
+    readonly kind?: PeerNodeKind;
+    readonly instance?: string;
+    readonly peerDirect: boolean;
+}
+
+export interface PeerCoordinatorOptions {
+    readonly defaultTtlMs?: number;
+    readonly policy?: PeerPolicyEvaluator;
+    readonly onAudit?: (event: PeerAuditEvent) => void;
+    readonly now?: () => number;
+}
+
+const DEFAULT_GRANT_TTL_MS = 10 * 60_000;
+const CLIENT_ALLOWED_DIRECT_PORTS = new Set<PortName>(["terminal"]);
+const WORKER_ALLOWED_DIRECT_PORTS = new Set<PortName>([
+    "artifact",
+    "terminal",
+    "network",
+    "peer",
+]);
+
+export function defaultPeerPolicy(input: {
+    readonly initiator: PeerNodeEntry;
+    readonly target: PeerNodeEntry;
+    readonly requestedPorts: readonly PortName[];
+    readonly metadata?: Readonly<Record<string, unknown>>;
+}): PeerPolicyDecision {
+    if (input.requestedPorts.length === 0) {
+        return { allowed: false, reason: "At least one port must be requested." };
+    }
+    if (input.target.kind !== "worker") {
+        return {
+            allowed: false,
+            reason: `Direct peer target ${input.target.host} (${input.target.kind}) is not a worker.`,
+        };
+    }
+    const allowlist =
+        input.initiator.kind === "worker"
+            ? WORKER_ALLOWED_DIRECT_PORTS
+            : CLIENT_ALLOWED_DIRECT_PORTS;
+    const denied = input.requestedPorts.filter((port) => !allowlist.has(port));
+    if (denied.length > 0) {
+        return {
+            allowed: false,
+            reason: `Peer policy denies port(s) [${denied.join(", ")}] from ${input.initiator.kind} to ${input.target.kind}.`,
+        };
+    }
+    return {
+        allowed: true,
+        allowedPorts: [...new Set(input.requestedPorts)],
+        ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
+    };
+}
+
+export class PeerCoordinator {
+    readonly #nodes = new Map<Host, PeerNodeEntry>();
+    readonly #grants = new Map<string, PeerGrant>();
+    readonly #inflightPairs = new Map<string, Host>();
+    readonly #audit: PeerAuditEvent[] = [];
+    readonly #defaultTtlMs: number;
+    readonly #policy: PeerPolicyEvaluator;
+    readonly #onAudit?: (event: PeerAuditEvent) => void;
+    readonly #now: () => number;
+
+    constructor(options: PeerCoordinatorOptions = {}) {
+        this.#defaultTtlMs = options.defaultTtlMs ?? DEFAULT_GRANT_TTL_MS;
+        this.#policy = options.policy ?? defaultPeerPolicy;
+        this.#onAudit = options.onAudit;
+        this.#now = options.now ?? (() => Date.now());
+    }
+
+    registerNode(entry: Omit<PeerNodeEntry, "connectedAt"> & { connectedAt?: number }): () => void {
+        const record: PeerNodeEntry = {
+            ...entry,
+            connectedAt: entry.connectedAt ?? this.#now(),
+        };
+        this.#nodes.set(record.host, record);
+        return () => {
+            if (this.#nodes.get(record.host) === record) {
+                this.unregisterNode(record.host, "Peer node disconnected.");
+            }
+        };
+    }
+
+    unregisterNode(host: Host, reason = "Peer node unregistered."): void {
+        this.#nodes.delete(host);
+        this.revokeByHost(host, reason);
+    }
+
+    node(host: Host): PeerNodeEntry | undefined {
+        return this.#nodes.get(host);
+    }
+
+    discover(targetHost: Host): PeerDiscoveryInfo {
+        const node = this.#nodes.get(targetHost);
+        if (node === undefined) {
+            return { host: targetHost, online: false, peerDirect: false };
+        }
+        return {
+            host: node.host,
+            online: true,
+            kind: node.kind,
+            ...(node.instance === undefined ? {} : { instance: node.instance }),
+            peerDirect:
+                node.capabilities.includes("peer_direct") &&
+                node.acceptOffer !== undefined,
+        };
+    }
+
+    listNodes(): readonly PeerDiscoveryInfo[] {
+        return [...this.#nodes.values()].map((node) => this.discover(node.host));
+    }
+
+    activeGrants(host?: Host): readonly PeerGrant[] {
+        this.#pruneExpired();
+        const grants = [...this.#grants.values()];
+        if (host === undefined) return grants;
+        return grants.filter(
+            (g) => g.initiatorHost === host || g.targetHost === host,
+        );
+    }
+
+    auditLog(): readonly PeerAuditEvent[] {
+        return [...this.#audit];
+    }
+
+    async exchangeOffer(request: PeerOfferRequest): Promise<PeerOfferResponse> {
+        this.#pruneExpired();
+        if (request.initiatorHost === request.targetHost) {
+            throw new Error("Cannot establish a direct peer route to self.");
+        }
+        if (request.offerSdp.trim().length === 0) {
+            throw new Error("Offer SDP must be non-empty.");
+        }
+        const initiator = this.#nodes.get(request.initiatorHost);
+        if (initiator === undefined) {
+            this.#recordAudit({
+                event: "peer.grant.denied",
+                initiatorHost: request.initiatorHost,
+                targetHost: request.targetHost,
+                ports: request.allowedPorts,
+                reason: `Initiator ${request.initiatorHost} is not registered.`,
+            });
+            throw new Error(`Initiator host ${request.initiatorHost} is not registered.`);
+        }
+        const target = this.#nodes.get(request.targetHost);
+        if (target === undefined) {
+            this.#recordAudit({
+                event: "peer.grant.denied",
+                initiatorHost: request.initiatorHost,
+                targetHost: request.targetHost,
+                ports: request.allowedPorts,
+                reason: `Target ${request.targetHost} is offline.`,
+            });
+            throw new Error(`Target host ${request.targetHost} is offline.`);
+        }
+        if (
+            !target.capabilities.includes("peer_direct") ||
+            target.acceptOffer === undefined
+        ) {
+            this.#recordAudit({
+                event: "peer.grant.denied",
+                initiatorHost: request.initiatorHost,
+                targetHost: request.targetHost,
+                ports: request.allowedPorts,
+                reason: `Target ${request.targetHost} does not support peer_direct.`,
+            });
+            throw new Error(
+                `Target host ${request.targetHost} does not support direct peer links.`,
+            );
+        }
+
+        const decision = await this.#policy({
+            initiator,
+            target,
+            requestedPorts: request.allowedPorts,
+            metadata: request.metadata,
+        });
+        if (!decision.allowed) {
+            this.#recordAudit({
+                event: "peer.grant.denied",
+                initiatorHost: request.initiatorHost,
+                targetHost: request.targetHost,
+                ports: request.allowedPorts,
+                reason: decision.reason,
+            });
+            throw new Error(decision.reason);
+        }
+
+        // Deterministic glare arbitration for simultaneous bi-directional offers.
+        const key = canonicalPairKey(request.initiatorHost, request.targetHost);
+        const existingInitiator = this.#inflightPairs.get(key);
+        if (
+            existingInitiator !== undefined &&
+            existingInitiator !== request.initiatorHost &&
+            request.initiatorHost > request.targetHost
+        ) {
+            throw new Error(
+                `Peer glare conflict: ${existingInitiator} is the elected initiator for pair ${key}.`,
+            );
+        }
+
+        this.#inflightPairs.set(key, request.initiatorHost);
+        try {
+            const grant: PeerGrant = {
+                grantId: randomUUID(),
+                initiatorHost: request.initiatorHost,
+                targetHost: request.targetHost,
+                allowedPorts: [...decision.allowedPorts],
+                expiresAt: this.#now() + (decision.ttlMs ?? this.#defaultTtlMs),
+                sessionSecret: randomBytes(32).toString("base64url"),
+                ...(decision.metadata === undefined
+                    ? {}
+                    : { metadata: decision.metadata }),
+            };
+            const accepted = await target.acceptOffer(
+                grant,
+                request.offerSdp,
+                request.signal,
+            );
+            this.#grants.set(grant.grantId, grant);
+            this.#recordAudit({
+                event: "peer.grant.issued",
+                grantId: grant.grantId,
+                initiatorHost: grant.initiatorHost,
+                targetHost: grant.targetHost,
+                ports: grant.allowedPorts,
+            });
+            return { grant, answerSdp: accepted.answerSdp };
+        } finally {
+            if (this.#inflightPairs.get(key) === request.initiatorHost) {
+                this.#inflightPairs.delete(key);
+            }
+        }
+    }
+
+    revokeGrant(grantId: string, reason = "Revoked by Control."): boolean {
+        const grant = this.#grants.get(grantId);
+        if (grant === undefined) return false;
+        this.#grants.delete(grantId);
+        this.#notifyRevoked(grant, reason);
+        return true;
+    }
+
+    revokeByHost(host: Host, reason = "Peer host disconnected."): number {
+        let count = 0;
+        for (const [grantId, grant] of [...this.#grants]) {
+            if (grant.initiatorHost === host || grant.targetHost === host) {
+                this.#grants.delete(grantId);
+                this.#notifyRevoked(grant, reason);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    revokeWhere(
+        predicate: (grant: PeerGrant) => boolean,
+        reason = "Peer grant invalidated.",
+    ): number {
+        let count = 0;
+        for (const [grantId, grant] of [...this.#grants]) {
+            if (predicate(grant)) {
+                this.#grants.delete(grantId);
+                this.#notifyRevoked(grant, reason);
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * Authorizes Control Gateway fallback forwarding between two hosts for a
+     * destination port using the same policy boundary as direct peer links.
+     */
+    async authorizeGatewayForward(
+        sourceHost: Host,
+        destHost: Host,
+        destPort: PortName,
+    ): Promise<{ readonly allowed: boolean; readonly reason?: string }> {
+        this.#pruneExpired();
+        // 1. If an active grant already covers (sourceHost <-> destHost, destPort), allow.
+        for (const grant of this.#grants.values()) {
+            const matchesPair =
+                (grant.initiatorHost === sourceHost && grant.targetHost === destHost) ||
+                (grant.initiatorHost === destHost && grant.targetHost === sourceHost);
+            if (matchesPair && grant.allowedPorts.includes(destPort)) {
+                this.#recordAudit({
+                    event: "peer.gateway.forwarded",
+                    grantId: grant.grantId,
+                    initiatorHost: sourceHost,
+                    targetHost: destHost,
+                    ports: [destPort],
+                });
+                return { allowed: true };
+            }
+        }
+        // 2. Otherwise evaluate policy dynamically for initial gateway fallback before upgrade.
+        const initiator = this.#nodes.get(sourceHost);
+        const target = this.#nodes.get(destHost);
+        if (initiator === undefined || target === undefined) {
+            const reason =
+                initiator === undefined
+                    ? `Source host ${sourceHost} is not registered.`
+                    : `Destination host ${destHost} is offline.`;
+            this.#recordAudit({
+                event: "peer.gateway.denied",
+                initiatorHost: sourceHost,
+                targetHost: destHost,
+                ports: [destPort],
+                reason,
+            });
+            return { allowed: false, reason };
+        }
+        const decision = await this.#policy({
+            initiator,
+            target,
+            requestedPorts: [destPort],
+        });
+        if (!decision.allowed) {
+            this.#recordAudit({
+                event: "peer.gateway.denied",
+                initiatorHost: sourceHost,
+                targetHost: destHost,
+                ports: [destPort],
+                reason: decision.reason,
+            });
+            return { allowed: false, reason: decision.reason };
+        }
+        this.#recordAudit({
+            event: "peer.gateway.forwarded",
+            initiatorHost: sourceHost,
+            targetHost: destHost,
+            ports: [destPort],
+        });
+        return { allowed: true };
+    }
+
+    #notifyRevoked(grant: PeerGrant, reason: string): void {
+        this.#recordAudit({
+            event: "peer.grant.revoked",
+            grantId: grant.grantId,
+            initiatorHost: grant.initiatorHost,
+            targetHost: grant.targetHost,
+            ports: grant.allowedPorts,
+            reason,
+        });
+        for (const host of [grant.initiatorHost, grant.targetHost]) {
+            const node = this.#nodes.get(host);
+            if (node?.revokeGrant !== undefined) {
+                try {
+                    const result = node.revokeGrant(grant.grantId, reason);
+                    if (result instanceof Promise) {
+                        void result.catch(() => undefined);
+                    }
+                } catch {
+                    // Best-effort notification.
+                }
+            }
+        }
+    }
+
+    #pruneExpired(): void {
+        const now = this.#now();
+        for (const [grantId, grant] of [...this.#grants]) {
+            if (now >= grant.expiresAt) {
+                this.#grants.delete(grantId);
+                this.#notifyRevoked(grant, "Peer grant expired.");
+            }
+        }
+    }
+
+    #recordAudit(
+        event: Omit<PeerAuditEvent, "timestamp">,
+    ): void {
+        const record: PeerAuditEvent = {
+            ...event,
+            timestamp: new Date(this.#now()).toISOString(),
+        };
+        this.#audit.push(record);
+        if (this.#audit.length > 500) {
+            this.#audit.splice(0, this.#audit.length - 500);
+        }
+        this.#onAudit?.(record);
+    }
+}
+
+export function canonicalPairKey(left: Host, right: Host): string {
+    return left < right ? `${left}\u0000${right}` : `${right}\u0000${left}`;
+}

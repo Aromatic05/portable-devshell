@@ -78,6 +78,12 @@ fn route_rpc(
     if port == "transport" && method == "transport.peer.promote" {
         return RpcResponse::success(id, serde_json::json!({ "promoted": true }));
     }
+    if port == "transport" && method == "transport.peer.ping" {
+        return RpcResponse::success(
+            id,
+            serde_json::json!({ "pong": true, "ts": super::peer::now_epoch_ms() }),
+        );
+    }
     if router.is_control_method(&method) {
         if control_port(&method) != port {
             return RpcResponse::failure(

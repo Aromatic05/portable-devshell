@@ -145,6 +145,12 @@ impl DirectChannelSender {
             .map_err(|_| "WebRTC direct session closed".to_string())
     }
 
+    pub fn accept_answer(&self, answer_sdp: String) -> Result<(), String> {
+        self.tx
+            .send(SessionMsg::AcceptAnswer(answer_sdp))
+            .map_err(|_| "WebRTC direct session closed".to_string())
+    }
+
     pub fn close(&self) {
         let _ = self.tx.send(SessionMsg::Close);
     }
@@ -263,6 +269,47 @@ pub fn accept_offer_in_process(
         sink.on_closed(reason);
     });
     Ok((answer_sdp, DirectChannelHandle { sender, rx: event_rx }))
+}
+
+pub fn dial_in_process(
+    stun_servers: &[String],
+    include_interfaces: &[String],
+    exclude_interfaces: &[String],
+) -> Result<(String, DirectChannelHandle), String> {
+    let current = ACTIVE_IN_PROCESS_SESSIONS.fetch_add(1, Ordering::AcqRel);
+    if current as usize >= MAX_IN_PROCESS_SESSIONS {
+        ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+        return Err("maximum concurrent direct WebRTC sessions reached".to_string());
+    }
+    let prepared = prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces);
+    let (mut rtc, bound_sockets) = match prepared {
+        Ok(pair) => pair,
+        Err(err) => {
+            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+            return Err(err);
+        }
+    };
+    let mut change = rtc.sdp_api();
+    let cid = change.add_channel(RPC_CHANNEL_LABEL.to_string());
+    let (offer, pending) = match change.apply() {
+        Some(pair) => pair,
+        None => {
+            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+            return Err("failed to create WebRTC SDP offer".to_string());
+        }
+    };
+    let offer_sdp = offer.to_sdp_string();
+
+    let (tx, rx) = mpsc::channel::<SessionMsg>();
+    let (event_tx, event_rx) = mpsc::channel::<DirectChannelEvent>();
+    let sender = DirectChannelSender { tx: tx.clone() };
+    let sink = SessionSink::InProcess { tx: event_tx };
+    thread::spawn(move || {
+        let reason = run_rtc_session(rtc, bound_sockets, Some(pending), Some(cid), tx, rx, &sink);
+        ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+        sink.on_closed(reason);
+    });
+    Ok((offer_sdp, DirectChannelHandle { sender, rx: event_rx }))
 }
 
 struct SessionHandle {
