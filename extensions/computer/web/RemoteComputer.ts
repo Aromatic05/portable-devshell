@@ -141,6 +141,7 @@ export class RemoteComputer {
             const webrtcDecoder = new WireDecoder();
 
             const fallbackToRelay = () => {
+                window.clearTimeout(connectTimeout);
                 const wasActive = webrtcActive;
                 webrtcActive = false;
                 this.closeWebRtc();
@@ -148,6 +149,11 @@ export class RemoteComputer {
                     void startRelay();
                 }
             };
+            const connectTimeout = window.setTimeout(() => {
+                if (!webrtcActive && !controller.signal.aborted) {
+                    this.closeWebRtc();
+                }
+            }, 5_000);
 
             dc.onmessage = (event) => {
                 if (controller.signal.aborted) return;
@@ -161,6 +167,7 @@ export class RemoteComputer {
                 for (const record of webrtcDecoder.push(bytes)) {
                     if (record.kind === WireKind.frame) {
                         if (!webrtcActive) {
+                            window.clearTimeout(connectTimeout);
                             webrtcActive = true;
                             onLinkChange?.("webrtc");
                             relayController?.abort();

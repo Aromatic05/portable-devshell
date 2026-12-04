@@ -237,6 +237,12 @@ async fn dispatch_op(
                     Arc::new(move || notify.notify_one()),
                 )
                 .await?;
+            let fps = obj
+                .get("fps")
+                .and_then(Value::as_u64)
+                .unwrap_or(10)
+                .clamp(1, 30);
+            ensure_cast_loop(state, writer, fps).await;
             Ok(json!({ "viewerId": viewer_id, "sdp": answer_sdp }))
         }
         "webrtcClose" => {
@@ -270,77 +276,81 @@ async fn dispatch_op(
                 .and_then(Value::as_u64)
                 .unwrap_or(10)
                 .clamp(1, 30);
-            let frame_period = Duration::from_millis((1000 / fps).max(33));
             let scale = state.backend.primary_display_scale().await;
-            state.cast_credits.store(2, Ordering::SeqCst);
-            state.cast_ack_seen.store(false, Ordering::SeqCst);
-            state.backend.on_cast_start(fps).await;
-            let casting_flag = Arc::clone(&state.casting);
-            let relay_flag = Arc::clone(&state.cast_relay);
-            let webrtc_ref = Arc::clone(&state.webrtc);
-            let backend_ref = Arc::clone(&state.backend);
-            let out_writer = Arc::clone(writer);
-            let credits = Arc::clone(&state.cast_credits);
-            let credit_notify = Arc::clone(&state.cast_credit_notify);
-            let ack_seen = Arc::clone(&state.cast_ack_seen);
-            let handle = tokio::spawn(async move {
-                let mut interval = tokio::time::interval(frame_period);
-                interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                while casting_flag.load(Ordering::SeqCst) {
-                    interval.tick().await;
-                    // Credit-based backpressure applies to the tunneled stdout relay path;
-                    // WebRTC viewers manage their own bounded 2-frame channel without blocking on WSS castAck.
-                    while casting_flag.load(Ordering::SeqCst) && relay_flag.load(Ordering::SeqCst) {
-                        let cur = credits.load(Ordering::SeqCst);
-                        if cur > 0 {
-                            if credits
-                                .compare_exchange(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst)
-                                .is_ok()
-                            {
-                                break;
-                            }
-                            continue;
-                        }
-                        let wait_ms = if ack_seen.load(Ordering::Relaxed) { 1500 } else { 400 };
-                        let timed_out = tokio::time::timeout(
-                            Duration::from_millis(wait_ms),
-                            credit_notify.notified(),
-                        )
-                        .await
-                        .is_err();
-                        if timed_out {
-                            // Watchdog refill: prevents deadlock with legacy clients that don't send castAck.
-                            break;
-                        }
-                    }
-                    if !casting_flag.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    if let Some((w, h, frame_scale, jpeg)) = backend_ref.capture_cast_frame().await {
-                        if let Ok(packet) =
-                            encode_frame(w, h, frame_scale, FRAME_ENCODING_JPEG, &jpeg)
-                        {
-                            webrtc_ref.broadcast_frame(&packet).await;
-                            if relay_flag.load(Ordering::SeqCst) {
-                                let mut locked = out_writer.lock().await;
-                                if write_packet(&mut *locked, &packet).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                    } else {
-                        // No frame sent; refund the consumed credit.
-                        let _ = credits.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
-                            Some((c + 1).min(2))
-                        });
-                    }
-                }
-            });
-            *state.cast_task.lock().await = Some(handle);
+            spawn_cast_loop(state, writer, fps).await;
             Ok(json!({ "enabled": true, "fps": fps, "scale": scale, "acked": true }))
         }
         other => Err(format!("unknown computer helper op: {other}")),
     }
+}
+
+async fn ensure_cast_loop(state: &Arc<HelperState>, writer: &Arc<Mutex<Stdout>>, fps: u64) {
+    if !state.casting.swap(true, Ordering::SeqCst) {
+        spawn_cast_loop(state, writer, fps).await;
+    }
+}
+
+async fn spawn_cast_loop(state: &Arc<HelperState>, writer: &Arc<Mutex<Stdout>>, fps: u64) {
+    let frame_period = Duration::from_millis((1000 / fps).max(33));
+    state.cast_credits.store(2, Ordering::SeqCst);
+    state.cast_ack_seen.store(false, Ordering::SeqCst);
+    state.backend.on_cast_start(fps).await;
+    let casting_flag = Arc::clone(&state.casting);
+    let relay_flag = Arc::clone(&state.cast_relay);
+    let webrtc_ref = Arc::clone(&state.webrtc);
+    let backend_ref = Arc::clone(&state.backend);
+    let out_writer = Arc::clone(writer);
+    let credits = Arc::clone(&state.cast_credits);
+    let credit_notify = Arc::clone(&state.cast_credit_notify);
+    let ack_seen = Arc::clone(&state.cast_ack_seen);
+    let handle = tokio::spawn(async move {
+        let mut interval = tokio::time::interval(frame_period);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        while casting_flag.load(Ordering::SeqCst) {
+            interval.tick().await;
+            while casting_flag.load(Ordering::SeqCst) && relay_flag.load(Ordering::SeqCst) {
+                let cur = credits.load(Ordering::SeqCst);
+                if cur > 0 {
+                    if credits
+                        .compare_exchange(cur, cur - 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                let wait_ms = if ack_seen.load(Ordering::Relaxed) { 1500 } else { 400 };
+                let timed_out = tokio::time::timeout(
+                    Duration::from_millis(wait_ms),
+                    credit_notify.notified(),
+                )
+                .await
+                .is_err();
+                if timed_out {
+                    break;
+                }
+            }
+            if !casting_flag.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Some((w, h, frame_scale, jpeg)) = backend_ref.capture_cast_frame().await {
+                if let Ok(packet) = encode_frame(w, h, frame_scale, FRAME_ENCODING_JPEG, &jpeg) {
+                    webrtc_ref.broadcast_frame(&packet).await;
+                    if relay_flag.load(Ordering::SeqCst) {
+                        let mut locked = out_writer.lock().await;
+                        if write_packet(&mut *locked, &packet).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            } else if relay_flag.load(Ordering::SeqCst) {
+                let _ = credits.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
+                    Some((c + 1).min(2))
+                });
+            }
+        }
+    });
+    *state.cast_task.lock().await = Some(handle);
 }
 
 #[tokio::main]
