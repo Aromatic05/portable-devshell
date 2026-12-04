@@ -19,7 +19,8 @@ use crate::capability::rpc::{codec, error::RpcError};
 use crate::transport::endpoint::channel::LocalIpcStream;
 use crate::transport::envelope::{self, Address, Envelope, EnvelopeDecoder};
 use crate::transport::frame::{
-    FRAME_MAX_DATA_SIZE, Frame, FrameDecoder, RESET_UNSUPPORTED_SERVICE, encode_frame,
+    Frame, FrameDecoder, FrameEvent, FrameProtocol, FrameRole, RESET_UNSUPPORTED_SERVICE,
+    encode_frame,
 };
 use crate::transport::packet::{Packet, StreamError, StreamPacket};
 use crate::transport::webrtc_bridge::{
@@ -241,27 +242,158 @@ impl Utf8StreamDecoder {
 }
 
 struct DirectStreamOut {
-    sender: DirectChannelSender,
-    frame_stream_id: u32,
+    framed: Arc<FramedDirectLink>,
     local: Address,
     remote: Address,
     stream_id: String,
     next_seq: Mutex<u64>,
 }
 
-impl DirectStreamOut {
-    fn send_envelope_bytes(&self, bytes: &[u8]) -> Result<(), String> {
-        for chunk in bytes.chunks(FRAME_MAX_DATA_SIZE) {
-            let framed = encode_frame(&Frame::Data {
-                stream_id: self.frame_stream_id,
-                data: chunk.to_vec(),
-            })?;
-            self.sender.send(framed)?;
+struct FramedDirectState {
+    protocol: FrameProtocol,
+    stream_id: Option<u32>,
+    closed: bool,
+}
+
+/// Thread-safe wrapper around the standard Rust `FrameProtocol` state machine.
+/// Enforces peer receive-window send credits on outbound writes and blocks on
+/// a condition variable until `Frame::Window` replenishes credit.
+struct FramedDirectLink {
+    sender: DirectChannelSender,
+    state: Mutex<FramedDirectState>,
+    credit_cv: Condvar,
+}
+
+impl FramedDirectLink {
+    fn new(sender: DirectChannelSender) -> Self {
+        Self {
+            sender,
+            state: Mutex::new(FramedDirectState {
+                protocol: FrameProtocol::new(FrameRole::Acceptor),
+                stream_id: None,
+                closed: false,
+            }),
+            credit_cv: Condvar::new(),
+        }
+    }
+
+    fn accept_frame(
+        &self,
+        frame: Frame,
+        envelope_decoder: &mut EnvelopeDecoder,
+    ) -> Result<Vec<Envelope>, String> {
+        let mut envelopes = Vec::new();
+        let mut outbound_ctrl: Vec<Frame> = Vec::new();
+        let mut wake_credit = false;
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .map_err(|_| "framed direct link lock poisoned".to_string())?;
+            if matches!(frame, Frame::Window { .. }) {
+                wake_credit = true;
+            }
+            match guard.protocol.accept_frame(frame)? {
+                Some(FrameEvent::Open {
+                    stream_id, service, ..
+                }) => {
+                    if service != ENVELOPE_SERVICE || guard.stream_id.is_some() {
+                        let reset = guard.protocol.reject_open(
+                            stream_id,
+                            RESET_UNSUPPORTED_SERVICE,
+                            "Unsupported direct frame service.".to_string(),
+                        )?;
+                        outbound_ctrl.push(reset);
+                        guard.closed = true;
+                        self.credit_cv.notify_all();
+                        drop(guard);
+                        for f in outbound_ctrl {
+                            if let Ok(encoded) = encode_frame(&f) {
+                                let _ = self.sender.send(encoded);
+                            }
+                        }
+                        return Err("Unsupported direct frame service.".to_string());
+                    }
+                    let win = guard.protocol.accept_open(stream_id, RECEIVE_WINDOW)?;
+                    guard.stream_id = Some(stream_id);
+                    outbound_ctrl.push(win);
+                    wake_credit = true;
+                }
+                Some(FrameEvent::Data { stream_id }) => {
+                    while let Some(chunk) = guard.protocol.read_data(stream_id)? {
+                        let len = u32::try_from(chunk.len())
+                            .map_err(|_| "frame chunk exceeds u32".to_string())?;
+                        if let Some(win) = guard.protocol.consume(stream_id, len)? {
+                            outbound_ctrl.push(win);
+                        }
+                        envelopes.extend(envelope_decoder.push(&chunk)?);
+                    }
+                }
+                Some(FrameEvent::Fin { .. }) | Some(FrameEvent::Reset { .. }) => {
+                    guard.closed = true;
+                    self.credit_cv.notify_all();
+                    return Err("Direct frame stream closed by peer.".to_string());
+                }
+                None => {}
+            }
+        }
+        if wake_credit {
+            self.credit_cv.notify_all();
+        }
+        for f in outbound_ctrl {
+            let encoded = encode_frame(&f)?;
+            self.sender.send(encoded)?;
+        }
+        Ok(envelopes)
+    }
+
+    fn send_envelope_bytes(&self, bytes: &[u8], stop: &AtomicBool) -> Result<(), String> {
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let frame_to_send = {
+                let mut guard = self
+                    .state
+                    .lock()
+                    .map_err(|_| "framed direct link lock poisoned".to_string())?;
+                loop {
+                    if guard.closed || stop.load(Ordering::Acquire) {
+                        return Err("Direct frame link closed.".to_string());
+                    }
+                    let Some(stream_id) = guard.stream_id else {
+                        return Err("Direct frame stream not open.".to_string());
+                    };
+                    match guard.protocol.next_data_frame(stream_id, &bytes[offset..])? {
+                        Some((written, frame)) => {
+                            offset += written;
+                            break frame;
+                        }
+                        None => {
+                            let (next, _) = self
+                                .credit_cv
+                                .wait_timeout(guard, Duration::from_millis(100))
+                                .map_err(|_| "framed direct link condvar poisoned".to_string())?;
+                            guard = next;
+                        }
+                    }
+                }
+            };
+            let encoded = encode_frame(&frame_to_send)?;
+            self.sender.send(encoded)?;
         }
         Ok(())
     }
 
-    fn send_data(&self, message: Value) -> Result<(), String> {
+    fn close(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.closed = true;
+            self.credit_cv.notify_all();
+        }
+        self.sender.close();
+    }
+}
+
+impl DirectStreamOut {
+    fn send_data(&self, message: Value, stop: &AtomicBool) -> Result<(), String> {
         let mut seq_guard = self
             .next_seq
             .lock()
@@ -278,10 +410,10 @@ impl DirectStreamOut {
                 bytes: None,
             }),
         })?;
-        self.send_envelope_bytes(&bytes)
+        self.framed.send_envelope_bytes(&bytes, stop)
     }
 
-    fn send_close(&self, message: Option<Value>) {
+    fn send_close(&self, message: Option<Value>, stop: &AtomicBool) {
         if let Ok(bytes) = envelope::encode(&Envelope {
             source: self.local.clone(),
             dest: self.remote.clone(),
@@ -290,11 +422,11 @@ impl DirectStreamOut {
                 message,
             }),
         }) {
-            let _ = self.send_envelope_bytes(&bytes);
+            let _ = self.framed.send_envelope_bytes(&bytes, stop);
         }
     }
 
-    fn send_cancel(&self, code: &str, message: impl Into<String>) {
+    fn send_cancel(&self, code: &str, message: impl Into<String>, stop: &AtomicBool) {
         if let Ok(bytes) = envelope::encode(&Envelope {
             source: self.local.clone(),
             dest: self.remote.clone(),
@@ -308,12 +440,12 @@ impl DirectStreamOut {
                 }),
             }),
         }) {
-            let _ = self.send_envelope_bytes(&bytes);
+            let _ = self.framed.send_envelope_bytes(&bytes, stop);
         }
     }
 
     fn close_channel(&self) {
-        self.sender.close();
+        self.framed.close();
     }
 }
 
@@ -339,8 +471,8 @@ fn serve_direct_channel(
     }
 
     let sender = handle.sender();
+    let framed = Arc::new(FramedDirectLink::new(sender));
     let mut frame_decoder = FrameDecoder::new();
-    let mut envelope_stream_id: Option<u32> = None;
     let mut decoder = EnvelopeDecoder::default();
     let stop = Arc::new(AtomicBool::new(false));
     let sub_closer: Arc<Mutex<Option<LocalIpcStream>>> = Arc::new(Mutex::new(None));
@@ -359,54 +491,11 @@ fn serve_direct_channel(
                 };
                 let mut envelopes = Vec::new();
                 for frame in frames {
-                    match frame {
-                        Frame::Open {
-                            stream_id,
-                            service,
-                            ..
-                        } => {
-                            if service != ENVELOPE_SERVICE || envelope_stream_id.is_some() {
-                                if let Ok(reset) = encode_frame(&Frame::Reset {
-                                    stream_id,
-                                    code: RESET_UNSUPPORTED_SERVICE,
-                                    message: "Unsupported direct frame service.".to_string(),
-                                }) {
-                                    let _ = sender.send(reset);
-                                }
-                                break 'recv;
-                            }
-                            envelope_stream_id = Some(stream_id);
-                            if let Ok(win) = encode_frame(&Frame::Window {
-                                stream_id,
-                                credit_delta: RECEIVE_WINDOW,
-                            }) {
-                                let _ = sender.send(win);
-                            }
-                        }
-                        Frame::Data { stream_id, data } => {
-                            if envelope_stream_id != Some(stream_id) {
-                                continue;
-                            }
-                            if !data.is_empty() {
-                                if let Ok(win) = encode_frame(&Frame::Window {
-                                    stream_id,
-                                    credit_delta: data.len() as u32,
-                                }) {
-                                    let _ = sender.send(win);
-                                }
-                            }
-                            match decoder.push(&data) {
-                                Ok(decoded) => envelopes.extend(decoded),
-                                Err(_) => break 'recv,
-                            }
-                        }
-                        Frame::Window { .. } => {}
-                        Frame::Fin { .. } | Frame::Reset { .. } => break 'recv,
+                    match framed.accept_frame(frame, &mut decoder) {
+                        Ok(decoded) => envelopes.extend(decoded),
+                        Err(_) => break 'recv,
                     }
                 }
-                let Some(frame_sid) = envelope_stream_id else {
-                    continue;
-                };
                 for env in envelopes {
                     match env.packet {
                         Packet::Stream(StreamPacket::Open { id, name, message }) => {
@@ -414,8 +503,7 @@ fn serve_direct_channel(
                                 continue;
                             }
                             let out = Arc::new(DirectStreamOut {
-                                sender: sender.clone(),
-                                frame_stream_id: frame_sid,
+                                framed: Arc::clone(&framed),
                                 local: env.dest.clone(),
                                 remote: env.source.clone(),
                                 stream_id: id,
@@ -425,6 +513,7 @@ fn serve_direct_channel(
                                 out.send_cancel(
                                     "target.invalid",
                                     "Direct channel only allows terminal.attach.",
+                                    &stop,
                                 );
                                 handle.close();
                                 return;
@@ -442,6 +531,7 @@ fn serve_direct_channel(
                                 out.send_cancel(
                                     "auth.forbidden",
                                     "Direct terminal attach does not match authorized scope.",
+                                    &stop,
                                 );
                                 handle.close();
                                 return;
@@ -456,7 +546,7 @@ fn serve_direct_channel(
                             }) {
                                 Ok(res) => res,
                                 Err(err) => {
-                                    out.send_cancel(&err.code, err.message);
+                                    out.send_cancel(&err.code, err.message, &stop);
                                     handle.close();
                                     return;
                                 }
@@ -472,7 +562,10 @@ fn serve_direct_channel(
                                 });
                             }
                             if out
-                                .send_data(json!({ "name": "seed", "payload": seed_payload }))
+                                .send_data(
+                                    json!({ "name": "seed", "payload": seed_payload }),
+                                    &stop,
+                                )
                                 .is_err()
                             {
                                 handle.close();
@@ -488,19 +581,26 @@ fn serve_direct_channel(
                                 if frame.seq <= highest_worker_seq {
                                     continue;
                                 }
+                                if !flow.wait_for_budget(&stop) {
+                                    handle.close();
+                                    return;
+                                }
                                 highest_worker_seq = frame.seq;
                                 let raw = BASE64.decode(&frame.data_base64).unwrap_or_default();
                                 let decoded = utf8.write(&raw);
                                 let client_seq = scope.to_client_seq(frame.seq);
                                 flow.record_sent(client_seq, decoded.len());
                                 if out
-                                    .send_data(json!({
-                                        "name": "output",
-                                        "payload": {
-                                            "seq": client_seq,
-                                            "data": decoded,
-                                        }
-                                    }))
+                                    .send_data(
+                                        json!({
+                                            "name": "output",
+                                            "payload": {
+                                                "seq": client_seq,
+                                                "data": decoded,
+                                            }
+                                        }),
+                                        &stop,
+                                    )
                                     .is_err()
                                 {
                                     handle.close();
@@ -511,25 +611,31 @@ fn serve_direct_channel(
                             if let Some(exit) = attached.exit {
                                 let trailing = utf8.finish();
                                 if !trailing.is_empty() {
-                                    let _ = out.send_data(json!({
-                                        "name": "output",
-                                        "payload": {
-                                            "seq": scope.to_client_seq(highest_worker_seq.saturating_add(1)),
-                                            "data": trailing,
-                                        }
-                                    }));
+                                    let _ = out.send_data(
+                                        json!({
+                                            "name": "output",
+                                            "payload": {
+                                                "seq": scope.to_client_seq(highest_worker_seq.saturating_add(1)),
+                                                "data": trailing,
+                                            }
+                                        }),
+                                        &stop,
+                                    );
                                 }
-                                let _ = out.send_data(json!({
-                                    "name": "exit",
-                                    "payload": {
-                                        "exitCode": exit.exit_code,
-                                        "signal": exit.signal,
-                                    }
-                                }));
-                                out.send_close(Some(descriptor_to_session_json(
-                                    &attached.session,
-                                    &scope,
-                                )));
+                                let _ = out.send_data(
+                                    json!({
+                                        "name": "exit",
+                                        "payload": {
+                                            "exitCode": exit.exit_code,
+                                            "signal": exit.signal,
+                                        }
+                                    }),
+                                    &stop,
+                                );
+                                out.send_close(
+                                    Some(descriptor_to_session_json(&attached.session, &scope)),
+                                    &stop,
+                                );
                                 handle.close();
                                 return;
                             }
@@ -611,6 +717,7 @@ fn serve_direct_channel(
 
     stop.store(true, Ordering::Release);
     flow.close();
+    framed.close();
     if let Ok(mut guard) = sub_closer.lock() {
         if let Some(stream) = guard.take() {
             let _ = stream.shutdown_both();
@@ -738,18 +845,21 @@ fn handle_client_stream_command(
             match manager.write(write_input) {
                 Ok(val) => {
                     let next_version = val["version"].as_u64().unwrap_or(version);
-                    let _ = out.send_data(json!({
-                        "name": "inputAccepted",
-                        "payload": {
-                            "clientSeq": client_seq,
-                            "terminalId": scope.terminal_id,
-                            "generation": scope.generation,
-                            "version": next_version,
-                        }
-                    }));
+                    let _ = out.send_data(
+                        json!({
+                            "name": "inputAccepted",
+                            "payload": {
+                                "clientSeq": client_seq,
+                                "terminalId": scope.terminal_id,
+                                "generation": scope.generation,
+                                "version": next_version,
+                            }
+                        }),
+                        stop,
+                    );
                 }
                 Err(err) => {
-                    out.send_cancel(&err.code, err.message);
+                    out.send_cancel(&err.code, err.message, stop);
                 }
             }
         }
@@ -778,18 +888,21 @@ fn handle_client_stream_command(
             match manager.resize(resize_input) {
                 Ok(val) => {
                     let next_version = val["version"].as_u64().unwrap_or(version);
-                    let _ = out.send_data(json!({
-                        "name": "resized",
-                        "payload": {
-                            "clientSeq": client_seq,
-                            "terminalId": scope.terminal_id,
-                            "generation": scope.generation,
-                            "version": next_version,
-                        }
-                    }));
+                    let _ = out.send_data(
+                        json!({
+                            "name": "resized",
+                            "payload": {
+                                "clientSeq": client_seq,
+                                "terminalId": scope.terminal_id,
+                                "generation": scope.generation,
+                                "version": next_version,
+                            }
+                        }),
+                        stop,
+                    );
                 }
                 Err(err) => {
-                    out.send_cancel(&err.code, err.message);
+                    out.send_cancel(&err.code, err.message, stop);
                 }
             }
         }
@@ -858,10 +971,13 @@ fn handle_client_stream_command(
                                 "data": snap_data,
                             });
                         }
-                        let _ = out.send_data(json!({
-                            "name": "controlChanged",
-                            "payload": reply,
-                        }));
+                        let _ = out.send_data(
+                            json!({
+                                "name": "controlChanged",
+                                "payload": reply,
+                            }),
+                            stop,
+                        );
                     }
                 }
                 Err(err) => {
@@ -871,15 +987,18 @@ fn handle_client_stream_command(
                         from_seq: 0,
                         restore: false,
                     }) {
-                        let _ = out.send_data(json!({
-                            "name": "controlChanged",
-                            "payload": {
-                                "clientSeq": client_seq,
-                                "error": err.message,
-                                "humanControl": attached.session.human_control,
-                                "session": descriptor_to_session_json(&attached.session, scope),
-                            }
-                        }));
+                        let _ = out.send_data(
+                            json!({
+                                "name": "controlChanged",
+                                "payload": {
+                                    "clientSeq": client_seq,
+                                    "error": err.message,
+                                    "humanControl": attached.session.human_control,
+                                    "session": descriptor_to_session_json(&attached.session, scope),
+                                }
+                            }),
+                            stop,
+                        );
                     }
                 }
             }
@@ -901,7 +1020,7 @@ fn pump_process_host_output(
 ) {
     let fail_direct = |reason: &str| {
         if !stop.load(Ordering::Acquire) {
-            out.send_cancel("terminal.directBroken", reason);
+            out.send_cancel("terminal.directBroken", reason, &stop);
             out.close_channel();
         }
     };
@@ -971,13 +1090,16 @@ fn pump_process_host_output(
                 let client_seq = scope.to_client_seq(worker_seq);
                 flow.record_sent(client_seq, data.len());
                 if out
-                    .send_data(json!({
-                        "name": "output",
-                        "payload": {
-                            "seq": client_seq,
-                            "data": data,
-                        }
-                    }))
+                    .send_data(
+                        json!({
+                            "name": "output",
+                            "payload": {
+                                "seq": client_seq,
+                                "data": data,
+                            }
+                        }),
+                        &stop,
+                    )
                     .is_err()
                 {
                     return;
@@ -993,14 +1115,17 @@ fn pump_process_host_output(
                 if let Ok(latest) =
                     serde_json::from_value::<TerminalDescriptor>(process["terminal"].clone())
                 {
-                    let _ = out.send_data(json!({
-                        "name": "controlChanged",
-                        "payload": {
-                            "clientSeq": 0,
-                            "humanControl": human_control,
-                            "session": descriptor_to_session_json(&latest, &scope),
-                        }
-                    }));
+                    let _ = out.send_data(
+                        json!({
+                            "name": "controlChanged",
+                            "payload": {
+                                "clientSeq": 0,
+                                "humanControl": human_control,
+                                "session": descriptor_to_session_json(&latest, &scope),
+                            }
+                        }),
+                        &stop,
+                    );
                 }
             }
         }
@@ -1011,13 +1136,16 @@ fn pump_process_host_output(
             }
             let trailing = utf8.finish();
             if !trailing.is_empty() {
-                let _ = out.send_data(json!({
-                    "name": "output",
-                    "payload": {
-                        "seq": scope.to_client_seq(forwarded_worker_seq.saturating_add(1)),
-                        "data": trailing,
-                    }
-                }));
+                let _ = out.send_data(
+                    json!({
+                        "name": "output",
+                        "payload": {
+                            "seq": scope.to_client_seq(forwarded_worker_seq.saturating_add(1)),
+                            "data": trailing,
+                        }
+                    }),
+                    &stop,
+                );
             }
             let exit_code = process["exit"]["exitCode"].as_i64().unwrap_or(-1);
             let signal = process["exit"]["signal"].as_i64();
@@ -1025,16 +1153,19 @@ fn pump_process_host_output(
             if let Some(sig) = signal.filter(|s| *s != 0) {
                 exit_payload["signal"] = json!(sig);
             }
-            let _ = out.send_data(json!({
-                "name": "exit",
-                "payload": exit_payload,
-            }));
+            let _ = out.send_data(
+                json!({
+                    "name": "exit",
+                    "payload": exit_payload,
+                }),
+                &stop,
+            );
             let close_session = serde_json::from_value::<TerminalDescriptor>(
                 process["terminal"].clone(),
             )
             .ok()
             .map(|desc| descriptor_to_session_json(&desc, &scope));
-            out.send_close(close_session);
+            out.send_close(close_session, &stop);
             return;
         }
     }
@@ -1120,5 +1251,65 @@ mod tests {
         };
         assert_eq!(scope.to_client_seq(10), 15);
         assert_eq!(scope.to_worker_seq(15), 10);
+    }
+
+    #[test]
+    fn framed_direct_link_blocks_on_exhausted_peer_credit_and_resumes_on_window() {
+        let (raw_tx, raw_rx) = std::sync::mpsc::channel();
+        let sender = DirectChannelSender::from_test_channel(raw_tx);
+        let link = Arc::new(FramedDirectLink::new(sender));
+        let mut env_dec = EnvelopeDecoder::default();
+
+        // Peer opens envelope stream with a small 256-byte receive window.
+        link.accept_frame(
+            Frame::Open {
+                stream_id: 1,
+                receive_window: 256,
+                service: ENVELOPE_SERVICE.to_string(),
+                metadata: Vec::new(),
+            },
+            &mut env_dec,
+        )
+        .unwrap();
+        // Drain the Window reply emitted for Open.
+        let _ = raw_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let send_link = Arc::clone(&link);
+        let send_stop = Arc::clone(&stop);
+        let payload = vec![b'x'; 600];
+        let writer = std::thread::spawn(move || {
+            send_link.send_envelope_bytes(&payload, &send_stop).unwrap();
+        });
+
+        // Only the first 256 bytes may be emitted before peer grants more credit.
+        let first_chunk = raw_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let mut fdec = FrameDecoder::new();
+        let decoded = fdec.push(&first_chunk).unwrap();
+        assert_eq!(decoded.len(), 1);
+        match &decoded[0] {
+            Frame::Data { data, .. } => assert_eq!(data.len(), 256),
+            other => panic!("expected Frame::Data, got {other:?}"),
+        }
+        // No second chunk may arrive while credit is exhausted.
+        assert!(raw_rx.recv_timeout(Duration::from_millis(80)).is_err());
+
+        // Grant 512 more bytes of window credit -> remaining 344 bytes flush immediately.
+        link.accept_frame(
+            Frame::Window {
+                stream_id: 1,
+                credit_delta: 512,
+            },
+            &mut env_dec,
+        )
+        .unwrap();
+        let second_chunk = raw_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let decoded2 = fdec.push(&second_chunk).unwrap();
+        assert_eq!(decoded2.len(), 1);
+        match &decoded2[0] {
+            Frame::Data { data, .. } => assert_eq!(data.len(), 344),
+            other => panic!("expected Frame::Data, got {other:?}"),
+        }
+        writer.join().unwrap();
     }
 }

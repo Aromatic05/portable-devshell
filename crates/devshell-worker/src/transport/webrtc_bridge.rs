@@ -120,6 +120,25 @@ pub struct DirectChannelSender {
 }
 
 impl DirectChannelSender {
+    #[cfg(test)]
+    pub fn from_test_channel(tx: mpsc::Sender<Vec<u8>>) -> Self {
+        let (msg_tx, msg_rx) = mpsc::channel::<SessionMsg>();
+        thread::spawn(move || {
+            while let Ok(msg) = msg_rx.recv() {
+                match msg {
+                    SessionMsg::OutboundData(bytes) => {
+                        if tx.send(bytes).is_err() {
+                            break;
+                        }
+                    }
+                    SessionMsg::Close => break,
+                    _ => {}
+                }
+            }
+        });
+        Self { tx: msg_tx }
+    }
+
     pub fn send(&self, bytes: Vec<u8>) -> Result<(), String> {
         self.tx
             .send(SessionMsg::OutboundData(bytes))
