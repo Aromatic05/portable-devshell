@@ -7,6 +7,7 @@ import {
     Endpoint,
     Stream,
     type TerminalSessionDescriptor,
+    type TerminalStreamMessage,
 } from "@portable-devshell/shared";
 
 import { ControlWebRtcBridge } from "../../../control/src/server/web/WebRtc.ts";
@@ -14,6 +15,7 @@ import {
     TuiDirectTerminalClient,
     type TuiDirectLinkMode,
 } from "../../src/terminal/control/Direct.ts";
+import { TuiControlTerminalPtyFactory } from "../../src/terminal/control/Pty.ts";
 import { createTuiWebRtcDialer } from "../../src/terminal/control/WebRtcDialer.ts";
 
 const WORKTREE_ROOT = resolve(import.meta.dirname, "../../../..");
@@ -61,10 +63,8 @@ test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/in
     const workerBridge = new ControlWebRtcBridge({ workerExecutable: workerBin });
     const workerInputs: string[] = [];
     const workerEndpoints: Endpoint[] = [];
-    let activeAttachment: { close(): void } | undefined;
 
     t.after(async () => {
-        activeAttachment?.close();
         for (const ep of workerEndpoints) ep.close();
         await workerBridge.close();
     });
@@ -155,7 +155,9 @@ test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/in
         takeover: true,
         terminalId: "term-rtc-1",
     });
-    activeAttachment = attachment;
+    t.after(() => {
+        attachment.close();
+    });
 
     const first = await attachment.next();
     assert.equal(first.kind, "seed");
@@ -176,4 +178,116 @@ test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/in
     assert.deepEqual(workerInputs, ["whoami\n"]);
 
     attachment.close();
+});
+
+test("TuiControlTerminalPtyFactory auto-upgrades via directOffer and updates linkMode", async (t) => {
+    const workerBin = await resolveTestWorkerBinary();
+    if (workerBin === undefined) {
+        t.skip("devshell-worker binary not built");
+        return;
+    }
+
+    const workerBridge = new ControlWebRtcBridge({ workerExecutable: workerBin });
+    const workerEndpoints: Endpoint[] = [];
+    t.after(async () => {
+        for (const ep of workerEndpoints) ep.close();
+        await workerBridge.close();
+    });
+
+    let relayClosed = false;
+    let resolveRelayNext: ((msg: TerminalStreamMessage) => void) | undefined;
+    let relayStep = 0;
+    const observedModes: Array<{ instance: string; mode: TuiDirectLinkMode }> =
+        [];
+    let linkModeNotifies = 0;
+
+    const factory = new TuiControlTerminalPtyFactory({
+        client: () => ({
+            attach: async () => ({
+                ack: async () => {},
+                close: () => {
+                    relayClosed = true;
+                    resolveRelayNext?.({ kind: "closed" });
+                },
+                next: async () =>
+                    relayStep++ === 0
+                        ? { kind: "seed", session: sampleSession }
+                        : new Promise((resolveFn) => {
+                              resolveRelayNext = resolveFn;
+                          }),
+                sendInput: async () => {},
+                sendResize: async () => {},
+            }),
+            directOffer: async ({ sdp }) => {
+                const accepted = await workerBridge.acceptOffer({
+                    onOpen: (channel) => {
+                        const ep = new Endpoint({ host: "worker-local" });
+                        workerEndpoints.push(ep);
+                        const streamServer = new Stream(ep.bind("terminal"));
+                        streamServer.onOpen(async (incoming, name) => {
+                            if (name !== "attach") return;
+                            await incoming.send({
+                                name: "seed",
+                                payload: { session: sampleSession },
+                            });
+                            await incoming.send({
+                                name: "output",
+                                payload: {
+                                    data: "factory-direct-ok\r\n",
+                                    seq: 1,
+                                },
+                            });
+                        });
+                        ep.accept(channel);
+                    },
+                    sdp,
+                });
+                return { sdp: accepted.sdp };
+            },
+            kill: async () => sampleSession,
+            open: async () => sampleSession,
+        }),
+        direct: {
+            enabled: true,
+            onLinkModeChange: (instance, mode) =>
+                observedModes.push({ instance, mode }),
+            workerExecutable: workerBin,
+        },
+        workspaceForInstance: () => "/workspace",
+    });
+
+    const off = factory.subscribeLinkMode(() => {
+        linkModeNotifies += 1;
+    });
+    t.after(off);
+
+    const pty = factory.create("worker-local")("worker-local", [], {
+        columns: 80,
+        environment: {},
+        rows: 24,
+    });
+    t.after(() => pty.kill());
+
+    let received = "";
+    await new Promise<void>((resolveReady, rejectReady) => {
+        const timer = setTimeout(
+            () => rejectReady(new Error("Timed out waiting for direct PTY output")),
+            5_000,
+        );
+        pty.onData((chunk) => {
+            received += chunk;
+            if (received.includes("factory-direct-ok")) {
+                clearTimeout(timer);
+                resolveReady();
+            }
+        });
+    });
+
+    assert.equal(factory.linkMode("worker-local"), "direct");
+    assert.equal(relayClosed, true);
+    assert.ok(linkModeNotifies >= 2);
+    assert.deepEqual(observedModes, [
+        { instance: "worker-local", mode: "relay" },
+        { instance: "worker-local", mode: "direct" },
+    ]);
 });

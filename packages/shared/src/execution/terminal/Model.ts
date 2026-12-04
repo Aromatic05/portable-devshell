@@ -54,6 +54,15 @@ export interface TerminalAttachInput {
     terminalId: string;
 }
 
+export interface TerminalDirectOfferInput extends TerminalAttachInput {
+    sdp: string;
+    stunServers?: readonly string[];
+}
+
+export interface TerminalDirectOfferResult {
+    sdp: string;
+}
+
 export interface TerminalOutputFrame {
     data: string;
     seq: number;

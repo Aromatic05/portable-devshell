@@ -95,6 +95,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
     #highestSeq: number;
     #closed = false;
     #exited = false;
+    #seeded = false;
     #takeover: boolean;
 
     constructor(options: AttachmentOptions) {
@@ -255,15 +256,20 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
     #handleMessage(
         message: TerminalStreamMessage,
         stream: TerminalAttachment,
-        sourceMode: TuiDirectLinkMode,
+        _sourceMode: TuiDirectLinkMode,
     ): void {
         if (this.#closed || this.#active !== stream) return;
         if (message.kind === "seed") {
-            const seedSeq = message.snapshot?.seq ?? message.session.latestSeq;
-            const alreadySeeded = this.#highestSeq > 0;
-            if (seedSeq > this.#highestSeq) this.#highestSeq = seedSeq;
+            const alreadySeeded = this.#seeded;
+            this.#seeded = true;
+            if (
+                message.snapshot !== undefined &&
+                message.snapshot.seq > this.#highestSeq
+            ) {
+                this.#highestSeq = message.snapshot.seq;
+            }
             // Suppress redundant seed during silent mid-session upgrade/fallback.
-            if (alreadySeeded && sourceMode === "direct") return;
+            if (alreadySeeded) return;
             this.#emit(message);
             return;
         }

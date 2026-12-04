@@ -43,6 +43,18 @@ export class WorkerTerminal implements WorkerTerminalPort {
         return await this.#request("terminal.attach", input);
     }
 
+    async directOffer(input: {
+        fromSeq: number;
+        generation: number;
+        instance?: string;
+        sdp: string;
+        stunServers?: readonly string[];
+        takeover?: boolean;
+        terminalId: string;
+    }): Promise<{ sdp: string }> {
+        return await this.#request("terminal.directOffer", input);
+    }
+
     async control(input: {
         terminalId: string;
         generation: number;

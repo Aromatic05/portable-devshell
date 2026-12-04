@@ -591,6 +591,18 @@ export class TuiRuntime {
         this.#terminalController.selectTab(tab);
     }
 
+    subscribeTerminalLinkMode(listener: () => void): () => void {
+        return (
+            this.#controlTerminalPty?.subscribeLinkMode(listener) ??
+            (() => undefined)
+        );
+    }
+
+    terminalLinkMode(instance?: string): "relay" | "direct" | undefined {
+        if (instance === undefined) return undefined;
+        return this.#controlTerminalPty?.linkMode(instance);
+    }
+
     async stop(): Promise<void> {
         if (this.#stopped) {
             return;

@@ -45,6 +45,7 @@ export function TuiComponentSharedTerminals(props: {
     rows: number;
     focused: boolean;
     instance?: string;
+    linkMode?: "relay" | "direct";
     source: TuiSharedTerminalList;
     terminal: TuiTerminalRenderSource;
     onGraphicsVisibility(visible: boolean): void;
@@ -80,6 +81,7 @@ export function TuiComponentSharedTerminals(props: {
                 headerControls={headerControls}
                 headerTitle={headerTitle}
                 instance={props.instance}
+                linkMode={props.linkMode}
                 source={props.terminal}
                 onGraphicsVisibility={props.onGraphicsVisibility}
             />

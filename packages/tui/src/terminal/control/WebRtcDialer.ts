@@ -11,7 +11,6 @@ import {
     createTerminalTransport,
     type Channel,
     type TerminalAttachInput,
-    type TerminalAttachment,
 } from "@portable-devshell/shared";
 
 import type { TuiDirectDialer } from "./Direct.js";

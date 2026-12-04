@@ -107,6 +107,145 @@ enum SessionMsg {
     Close,
 }
 
+#[derive(Debug)]
+pub enum DirectChannelEvent {
+    Open,
+    Data(Vec<u8>),
+    Closed(#[allow(dead_code)] Option<String>),
+}
+
+#[derive(Clone)]
+pub struct DirectChannelSender {
+    tx: mpsc::Sender<SessionMsg>,
+}
+
+impl DirectChannelSender {
+    pub fn send(&self, bytes: Vec<u8>) -> Result<(), String> {
+        self.tx
+            .send(SessionMsg::OutboundData(bytes))
+            .map_err(|_| "WebRTC direct session closed".to_string())
+    }
+
+    pub fn close(&self) {
+        let _ = self.tx.send(SessionMsg::Close);
+    }
+}
+
+pub struct DirectChannelHandle {
+    sender: DirectChannelSender,
+    pub rx: mpsc::Receiver<DirectChannelEvent>,
+}
+
+impl DirectChannelHandle {
+    pub fn sender(&self) -> DirectChannelSender {
+        self.sender.clone()
+    }
+
+    pub fn close(&self) {
+        self.sender.close();
+    }
+}
+
+enum SessionSink {
+    Stdio {
+        session_id: String,
+        writer: Arc<FrameWriter>,
+    },
+    InProcess {
+        tx: mpsc::Sender<DirectChannelEvent>,
+    },
+}
+
+impl SessionSink {
+    fn on_open(&self, label: String) {
+        match self {
+            Self::Stdio { session_id, writer } => {
+                writer.send_event(&BridgeEvent::Open {
+                    session_id: session_id.clone(),
+                    label,
+                });
+            }
+            Self::InProcess { tx } => {
+                let _ = tx.send(DirectChannelEvent::Open);
+            }
+        }
+    }
+
+    fn on_data(&self, data: &[u8]) {
+        match self {
+            Self::Stdio { session_id, writer } => {
+                writer.send_data(session_id, data);
+            }
+            Self::InProcess { tx } => {
+                let _ = tx.send(DirectChannelEvent::Data(data.to_vec()));
+            }
+        }
+    }
+
+    fn on_closed(&self, reason: Option<String>) {
+        match self {
+            Self::Stdio { session_id, writer } => {
+                writer.send_event(&BridgeEvent::Closed {
+                    session_id: session_id.clone(),
+                    reason,
+                });
+            }
+            Self::InProcess { tx } => {
+                let _ = tx.send(DirectChannelEvent::Closed(reason));
+            }
+        }
+    }
+}
+
+static ACTIVE_IN_PROCESS_SESSIONS: AtomicU64 = AtomicU64::new(0);
+
+pub fn accept_offer_in_process(
+    offer_sdp: &str,
+    stun_servers: &[String],
+    include_interfaces: &[String],
+    exclude_interfaces: &[String],
+) -> Result<(String, DirectChannelHandle), String> {
+    let current = ACTIVE_IN_PROCESS_SESSIONS.fetch_add(1, Ordering::AcqRel);
+    if current as usize >= MAX_IN_PROCESS_SESSIONS {
+        ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+        return Err("maximum concurrent direct WebRTC sessions reached".to_string());
+    }
+    let prepared = prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces);
+    let (mut rtc, bound_sockets) = match prepared {
+        Ok(pair) => pair,
+        Err(err) => {
+            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+            return Err(err);
+        }
+    };
+    let offer = match SdpOffer::from_sdp_string(offer_sdp) {
+        Ok(offer) => offer,
+        Err(err) => {
+            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+            return Err(format!("invalid WebRTC SDP offer: {err}"));
+        }
+    };
+    let answer = match rtc.sdp_api().accept_offer(offer) {
+        Ok(answer) => answer,
+        Err(err) => {
+            ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+            return Err(format!("failed to accept WebRTC SDP offer: {err}"));
+        }
+    };
+    let answer_sdp = answer.to_sdp_string();
+
+    let (tx, rx) = mpsc::channel::<SessionMsg>();
+    let (event_tx, event_rx) = mpsc::channel::<DirectChannelEvent>();
+    let sender = DirectChannelSender { tx: tx.clone() };
+    let sink = SessionSink::InProcess { tx: event_tx };
+    thread::spawn(move || {
+        let reason = run_rtc_session(rtc, bound_sockets, None, None, tx, rx, &sink);
+        ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
+        sink.on_closed(reason);
+    });
+    Ok((answer_sdp, DirectChannelHandle { sender, rx: event_rx }))
+}
+
 struct SessionHandle {
     generation: u64,
     tx: mpsc::Sender<SessionMsg>,
@@ -472,15 +611,18 @@ fn register_and_spawn_session(
     let sessions_ref = Arc::clone(sessions);
     let writer_ref = Arc::clone(writer);
     thread::spawn(move || {
+        let sink = SessionSink::Stdio {
+            session_id: session_id.clone(),
+            writer: writer_ref,
+        };
         let reason = run_rtc_session(
-            &session_id,
             rtc,
             bound_sockets,
             pending_offer,
             expected_cid,
             tx,
             rx,
-            &writer_ref,
+            &sink,
         );
         {
             let mut guard = sessions_ref.lock().unwrap_or_else(|e| e.into_inner());
@@ -491,7 +633,7 @@ fn register_and_spawn_session(
                 guard.remove(&session_id);
             }
         }
-        writer_ref.send_event(&BridgeEvent::Closed { session_id, reason });
+        sink.on_closed(reason);
     });
 
     Ok(())
@@ -499,14 +641,13 @@ fn register_and_spawn_session(
 
 #[allow(clippy::too_many_arguments)]
 fn run_rtc_session(
-    session_id: &str,
     mut rtc: Rtc,
     bound_sockets: Vec<BoundSocket>,
     mut pending_offer: Option<SdpPendingOffer>,
     expected_cid: Option<ChannelId>,
     tx: mpsc::Sender<SessionMsg>,
     rx: mpsc::Receiver<SessionMsg>,
-    writer: &Arc<FrameWriter>,
+    sink: &SessionSink,
 ) -> Option<String> {
     let stop = Arc::new(AtomicBool::new(false));
     let mut reader_threads = Vec::with_capacity(bound_sockets.len());
@@ -578,15 +719,12 @@ fn run_rtc_session(
                         };
                         if matches && rpc_channel.is_none() {
                             rpc_channel = Some(cid);
-                            writer.send_event(&BridgeEvent::Open {
-                                session_id: session_id.to_string(),
-                                label,
-                            });
+                            sink.on_open(label);
                         }
                     }
                     Event::ChannelData(data) => {
                         if rpc_channel == Some(data.id) {
-                            writer.send_data(session_id, &data.data);
+                            sink.on_data(&data.data);
                         }
                     }
                     Event::ChannelClose(cid) => {
@@ -1192,3 +1330,4 @@ mod tests {
         assert_eq!(client_received, s2c_payload);
     }
 }
+const MAX_IN_PROCESS_SESSIONS: usize = 16;

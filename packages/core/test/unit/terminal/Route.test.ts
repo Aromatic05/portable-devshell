@@ -754,3 +754,113 @@ test("terminal route forwards shell on open, rejects takeover on pipe tasks, and
     await observeStream.close();
     await observeDone;
 });
+
+test("terminal.directOffer authorizes instance, generation, and pipe takeover before forwarding SDP", async () => {
+    const sessions = new TerminalSessionService();
+    const forwarded: Array<Record<string, unknown>> = [];
+    const route = createTerminalRouteModule({
+        backend: {
+            directOffer: async (input) => {
+                forwarded.push({ ...input });
+                return { sdp: "v=0\r\nanswer-sdp\r\n" };
+            },
+            open: async () => ({
+                identity: {
+                    cols: 80,
+                    generation: 1,
+                    pty: false,
+                    rows: 24,
+                    terminalId: "pipe-direct-1",
+                    version: 1,
+                },
+                process: {
+                    kill: () => undefined,
+                    onData: () => () => undefined,
+                    onExit: () => () => undefined,
+                    resize: () => undefined,
+                    write: () => undefined,
+                },
+            }),
+        },
+        instance: "alpha",
+        sessions,
+    });
+    const openHandler = route.operations.find((entry) => entry.name === "open");
+    const directOffer = route.operations.find(
+        (entry) => entry.name === "directOffer",
+    );
+    assert.ok(openHandler);
+    assert.ok(directOffer);
+
+    const opened = (await openHandler.handle(
+        {
+            id: "open-direct",
+            name: "open",
+            payload: { cols: 80, rows: 24, workspace: "/workspace" },
+        },
+        attachContext("open-direct"),
+    )) as { generation: number; terminalId: string };
+
+    // Valid observe directOffer forwards cleanly.
+    const res = (await directOffer.handle(
+        {
+            id: "direct-ok",
+            name: "directOffer",
+            payload: {
+                fromSeq: 1,
+                generation: opened.generation,
+                sdp: "v=0\r\noffer-sdp\r\n",
+                stunServers: ["stun:stun.example.com:3478"],
+                terminalId: opened.terminalId,
+            },
+        },
+        attachContext("direct-ok"),
+    )) as { sdp: string };
+    assert.equal(res.sdp, "v=0\r\nanswer-sdp\r\n");
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0]?.instance, "alpha");
+    assert.equal(forwarded[0]?.terminalId, opened.terminalId);
+
+    // Rejects pipe takeover before touching backend.
+    await assert.rejects(
+        async () =>
+            await directOffer.handle(
+                {
+                    id: "direct-pipe-takeover",
+                    name: "directOffer",
+                    payload: {
+                        fromSeq: 1,
+                        generation: opened.generation,
+                        sdp: "v=0\r\noffer-sdp\r\n",
+                        takeover: true,
+                        terminalId: opened.terminalId,
+                    },
+                },
+                attachContext("direct-pipe-takeover"),
+            ),
+        (error: unknown) =>
+            (error as { code?: string }).code === "control.invalidTarget",
+    );
+    assert.equal(forwarded.length, 1);
+
+    // Rejects mismatched generation before touching backend.
+    await assert.rejects(
+        async () =>
+            await directOffer.handle(
+                {
+                    id: "direct-bad-gen",
+                    name: "directOffer",
+                    payload: {
+                        fromSeq: 1,
+                        generation: opened.generation + 1,
+                        sdp: "v=0\r\noffer-sdp\r\n",
+                        terminalId: opened.terminalId,
+                    },
+                },
+                attachContext("direct-bad-gen"),
+            ),
+        (error: unknown) =>
+            (error as { code?: string }).code === "instance.conflict",
+    );
+    assert.equal(forwarded.length, 1);
+});

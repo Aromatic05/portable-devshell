@@ -144,3 +144,29 @@ pub struct TerminalControlInput {
     #[serde(default)]
     pub renew: bool,
 }
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalDirectOfferInput {
+    pub terminal_id: String,
+    pub generation: u64,
+    #[serde(default = "default_from_seq")]
+    pub from_seq: u64,
+    #[serde(default)]
+    pub takeover: bool,
+    pub sdp: String,
+    #[serde(default)]
+    pub stun_servers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+}
+
+fn default_from_seq() -> u64 {
+    1
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalDirectOfferResult {
+    pub sdp: String,
+}

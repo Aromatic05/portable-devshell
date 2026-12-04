@@ -51,6 +51,15 @@ export function TuiApp(props: TuiAppProps) {
         () => props.runtime.viewport.getSnapshot(),
         () => props.runtime.viewport.getSnapshot(),
     );
+    const terminalLinkMode = useSyncExternalStore(
+        (listener) =>
+            props.runtime.subscribeTerminalLinkMode?.(listener) ??
+            (() => undefined),
+        () =>
+            props.runtime.terminalLinkMode?.(state.ui.selectedInstance),
+        () =>
+            props.runtime.terminalLinkMode?.(state.ui.selectedInstance),
+    );
     const connection = selectConnectionState(state);
     const errorLines = selectErrorMessage(state);
     const overlay = topTuiOverlay(state.interaction.overlays);
@@ -130,6 +139,7 @@ export function TuiApp(props: TuiAppProps) {
                                             "terminal"
                                         }
                                         instance={state.ui.selectedInstance}
+                                        linkMode={terminalLinkMode}
                                         rows={Math.max(1, terminalRows - 1)}
                                         source={props.runtime.sharedTerminals}
                                         terminal={props.runtime.terminal}
@@ -145,6 +155,7 @@ export function TuiApp(props: TuiAppProps) {
                                             "terminal"
                                         }
                                         instance={state.ui.selectedInstance}
+                                        linkMode={terminalLinkMode}
                                         onGraphicsVisibility={
                                             renderTerminalGraphics
                                         }
@@ -225,4 +236,6 @@ export interface TuiAppController {
     renderTextDetailImage(visible: boolean): void;
     renderTerminalGraphics(visible: boolean): void;
     selectTerminalTab(tab: TuiTerminalTab): void;
+    subscribeTerminalLinkMode?(listener: () => void): () => void;
+    terminalLinkMode?(instance?: string): "relay" | "direct" | undefined;
 }

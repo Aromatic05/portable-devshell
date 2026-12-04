@@ -9,6 +9,8 @@ import type { JsonValue } from "../../types/Json.js";
 import type { EventStreamEnvelope } from "../../client/Stream.js";
 import type {
     TerminalAttachInput,
+    TerminalDirectOfferInput,
+    TerminalDirectOfferResult,
     TerminalExitEvent,
     TerminalInspectResult,
     TerminalOpenInput,
@@ -44,6 +46,9 @@ export interface TerminalAttachment {
 
 export interface TerminalTransport {
     attach(input: TerminalAttachInput): Promise<TerminalAttachment>;
+    directOffer?(
+        input: TerminalDirectOfferInput,
+    ): Promise<TerminalDirectOfferResult>;
     get(
         identity: Pick<TerminalVersionedIdentity, "generation" | "terminalId">,
     ): Promise<TerminalSessionDescriptor>;
@@ -67,6 +72,8 @@ export function createTerminalTransport(
             new MessageStreamTerminalAttachment(
                 await port.open("attach", input),
             ),
+        directOffer: (input) =>
+            port.request<TerminalDirectOfferResult>("directOffer", input),
         get: (identity) =>
             port.request<TerminalSessionDescriptor>("get", identity),
         inspect: (identity) =>

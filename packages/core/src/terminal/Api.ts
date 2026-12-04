@@ -115,6 +115,15 @@ export interface WorkerTerminalPort {
         terminalId: string;
         restore?: boolean;
     }): Promise<WorkerTerminalAttachResult>;
+    directOffer?(input: {
+        fromSeq: number;
+        generation: number;
+        instance?: string;
+        sdp: string;
+        stunServers?: readonly string[];
+        takeover?: boolean;
+        terminalId: string;
+    }): Promise<{ sdp: string }>;
     control?(input: {
         terminalId: string;
         generation: number;
@@ -222,6 +231,15 @@ export interface TerminalBackend {
     open(input: TerminalBackendOpenInput): Promise<TerminalBackendOpenResult>;
     recover?(known?: ReadonlySet<string>): Promise<TerminalBackendSession[]>;
     listMetadata?(): Promise<readonly TerminalBackendSessionIdentity[]>;
+    directOffer?(input: {
+        fromSeq: number;
+        generation: number;
+        instance: string;
+        sdp: string;
+        stunServers?: readonly string[];
+        takeover?: boolean;
+        terminalId: string;
+    }): Promise<{ sdp: string }>;
 }
 
 export interface TerminalSessionRuntimeOptions {

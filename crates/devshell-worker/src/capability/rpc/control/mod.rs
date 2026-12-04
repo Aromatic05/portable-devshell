@@ -187,6 +187,10 @@ pub fn register_control_handlers(
         "terminal.inspect".to_string(),
         terminal::inspect(terminals.clone()),
     );
+    handlers.insert(
+        "terminal.directOffer".to_string(),
+        terminal::direct_offer(terminals.clone()),
+    );
     handlers.insert("terminal.list".to_string(), terminal::list(terminals));
     handlers.insert(
         "worker.handshake".to_string(),

@@ -79,6 +79,21 @@ export class WorkerTerminalBackend implements TerminalBackend {
     async listMetadata(): Promise<readonly TerminalBackendSessionIdentity[]> {
         return (await this.options.worker.list()).map(remoteIdentity);
     }
+
+    async directOffer(input: {
+        fromSeq: number;
+        generation: number;
+        instance: string;
+        sdp: string;
+        stunServers?: readonly string[];
+        takeover?: boolean;
+        terminalId: string;
+    }): Promise<{ sdp: string }> {
+        if (this.options.worker.directOffer === undefined) {
+            throw new Error("Worker does not support terminal directOffer.");
+        }
+        return await this.options.worker.directOffer(input);
+    }
 }
 
 class WorkerTerminalProcess implements TerminalProcess {
