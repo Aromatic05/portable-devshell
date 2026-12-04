@@ -118,6 +118,7 @@ pub struct PeerStreamHandle {
     id: String,
     dest_host: String,
     dest_port: String,
+    link_id: u64,
     route_target: RouteTarget,
     outbound: mpsc::Sender<Envelope>,
     send_seq: u64,
@@ -136,6 +137,15 @@ impl PeerStreamHandle {
             return Err(format!(
                 "Stream {} to {}:{} is already closed.",
                 self.id, self.dest_host, self.dest_port
+            ));
+        }
+        if !self.router.is_link_active(self.link_id) {
+            return Err(format!(
+                "Pinned {} link for stream {} to {}:{} is no longer active.",
+                self.route_target.as_label(),
+                self.id,
+                self.dest_host,
+                self.dest_port
             ));
         }
         self.outbound
@@ -536,6 +546,12 @@ impl EndpointRouter {
         }
     }
 
+    fn is_link_active(&self, link_id: u64) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.gateway.as_ref().is_some_and(|slot| slot.id == link_id)
+            || state.peers.values().any(|slot| slot.link.id == link_id)
+    }
+
     fn fail_link_dependents(&self, link_id: u64, reason: &str) {
         let failed_rpcs: Vec<mpsc::Sender<Result<Value, String>>> = {
             let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
@@ -690,9 +706,16 @@ impl EndpointRouter {
             }
         };
         if let Some((link_id, _)) = sent_link {
-            let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = guard.get_mut(&id) {
-                entry.link_id = Some(link_id);
+            {
+                let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(entry) = guard.get_mut(&id) {
+                    entry.link_id = Some(link_id);
+                }
+            }
+            // Dekker double-check: if the link tore down between send and recording
+            // `link_id`, immediately fail pending dependents so call_rpc never hangs.
+            if !self.is_link_active(link_id) {
+                self.fail_link_dependents(link_id, "Transport link closed.");
             }
         }
 
@@ -817,6 +840,11 @@ impl EndpointRouter {
                 entry.link_id = link_id;
             }
         }
+        // Dekker double-check: if the link closed before `link_id` was recorded,
+        // immediately cancel the stream so recv() never hangs until timeout.
+        if !self.is_link_active(link_id) {
+            self.fail_link_dependents(link_id, "Transport link closed.");
+        }
         Ok((
             target.clone(),
             PeerStreamHandle {
@@ -824,6 +852,7 @@ impl EndpointRouter {
                 id,
                 dest_host: dest_host.to_string(),
                 dest_port: dest_port.to_string(),
+                link_id,
                 route_target: target,
                 outbound,
                 send_seq: 0,

@@ -610,8 +610,13 @@ fn peer_stream_handle_pins_to_link_and_cancels_on_teardown_without_gateway_leak(
     );
     let _open_env = peer_rx.recv_timeout(Duration::from_secs(1)).expect("open env");
 
-    // Revoke peer and drop peer receiver (simulating direct link teardown while gateway stays up).
+    // Revoke peer while peer_rx is STILL alive: send_message must fail IMMEDIATELY
+    // via is_link_active(link_id), and waiting receiver must receive Cancel.
     assert!(router.revoke_by_grant_id("g-pin-1"));
+    assert!(
+        stream.send_message(json!({ "chunk": 0 })).is_err(),
+        "send on revoked pinned link must fail immediately even before peer_rx drops"
+    );
     drop(peer_rx);
 
     // Waiting receiver must be notified immediately with Cancel (not hang until timeout).

@@ -348,7 +348,9 @@ export class PeerCoordinator {
             // Re-verify node liveness after async policy evaluation.
             if (
                 this.#nodes.get(request.initiatorHost) !== initiator ||
-                this.#nodes.get(request.targetHost) !== target
+                this.#nodes.get(request.targetHost) !== target ||
+                initiator.isOnline?.() === false ||
+                target.isOnline?.() === false
             ) {
                 throw new Error(
                     "Peer node disconnected or was replaced during policy evaluation.",
@@ -367,24 +369,32 @@ export class PeerCoordinator {
                       );
             if (
                 decision.allowedPorts.includes("terminal") &&
-                target.resolveTerminalScope !== undefined &&
-                typeof grantMetadata?.terminalId === "string" &&
-                grantMetadata.terminalId.length > 0
+                target.resolveTerminalScope !== undefined
             ) {
-                const terminalScope = target.resolveTerminalScope({
-                    terminalId: grantMetadata.terminalId,
-                    ...(typeof grantMetadata.generation === "number"
-                        ? { generation: grantMetadata.generation }
-                        : {}),
-                    ...(typeof grantMetadata.takeover === "boolean"
-                        ? { takeover: grantMetadata.takeover }
-                        : {}),
-                });
-                grantMetadata = {
-                    ...grantMetadata,
-                    seqOffset: terminalScope.seqOffset,
-                    terminalScope,
-                };
+                const hasTerminalId =
+                    typeof grantMetadata?.terminalId === "string" &&
+                    grantMetadata.terminalId.length > 0;
+                if (!hasTerminalId && initiator.kind !== "worker") {
+                    throw new Error(
+                        "Terminal direct peer offer requires metadata.terminalId.",
+                    );
+                }
+                if (hasTerminalId) {
+                    const terminalScope = target.resolveTerminalScope({
+                        terminalId: grantMetadata!.terminalId as string,
+                        ...(typeof grantMetadata!.generation === "number"
+                            ? { generation: grantMetadata!.generation }
+                            : {}),
+                        ...(typeof grantMetadata!.takeover === "boolean"
+                            ? { takeover: grantMetadata!.takeover }
+                            : {}),
+                    });
+                    grantMetadata = {
+                        ...grantMetadata,
+                        seqOffset: terminalScope.seqOffset,
+                        terminalScope,
+                    };
+                }
             }
             const grant: PeerGrant = {
                 grantId,
@@ -410,7 +420,9 @@ export class PeerCoordinator {
                 this.#revokedGrants.has(grantId) ||
                 this.#grants.get(grantId)?.status !== "pending" ||
                 this.#nodes.get(request.initiatorHost) !== initiator ||
-                this.#nodes.get(request.targetHost) !== target
+                this.#nodes.get(request.targetHost) !== target ||
+                initiator.isOnline?.() === false ||
+                target.isOnline?.() === false
             ) {
                 this.#markRevoked(grantId);
                 try {

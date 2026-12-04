@@ -500,7 +500,7 @@ export class ControlServer {
                 );
             },
             forward: (envelope) =>
-                this.#forwardAcrossEndpoints(envelope, endpoint, false),
+                this.#forwardAcrossEndpoints(envelope, endpoint, false, workerHost),
         });
         const offTransportClose = endpoint.onTransportClose(() => {
             this.#peer.revokeByHost(
@@ -648,7 +648,14 @@ export class ControlServer {
         envelope: Parameters<Endpoint["forwardEnvelope"]>[0],
         sourceEndpoint: Endpoint | ControlTransportServer,
         alreadyAuthorized: boolean,
+        expectedSourceHost?: string,
     ): Promise<"forwarded" | "denied" | "unroutable"> {
+        if (
+            expectedSourceHost !== undefined &&
+            envelope.source.host !== expectedSourceHost
+        ) {
+            return "denied";
+        }
         const destWorker = this.#workerEndpoints.get(envelope.dest.host);
         let target: Endpoint | ControlTransportServer | undefined;
         if (destWorker !== undefined) {

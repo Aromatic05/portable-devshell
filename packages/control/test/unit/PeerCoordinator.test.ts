@@ -1117,4 +1117,146 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         assert.equal(revoked.count, 1);
         assert.equal(coordinator.activeGrants().length, 0);
     });
+
+    it("rejects unscoped client terminal offers when resolveTerminalScope is set and prevents zombie hosts on mid-hello disconnect", async () => {
+        const coordinator = new PeerCoordinator();
+        coordinator.registerNode({
+            host: "tui-1",
+            kind: "tui",
+            capabilities: ["peer_direct"],
+        });
+        coordinator.registerNode({
+            host: "alpha-worker",
+            kind: "worker",
+            instance: "alpha",
+            capabilities: ["peer_direct"],
+            resolveTerminalScope: ({ terminalId }) => ({
+                terminalId,
+                generation: 1,
+                allowTakeover: true,
+                seqOffset: 5,
+            }),
+            acceptOffer: async () => ({ answerSdp: "ans-1" }),
+        });
+
+        // 1. Client omitting metadata.terminalId cannot bypass terminalScope confinement.
+        await assert.rejects(
+            () =>
+                coordinator.exchangeOffer({
+                    initiatorHost: "tui-1",
+                    targetHost: "alpha-worker",
+                    allowedPorts: ["terminal"],
+                    offerSdp: "offer-no-tid",
+                }),
+            /requires metadata\.terminalId/i,
+        );
+
+        // 2. Disconnecting mid-server.hello must never leave a zombie owner in ControlTransportServer or PeerCoordinator.
+        const clientHosts = new Map<string, string>();
+        let acceptConnection: ((conn: ControlAcceptedChannel) => void) | undefined;
+        let releaseHello!: () => void;
+        let helloEntered!: () => void;
+        const helloEnteredPromise = new Promise<void>((r) => {
+            helloEntered = r;
+        });
+        let blockFirstHello = true;
+        const server = new ControlTransportServer({
+            listeners: [
+                {
+                    start: async (onAccepted) => {
+                        acceptConnection = onAccepted;
+                    },
+                    close: async () => {
+                        acceptConnection = undefined;
+                    },
+                },
+            ],
+            onConnectionDetached: (connectionId) => {
+                const host = clientHosts.get(connectionId);
+                if (host !== undefined) {
+                    clientHosts.delete(connectionId);
+                    coordinator.unregisterNode(host, "closed", connectionId);
+                }
+            },
+            onSessionNegotiated: ({ connectionId, host, peer }) => {
+                coordinator.registerNode({
+                    host,
+                    kind: peer === "tui" || peer === "web" ? peer : "cli",
+                    ownerToken: connectionId,
+                    capabilities: ["peer_direct"],
+                });
+                clientHosts.set(connectionId, host);
+            },
+            routes: {
+                hosts: () => [
+                    {
+                        host: "@control",
+                        ports: [
+                            routeModule("server", {
+                                hello: async () => {
+                                    if (blockFirstHello) {
+                                        blockFirstHello = false;
+                                        helloEntered();
+                                        await new Promise<void>((r) => {
+                                            releaseHello = r;
+                                        });
+                                    }
+                                    return {
+                                        protocolVersion: CONTROL_PROTOCOL_VERSION,
+                                        serverVersion: "test",
+                                    };
+                                },
+                            }),
+                        ],
+                    },
+                ],
+                onChange: () => () => undefined,
+            },
+        });
+        await server.start();
+
+        const connectClient = (host: string) =>
+            new Endpoint({
+                host,
+                connectChannel: async () => {
+                    const [clientCh, serverCh] = createMemoryChannelPair();
+                    acceptConnection!({
+                        admission: {
+                            allowedPeers: ["tui", "cli"],
+                            subject: { id: "local", kind: "local-owner" },
+                        },
+                        channel: serverCh,
+                    });
+                    return clientCh;
+                },
+            });
+
+        const racingClient = connectClient("tui-race");
+        const racingHello = createServerTransport(racingClient, {
+            clientKind: "tui",
+        })
+            .hello()
+            .catch(() => undefined);
+        await helloEnteredPromise;
+        // Disconnect BEFORE hello finishes, then let hello resolve.
+        racingClient.close();
+        await new Promise((r) => setTimeout(r, 15));
+        releaseHello();
+        await racingHello;
+        await new Promise((r) => setTimeout(r, 15));
+
+        assert.equal(
+            coordinator.node("tui-race"),
+            undefined,
+            "mid-hello disconnect must not register a zombie node",
+        );
+
+        // A subsequent legitimate client with the same host can negotiate cleanly.
+        const freshClient = connectClient("tui-race");
+        await createServerTransport(freshClient, { clientKind: "tui" }).hello();
+        assert.equal(coordinator.node("tui-race")?.host, "tui-race");
+
+        freshClient.close();
+        await server.close();
+    });
 });

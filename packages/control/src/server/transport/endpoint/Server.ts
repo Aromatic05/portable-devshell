@@ -314,6 +314,7 @@ export class ControlTransportServer {
         const detached = (host: string) => {
             const session = sessions.get(host);
             if (session === undefined) return;
+            session.pending = undefined;
             session.disconnected.abort(new Error("Control connection closed."));
             sessions.delete(host);
             if (this.#hostOwners.get(host)?.connectionId === session.connectionId) {
@@ -573,6 +574,17 @@ export class ControlTransportServer {
                     if (session.pending !== pending) return;
                     try {
                         if (ok) {
+                            if (
+                                session.disconnected.signal.aborted ||
+                                rpc.incoming?.closed === true
+                            ) {
+                                throw createRemoteError({
+                                    code: controlErrorCodes.clientIdentityInvalid,
+                                    message:
+                                        "Control connection closed before session negotiation completed.",
+                                    retryable: false,
+                                });
+                            }
                             this.#onSessionNegotiated?.({
                                 connectionId: session.connectionId,
                                 host: rpc.peer.host,
