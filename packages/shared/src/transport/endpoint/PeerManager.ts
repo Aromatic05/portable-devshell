@@ -217,6 +217,7 @@ export class PeerLinkManager {
         }
         const current = this.#slots.get(targetHost);
         if (
+            !options.force &&
             current?.state === "active" &&
             !isPeerScopeExpired(
                 peerScopeFromGrant(current.grant, this.#endpoint.host),

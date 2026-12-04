@@ -374,6 +374,7 @@ fn handle_inbound_peer_envelope(
                 streams,
                 events_tx,
                 context,
+                Some(scope),
             )
         }
     }

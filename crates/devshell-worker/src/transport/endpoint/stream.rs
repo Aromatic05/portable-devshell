@@ -14,6 +14,7 @@ use crate::transport::packet::stream::{ExecService, TcpService};
 use crate::transport::packet::{Packet, StreamError, StreamPacket};
 
 use super::output_budget::OutputBudget;
+use super::peer::PeerScope;
 use super::{EndpointContext, EndpointError, EndpointEvent, PendingOutput, queue_envelope};
 
 pub trait StreamWriter: Send {
@@ -138,6 +139,7 @@ pub trait MessageStreamServiceFactory: Send + Sync {
         name: &str,
         message: Value,
         sender: MessageStreamSender,
+        peer_scope: Option<&PeerScope>,
     ) -> Option<Result<Box<dyn MessageStreamSession>, EndpointError>>;
 }
 
@@ -419,6 +421,7 @@ pub(super) fn dispatch_stream(
     streams: &mut HashMap<String, ActiveStream>,
     events: &Sender<EndpointEvent>,
     context: &EndpointContext,
+    peer_scope: Option<&PeerScope>,
 ) -> Result<(), String> {
     match packet {
         StreamPacket::Open { id, name, message } => {
@@ -431,7 +434,7 @@ pub(super) fn dispatch_stream(
                     events.clone(),
                 );
                 if let Some(opened) =
-                    factory.open(&dest.port, &name, open_payload.clone(), sender)
+                    factory.open(&dest.port, &name, open_payload.clone(), sender, peer_scope)
                 {
                     match opened {
                         Ok(session) => {

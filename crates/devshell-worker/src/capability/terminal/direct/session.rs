@@ -14,6 +14,7 @@ use crate::transport::endpoint::{
     EndpointError, MessageStreamSender, MessageStreamServiceFactory, MessageStreamSession,
 };
 use crate::transport::endpoint::channel::LocalIpcStream;
+use crate::transport::endpoint::peer::PeerScope;
 use crate::transport::envelope::{self, Address, Envelope, EnvelopeDecoder};
 use crate::transport::frame::FrameDecoder;
 use crate::transport::packet::{Packet, StreamError, StreamPacket};
@@ -266,12 +267,83 @@ impl MessageStreamServiceFactory for TerminalStreamFactory {
         name: &str,
         message: Value,
         sender: MessageStreamSender,
+        peer_scope: Option<&PeerScope>,
     ) -> Option<Result<Box<dyn MessageStreamSession>, EndpointError>> {
         if port != "terminal" || name != "attach" {
             return None;
         }
-        Some(self.open_attach(message, sender))
+        Some(self.open_attach(message, sender, peer_scope))
     }
+}
+
+fn resolve_authorized_attach_scope(
+    instance: &str,
+    terminal_id: &str,
+    generation: u64,
+    req_takeover: bool,
+    client_seq_offset: i64,
+    session_pty: bool,
+    peer_scope: Option<&PeerScope>,
+) -> Result<AuthorizedDirectScope, EndpointError> {
+    if let Some(auth) = peer_scope
+        .and_then(|s| s.metadata.as_ref())
+        .and_then(|m| m.get("terminalScope"))
+        .and_then(Value::as_object)
+    {
+        let auth_terminal_id = auth
+            .get("terminalId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                EndpointError::from(RpcError::new(
+                    "permission_denied",
+                    "Peer grant terminalScope is missing terminalId.",
+                ))
+            })?;
+        if auth_terminal_id != terminal_id {
+            return Err(EndpointError::from(RpcError::new(
+                "permission_denied",
+                format!(
+                    "Direct peer grant is scoped to terminal {auth_terminal_id}, not {terminal_id}."
+                ),
+            )));
+        }
+        if let Some(auth_generation) = auth.get("generation").and_then(Value::as_u64) {
+            if auth_generation != generation {
+                return Err(EndpointError::from(RpcError::new(
+                    "instance.conflict",
+                    "Direct peer grant terminal generation does not match.",
+                )));
+            }
+        }
+        let auth_allow_takeover = auth
+            .get("allowTakeover")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if req_takeover && !auth_allow_takeover {
+            return Err(EndpointError::from(RpcError::new(
+                "permission_denied",
+                "Direct peer grant does not permit terminal takeover.",
+            )));
+        }
+        let auth_seq_offset = auth
+            .get("seqOffset")
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
+        return Ok(AuthorizedDirectScope {
+            terminal_id: terminal_id.to_string(),
+            generation,
+            allow_takeover: session_pty && auth_allow_takeover,
+            instance: instance.to_string(),
+            seq_offset: auth_seq_offset,
+        });
+    }
+    Ok(AuthorizedDirectScope {
+        terminal_id: terminal_id.to_string(),
+        generation,
+        allow_takeover: session_pty,
+        instance: instance.to_string(),
+        seq_offset: client_seq_offset,
+    })
 }
 
 impl TerminalStreamFactory {
@@ -279,6 +351,7 @@ impl TerminalStreamFactory {
         &self,
         msg: Value,
         sender: MessageStreamSender,
+        peer_scope: Option<&PeerScope>,
     ) -> Result<Box<dyn MessageStreamSession>, EndpointError> {
         let terminal_id = msg["terminalId"]
             .as_str()
@@ -298,7 +371,7 @@ impl TerminalStreamFactory {
         })?;
         let req_from_seq = msg["fromSeq"].as_u64().unwrap_or(0);
         let req_takeover = msg["takeover"].as_bool().unwrap_or(false);
-        let seq_offset = msg["seqOffset"].as_i64().unwrap_or(0);
+        let client_seq_offset = msg["seqOffset"].as_i64().unwrap_or(0);
 
         let client = self.manager.require_client().map_err(EndpointError::from)?;
         let described = client
@@ -325,13 +398,15 @@ impl TerminalStreamFactory {
             )));
         }
 
-        let scope = AuthorizedDirectScope {
-            terminal_id: terminal_id.clone(),
+        let scope = resolve_authorized_attach_scope(
+            self.manager.instance_name(),
+            &terminal_id,
             generation,
-            allow_takeover: session.pty,
-            instance: self.manager.instance_name().to_string(),
-            seq_offset,
-        };
+            req_takeover,
+            client_seq_offset,
+            session.pty,
+            peer_scope,
+        )?;
         let worker_from_seq = scope.to_worker_seq(req_from_seq);
         let want_restore = req_from_seq > 0;
         let attached = self
@@ -1274,5 +1349,70 @@ fn format_epoch_ms_iso(ms: u128) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peer_scope_with_terminal_scope(terminal_scope: Value) -> PeerScope {
+        PeerScope {
+            grant_id: "g-term-1".to_string(),
+            peer_host: "tui-1".to_string(),
+            allowed_ports: vec!["terminal".to_string()],
+            expires_at: u64::MAX,
+            metadata: Some(json!({ "terminalScope": terminal_scope })),
+        }
+    }
+
+    #[test]
+    fn resolve_authorized_attach_scope_enforces_control_terminal_scope_and_seq_offset() {
+        let peer_scope = peer_scope_with_terminal_scope(json!({
+            "terminalId": "t-1",
+            "generation": 2,
+            "allowTakeover": false,
+            "seqOffset": 17
+        }));
+
+        // Client spoofed seqOffset=999 must be ignored in favor of Control's seqOffset=17.
+        let resolved = resolve_authorized_attach_scope(
+            "alpha",
+            "t-1",
+            2,
+            false,
+            999,
+            true,
+            Some(&peer_scope),
+        )
+        .expect("matching terminal scope should succeed");
+        assert_eq!(resolved.seq_offset, 17);
+        assert!(!resolved.allow_takeover);
+        assert_eq!(resolved.to_client_seq(10), 27);
+        assert_eq!(resolved.to_worker_seq(27), 10);
+
+        // Wrong terminalId rejected.
+        assert!(
+            resolve_authorized_attach_scope("alpha", "t-2", 2, false, 0, true, Some(&peer_scope))
+                .is_err()
+        );
+        // Wrong generation rejected.
+        assert!(
+            resolve_authorized_attach_scope("alpha", "t-1", 3, false, 0, true, Some(&peer_scope))
+                .is_err()
+        );
+        // Takeover denied when allowTakeover is false.
+        assert!(
+            resolve_authorized_attach_scope("alpha", "t-1", 2, true, 0, true, Some(&peer_scope))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn resolve_authorized_attach_scope_falls_back_when_no_terminal_scope_metadata() {
+        let resolved = resolve_authorized_attach_scope("alpha", "t-1", 1, true, 5, true, None)
+            .expect("unscoped attach should succeed");
+        assert_eq!(resolved.seq_offset, 5);
+        assert!(resolved.allow_takeover);
+    }
 }
 

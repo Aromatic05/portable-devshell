@@ -926,4 +926,122 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         workerEndpoint.close();
         await server.close();
     });
+
+    it("injects Control-authoritative terminalScope and seqOffset into peer grants and exposes peer.terminalScope", async () => {
+        const coordinator = new PeerCoordinator();
+        let currentOffset = 12;
+        coordinator.registerNode({
+            host: "tui-1",
+            kind: "tui",
+            capabilities: ["peer_direct"],
+        });
+        coordinator.registerNode({
+            host: "alpha-worker",
+            kind: "worker",
+            instance: "alpha",
+            capabilities: ["peer_direct"],
+            resolveTerminalScope: ({ terminalId, generation, takeover }) => {
+                if (terminalId !== "term-1") {
+                    throw new Error(`Unknown terminal ${terminalId}`);
+                }
+                if (generation !== undefined && generation !== 3) {
+                    throw new Error("Terminal generation changed.");
+                }
+                return {
+                    terminalId,
+                    generation: 3,
+                    allowTakeover: takeover !== false,
+                    seqOffset: currentOffset,
+                };
+            },
+            acceptOffer: async (grant) => ({
+                answerSdp: `ans:${(grant.metadata as { seqOffset?: number })?.seqOffset}`,
+            }),
+        });
+
+        // Client attempts to spoof seqOffset=999 and terminalScope; Control strips and injects authoritative values.
+        const exchanged = await coordinator.exchangeOffer({
+            initiatorHost: "tui-1",
+            targetHost: "alpha-worker",
+            allowedPorts: ["terminal"],
+            offerSdp: "offer-1",
+            metadata: {
+                terminalId: "term-1",
+                generation: 3,
+                takeover: false,
+                seqOffset: 999,
+                terminalScope: {
+                    terminalId: "term-evil",
+                    generation: 1,
+                    allowTakeover: true,
+                    seqOffset: 999,
+                },
+            },
+        });
+        assert.equal(exchanged.answerSdp, "ans:12");
+        assert.deepEqual(
+            (exchanged.grant.metadata as Record<string, unknown>)?.terminalScope,
+            {
+                terminalId: "term-1",
+                generation: 3,
+                allowTakeover: false,
+                seqOffset: 12,
+            },
+        );
+        assert.equal(
+            (exchanged.grant.metadata as Record<string, unknown>)?.seqOffset,
+            12,
+        );
+
+        // peer.terminalScope RPC returns updated authoritative seqOffset and rejects unregistered callers.
+        currentOffset = 25;
+        const peerMod = createPeerRouteModule(coordinator);
+        const scopeOp = peerMod.operations.find((op) => op.name === "terminalScope")!.handle;
+        const fresh = await scopeOp(
+            {
+                id: "ts-1",
+                name: "terminalScope",
+                payload: {
+                    targetHost: "alpha-worker",
+                    terminalId: "term-1",
+                    generation: 3,
+                    takeover: true,
+                },
+            },
+            {
+                connectionId: "c-1",
+                sourceHost: "tui-1",
+                peer: "tui",
+                signal: new AbortController().signal,
+                afterReply: () => undefined,
+            } as never,
+        );
+        assert.deepEqual(fresh, {
+            terminalId: "term-1",
+            generation: 3,
+            allowTakeover: true,
+            seqOffset: 25,
+        });
+        assert.throws(
+            () =>
+                scopeOp(
+                    {
+                        id: "ts-2",
+                        name: "terminalScope",
+                        payload: {
+                            targetHost: "alpha-worker",
+                            terminalId: "term-1",
+                        },
+                    },
+                    {
+                        connectionId: "c-2",
+                        sourceHost: "unknown-client",
+                        peer: "cli",
+                        signal: new AbortController().signal,
+                        afterReply: () => undefined,
+                    } as never,
+                ),
+            /not registered/i,
+        );
+    });
 });

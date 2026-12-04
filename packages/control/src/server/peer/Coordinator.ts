@@ -4,6 +4,13 @@ import type { Host, PeerGrant, PortName } from "@portable-devshell/shared";
 
 export type PeerNodeKind = "worker" | "tui" | "cli" | "web";
 
+export interface PeerTerminalScope {
+    readonly terminalId: string;
+    readonly generation: number;
+    readonly allowTakeover: boolean;
+    readonly seqOffset: number;
+}
+
 export interface PeerNodeEntry {
     readonly host: Host;
     readonly kind: PeerNodeKind;
@@ -14,6 +21,12 @@ export interface PeerNodeEntry {
     readonly connectedAt: number;
     /** Optional live transport connectivity probe (defaults to true when omitted). */
     isOnline?(): boolean;
+    /** Optional Control-authoritative terminal scope and seqOffset resolver for direct offload. */
+    resolveTerminalScope?(input: {
+        readonly terminalId: string;
+        readonly generation?: number;
+        readonly takeover?: boolean;
+    }): PeerTerminalScope;
     dialOffer?(
         stunServers?: readonly string[],
         signal?: AbortSignal,
@@ -341,6 +354,38 @@ export class PeerCoordinator {
                     "Peer node disconnected or was replaced during policy evaluation.",
                 );
             }
+            // Strip any untrusted client-supplied seqOffset/terminalScope and,
+            // when the target exposes a Control-authoritative terminal scope
+            // resolver, validate & inject authoritative terminalScope metadata.
+            let grantMetadata: Record<string, unknown> | undefined =
+                decision.metadata === undefined
+                    ? undefined
+                    : Object.fromEntries(
+                          Object.entries(decision.metadata).filter(
+                              ([k]) => k !== "seqOffset" && k !== "terminalScope",
+                          ),
+                      );
+            if (
+                decision.allowedPorts.includes("terminal") &&
+                target.resolveTerminalScope !== undefined &&
+                typeof grantMetadata?.terminalId === "string" &&
+                grantMetadata.terminalId.length > 0
+            ) {
+                const terminalScope = target.resolveTerminalScope({
+                    terminalId: grantMetadata.terminalId,
+                    ...(typeof grantMetadata.generation === "number"
+                        ? { generation: grantMetadata.generation }
+                        : {}),
+                    ...(typeof grantMetadata.takeover === "boolean"
+                        ? { takeover: grantMetadata.takeover }
+                        : {}),
+                });
+                grantMetadata = {
+                    ...grantMetadata,
+                    seqOffset: terminalScope.seqOffset,
+                    terminalScope,
+                };
+            }
             const grant: PeerGrant = {
                 grantId,
                 initiatorHost: request.initiatorHost,
@@ -348,9 +393,9 @@ export class PeerCoordinator {
                 allowedPorts: [...decision.allowedPorts],
                 expiresAt: this.#now() + (decision.ttlMs ?? this.#defaultTtlMs),
                 sessionSecret: randomBytes(32).toString("base64url"),
-                ...(decision.metadata === undefined
+                ...(grantMetadata === undefined
                     ? {}
-                    : { metadata: decision.metadata }),
+                    : { metadata: grantMetadata }),
             };
             this.#grants.set(grantId, { status: "pending", grant });
             const accepted = await target.acceptOffer(
@@ -437,6 +482,30 @@ export class PeerCoordinator {
             }
         }
         return count;
+    }
+
+    /**
+     * Resolves Control-authoritative terminal direct scope (including `seqOffset`)
+     * for an online target worker host.
+     */
+    resolveTerminalScope(
+        targetHost: Host,
+        input: {
+            readonly terminalId: string;
+            readonly generation?: number;
+            readonly takeover?: boolean;
+        },
+    ): PeerTerminalScope {
+        const target = this.#nodes.get(targetHost);
+        if (target === undefined || target.isOnline?.() === false) {
+            throw new Error(`Target host ${targetHost} is offline.`);
+        }
+        if (target.resolveTerminalScope === undefined) {
+            throw new Error(
+                `Target host ${targetHost} does not provide terminal scope resolution.`,
+            );
+        }
+        return target.resolveTerminalScope(input);
     }
 
     /**

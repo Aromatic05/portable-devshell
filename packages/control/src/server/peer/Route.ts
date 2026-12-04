@@ -53,6 +53,31 @@ export function createPeerRouteModule(
         list: () => ({
             nodes: coordinator.listNodes(),
         }) as unknown as JsonValue,
+        terminalScope: (request, context) => {
+            const payload = readRecord(request.payload);
+            const targetHost = readRequiredString(payload.targetHost, "targetHost");
+            const terminalId = readRequiredString(payload.terminalId, "terminalId");
+            if (coordinator.node(context.sourceHost) === undefined) {
+                throw createRemoteError({
+                    code: "permission_denied",
+                    message: `Caller ${context.sourceHost} is not registered.`,
+                    retryable: false,
+                });
+            }
+            const generation =
+                typeof payload.generation === "number"
+                    ? payload.generation
+                    : undefined;
+            const takeover =
+                typeof payload.takeover === "boolean"
+                    ? payload.takeover
+                    : undefined;
+            return coordinator.resolveTerminalScope(targetHost, {
+                terminalId,
+                ...(generation === undefined ? {} : { generation }),
+                ...(takeover === undefined ? {} : { takeover }),
+            }) as unknown as JsonValue;
+        },
         offer: async (request, context) => {
             const payload = readRecord(request.payload);
             const targetHost = readRequiredString(payload.targetHost, "targetHost");

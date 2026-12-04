@@ -240,6 +240,25 @@ export class TuiRuntime {
                         : {
                               endpoint: domainEndpoint,
                               peerManager: domainPeerManager,
+                              ...("resolveTerminalPeerScope" in domains &&
+                              typeof domains.resolveTerminalPeerScope ===
+                                  "function"
+                                  ? {
+                                        resolveTerminalScope: (
+                                            input: {
+                                                readonly targetHost: string;
+                                                readonly terminalId: string;
+                                                readonly generation: number;
+                                                readonly takeover?: boolean;
+                                            },
+                                            signal?: AbortSignal,
+                                        ) =>
+                                            domains.resolveTerminalPeerScope(
+                                                input,
+                                                signal,
+                                            ),
+                                    }
+                                  : {}),
                               targetHostForInstance: (instance: string) =>
                                   `${instance}-worker`,
                           }),

@@ -362,6 +362,7 @@ impl crate::transport::endpoint::MessageStreamServiceFactory for EchoMessageFact
         name: &str,
         message: serde_json::Value,
         sender: crate::transport::endpoint::MessageStreamSender,
+        _peer_scope: Option<&PeerScope>,
     ) -> Option<
         Result<
             Box<dyn crate::transport::endpoint::MessageStreamSession>,

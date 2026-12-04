@@ -51,7 +51,10 @@ import {
     type TaskTransport,
     type ToolTransport,
 } from "@portable-devshell/shared";
-import { createWorkerBridgePeerDialer } from "../../terminal/control/WebRtcDialer.js";
+import {
+    createWorkerBridgePeerDialer,
+    type PeerRoutedTerminalScope,
+} from "../../terminal/control/WebRtcDialer.js";
 
 export interface TuiClientOptions extends ControlChannelOptions {}
 
@@ -84,6 +87,7 @@ export class TuiDomainSession {
     readonly serverTransport: ServerTransport;
     readonly secretTransport: SecretTransport;
     readonly peerManager: PeerLinkManager;
+    readonly #peerControlPort: ReturnType<typeof createPortClient>;
 
     readonly #approvals = new Map<string, ApprovalViewModel>();
     readonly #endpoint: Endpoint;
@@ -103,6 +107,7 @@ export class TuiDomainSession {
             "@control",
             PEER_CONTROL_PORT,
         );
+        this.#peerControlPort = peerControlPort;
         this.peerManager = new PeerLinkManager({
             endpoint,
             dialer: createWorkerBridgePeerDialer(),
@@ -198,6 +203,22 @@ export class TuiDomainSession {
 
     terminalTransport(instance: string): TerminalTransport {
         return createTerminalTransport(this.#endpoint, instance);
+    }
+
+    async resolveTerminalPeerScope(
+        input: {
+            readonly targetHost: string;
+            readonly terminalId: string;
+            readonly generation: number;
+            readonly takeover?: boolean;
+        },
+        signal?: AbortSignal,
+    ): Promise<PeerRoutedTerminalScope> {
+        return (await this.#peerControlPort.request(
+            "terminalScope",
+            input,
+            signal,
+        )) as unknown as PeerRoutedTerminalScope;
     }
 
     taskTransport(instance: string): TaskTransport {

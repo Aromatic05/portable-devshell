@@ -288,6 +288,7 @@ impl EndpointState {
                     &mut self.streams,
                     &self.events_tx,
                     &self.context,
+                    None,
                 )
             }
         }

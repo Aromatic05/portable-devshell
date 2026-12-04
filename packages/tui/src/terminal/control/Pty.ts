@@ -21,6 +21,7 @@ import {
 import {
     createPeerRoutedTerminalDialer,
     createTuiWebRtcDialer,
+    type PeerRoutedTerminalScope,
 } from "./WebRtcDialer.js";
 
 const OPERATION_ACK_TIMEOUT_MS = 30_000;
@@ -43,6 +44,15 @@ export interface TuiControlTerminalDirectOptions {
         mode: TuiDirectLinkMode,
     ) => void;
     readonly peerManager?: PeerLinkManager;
+    readonly resolveTerminalScope?: (
+        input: {
+            readonly targetHost: string;
+            readonly terminalId: string;
+            readonly generation: number;
+            readonly takeover?: boolean;
+        },
+        signal?: AbortSignal,
+    ) => Promise<PeerRoutedTerminalScope>;
     readonly stunServers?:
         | readonly string[]
         | (() => readonly string[]);
@@ -69,6 +79,7 @@ export class TuiControlTerminalPtyFactory {
         mode: TuiDirectLinkMode,
     ) => void;
     readonly #directPeerManager?: PeerLinkManager;
+    readonly #directResolveTerminalScope?: TuiControlTerminalDirectOptions["resolveTerminalScope"];
     readonly #directStunServers?:
         | readonly string[]
         | (() => readonly string[]);
@@ -97,6 +108,7 @@ export class TuiControlTerminalPtyFactory {
         this.#directOnDirectError = options.direct?.onDirectError;
         this.#directOnLinkModeChange = options.direct?.onLinkModeChange;
         this.#directPeerManager = options.direct?.peerManager;
+        this.#directResolveTerminalScope = options.direct?.resolveTerminalScope;
         this.#directStunServers = options.direct?.stunServers;
         this.#directTargetHostForInstance =
             options.direct?.targetHostForInstance;
@@ -135,6 +147,12 @@ export class TuiControlTerminalPtyFactory {
                           endpoint: this.#directEndpoint,
                           instance: targetInstance,
                           peerManager: this.#directPeerManager,
+                          ...(this.#directResolveTerminalScope === undefined
+                              ? {}
+                              : {
+                                    resolveTerminalScope:
+                                        this.#directResolveTerminalScope,
+                                }),
                           ...(resolvedStunServers === undefined
                               ? {}
                               : { stunServers: resolvedStunServers }),

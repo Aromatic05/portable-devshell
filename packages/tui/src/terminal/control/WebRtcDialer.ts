@@ -45,10 +45,26 @@ export interface WorkerBridgePeerDialerOptions {
     readonly workerExecutable?: string;
 }
 
+export interface PeerRoutedTerminalScope {
+    readonly terminalId: string;
+    readonly generation: number;
+    readonly allowTakeover: boolean;
+    readonly seqOffset: number;
+}
+
 export interface PeerRoutedTerminalDialerOptions {
     readonly endpoint: Endpoint;
     readonly instance: string;
     readonly peerManager: PeerLinkManager;
+    readonly resolveTerminalScope?: (
+        input: {
+            readonly targetHost: string;
+            readonly terminalId: string;
+            readonly generation: number;
+            readonly takeover?: boolean;
+        },
+        signal?: AbortSignal,
+    ) => Promise<PeerRoutedTerminalScope>;
     readonly stunServers?: readonly string[];
     readonly targetHost?: string;
 }
@@ -401,6 +417,30 @@ export function createWorkerBridgePeerDialer(
     };
 }
 
+function readGrantTerminalScope(
+    metadata: Readonly<Record<string, unknown>> | undefined,
+): PeerRoutedTerminalScope | undefined {
+    const raw = metadata?.terminalScope;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        return undefined;
+    }
+    const record = raw as Record<string, unknown>;
+    if (
+        typeof record.terminalId !== "string" ||
+        typeof record.generation !== "number" ||
+        typeof record.allowTakeover !== "boolean" ||
+        typeof record.seqOffset !== "number"
+    ) {
+        return undefined;
+    }
+    return {
+        terminalId: record.terminalId,
+        generation: record.generation,
+        allowTakeover: record.allowTakeover,
+        seqOffset: record.seqOffset,
+    };
+}
+
 /**
  * Unified Endpoint/Route-backed TUI direct terminal dialer.
  * Delegates signaling, ICE/DTLS establishment, mutual HMAC authentication,
@@ -412,6 +452,36 @@ export function createPeerRoutedTerminalDialer(
 ): TuiDirectDialer {
     const targetHost = options.targetHost ?? options.instance;
     return async (input) => {
+        let resolvedScope: PeerRoutedTerminalScope | undefined;
+        if (options.resolveTerminalScope !== undefined) {
+            try {
+                resolvedScope = await options.resolveTerminalScope(
+                    {
+                        targetHost,
+                        terminalId: input.terminalId,
+                        generation: input.generation,
+                        ...(input.takeover === undefined
+                            ? {}
+                            : { takeover: input.takeover }),
+                    },
+                    input.signal,
+                );
+            } catch (error) {
+                if (input.signal.aborted) throw error;
+                // Older Control servers may not expose `peer.terminalScope`;
+                // proceed to `peer.offer` which injects authoritative metadata.
+            }
+        }
+        const existingGrantScope = readGrantTerminalScope(
+            options.endpoint.peerScopeFor(targetHost)?.metadata,
+        );
+        const needsScopeRefresh =
+            existingGrantScope !== undefined &&
+            (existingGrantScope.terminalId !== input.terminalId ||
+                existingGrantScope.generation !== input.generation ||
+                (input.takeover === true && !existingGrantScope.allowTakeover) ||
+                (resolvedScope !== undefined &&
+                    existingGrantScope.seqOffset !== resolvedScope.seqOffset));
         const status = await options.peerManager.ensurePeer(targetHost, {
             allowedPorts: ["terminal"],
             metadata: {
@@ -420,6 +490,7 @@ export function createPeerRoutedTerminalDialer(
                 takeover: input.takeover,
                 fromSeq: input.fromSeq,
             },
+            ...(needsScopeRefresh ? { force: true } : {}),
             stunServers: options.stunServers,
             signal: input.signal,
         });
@@ -428,11 +499,17 @@ export function createPeerRoutedTerminalDialer(
                 status.reason ?? `Direct peer route to ${targetHost} is unavailable.`,
             );
         }
+        const activeGrantScope = readGrantTerminalScope(
+            options.endpoint.peerScopeFor(targetHost)?.metadata,
+        );
+        const seqOffset =
+            activeGrantScope?.seqOffset ?? resolvedScope?.seqOffset;
         const transport = createTerminalTransport(options.endpoint, targetHost);
         return await Promise.race([
             transport.attach({
                 fromSeq: input.fromSeq,
                 generation: input.generation,
+                ...(seqOffset === undefined ? {} : { seqOffset }),
                 takeover: input.takeover,
                 terminalId: input.terminalId,
             }),

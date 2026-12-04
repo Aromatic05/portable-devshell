@@ -116,6 +116,7 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
             &mut streams,
             &events,
             &context,
+            None,
         )
         .unwrap();
         let EndpointEvent::StreamFailed { id, error } =
@@ -152,6 +153,7 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
             &mut streams,
             &events,
             &context,
+            None,
         )
         .unwrap();
         dispatch_stream(
@@ -163,6 +165,7 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
             &mut streams,
             &events,
             &context,
+            None,
         )
         .unwrap();
         if !failure_first {
@@ -231,6 +234,7 @@ fn artifact_payload_open_error_preserves_structured_stream_error() {
         &mut streams,
         &events,
         &context,
+        None,
     )
     .unwrap();
     let EndpointEvent::Outbound(Envelope {
@@ -631,6 +635,7 @@ fn tcp_open_dispatch_registers_pending_stream_and_reports_async_failure() {
         &mut streams,
         &events,
         &context,
+        None,
     )
     .unwrap();
     assert!(matches!(
@@ -698,6 +703,7 @@ fn pending_tcp_open_keeps_dispatch_responsive_and_preserves_input_until_cancel()
             &mut streams,
             &events_tx,
             &context,
+            None,
         )
         .unwrap();
     }
@@ -727,6 +733,7 @@ fn pending_tcp_open_keeps_dispatch_responsive_and_preserves_input_until_cancel()
         &mut streams,
         &events_tx,
         &context,
+        None,
     )
     .unwrap();
     assert!(streams.is_empty());

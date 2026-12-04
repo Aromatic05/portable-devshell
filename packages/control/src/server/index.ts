@@ -515,6 +515,40 @@ export class ControlServer {
             ownerToken: instance.incarnation,
             capabilities: ["peer_direct"],
             isOnline: () => endpoint.connected,
+            resolveTerminalScope: ({ terminalId, generation, takeover }) => {
+                const scope = instance.terminalDirectScope(terminalId);
+                if (scope.generation === undefined) {
+                    throw createRemoteError({
+                        code: "target.invalid",
+                        message: `Terminal ${terminalId} was not found on instance ${instance.config.name}.`,
+                        retryable: false,
+                    });
+                }
+                if (
+                    generation !== undefined &&
+                    scope.generation !== generation
+                ) {
+                    throw createRemoteError({
+                        code: "instance.conflict",
+                        message: `Terminal ${terminalId} generation changed.`,
+                        retryable: false,
+                    });
+                }
+                if (scope.pty === false && takeover === true) {
+                    throw createRemoteError({
+                        code: "target.invalid",
+                        message:
+                            "Pipe tasks are read-only and do not support takeover.",
+                        retryable: false,
+                    });
+                }
+                return {
+                    terminalId,
+                    generation: scope.generation,
+                    allowTakeover: scope.pty !== false && takeover !== false,
+                    seqOffset: scope.seqOffset,
+                };
+            },
             dialOffer: async (stunServers, signal) => {
                 const conn = await endpoint.connect(
                     workerHost,

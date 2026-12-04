@@ -49,6 +49,7 @@ export interface TerminalInspectResult {
 
 export interface TerminalAttachInput {
     fromSeq: number;
+    seqOffset?: number;
     takeover?: boolean;
     generation: number;
     terminalId: string;

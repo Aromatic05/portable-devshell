@@ -11,5 +11,6 @@ export {
     type PeerOfferResponse,
     type PeerPolicyDecision,
     type PeerPolicyEvaluator,
+    type PeerTerminalScope,
 } from "./Coordinator.js";
 export { createPeerRouteModule } from "./Route.js";
