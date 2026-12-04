@@ -1,6 +1,8 @@
 import {
     PEER_CONTROL_PORT,
     Rpc,
+    controlErrorCodes,
+    createRemoteError,
     type ControlConfig,
     type Endpoint,
 } from "@portable-devshell/shared";
@@ -258,10 +260,14 @@ export class ControlServer {
                     });
                     this.#clientPeerHosts.set(connectionId, host);
                 } catch (error) {
-                    console.warn(
-                        `Rejected duplicate peer host registration for ${host}:`,
-                        error instanceof Error ? error.message : String(error),
-                    );
+                    throw createRemoteError({
+                        code: controlErrorCodes.clientIdentityInvalid,
+                        message:
+                            error instanceof Error
+                                ? error.message
+                                : String(error),
+                        retryable: false,
+                    });
                 }
             },
             routes: this.#routes,

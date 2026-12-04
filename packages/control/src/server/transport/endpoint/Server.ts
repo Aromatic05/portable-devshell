@@ -84,6 +84,10 @@ export class ControlTransportServer {
     readonly #endpoint: Endpoint;
     readonly #ports = new Map<string, BoundPort>();
     readonly #sessions = new Map<Channel, Map<string, Session>>();
+    readonly #hostOwners = new Map<
+        string,
+        { readonly channel: Channel; readonly connectionId: string }
+    >();
     readonly #connections = new Set<ActiveConnection>();
     readonly #onConnectionDetached: (connectionId: string) => void;
     readonly #onSessionNegotiated?: ControlTransportServerOptions["onSessionNegotiated"];
@@ -104,9 +108,20 @@ export class ControlTransportServer {
         this.#listeners = [...options.listeners];
         this.#endpoint = new Endpoint({
             host: "server",
-            ...(options.authorizeForward === undefined
-                ? {}
-                : { authorizeForward: options.authorizeForward }),
+            authorizePeerHost: (host, channel) =>
+                this.#hostOwners.get(host)?.channel === channel,
+            authorizeForward: (envelope, incoming) => {
+                if (
+                    incoming !== undefined &&
+                    this.#hostOwners.get(envelope.source.host)?.channel !==
+                        incoming
+                ) {
+                    return false;
+                }
+                return options.authorizeForward === undefined
+                    ? true
+                    : options.authorizeForward(envelope);
+            },
         });
         this.#onConnectionDetached =
             options.onConnectionDetached ?? (() => undefined);
@@ -301,6 +316,9 @@ export class ControlTransportServer {
             if (session === undefined) return;
             session.disconnected.abort(new Error("Control connection closed."));
             sessions.delete(host);
+            if (this.#hostOwners.get(host)?.connectionId === session.connectionId) {
+                this.#hostOwners.delete(host);
+            }
             this.#onConnectionDetached(session.connectionId);
         };
         channel.onClose(() => {
@@ -553,16 +571,29 @@ export class ControlTransportServer {
                 },
                 finish: (ok) => {
                     if (session.pending !== pending) return;
-                    if (ok) {
-                        session.peer = pending.peer;
-                        session.protocolVersion = pending.protocolVersion;
-                        this.#onSessionNegotiated?.({
-                            connectionId: session.connectionId,
-                            host: rpc.peer.host,
-                            peer: pending.peer,
-                        });
+                    try {
+                        if (ok) {
+                            this.#onSessionNegotiated?.({
+                                connectionId: session.connectionId,
+                                host: rpc.peer.host,
+                                peer: pending.peer,
+                            });
+                            session.peer = pending.peer;
+                            session.protocolVersion = pending.protocolVersion;
+                            if (rpc.incoming !== undefined) {
+                                this.#hostOwners.set(rpc.peer.host, {
+                                    channel: rpc.incoming,
+                                    connectionId: session.connectionId,
+                                });
+                                this.#endpoint.bindPeerHost(
+                                    rpc.peer.host,
+                                    rpc.incoming,
+                                );
+                            }
+                        }
+                    } finally {
+                        session.pending = undefined;
                     }
-                    session.pending = undefined;
                 },
             };
         }

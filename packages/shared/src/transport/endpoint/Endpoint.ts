@@ -19,8 +19,10 @@ export interface EndpointOptions {
     readonly preserveAcceptedPeers?: boolean;
     /** Only the acceptor can authorize promotion of an unverified candidate. */
     authorizePeerPromotion?(host: Host, channel: Channel): boolean;
+    /** Optional ownership gate controlling whether an accepted channel may bind `host` in `#peers`. */
+    authorizePeerHost?(host: Host, channel: Channel): boolean;
     /** Optional policy hook invoked whenever this Endpoint forwards an inbound Envelope to another peer/gateway. */
-    authorizeForward?(envelope: Envelope): Promise<boolean> | boolean;
+    authorizeForward?(envelope: Envelope, incoming?: Channel): Promise<boolean> | boolean;
     connectChannel?(signal?: AbortSignal): Promise<Channel>;
     /** Authenticate a newly opened link before releasing regular RPC/stream requests. */
     initializeConnection?(connect: (host: Host, port: PortName) => Connection): Promise<void>;
@@ -39,6 +41,7 @@ export class Endpoint {
     readonly #initializeConnection?: EndpointOptions["initializeConnection"];
     readonly #preserveAcceptedPeers: boolean;
     readonly #authorizePeerPromotion?: EndpointOptions["authorizePeerPromotion"];
+    readonly #authorizePeerHost?: EndpointOptions["authorizePeerHost"];
     readonly #closeListeners = new Set<(error?: Error) => void>();
     readonly #openListeners = new Set<() => void>();
     readonly #ports = new Map<string, Port>();
@@ -56,6 +59,7 @@ export class Endpoint {
         this.#initializeConnection = options.initializeConnection;
         this.#preserveAcceptedPeers = options.preserveAcceptedPeers ?? false;
         this.#authorizePeerPromotion = options.authorizePeerPromotion;
+        this.#authorizePeerHost = options.authorizePeerHost;
     }
 
     get connected(): boolean {
@@ -189,6 +193,10 @@ export class Endpoint {
         return this.#route.forwardEnvelope(envelope);
     }
 
+    bindPeerHost(host: Host, channel: Channel): boolean {
+        return this.#route.bindPeerHost(host, channel);
+    }
+
     async accept(
         channel: Channel,
         lifecycle?: { attached(host: Host): void; detached(host: Host): void },
@@ -203,7 +211,12 @@ export class Endpoint {
             new FrameStreamChannel(await request.accept()),
         );
         return this.#link(frame, codec, this.#route.attach(
-            codec, channel, lifecycle, this.#preserveAcceptedPeers, this.#authorizePeerPromotion,
+            codec,
+            channel,
+            lifecycle,
+            this.#preserveAcceptedPeers,
+            this.#authorizePeerPromotion,
+            this.#authorizePeerHost,
         ));
     }
 

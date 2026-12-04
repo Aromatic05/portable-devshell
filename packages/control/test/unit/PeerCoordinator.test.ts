@@ -1,11 +1,56 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { Endpoint, Rpc, Stream } from "@portable-devshell/shared";
+import {
+    CONTROL_PROTOCOL_VERSION,
+    ChannelBase,
+    Endpoint,
+    Rpc,
+    Stream,
+    controlErrorCodes,
+    createRemoteError,
+    createServerTransport,
+    routeModule,
+} from "@portable-devshell/shared";
 import {
     createPeerRouteModule,
     PeerCoordinator,
 } from "../../src/server/peer/index.js";
+import { ControlTransportServer } from "../../src/server/transport/endpoint/Server.js";
+import type {
+    ControlAcceptedChannel,
+    ControlTransportListener,
+} from "../../src/server/transport/channel/Listener.js";
+
+class TestMemoryChannel extends ChannelBase {
+    peer?: TestMemoryChannel;
+
+    async write(data: Uint8Array): Promise<void> {
+        if (this.closed) throw this.closeError("Channel closed.");
+        const copy = Uint8Array.from(data);
+        queueMicrotask(() => {
+            if (this.peer && !this.peer.closed) this.peer.emitData(copy);
+        });
+    }
+
+    close(error?: Error): void {
+        if (this.closed) return;
+        this.finish(error);
+        const peer = this.peer;
+        this.peer = undefined;
+        if (peer && !peer.closed) {
+            queueMicrotask(() => peer.close(error));
+        }
+    }
+}
+
+function createMemoryChannelPair(): [TestMemoryChannel, TestMemoryChannel] {
+    const a = new TestMemoryChannel();
+    const b = new TestMemoryChannel();
+    a.peer = b;
+    b.peer = a;
+    return [a, b];
+}
 
 describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
     it("discovers nodes, issues scoped grants, enforces policy boundaries, and audits events", async () => {
@@ -716,5 +761,169 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             "externalForwarder must not be invoked when canReach(dest.host) is false",
         );
         epWithExternal.close();
+    });
+
+    it("enforces host ownership across ControlTransportServer session negotiation, Route peers, and gateway forwarding", async () => {
+        const coordinator = new PeerCoordinator();
+        const clientHosts = new Map<string, string>();
+        let acceptConnection: ((conn: ControlAcceptedChannel) => void) | undefined;
+        const listener: ControlTransportListener = {
+            start: async (onAccepted) => {
+                acceptConnection = onAccepted;
+            },
+            close: async () => {
+                acceptConnection = undefined;
+            },
+        };
+        const workerEndpoint = new Endpoint({ host: "alpha-worker" });
+        const workerTermRpc = new Rpc(workerEndpoint.bind("terminal"));
+        workerTermRpc.handle("ping", (_payload, context) => ({
+            ok: true,
+            from: context.peer.host,
+        }));
+        coordinator.registerNode({
+            host: "alpha-worker",
+            kind: "worker",
+            instance: "alpha",
+            ownerToken: "inc-alpha",
+            capabilities: ["peer_direct"],
+        });
+
+        const server = new ControlTransportServer({
+            authorizeForward: async (envelope) => {
+                const decision = await coordinator.authorizeGatewayForward(
+                    envelope.source.host,
+                    envelope.dest.host,
+                    envelope.dest.port,
+                );
+                return decision.allowed;
+            },
+            listeners: [listener],
+            onConnectionDetached: (connectionId) => {
+                const host = clientHosts.get(connectionId);
+                if (host !== undefined) {
+                    clientHosts.delete(connectionId);
+                    coordinator.unregisterNode(host, "closed", connectionId);
+                }
+            },
+            onSessionNegotiated: ({ connectionId, host, peer }) => {
+                try {
+                    coordinator.registerNode({
+                        host,
+                        kind: peer === "tui" || peer === "web" ? peer : "cli",
+                        ownerToken: connectionId,
+                        capabilities: ["peer_direct"],
+                    });
+                    clientHosts.set(connectionId, host);
+                } catch (error) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.clientIdentityInvalid,
+                        message:
+                            error instanceof Error ? error.message : String(error),
+                        retryable: false,
+                    });
+                }
+            },
+            routes: {
+                hosts: () => [
+                    {
+                        host: "@control",
+                        ports: [
+                            routeModule("server", {
+                                hello: () => ({
+                                    protocolVersion: CONTROL_PROTOCOL_VERSION,
+                                    serverVersion: "test",
+                                }),
+                                ping: () => ({ ok: true }),
+                            }),
+                        ],
+                    },
+                ],
+                onChange: () => () => undefined,
+            },
+        });
+        server.setExternalForwarder({
+            canReach: (host) => host === "alpha-worker",
+            forward: async (envelope) => {
+                if (envelope.dest.host !== "alpha-worker") return "unroutable";
+                await workerEndpoint.forwardEnvelope(envelope);
+                return "forwarded";
+            },
+        });
+        workerEndpoint.setExternalForwarder({
+            canReach: (host) => host !== "alpha-worker",
+            forward: async (envelope) => {
+                await server.forwardEnvelope(envelope);
+                return "forwarded";
+            },
+        });
+        await server.start();
+
+        const connectClient = (host: string) =>
+            new Endpoint({
+                host,
+                connectChannel: async () => {
+                    const [clientCh, serverCh] = createMemoryChannelPair();
+                    acceptConnection!({
+                        admission: {
+                            allowedPeers: ["tui", "cli", "web"],
+                            subject: { id: `sub:${host}`, kind: "local" },
+                        },
+                        channel: serverCh,
+                    });
+                    return clientCh;
+                },
+            });
+
+        // 1. Legitimate owner negotiates hello and can forward to alpha-worker.
+        const owner = connectClient("tui-owner");
+        await createServerTransport(owner, { clientKind: "tui" }).hello();
+        const ownerTermRpc = new Rpc(await owner.connect("alpha-worker", "terminal"));
+        assert.deepEqual(await ownerTermRpc.request("ping", {}), {
+            ok: true,
+            from: "tui-owner",
+        });
+
+        // 2. Duplicate connection claiming the same host fails server.hello,
+        //    cannot run control RPCs, cannot spoof gateway forwarding, and
+        //    disconnecting it does not clobber the legitimate owner's route.
+        const duplicate = connectClient("tui-owner");
+        await assert.rejects(
+            () => createServerTransport(duplicate, { clientKind: "tui" }).hello(),
+            /already owned by another active session/i,
+        );
+        const dupServerRpc = new Rpc(await duplicate.connect("@control", "server"));
+        await assert.rejects(
+            () => dupServerRpc.request("ping", {}),
+            /server\.hello must be the first request/i,
+        );
+        const dupTermRpc = new Rpc(await duplicate.connect("alpha-worker", "terminal"));
+        await assert.rejects(
+            () => dupTermRpc.request("ping", {}),
+            /denied/i,
+        );
+        dupTermRpc.close();
+        dupServerRpc.close();
+        duplicate.close();
+
+        // 3. Spoofing a registered Worker host fails server.hello and cannot hijack worker routing.
+        const workerSpoofer = connectClient("alpha-worker");
+        await assert.rejects(
+            () => createServerTransport(workerSpoofer, { clientKind: "cli" }).hello(),
+            /already owned by another active session/i,
+        );
+        workerSpoofer.close();
+
+        // 4. Legitimate owner still receives forwarded replies from alpha-worker unaffected.
+        assert.deepEqual(await ownerTermRpc.request("ping", {}), {
+            ok: true,
+            from: "tui-owner",
+        });
+
+        ownerTermRpc.close();
+        owner.close();
+        workerTermRpc.close();
+        workerEndpoint.close();
+        await server.close();
     });
 });

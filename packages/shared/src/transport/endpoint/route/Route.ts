@@ -209,7 +209,10 @@ export class Port {
 
 export class Route {
     readonly #localHost?: Host;
-    readonly #authorizeForward?: (envelope: Envelope) => Promise<boolean> | boolean;
+    readonly #authorizeForward?: (
+        envelope: Envelope,
+        incoming?: Channel,
+    ) => Promise<boolean> | boolean;
     readonly #ports = new Map<Host, Map<PortName, Port>>();
     readonly #peers = new Map<Host, EnvelopeCodec>();
     readonly #externalRoutes = new Map<Host, (envelope: Envelope) => Promise<void>>();
@@ -233,7 +236,10 @@ export class Route {
 
     constructor(
         localHost?: Host,
-        authorizeForward?: (envelope: Envelope) => Promise<boolean> | boolean,
+        authorizeForward?: (
+            envelope: Envelope,
+            incoming?: Channel,
+        ) => Promise<boolean> | boolean,
     ) {
         this.#localHost = localHost;
         this.#authorizeForward = authorizeForward;
@@ -499,12 +505,25 @@ export class Route {
         return () => this.#reachability.delete(watcher);
     }
 
+    /**
+     * Explicitly binds an already-attached incoming channel as the active peer
+     * route for `host` after application-level session ownership is verified.
+     */
+    bindPeerHost(host: Host, channel: Channel): boolean {
+        const codec = this.#incomingCodecs.get(channel);
+        if (codec === undefined) return false;
+        this.#peers.set(host, codec);
+        this.#refreshReachability();
+        return true;
+    }
+
     attach(
         codec: EnvelopeCodec,
         channel: Channel,
         lifecycle?: { attached(host: Host): void; detached(host: Host): void },
         preserveExisting = false,
         authorizePromotion?: (host: Host, channel: Channel) => boolean,
+        authorizePeerHost?: (host: Host, channel: Channel) => boolean,
     ): () => void {
         const hosts = new Set<Host>();
         this.#incomingCodecs.set(channel, codec);
@@ -569,7 +588,15 @@ export class Route {
                 }).catch((error) => codec.close(normalizeError(error)));
                 return;
             }
-            if (!preserveExisting) {
+            const canBindHost =
+                authorizePeerHost === undefined ||
+                authorizePeerHost(host, channel);
+            if (!canBindHost) {
+                // Host ownership is not yet authorized for this channel; do not
+                // register or overwrite `#peers` (e.g. before server.hello or on
+                // duplicate/spoofed host attempts). Local port delivery still runs
+                // so handshake RPCs can negotiate or reject explicitly.
+            } else if (!preserveExisting) {
                 // Independent Control sessions may reuse a Host identity.
                 // Retain the ordinary latest-peer behavior for those endpoints.
                 this.#peers.set(host, codec);
@@ -696,7 +723,7 @@ export class Route {
             const canForwardBroadcast =
                 incoming === undefined ||
                 this.#authorizeForward === undefined ||
-                (await this.#authorizeForward(envelope));
+                (await this.#authorizeForward(envelope, channel));
             if (!canForwardBroadcast) {
                 await Promise.all(deliveries);
                 return;
@@ -730,7 +757,7 @@ export class Route {
         );
         if (peer !== undefined && peer !== incoming) {
             if (incoming !== undefined && this.#authorizeForward !== undefined) {
-                const allowed = await this.#authorizeForward(envelope);
+                const allowed = await this.#authorizeForward(envelope, channel);
                 if (!allowed) {
                     await replyPeerScopeDenied(
                         incoming,
@@ -746,7 +773,7 @@ export class Route {
         const external = this.#externalRoutes.get(envelope.dest.host);
         if (external !== undefined) {
             if (incoming !== undefined && this.#authorizeForward !== undefined) {
-                const allowed = await this.#authorizeForward(envelope);
+                const allowed = await this.#authorizeForward(envelope, channel);
                 if (!allowed) {
                     await replyPeerScopeDenied(
                         incoming,
@@ -765,7 +792,7 @@ export class Route {
                 this.#externalForwarder.canReach(envelope.dest.host))
         ) {
             if (incoming !== undefined && this.#authorizeForward !== undefined) {
-                const allowed = await this.#authorizeForward(envelope);
+                const allowed = await this.#authorizeForward(envelope, channel);
                 if (!allowed) {
                     await replyPeerScopeDenied(
                         incoming,
@@ -790,7 +817,7 @@ export class Route {
         }
         if (this.#gateway !== undefined && this.#gateway !== incoming) {
             if (incoming !== undefined && this.#authorizeForward !== undefined) {
-                const allowed = await this.#authorizeForward(envelope);
+                const allowed = await this.#authorizeForward(envelope, channel);
                 if (!allowed) {
                     await replyPeerScopeDenied(
                         incoming,
