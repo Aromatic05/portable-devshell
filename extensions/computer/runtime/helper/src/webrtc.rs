@@ -112,17 +112,12 @@ impl WebRtcHub {
         }
 
         if !stun_servers.is_empty() {
-            if let Some(primary) = bound_sockets
-                .iter()
-                .find(|entry| !entry.local_addr.ip().is_loopback())
-                .or_else(|| bound_sockets.first())
+            if let Some((srflx, base_addr)) =
+                discover_stun_reflexive(&bound_sockets, stun_servers).await
             {
-                if let Some(srflx) = discover_stun_reflexive(&primary.socket, stun_servers).await {
-                    if let Ok(candidate) =
-                        Candidate::server_reflexive(srflx, primary.local_addr, Protocol::Udp)
-                    {
-                        rtc.add_local_candidate(candidate);
-                    }
+                if let Ok(candidate) = Candidate::server_reflexive(srflx, base_addr, Protocol::Udp)
+                {
+                    rtc.add_local_candidate(candidate);
                 }
             }
         }
@@ -432,11 +427,35 @@ fn generate_stun_transaction_id() -> [u8; 12] {
     tx_id
 }
 
+/// Pick the bound local socket whose IP matches the OS route to `target`
+/// so multi-NIC hosts (e.g. LAN + Tailscale + WAN) send STUN from the egress NIC.
+fn select_socket_for_target<'a>(
+    bound_sockets: &'a [BoundSocket],
+    target: SocketAddr,
+) -> Option<&'a BoundSocket> {
+    if let Ok(probe) = StdUdpSocket::bind("0.0.0.0:0") {
+        if probe.connect(target).is_ok() {
+            if let Ok(local) = probe.local_addr() {
+                if let Some(matched) = bound_sockets
+                    .iter()
+                    .find(|entry| entry.local_addr.ip() == local.ip())
+                {
+                    return Some(matched);
+                }
+            }
+        }
+    }
+    bound_sockets
+        .iter()
+        .find(|entry| !entry.local_addr.ip().is_loopback())
+        .or_else(|| bound_sockets.first())
+}
+
 /// Lightweight RFC 5389 STUN Binding Request for server-reflexive IPv4 discovery.
 async fn discover_stun_reflexive(
-    socket: &UdpSocket,
+    bound_sockets: &[BoundSocket],
     stun_servers: &[String],
-) -> Option<SocketAddr> {
+) -> Option<(SocketAddr, SocketAddr)> {
     const MAGIC_COOKIE: u32 = 0x2112_A442;
     for raw in stun_servers.iter().take(2) {
         let trimmed = raw.trim();
@@ -453,6 +472,9 @@ async fn discover_stun_reflexive(
         let Some(target) = addrs.find(|a| a.is_ipv4()) else {
             continue;
         };
+        let Some(bound) = select_socket_for_target(bound_sockets, target) else {
+            continue;
+        };
 
         let mut req = [0u8; 20];
         req[0..2].copy_from_slice(&0x0001u16.to_be_bytes());
@@ -460,7 +482,7 @@ async fn discover_stun_reflexive(
         let tx_id = generate_stun_transaction_id();
         req[8..20].copy_from_slice(&tx_id);
 
-        if socket.send_to(&req, target).await.is_err() {
+        if bound.socket.send_to(&req, target).await.is_err() {
             continue;
         }
         let deadline = Instant::now() + STUN_TIMEOUT;
@@ -469,12 +491,13 @@ async fn discover_stun_reflexive(
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 break;
             };
-            let Ok(Ok((n, _))) = tokio::time::timeout(remaining, socket.recv_from(&mut resp)).await
+            let Ok(Ok((n, _))) =
+                tokio::time::timeout(remaining, bound.socket.recv_from(&mut resp)).await
             else {
                 break;
             };
             if let Some(mapped) = parse_stun_xor_mapped(&resp[..n], &tx_id) {
-                return Some(mapped);
+                return Some((mapped, bound.local_addr));
             }
         }
     }
