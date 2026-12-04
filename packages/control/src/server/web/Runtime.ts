@@ -67,6 +67,7 @@ export class ControlWebRuntime {
     readonly #mcp: ControlWebMcpPort;
     readonly #oauthDirectory: string;
     #publicBaseUrl?: string;
+    #trustProxy: boolean;
 
     constructor(options: ControlWebRuntimeOptions) {
         this.#extensions = options.extensions;
@@ -79,6 +80,7 @@ export class ControlWebRuntime {
         this.#publicBaseUrl = options.config.web.enabled
             ? options.config.web.publicBaseUrl
             : undefined;
+        this.#trustProxy = shouldTrustWebProxy(options.config);
         this.#host = this.#createHost(options.config);
         const runtime = this.#create();
         this.#flow = runtime?.flow;
@@ -278,7 +280,7 @@ export class ControlWebRuntime {
             new URL(publicBaseUrl).origin,
             this.#oauthDirectory,
             toMcpOAuthApprovalConfig(this.#mcp.oauthApproval),
-            isLoopbackPublicBaseUrl(publicBaseUrl),
+            this.#trustProxy,
         );
 
         return new ControlWebOAuthFlow({
@@ -323,6 +325,7 @@ export class ControlWebRuntime {
         this.#publicBaseUrl = config.web.enabled
             ? config.web.publicBaseUrl
             : undefined;
+        this.#trustProxy = shouldTrustWebProxy(config);
         this.#host = next;
         return previous;
     }
@@ -338,6 +341,7 @@ export class ControlWebRuntime {
         this.#publicBaseUrl = config.web.enabled
             ? config.web.publicBaseUrl
             : undefined;
+        this.#trustProxy = shouldTrustWebProxy(config);
         this.#host = host;
         const failures: unknown[] = [];
         if (current !== undefined && current !== host) {
@@ -356,13 +360,12 @@ export class ControlWebRuntime {
     }
 }
 
-function isLoopbackPublicBaseUrl(publicBaseUrl: string): boolean {
-    try {
-        const host = new URL(publicBaseUrl).hostname;
-        return host === "127.0.0.1" || host === "::1" || host === "localhost";
-    } catch {
-        return false;
+function shouldTrustWebProxy(config: ControlConfig): boolean {
+    if (config.network?.mode === "unified") {
+        return true;
     }
+    const host = config.web.listenHost.trim().toLowerCase().replace(/^\[|\]$/gu, "");
+    return host === "127.0.0.1" || host === "::1" || host === "localhost" || host.startsWith("127.");
 }
 
 function sameEndpoint(

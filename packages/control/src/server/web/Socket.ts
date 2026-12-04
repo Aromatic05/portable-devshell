@@ -119,6 +119,17 @@ export class ControlWebSocketListener implements ControlTransportListener {
                         this.#assetDirectory,
                     ),
                 );
+                if (this.#basePath !== "/") {
+                    removeRoutes.push(
+                        this.#http.registerRawRoute("get", "/", (request, response) => {
+                            const search = new URL(request.url ?? "/", "http://localhost").search;
+                            response.statusCode = 302;
+                            response.setHeader("Location", `${this.#basePath}/${search}`);
+                            response.setHeader("Cache-Control", "no-cache");
+                            response.end();
+                        }),
+                    );
+                }
             }
             for (const route of this.#paths) {
                 removeRoutes.push(

@@ -214,7 +214,8 @@ export class McpOAuthInteraction {
         response: Response,
     ): Promise<void> {
         const provider = await this.#provider();
-        const details = await provider.interactionDetails(request, response);
+        const details = await this.#loadInteractionDetails(provider, request, response);
+        if (details === undefined) return;
         const promptName = details.prompt.name;
         if (promptName !== "login" && promptName !== "consent") {
             response
@@ -258,7 +259,8 @@ export class McpOAuthInteraction {
         response: Response,
     ): Promise<void> {
         const provider = await this.#provider();
-        const interaction = await provider.interactionDetails(request, response);
+        const interaction = await this.#loadInteractionDetails(provider, request, response);
+        if (interaction === undefined) return;
         const {
             prompt: { details, name },
             grantId,
@@ -410,6 +412,32 @@ export class McpOAuthInteraction {
             { mergeWithLastSubmission: true },
         );
         await this.#approvals.completeAuthorization(String(interaction.uid));
+    }
+
+    async #loadInteractionDetails(
+        provider: Provider,
+        request: Request,
+        response: Response,
+    ): Promise<Awaited<ReturnType<Provider["interactionDetails"]>> | undefined> {
+        try {
+            return await provider.interactionDetails(request, response);
+        } catch (error) {
+            if (isMissingInteractionError(error)) {
+                response
+                    .status(400)
+                    .setHeader("Cache-Control", "no-store")
+                    .setHeader(
+                        "Content-Security-Policy",
+                        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                    )
+                    .type("html")
+                    .send(
+                        '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Sign-in session expired</title><body><main><h1>Sign-in session expired</h1><p>This authorization request has already been completed or has expired. Please return to the application and start signing in again.</p></main></body></html>',
+                    );
+                return undefined;
+            }
+            throw error;
+        }
     }
 
     async #requestAuthorization(
@@ -632,6 +660,16 @@ function tokensEqual(expected: string, actual: string): boolean {
     const expectedDigest = createHash("sha256").update(expected).digest();
     const actualDigest = createHash("sha256").update(actual).digest();
     return timingSafeEqual(expectedDigest, actualDigest);
+}
+
+function isMissingInteractionError(error: unknown): boolean {
+    if (typeof error !== "object" || error === null) return false;
+    const candidate = error as { name?: unknown; status?: unknown; statusCode?: unknown };
+    return (
+        candidate.name === "SessionNotFound" ||
+        candidate.status === 400 ||
+        candidate.statusCode === 400
+    );
 }
 
 function escapeHtml(value: string): string {

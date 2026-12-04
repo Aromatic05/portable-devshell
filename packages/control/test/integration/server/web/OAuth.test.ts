@@ -547,6 +547,100 @@ test("web oauth2 preserves a public URL path prefix across discovery, PKCE, and 
     assert.equal(authenticated.status, 200);
 });
 
+test("ControlWebSocketListener redirects root GET / and HEAD / to /web/ with 302", async (t) => {
+    const assetDirectory = await createTestTempDirectory("web-root-redirect");
+    await writeFile(join(assetDirectory, "index.html"), "<!doctype html><h1>ok</h1>", "utf8");
+    const http = new HttpHost({ listenHost: "127.0.0.1", listenPort: 0 });
+    await http.start();
+    const origin = `http://127.0.0.1:${requireTcpPort(http.address)}`;
+    const sessions = new ControlWebSessionService({
+        auth: { mode: "none" },
+        basePath: "/web",
+    });
+    const listener = new ControlWebSocketListener({
+        assetDirectory,
+        basePath: "/web",
+        http,
+        sessions,
+    });
+    await listener.start(() => {});
+    t.after(async () => {
+        await cleanupInOrder(
+            () => listener.close(),
+            () => http.stop(),
+            () => rm(assetDirectory, { force: true, recursive: true }),
+        );
+    });
+
+    const rootGet = await fetch(`${origin}/`, { redirect: "manual" });
+    assert.equal(rootGet.status, 302);
+    assert.equal(rootGet.headers.get("location"), "/web/");
+
+    const rootQuery = await fetch(`${origin}/?foo=bar`, { redirect: "manual" });
+    assert.equal(rootQuery.status, 302);
+    assert.equal(rootQuery.headers.get("location"), "/web/?foo=bar");
+
+    const rootHead = await fetch(`${origin}/`, { method: "HEAD", redirect: "manual" });
+    assert.equal(rootHead.status, 302);
+    assert.equal(rootHead.headers.get("location"), "/web/");
+});
+
+test("McpHost honors explicit trustProxy on 0.0.0.0 and expired interactions return 400 HTML", async (t) => {
+    const storage = await createTestTempDirectory("web-oauth-unified-trust-proxy");
+    const publicBaseUrl = "https://dev.example.test";
+    const mcpHost = new TestMcpHost({
+        instances: [
+            {
+                auth: {
+                    enabled: true,
+                    oauth2: { requiredScopes: ["mcp"], resourceName: "demo-mcp" },
+                    provider: "oauth2",
+                },
+                name: "demo",
+                worker: createMcpWorker(),
+            },
+        ],
+        listenHost: "0.0.0.0",
+        listenPort: 0,
+        publicBaseUrl,
+        storageDir: storage,
+        trustProxy: true,
+    });
+    t.after(async () => {
+        await cleanupInOrder(
+            () => mcpHost.stop(),
+            () => rm(storage, { force: true, recursive: true }),
+        );
+    });
+    await mcpHost.start();
+    const origin = `http://127.0.0.1:${requireTcpPort(mcpHost.server.address)}`;
+
+    const discovery = await fetch(`${origin}/.well-known/openid-configuration`, {
+        headers: {
+            host: "dev.example.test",
+            "x-forwarded-host": "dev.example.test",
+            "x-forwarded-proto": "https",
+        },
+    });
+    assert.equal(discovery.status, 200);
+    const metadata = (await discovery.json()) as {
+        authorization_endpoint: string;
+        token_endpoint: string;
+    };
+    assert.equal(metadata.authorization_endpoint, `${publicBaseUrl}/authorize`);
+    assert.equal(metadata.token_endpoint, `${publicBaseUrl}/token`);
+
+    const missingInteraction = await fetch(`${origin}/interaction/nonexistent-uid`, {
+        headers: {
+            host: "dev.example.test",
+            "x-forwarded-proto": "https",
+        },
+    });
+    assert.equal(missingInteraction.status, 400);
+    assert.match(missingInteraction.headers.get("content-type") ?? "", /text\/html/u);
+    assert.match(await missingInteraction.text(), /Sign-in session expired/u);
+});
+
 function createMcpWorker() {
     return {
         async appendMcpSessionClosed() {},
