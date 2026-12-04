@@ -334,3 +334,148 @@ test("TuiDirectTerminalClient preserves fallback snapshot and buffers writes dur
     assert.equal(resyncMsg.session.version, 2);
     attachment.close();
 });
+
+test("TuiDirectTerminalClient reconciles reverted terminal size and version during direct control handoff", async () => {
+    const relayStream = new MockAttachment();
+    const directStream = new MockAttachment();
+    const directResizes: Array<{ cols: number; rows: number; version: number }> = [];
+    let releaseDirect!: () => void;
+    const directGate = new Promise<void>((resolve) => {
+        releaseDirect = resolve;
+    });
+
+    const directWithControl: TerminalAttachment = {
+        ack: () => directStream.ack(),
+        close: () => directStream.close(),
+        next: () => directStream.next(),
+        sendControl: async (takeover, command) => {
+            // Simulate Process Host reverting size to 80x24 and bumping version to 2 on Relay release.
+            directStream.push({
+                clientSeq: command.clientSeq,
+                humanControl: takeover,
+                kind: "controlChanged",
+                session: { ...sampleSession, cols: 80, rows: 24, version: 2 },
+                snapshot: { data: "reverted-screen", seq: 2 },
+            });
+        },
+        sendInput: (data) => directStream.sendInput(data),
+        sendResize: async (cols, rows, cmd) => {
+            directResizes.push({ cols, rows, version: cmd.version });
+            directStream.push({
+                clientSeq: cmd.clientSeq,
+                identity: {
+                    generation: cmd.generation,
+                    terminalId: cmd.terminalId,
+                    version: cmd.version + 1,
+                },
+                kind: "resized",
+            });
+        },
+    };
+
+    const client = new TuiDirectTerminalClient({
+        dialDirect: async () => {
+            await directGate;
+            return directWithControl;
+        },
+        relay: {
+            attach: async () => relayStream,
+            kill: async () => sampleSession,
+            open: async () => sampleSession,
+        },
+    });
+
+    const attachment = await client.attach({
+        fromSeq: 0,
+        generation: 1,
+        takeover: true,
+        terminalId: "term-1",
+    });
+
+    // User resizes on Relay to 120x40 before Direct finishes dialing.
+    await attachment.sendResize(120, 40, {
+        clientSeq: 1,
+        generation: 1,
+        terminalId: "term-1",
+        version: 1,
+    });
+    relayStream.push({
+        clientSeq: 1,
+        identity: { generation: 1, terminalId: "term-1", version: 2 },
+        kind: "resized",
+    });
+    const relayResized = await attachment.next();
+    assert.equal(relayResized.kind, "resized");
+
+    // Direct connects; handoff must detect 80x24 revert and re-apply 120x40 using version 2 -> 3.
+    releaseDirect();
+    directStream.push({ kind: "seed", session: sampleSession });
+
+    const collected: TerminalStreamMessage[] = [];
+    for (let i = 0; i < 3; i += 1) {
+        collected.push(await attachment.next());
+    }
+    assert.deepEqual(directResizes, [{ cols: 120, rows: 40, version: 2 }]);
+    const finalSync = collected.find(
+        (m) => m.kind === "controlChanged" && m.session.cols === 120 && m.session.rows === 40,
+    );
+    assert.ok(finalSync !== undefined && finalSync.kind === "controlChanged");
+    assert.equal(finalSync.session.version, 3);
+    attachment.close();
+});
+
+test("TuiDirectTerminalClient aborts direct upgrade and re-attaches relay when control handoff is rejected", async () => {
+    const firstRelay = new MockAttachment();
+    const reattachedRelay = new MockAttachment();
+    const directStream = new MockAttachment();
+    const errors: string[] = [];
+    const modes: TuiDirectLinkMode[] = [];
+    let relayCount = 0;
+
+    const directRejectingControl: TerminalAttachment = {
+        ack: () => directStream.ack(),
+        close: () => directStream.close(),
+        next: () => directStream.next(),
+        sendControl: async (_takeover, command) => {
+            directStream.push({
+                clientSeq: command.clientSeq,
+                error: "another participant controls this terminal",
+                humanControl: false,
+                kind: "controlChanged",
+                session: sampleSession,
+            });
+        },
+        sendInput: (data) => directStream.sendInput(data),
+        sendResize: (c, r) => directStream.sendResize(c, r),
+    };
+
+    const client = new TuiDirectTerminalClient({
+        dialDirect: async () => directRejectingControl,
+        onDirectError: (err) => errors.push(err.message),
+        onLinkModeChange: (mode) => modes.push(mode),
+        relay: {
+            attach: async () => (++relayCount === 1 ? firstRelay : reattachedRelay),
+            kill: async () => sampleSession,
+            open: async () => sampleSession,
+        },
+    });
+
+    const attachment = await client.attach({
+        fromSeq: 0,
+        generation: 1,
+        takeover: true,
+        terminalId: "term-1",
+    });
+
+    directStream.push({ kind: "seed", session: sampleSession });
+    reattachedRelay.push({ frame: { data: "back-on-relay", seq: 1 }, kind: "output" });
+
+    const msg = await attachment.next();
+    assert.equal(msg.kind, "output");
+    assert.equal(msg.frame.data, "back-on-relay");
+    assert.equal(directStream.closed, true);
+    assert.equal(relayCount, 2);
+    assert.ok(errors.some((e) => e.includes("another participant controls this terminal")));
+    assert.deepEqual(modes, ["relay", "relay"]);
+    attachment.close();
+});

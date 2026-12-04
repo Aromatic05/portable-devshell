@@ -365,13 +365,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                     );
                     return false;
                 }
-                const msg = await Promise.race([
-                    direct.next(),
-                    new Promise<undefined>((resolve) => {
-                        const t = setTimeout(() => resolve(undefined), remaining);
-                        t.unref?.();
-                    }),
-                ]);
+                const msg = await nextWithTimeout(direct, remaining);
                 if (msg === undefined || msg.kind === "closed") {
                     this.#onDirectError?.(
                         msg?.kind === "closed" && msg.error !== undefined
@@ -427,17 +421,13 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                 const resizeDeadline = Date.now() + CONTROL_HANDOFF_TIMEOUT_MS;
                 while (!this.#closed && !this.#exited) {
                     const remaining = resizeDeadline - Date.now();
-                    if (remaining <= 0) break;
-                    const msg = await Promise.race([
-                        direct.next(),
-                        new Promise<undefined>((resolve) => {
-                            const t = setTimeout(
-                                () => resolve(undefined),
-                                remaining,
-                            );
-                            t.unref?.();
-                        }),
-                    ]);
+                    if (remaining <= 0) {
+                        this.#onDirectError?.(
+                            new Error("Direct handoff resize timed out."),
+                        );
+                        return false;
+                    }
+                    const msg = await nextWithTimeout(direct, remaining);
                     if (msg === undefined || msg.kind === "closed") {
                         return false;
                     }
@@ -525,6 +515,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                     return;
                 }
                 this.#closed = true;
+                this.#notifyRelayDrainWaiters();
                 this.#emit(message);
                 return;
             }
@@ -654,5 +645,23 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             return;
         }
         this.#queue.push(message);
+    }
+}
+
+async function nextWithTimeout(
+    stream: TerminalAttachment,
+    timeoutMs: number,
+): Promise<TerminalStreamMessage | undefined> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            stream.next(),
+            new Promise<undefined>((resolve) => {
+                timer = setTimeout(() => resolve(undefined), timeoutMs);
+                timer.unref?.();
+            }),
+        ]);
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
     }
 }
