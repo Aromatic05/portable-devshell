@@ -10,6 +10,7 @@ export interface ConfigApplyChange {
         | "instance.enabled"
         | "instance.updated"
         | "mcp.endpoint.updated"
+        | "network.updated"
         | "web.updated";
     target: string;
 }
@@ -83,6 +84,29 @@ export function buildApplyResult(
             listenerId(next.web.listenHost, next.web.listenPort),
         );
     }
+    const networkChanged =
+        stableStringify(previous.network) !== stableStringify(next.network);
+    if (networkChanged) {
+        if (
+            previous.network?.listenHost !== undefined &&
+            previous.network?.listenPort !== undefined
+        ) {
+            affectedListeners.add(
+                listenerId(
+                    previous.network.listenHost,
+                    previous.network.listenPort,
+                ),
+            );
+        }
+        if (
+            next.network?.listenHost !== undefined &&
+            next.network?.listenPort !== undefined
+        ) {
+            affectedListeners.add(
+                listenerId(next.network.listenHost, next.network.listenPort),
+            );
+        }
+    }
 
     return {
         affectedInstances: [...affectedInstances].sort((left, right) =>
@@ -99,7 +123,8 @@ export function buildApplyResult(
         restartControlRequired:
             !hotApplied &&
             (stableStringify(previous.mcp) !== stableStringify(next.mcp) ||
-                stableStringify(previous.web) !== stableStringify(next.web)),
+                stableStringify(previous.web) !== stableStringify(next.web) ||
+                networkChanged),
     };
 }
 

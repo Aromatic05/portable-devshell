@@ -84,3 +84,47 @@ test("ControlWebSessionService persists 30-day Lax sessions across restarts and 
         await rm(dir, { force: true, recursive: true });
     }
 });
+
+test("ControlWebSessionService invalidates persisted sessions when web auth token rotates", async () => {
+    const dir = await createTestTempDirectory("devshell-web-session-rotate");
+    const storageFile = join(dir, "web-sessions.json");
+    try {
+        const first = new ControlWebSessionService({
+            auth: { mode: "token", token: "initial-secret-token" },
+            basePath: "/web",
+            storageFile,
+        });
+        const cookiePair = first.createSessionCookie().split(";")[0]!;
+        assert.equal(
+            first.authorize({ headers: { cookie: cookiePair } } as never),
+            true,
+        );
+        first.stop();
+
+        // Same token after restart restores session.
+        const sameToken = new ControlWebSessionService({
+            auth: { mode: "token", token: "initial-secret-token" },
+            basePath: "/web",
+            storageFile,
+        });
+        assert.equal(
+            sameToken.authorize({ headers: { cookie: cookiePair } } as never),
+            true,
+        );
+        sameToken.stop();
+
+        // Rotated token after restart MUST invalidate old sessions.
+        const rotatedToken = new ControlWebSessionService({
+            auth: { mode: "token", token: "rotated-secret-token" },
+            basePath: "/web",
+            storageFile,
+        });
+        assert.equal(
+            rotatedToken.authorize({ headers: { cookie: cookiePair } } as never),
+            false,
+        );
+        rotatedToken.stop();
+    } finally {
+        await rm(dir, { force: true, recursive: true });
+    }
+});

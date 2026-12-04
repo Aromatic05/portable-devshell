@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname } from "node:path";
@@ -28,6 +28,7 @@ export interface ControlWebSessionServiceOptions {
 
 export class ControlWebSessionService {
     readonly #auth: ControlWebAuthConfig;
+    readonly #authFingerprint: string;
     readonly #basePath: string;
     readonly #expiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
     readonly #maxSessions: number;
@@ -42,6 +43,7 @@ export class ControlWebSessionService {
 
     constructor(options: ControlWebSessionServiceOptions = {}) {
         this.#auth = options.auth ?? { mode: "none" };
+        this.#authFingerprint = computeAuthFingerprint(this.#auth);
         this.#basePath = normalizeBasePath(
             options.basePath ?? CONTROL_WEB_BASE_PATH,
         );
@@ -292,6 +294,8 @@ export class ControlWebSessionService {
             parsed === null ||
             (parsed as { version?: unknown }).version !== 1 ||
             (parsed as { authMode?: unknown }).authMode !== this.#auth.mode ||
+            (parsed as { authFingerprint?: unknown }).authFingerprint !==
+                this.#authFingerprint ||
             !Array.isArray((parsed as { sessions?: unknown }).sessions)
         ) {
             return;
@@ -329,6 +333,7 @@ export class ControlWebSessionService {
                 }
             }
             const payload = JSON.stringify({
+                authFingerprint: this.#authFingerprint,
                 authMode: this.#auth.mode,
                 sessions,
                 version: 1,
@@ -363,6 +368,24 @@ function normalizeBasePath(value: string): string {
         );
     }
     return value.replace(/\/+$/u, "");
+}
+
+function computeAuthFingerprint(auth: ControlWebAuthConfig): string {
+    if (auth.mode === "none") return "none";
+    const hash = createHash("sha256");
+    if (auth.mode === "token") {
+        hash.update("token:");
+        hash.update(auth.token);
+        return hash.digest("hex");
+    }
+    hash.update("oauth2:");
+    hash.update(
+        JSON.stringify({
+            requiredScopes: [...auth.oauth2.requiredScopes].sort(),
+            resourceName: auth.oauth2.resourceName,
+        }),
+    );
+    return hash.digest("hex");
 }
 
 function constantTimeEquals(left: string, right: string): boolean {

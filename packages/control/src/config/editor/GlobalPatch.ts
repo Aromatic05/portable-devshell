@@ -79,9 +79,22 @@ export class ConfigGlobalPatch {
                     ...(webChanged
                         ? [{ kind: "web.updated" as const, target: "web" }]
                         : []),
+                    ...(networkChanged
+                        ? [
+                              {
+                                  kind: "network.updated" as const,
+                                  target: "network",
+                              },
+                          ]
+                        : []),
                 ],
-                { instanceAuth: false, mcp: mcpChanged, web: webChanged },
-                mcpChanged || webChanged,
+                {
+                    instanceAuth: false,
+                    mcp: mcpChanged,
+                    network: networkChanged,
+                    web: webChanged,
+                },
+                mcpChanged || webChanged || networkChanged,
             );
         });
     }

@@ -32,7 +32,15 @@ export class ControlServerConfig {
         next: ControlConfig,
         changes: ConfigRuntimeChangeSet,
     ): Promise<boolean> {
-        if (changes.instanceAuth && !changes.mcp && !changes.web) return true;
+        if (changes.network === true) return false;
+        if (
+            changes.instanceAuth &&
+            !changes.mcp &&
+            !changes.web &&
+            !changes.network
+        ) {
+            return true;
+        }
 
         if (
             changes.web &&
