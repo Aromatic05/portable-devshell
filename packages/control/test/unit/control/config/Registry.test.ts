@@ -9,7 +9,7 @@ test("core Config registry owns the current global domains", () => {
 
     assert.deepEqual(
         registry.list().map((definition) => definition.id),
-        ["control", "mcp", "web"],
+        ["control", "mcp", "network", "web"],
     );
     assert.deepEqual(registry.require("mcp").owner, { kind: "core" });
 });
