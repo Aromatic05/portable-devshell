@@ -111,9 +111,11 @@ class WebRtcServerChannel extends ChannelBase {
     receive(data: Uint8Array): void {
         if (this.closed) return;
         if (!this.#subscribed) {
-            if (this.#pendingIncoming.length < 256) {
-                this.#pendingIncoming.push(data);
+            if (this.#pendingIncoming.length >= 256) {
+                this.close(new Error("WebRTC pending receive queue overflow."));
+                return;
             }
+            this.#pendingIncoming.push(data);
             return;
         }
         this.emitData(data);

@@ -91,9 +91,10 @@ impl WebRtcHub {
         self: &Arc<Self>,
         viewer_id: String,
         offer_sdp: &str,
-        _advertise_ips: &[String],
+        advertise_ips: &[String],
         stun_servers: &[String],
         on_activity: Arc<dyn Fn() + Send + Sync>,
+        on_viewer_closed: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<String, String> {
         self.close_viewer(&viewer_id).await;
         {
@@ -108,6 +109,25 @@ impl WebRtcHub {
         for bound in &bound_sockets {
             if let Ok(candidate) = Candidate::host(bound.local_addr, Protocol::Udp) {
                 rtc.add_local_candidate(candidate);
+            }
+        }
+        let base_socket = bound_sockets
+            .iter()
+            .find(|b| !b.local_addr.ip().is_loopback())
+            .or_else(|| bound_sockets.first());
+        for raw in advertise_ips {
+            if let Some(ip) = parse_advertise_ip(raw) {
+                let already_bound = bound_sockets.iter().any(|b| b.local_addr.ip() == ip);
+                if !already_bound {
+                    if let Some(base) = base_socket {
+                        let adv_addr = SocketAddr::new(ip, base.local_addr.port());
+                        if let Ok(candidate) =
+                            Candidate::server_reflexive(adv_addr, base.local_addr, Protocol::Udp)
+                        {
+                            rtc.add_local_candidate(candidate);
+                        }
+                    }
+                }
             }
         }
 
@@ -147,6 +167,7 @@ impl WebRtcHub {
                     guard.remove(&viewer_id_task);
                 }
             }
+            on_viewer_closed(viewer_id_task);
             on_done_notify();
         });
 
@@ -532,6 +553,24 @@ fn parse_stun_xor_mapped(buf: &[u8], tx_id: &[u8]) -> Option<SocketAddr> {
     None
 }
 
+fn parse_advertise_ip(raw: &str) -> Option<IpAddr> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Some(ip);
+    }
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+        return Some(addr.ip());
+    }
+    let stripped = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    stripped.parse::<IpAddr>().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,6 +603,7 @@ mod tests {
                 &[],
                 &[],
                 Arc::new(|| {}),
+                Arc::new(|_| {}),
             )
             .await
             .unwrap();

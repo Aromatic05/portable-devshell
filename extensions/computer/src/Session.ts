@@ -23,9 +23,10 @@ interface Reply {
     result?: ExtensionJsonValue;
     error?: string;
     code?: string;
-    event?: "desktop_changed" | "window_changed";
+    event?: "desktop_changed" | "window_changed" | "webrtc_viewer_closed";
     revision?: number;
     activeWindowId?: string;
+    viewerId?: string;
 }
 
 interface Pending {
@@ -349,6 +350,13 @@ export class ComputerSession {
                     continue;
                 }
                 const reply = decodeMessage(record) as Reply;
+                if (
+                    reply.event === "webrtc_viewer_closed" &&
+                    typeof reply.viewerId === "string"
+                ) {
+                    this.removeWebRtcViewer(reply.viewerId);
+                    continue;
+                }
                 if (reply.event === "desktop_changed" || reply.event === "window_changed") {
                     if (typeof reply.activeWindowId === "string") {
                         this.#activeWindowId = reply.activeWindowId;

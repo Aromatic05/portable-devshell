@@ -227,6 +227,7 @@ async fn dispatch_op(
                 })
                 .unwrap_or_default();
             let notify = Arc::clone(&state.cast_credit_notify);
+            let closed_writer = Arc::clone(writer);
             let answer_sdp = state
                 .webrtc
                 .accept_offer(
@@ -235,6 +236,18 @@ async fn dispatch_op(
                     &advertise_ips,
                     &stun_servers,
                     Arc::new(move || notify.notify_one()),
+                    Arc::new(move |closed_vid| {
+                        let w = Arc::clone(&closed_writer);
+                        tokio::spawn(async move {
+                            if let Ok(packet) = encode_message(&json!({
+                                "event": "webrtc_viewer_closed",
+                                "viewerId": closed_vid,
+                            })) {
+                                let mut locked = w.lock().await;
+                                let _ = write_packet(&mut *locked, &packet).await;
+                            }
+                        });
+                    }),
                 )
                 .await?;
             let fps = obj

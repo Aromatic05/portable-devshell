@@ -268,9 +268,13 @@ export class WebRtcDataChannel extends ChannelBase {
                 const bytes = await toBytes(event.data);
                 if (this.closed) return;
                 if (!this.#subscribed) {
-                    if (this.#pendingIncoming.length < 256) {
-                        this.#pendingIncoming.push(bytes);
+                    if (this.#pendingIncoming.length >= 256) {
+                        this.close(
+                            new Error("WebRTC pending receive queue overflow."),
+                        );
+                        return;
                     }
+                    this.#pendingIncoming.push(bytes);
                     return;
                 }
                 this.emitData(bytes);
