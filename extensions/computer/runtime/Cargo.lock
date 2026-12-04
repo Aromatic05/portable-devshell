@@ -900,6 +900,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "computer-use-linux",
+ "getrandom 0.4.3",
  "image",
  "libc",
  "serde",

@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket as StdUdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -13,20 +14,39 @@ use tokio::task::JoinHandle;
 
 const MAX_WEBRTC_VIEWERS: usize = 4;
 const FRAME_CHUNK_BYTES: usize = 16 * 1024;
+const MAX_CHANNEL_BUFFERED_BYTES: usize = 256 * 1024;
 const STUN_TIMEOUT: Duration = Duration::from_millis(450);
 
 struct ViewerEntry {
+    session_id: u64,
     frame_tx: mpsc::Sender<Vec<u8>>,
     task: JoinHandle<()>,
 }
 
+struct BoundSocket {
+    local_addr: SocketAddr,
+    socket: Arc<UdpSocket>,
+}
+
+struct AbortHandlesOnDrop(Vec<JoinHandle<()>>);
+
+impl Drop for AbortHandlesOnDrop {
+    fn drop(&mut self) {
+        for handle in &self.0 {
+            handle.abort();
+        }
+    }
+}
+
 pub struct WebRtcHub {
+    next_session_id: AtomicU64,
     viewers: Mutex<HashMap<String, ViewerEntry>>,
 }
 
 impl WebRtcHub {
     pub fn new() -> Self {
         Self {
+            next_session_id: AtomicU64::new(1),
             viewers: Mutex::new(HashMap::new()),
         }
     }
@@ -71,7 +91,7 @@ impl WebRtcHub {
         self: &Arc<Self>,
         viewer_id: String,
         offer_sdp: &str,
-        advertise_ips: &[String],
+        _advertise_ips: &[String],
         stun_servers: &[String],
         on_activity: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<String, String> {
@@ -83,40 +103,26 @@ impl WebRtcHub {
             }
         }
 
-        let socket = UdpSocket::bind("0.0.0.0:0")
-            .await
-            .map_err(|e| format!("failed to bind WebRTC UDP socket: {e}"))?;
-        let local_port = socket
-            .local_addr()
-            .map_err(|e| format!("failed to read WebRTC UDP local_addr: {e}"))?
-            .port();
-
-        let local_ips = collect_local_ipv4s(advertise_ips);
-        let primary_local = SocketAddr::new(
-            IpAddr::V4(local_ips.first().copied().unwrap_or(Ipv4Addr::LOCALHOST)),
-            local_port,
-        );
-
+        let bound_sockets = bind_local_udp_sockets().await?;
         let mut rtc = Rtc::new(Instant::now());
-        for ip in &local_ips {
-            let addr = SocketAddr::new(IpAddr::V4(*ip), local_port);
-            if let Ok(candidate) = Candidate::host(addr, Protocol::Udp) {
+        for bound in &bound_sockets {
+            if let Ok(candidate) = Candidate::host(bound.local_addr, Protocol::Udp) {
                 rtc.add_local_candidate(candidate);
             }
         }
-        if let Ok(loopback) = Candidate::host(
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), local_port),
-            Protocol::Udp,
-        ) {
-            rtc.add_local_candidate(loopback);
-        }
 
         if !stun_servers.is_empty() {
-            if let Some(srflx) = discover_stun_reflexive(&socket, stun_servers).await {
-                if let Ok(candidate) =
-                    Candidate::server_reflexive(srflx, primary_local, Protocol::Udp)
-                {
-                    rtc.add_local_candidate(candidate);
+            if let Some(primary) = bound_sockets
+                .iter()
+                .find(|entry| !entry.local_addr.ip().is_loopback())
+                .or_else(|| bound_sockets.first())
+            {
+                if let Some(srflx) = discover_stun_reflexive(&primary.socket, stun_servers).await {
+                    if let Ok(candidate) =
+                        Candidate::server_reflexive(srflx, primary.local_addr, Protocol::Udp)
+                    {
+                        rtc.add_local_candidate(candidate);
+                    }
                 }
             }
         }
@@ -132,40 +138,120 @@ impl WebRtcHub {
         let (frame_tx, frame_rx) = mpsc::channel::<Vec<u8>>(2);
         let hub_weak = Arc::downgrade(self);
         let viewer_id_task = viewer_id.clone();
+        let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
+        let on_done_notify = Arc::clone(&on_activity);
 
         let task = tokio::spawn(async move {
-            run_rtc_loop(rtc, socket, primary_local, frame_rx, on_activity).await;
+            run_rtc_loop(rtc, bound_sockets, frame_rx, on_activity).await;
             if let Some(hub) = hub_weak.upgrade() {
-                hub.viewers.lock().await.remove(&viewer_id_task);
+                let mut guard = hub.viewers.lock().await;
+                if guard
+                    .get(&viewer_id_task)
+                    .is_some_and(|entry| entry.session_id == session_id)
+                {
+                    guard.remove(&viewer_id_task);
+                }
             }
+            on_done_notify();
         });
 
-        self.viewers
-            .lock()
-            .await
-            .insert(viewer_id, ViewerEntry { frame_tx, task });
+        self.viewers.lock().await.insert(
+            viewer_id,
+            ViewerEntry {
+                session_id,
+                frame_tx,
+                task,
+            },
+        );
 
         Ok(answer_sdp)
     }
 }
 
+async fn bind_local_udp_sockets() -> Result<Vec<BoundSocket>, String> {
+    let mut ips = collect_local_ipv4s();
+    if !ips.contains(&Ipv4Addr::LOCALHOST) {
+        ips.push(Ipv4Addr::LOCALHOST);
+    }
+
+    let mut bound = Vec::new();
+    for ip in ips {
+        if let Ok(socket) = UdpSocket::bind(SocketAddr::new(IpAddr::V4(ip), 0)).await {
+            if let Ok(local_addr) = socket.local_addr() {
+                bound.push(BoundSocket {
+                    local_addr,
+                    socket: Arc::new(socket),
+                });
+            }
+        }
+    }
+
+    if bound.is_empty() {
+        let socket = UdpSocket::bind("0.0.0.0:0")
+            .await
+            .map_err(|e| format!("failed to bind WebRTC UDP socket: {e}"))?;
+        let port = socket
+            .local_addr()
+            .map_err(|e| format!("failed to read WebRTC UDP local_addr: {e}"))?
+            .port();
+        bound.push(BoundSocket {
+            local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+            socket: Arc::new(socket),
+        });
+    }
+
+    Ok(bound)
+}
+
 async fn run_rtc_loop(
     mut rtc: Rtc,
-    socket: UdpSocket,
-    local_addr: SocketAddr,
+    bound_sockets: Vec<BoundSocket>,
     mut frame_rx: mpsc::Receiver<Vec<u8>>,
     on_activity: Arc<dyn Fn() + Send + Sync>,
 ) {
     let mut frames_channel: Option<ChannelId> = None;
-    let mut recv_buf = vec![0u8; 65535];
+    let (udp_tx, mut udp_rx) = mpsc::channel::<(SocketAddr, SocketAddr, Vec<u8>)>(128);
+    let mut reader_handles = Vec::with_capacity(bound_sockets.len());
+    for bound in &bound_sockets {
+        let sock = Arc::clone(&bound.socket);
+        let destination = bound.local_addr;
+        let tx = udp_tx.clone();
+        reader_handles.push(tokio::spawn(async move {
+            let mut buf = vec![0u8; 65535];
+            loop {
+                match sock.recv_from(&mut buf).await {
+                    Ok((n, source)) => {
+                        if tx.send((source, destination, buf[..n].to_vec())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }));
+    }
+    drop(udp_tx);
+    let _abort_readers = AbortHandlesOnDrop(reader_handles);
 
-    while rtc.is_alive() {
+    'rtc_loop: while rtc.is_alive() {
         let timeout_at = match rtc.poll_output() {
             Ok(Output::Timeout(at)) => at,
             Ok(Output::Transmit(transmit)) => {
-                let _ = socket
-                    .send_to(&transmit.contents, transmit.destination)
-                    .await;
+                if let Some(bound) = bound_sockets
+                    .iter()
+                    .find(|entry| entry.local_addr == transmit.source)
+                    .or_else(|| {
+                        bound_sockets
+                            .iter()
+                            .find(|entry| entry.local_addr.ip() == transmit.source.ip())
+                    })
+                    .or_else(|| bound_sockets.first())
+                {
+                    let _ = bound
+                        .socket
+                        .send_to(&transmit.contents, transmit.destination)
+                        .await;
+                }
                 continue;
             }
             Ok(Output::Event(event)) => {
@@ -201,16 +287,16 @@ async fn run_rtc_loop(
                     break;
                 }
             }
-            recv = socket.recv_from(&mut recv_buf) => {
-                match recv {
-                    Ok((n, source)) => {
-                        if let Ok(contents) = recv_buf[..n].try_into() {
+            maybe_udp = udp_rx.recv() => {
+                match maybe_udp {
+                    Some((source, destination, data)) => {
+                        if let Ok(contents) = data.as_slice().try_into() {
                             let input = Input::Receive(
                                 Instant::now(),
                                 Receive {
                                     proto: Protocol::Udp,
                                     source,
-                                    destination: local_addr,
+                                    destination,
                                     contents,
                                 },
                             );
@@ -219,7 +305,7 @@ async fn run_rtc_loop(
                             }
                         }
                     }
-                    Err(_) => break,
+                    None => break,
                 }
             }
             maybe_frame = frame_rx.recv(), if frames_channel.is_some() => {
@@ -228,9 +314,17 @@ async fn run_rtc_loop(
                 };
                 if let Some(cid) = frames_channel {
                     if let Some(mut ch) = rtc.channel(cid) {
+                        // Drop the entire frame before writing if SCTP is backed up;
+                        // never send a partial frame into the ordered WireDecoder stream.
+                        if ch.buffered_amount() > MAX_CHANNEL_BUFFERED_BYTES {
+                            continue;
+                        }
                         for chunk in packet.chunks(FRAME_CHUNK_BYTES) {
                             if ch.write(true, chunk).is_err() {
-                                break;
+                                // A mid-frame write failure would desynchronize the
+                                // browser's length-prefixed WireDecoder permanently.
+                                // Close cleanly so the viewer falls back to Relay.
+                                break 'rtc_loop;
                             }
                         }
                     }
@@ -240,7 +334,7 @@ async fn run_rtc_loop(
     }
 }
 
-fn collect_local_ipv4s(advertise_ips: &[String]) -> Vec<Ipv4Addr> {
+fn collect_local_ipv4s() -> Vec<Ipv4Addr> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut push = |ip: Ipv4Addr| {
@@ -252,33 +346,24 @@ fn collect_local_ipv4s(advertise_ips: &[String]) -> Vec<Ipv4Addr> {
         }
     };
 
-    for raw in advertise_ips {
-        let host = raw
-            .trim()
-            .trim_start_matches("wss://")
-            .trim_start_matches("https://")
-            .split('/')
-            .next()
-            .unwrap_or("")
-            .split(':')
-            .next()
-            .unwrap_or("");
-        if let Ok(ip) = host.parse::<Ipv4Addr>() {
-            push(ip);
-        }
-    }
-
     #[cfg(unix)]
     collect_unix_ipv4s(&mut push);
     drop(push);
 
     if out.is_empty() {
-        if let Ok(sock) = StdUdpSocket::bind("0.0.0.0:0") {
-            if sock.connect("8.8.8.8:80").is_ok() {
-                if let Ok(SocketAddr::V4(v4)) = sock.local_addr() {
-                    let ip = *v4.ip();
-                    if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() && !ip.is_multicast() {
-                        out.push(ip);
+        for probe_target in ["8.8.8.8:80", "192.168.0.1:80", "10.0.0.1:80"] {
+            if let Ok(sock) = StdUdpSocket::bind("0.0.0.0:0") {
+                if sock.connect(probe_target).is_ok() {
+                    if let Ok(SocketAddr::V4(v4)) = sock.local_addr() {
+                        let ip = *v4.ip();
+                        if !ip.is_loopback()
+                            && !ip.is_link_local()
+                            && !ip.is_unspecified()
+                            && !ip.is_multicast()
+                            && !out.contains(&ip)
+                        {
+                            out.push(ip);
+                        }
                     }
                 }
             }
@@ -334,6 +419,19 @@ fn is_excluded_iface(name: &str) -> bool {
         || lower.starts_with("cali")
 }
 
+fn generate_stun_transaction_id() -> [u8; 12] {
+    static FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
+    let mut tx_id = [0u8; 12];
+    if getrandom::fill(&mut tx_id).is_ok() && tx_id != [0u8; 12] {
+        return tx_id;
+    }
+    let seq = FALLBACK_SEQ.fetch_add(1, Ordering::Relaxed).to_be_bytes();
+    let pid = std::process::id().to_be_bytes();
+    tx_id[0..8].copy_from_slice(&seq);
+    tx_id[8..12].copy_from_slice(&pid);
+    tx_id
+}
+
 /// Lightweight RFC 5389 STUN Binding Request for server-reflexive IPv4 discovery.
 async fn discover_stun_reflexive(
     socket: &UdpSocket,
@@ -341,11 +439,15 @@ async fn discover_stun_reflexive(
 ) -> Option<SocketAddr> {
     const MAGIC_COOKIE: u32 = 0x2112_A442;
     for raw in stun_servers.iter().take(2) {
-        let host_port = raw
-            .trim()
-            .trim_start_matches("stun:")
-            .trim_start_matches("stuns:");
-        let Ok(mut addrs) = tokio::net::lookup_host(host_port).await else {
+        let trimmed = raw.trim();
+        if trimmed.starts_with("stuns:") {
+            // stuns: requires TLS over TCP, not raw UDP STUN.
+            continue;
+        }
+        let host_port = trimmed.trim_start_matches("stun:");
+        let Ok(Ok(mut addrs)) =
+            tokio::time::timeout(STUN_TIMEOUT, tokio::net::lookup_host(host_port)).await
+        else {
             continue;
         };
         let Some(target) = addrs.find(|a| a.is_ipv4()) else {
@@ -355,19 +457,25 @@ async fn discover_stun_reflexive(
         let mut req = [0u8; 20];
         req[0..2].copy_from_slice(&0x0001u16.to_be_bytes());
         req[4..8].copy_from_slice(&MAGIC_COOKIE.to_be_bytes());
-        let tx_seed = Instant::now().elapsed().as_nanos().to_be_bytes();
-        req[8..20].copy_from_slice(&tx_seed[4..16]);
+        let tx_id = generate_stun_transaction_id();
+        req[8..20].copy_from_slice(&tx_id);
 
         if socket.send_to(&req, target).await.is_err() {
             continue;
         }
+        let deadline = Instant::now() + STUN_TIMEOUT;
         let mut resp = [0u8; 256];
-        let Ok(Ok((n, _))) = tokio::time::timeout(STUN_TIMEOUT, socket.recv_from(&mut resp)).await
-        else {
-            continue;
-        };
-        if let Some(mapped) = parse_stun_xor_mapped(&resp[..n], &req[8..20]) {
-            return Some(mapped);
+        loop {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let Ok(Ok((n, _))) = tokio::time::timeout(remaining, socket.recv_from(&mut resp)).await
+            else {
+                break;
+            };
+            if let Some(mapped) = parse_stun_xor_mapped(&resp[..n], &tx_id) {
+                return Some(mapped);
+            }
         }
     }
     None
@@ -404,6 +512,15 @@ fn parse_stun_xor_mapped(buf: &[u8], tx_id: &[u8]) -> Option<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stun_transaction_ids_are_random_and_non_zero() {
+        let a = generate_stun_transaction_id();
+        let b = generate_stun_transaction_id();
+        assert_ne!(a, [0u8; 12]);
+        assert_ne!(b, [0u8; 12]);
+        assert_ne!(a, b);
+    }
 
     #[tokio::test]
     async fn str0m_local_udp_webrtc_delivers_wire_frame_over_datachannel() {

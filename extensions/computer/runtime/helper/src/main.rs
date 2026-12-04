@@ -269,7 +269,10 @@ async fn dispatch_op(
             }
             state.cast_relay.store(true, Ordering::SeqCst);
             if state.casting.swap(true, Ordering::SeqCst) {
-                return Ok(json!({ "enabled": true, "relay": true }));
+                state.cast_credits.store(2, Ordering::SeqCst);
+                state.cast_ack_seen.store(false, Ordering::SeqCst);
+                state.cast_credit_notify.notify_one();
+                return Ok(json!({ "enabled": true, "relay": true, "acked": true }));
             }
             let fps = obj
                 .get("fps")
@@ -308,6 +311,13 @@ async fn spawn_cast_loop(state: &Arc<HelperState>, writer: &Arc<Mutex<Stdout>>, 
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         while casting_flag.load(Ordering::SeqCst) {
             interval.tick().await;
+            if !relay_flag.load(Ordering::SeqCst) && !webrtc_ref.has_viewers().await {
+                if !relay_flag.load(Ordering::SeqCst) && !webrtc_ref.has_viewers().await {
+                    casting_flag.store(false, Ordering::SeqCst);
+                    backend_ref.on_cast_stop().await;
+                    break;
+                }
+            }
             while casting_flag.load(Ordering::SeqCst) && relay_flag.load(Ordering::SeqCst) {
                 let cur = credits.load(Ordering::SeqCst);
                 if cur > 0 {
@@ -378,6 +388,23 @@ async fn main() -> Result<()> {
         };
         if req.op == "castAck" {
             state.grant_cast_credit();
+            continue;
+        }
+        if req.op == "webrtcOffer" {
+            // Run WebRTC offer/STUN negotiation asynchronously so DNS/UDP
+            // timeouts never block castAck, viewer input, or desktop ops.
+            let state = Arc::clone(&state);
+            let writer = Arc::clone(&writer);
+            tokio::spawn(async move {
+                let response = match dispatch_op(&state, &writer, &req.op, req.args).await {
+                    Ok(result) => json!({ "id": req.id, "ok": true, "result": result }),
+                    Err(error) => json!({ "id": req.id, "ok": false, "error": error }),
+                };
+                if let Ok(packet) = encode_message(&response) {
+                    let mut locked = writer.lock().await;
+                    let _ = write_packet(&mut *locked, &packet).await;
+                }
+            });
             continue;
         }
         let is_close = req.op == "close";
