@@ -14,6 +14,7 @@ export interface TuiComponentTerminalProps {
     headerControls?: string;
     headerTitle?: string;
     instance?: string;
+    linkMode?: "relay" | "direct";
     onGraphicsVisibility(visible: boolean): void;
     rows: number;
     source: TuiTerminalRenderSource;
@@ -61,10 +62,16 @@ export function TuiComponentTerminal(props: TuiComponentTerminalProps) {
             ? "drag copy · Shift+PgUp/PgDn · Ctrl+] sidebar"
             : "→/Tab focus · r replay · K kill");
     const title = props.headerTitle ?? `terminal · ${props.instance ?? "no instance"}`;
+    const linkBadge =
+        props.linkMode === undefined
+            ? ""
+            : props.linkMode === "direct"
+                ? " · direct"
+                : " · relay";
     return (
         <Box flexDirection="column" height={props.rows + 1} overflow="hidden">
             <Text bold color={props.focused ? "cyan" : undefined}>
-                {`${title} · ${status}${scroll}${selection}${graphics} · ${controls}`}
+                {`${title}${linkBadge} · ${status}${scroll}${selection}${graphics} · ${controls}`}
             </Text>
             {snapshot.lines.slice(0, props.rows).map((line, row) => (
                 <Box
