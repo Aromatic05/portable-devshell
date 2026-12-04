@@ -425,10 +425,10 @@ export class PeerLinkManager {
                 );
             } catch (error) {
                 dialSession?.abort(toError(error));
-                this.#recordFailure(targetHost);
-                if (this.#slots.get(targetHost)?.state === "revoked") {
+                if (this.#ownedNegotiating(targetHost, abort) === undefined) {
                     return this.status(targetHost);
                 }
+                this.#recordFailure(targetHost);
                 return this.#setTerminal(
                     targetHost,
                     "fallback",
@@ -469,7 +469,10 @@ export class PeerLinkManager {
             await this.attachVerifiedChannel(grant, channel, "acceptor", abort.signal);
         } catch (error) {
             session.abort(toError(error));
-            if (!this.#revokedGrants.has(grant.grantId)) {
+            if (
+                !this.#revokedGrants.has(grant.grantId) &&
+                this.#ownedNegotiating(scope.peerHost, abort) !== undefined
+            ) {
                 this.#setTerminal(
                     scope.peerHost,
                     "fallback",
@@ -594,6 +597,18 @@ export class PeerLinkManager {
         state: "connecting" | "verifying",
         grantId: string,
     ): void {
+        const current = this.#ownedNegotiating(peerHost, abort);
+        if (current !== undefined) {
+            const next: PeerSlot = { ...current, state, grantId };
+            this.#slots.set(peerHost, next);
+            this.#emitStatus(peerHost, next);
+        }
+    }
+
+    #ownedNegotiating(
+        peerHost: Host,
+        abort: AbortController,
+    ): Extract<PeerSlot, { state: "signaling" | "connecting" | "verifying" }> | undefined {
         const current = this.#slots.get(peerHost);
         if (
             current !== undefined &&
@@ -602,9 +617,9 @@ export class PeerLinkManager {
                 current.state === "verifying") &&
             current.abort === abort
         ) {
-            this.#slots.set(peerHost, { ...current, state, grantId });
-            this.#emitStatus(peerHost, this.#slots.get(peerHost)!);
+            return current;
         }
+        return undefined;
     }
 
     #setSlot(peerHost: Host, next: PeerSlot): PeerLinkStatus {

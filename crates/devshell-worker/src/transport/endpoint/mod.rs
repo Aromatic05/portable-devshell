@@ -167,6 +167,9 @@ enum EndpointEvent {
         id: String,
         error: EndpointError,
     },
+    MessageStreamEnded {
+        id: String,
+    },
 }
 
 struct PendingOutput {
@@ -454,6 +457,9 @@ where
                 }
                 EndpointEvent::StreamFailed { id, error } => {
                     fail_stream(id, error, &mut state.streams, &mut state.pending)?;
+                }
+                EndpointEvent::MessageStreamEnded { id } => {
+                    state.streams.remove(&id);
                 }
             }
         }

@@ -16,6 +16,10 @@ import {
 export const PEER_PROMOTION_PORT = "transport";
 export const PEER_PROMOTION_METHOD = "transport.peer.promote";
 export type ExternalForwardResult = "forwarded" | "denied" | "unroutable";
+export interface ExternalForwarder {
+    canReach?(host: Host): boolean;
+    forward(envelope: Envelope): Promise<ExternalForwardResult>;
+}
 
 export type PacketListener = (
     packet: Packet,
@@ -209,7 +213,7 @@ export class Route {
     readonly #ports = new Map<Host, Map<PortName, Port>>();
     readonly #peers = new Map<Host, EnvelopeCodec>();
     readonly #externalRoutes = new Map<Host, (envelope: Envelope) => Promise<void>>();
-    #externalForwarder?: (envelope: Envelope) => Promise<ExternalForwardResult>;
+    #externalForwarder?: ExternalForwarder;
     readonly #incomingCodecs = new WeakMap<Channel, EnvelopeCodec>();
     // A second channel from the same Host is a candidate until the existing
     // channel actually closes. Verifier replies use their incoming channel.
@@ -386,7 +390,7 @@ export class Route {
                 this.#ports.get("*")?.has(dest.port) === true) ||
             this.#activePeerFor(dest.host, dest.port) !== undefined ||
             this.#externalRoutes.has(dest.host) ||
-            this.#externalForwarder !== undefined ||
+            this.#externalForwarder?.canReach?.(dest.host) === true ||
             this.#gateway !== undefined
         );
     }
@@ -415,9 +419,12 @@ export class Route {
      * has no local port, direct peer, or static external route.
      */
     setExternalForwarder(
-        forwarder?: (envelope: Envelope) => Promise<ExternalForwardResult>,
+        forwarder?:
+            | ExternalForwarder
+            | ((envelope: Envelope) => Promise<ExternalForwardResult>),
     ): void {
-        this.#externalForwarder = forwarder;
+        this.#externalForwarder =
+            typeof forwarder === "function" ? { forward: forwarder } : forwarder;
         this.#refreshReachability();
     }
 
@@ -718,7 +725,7 @@ export class Route {
                     return;
                 }
             }
-            const result = await this.#externalForwarder(envelope);
+            const result = await this.#externalForwarder.forward(envelope);
             if (result === "forwarded") return;
             if (result === "denied") {
                 if (incoming !== undefined) {

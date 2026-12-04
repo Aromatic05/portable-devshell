@@ -100,6 +100,9 @@ impl MessageStreamSender {
                 message,
             }),
         }));
+        let _ = self
+            .events
+            .send(EndpointEvent::MessageStreamEnded { id: self.id.clone() });
     }
 
     pub fn send_cancel(&self, code: &str, message: impl Into<String>) {
@@ -116,6 +119,9 @@ impl MessageStreamSender {
                 }),
             }),
         }));
+        let _ = self
+            .events
+            .send(EndpointEvent::MessageStreamEnded { id: self.id.clone() });
     }
 }
 

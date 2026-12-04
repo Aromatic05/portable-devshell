@@ -267,6 +267,10 @@ fn handle_local_event(
             }
             link.flush_outbound()
         }
+        EndpointEvent::MessageStreamEnded { id } => {
+            streams.remove(&id);
+            Ok(())
+        }
         _ => Ok(()),
     }
 }

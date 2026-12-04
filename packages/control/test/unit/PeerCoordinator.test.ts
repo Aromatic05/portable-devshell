@@ -183,24 +183,27 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             ["worker-a", workerA],
             ["worker-b", workerB],
         ]);
-        for (const endpoint of endpoints.values()) {
-            endpoint.setExternalForwarder(async (envelope) => {
-                const target = endpoints.get(envelope.dest.host);
-                if (target === undefined || target === endpoint) return "unroutable";
-                const packet =
-                    typeof envelope.packet === "object" && envelope.packet !== null
-                        ? (envelope.packet as { type?: unknown })
-                        : undefined;
-                const isReply = packet?.type === "reply" || packet?.type === "error";
-                const decision = await coordinator.authorizeGatewayForward(
-                    envelope.source.host,
-                    envelope.dest.host,
-                    envelope.dest.port,
-                    { isReply },
-                );
-                if (!decision.allowed) return "denied";
-                await target.forwardEnvelope(envelope);
-                return "forwarded";
+        for (const [selfHost, endpoint] of endpoints) {
+            endpoint.setExternalForwarder({
+                canReach: (host) => host !== selfHost && endpoints.has(host),
+                forward: async (envelope) => {
+                    const target = endpoints.get(envelope.dest.host);
+                    if (target === undefined || target === endpoint) return "unroutable";
+                    const packet =
+                        typeof envelope.packet === "object" && envelope.packet !== null
+                            ? (envelope.packet as { type?: unknown })
+                            : undefined;
+                    const isReply = packet?.type === "reply" || packet?.type === "error";
+                    const decision = await coordinator.authorizeGatewayForward(
+                        envelope.source.host,
+                        envelope.dest.host,
+                        envelope.dest.port,
+                        { isReply },
+                    );
+                    if (!decision.allowed) return "denied";
+                    await target.forwardEnvelope(envelope);
+                    return "forwarded";
+                },
             });
         }
 

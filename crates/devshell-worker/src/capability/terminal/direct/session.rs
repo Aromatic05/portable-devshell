@@ -389,28 +389,6 @@ impl TerminalStreamFactory {
             .map_err(EndpointError::from)?;
         }
 
-        let closer_stop = Arc::clone(&stop);
-        let closer_flow = Arc::clone(&flow);
-        let closer_out = Arc::clone(&out);
-        let closer_sub = Arc::clone(&sub_closer);
-        let reg_id = register_direct_closer(
-            &scope.terminal_id,
-            Arc::new(move || {
-                closer_stop.store(true, Ordering::Release);
-                closer_flow.close();
-                closer_out.send_cancel(
-                    "terminal.invalidated",
-                    "Terminal direct session invalidated.",
-                    &closer_stop,
-                );
-                if let Ok(mut guard) = closer_sub.lock() {
-                    if let Some(stream) = guard.take() {
-                        let _ = stream.shutdown_both();
-                    }
-                }
-            }),
-        );
-
         if let Some(exit) = attached.exit {
             let trailing = utf8.finish();
             if !trailing.is_empty() {
@@ -440,7 +418,42 @@ impl TerminalStreamFactory {
                 &stop,
             );
             stop.store(true, Ordering::Release);
-        } else {
+            return Ok(Box::new(TerminalMessageSession {
+                manager: self.manager.clone(),
+                scope,
+                out,
+                active_controller,
+                flow,
+                stop,
+                sub_closer,
+                reg_id: 0,
+                cleaned_up: true,
+            }));
+        }
+
+        let closer_stop = Arc::clone(&stop);
+        let closer_flow = Arc::clone(&flow);
+        let closer_out = Arc::clone(&out);
+        let closer_sub = Arc::clone(&sub_closer);
+        let reg_id = register_direct_closer(
+            &scope.terminal_id,
+            Arc::new(move || {
+                closer_stop.store(true, Ordering::Release);
+                closer_flow.close();
+                closer_out.send_cancel(
+                    "terminal.invalidated",
+                    "Terminal direct session invalidated.",
+                    &closer_stop,
+                );
+                if let Ok(mut guard) = closer_sub.lock() {
+                    if let Some(stream) = guard.take() {
+                        let _ = stream.shutdown_both();
+                    }
+                }
+            }),
+        );
+
+        {
             let sub_manager = self.manager.clone();
             let sub_out = Arc::clone(&out);
             let sub_stop = Arc::clone(&stop);

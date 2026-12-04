@@ -269,9 +269,11 @@ export class ControlServer {
             },
             routes: this.#routes,
         });
-        this.#transport.setExternalForwarder((envelope) =>
-            this.#forwardAcrossEndpoints(envelope, this.#transport, true),
-        );
+        this.#transport.setExternalForwarder({
+            canReach: (host) => this.#workerEndpoints.has(host),
+            forward: (envelope) =>
+                this.#forwardAcrossEndpoints(envelope, this.#transport, true),
+        });
         for (const instance of options.instances.list()) {
             this.#registerPeerWorker(instance);
         }
@@ -482,9 +484,14 @@ export class ControlServer {
         this.#workerEndpoints.set(workerHost, endpoint);
         // Star-topology switch: hook this Worker Endpoint once into the central
         // Control Envelope forwarder (O(N) wiring instead of O(N^2) pairwise routes).
-        endpoint.setExternalForwarder((envelope) =>
-            this.#forwardAcrossEndpoints(envelope, endpoint, false),
-        );
+        endpoint.setExternalForwarder({
+            canReach: (host) =>
+                host !== workerHost &&
+                (this.#workerEndpoints.has(host) ||
+                    this.#peer.node(host) !== undefined),
+            forward: (envelope) =>
+                this.#forwardAcrossEndpoints(envelope, endpoint, false),
+        });
         const offTransportClose = endpoint.onTransportClose(() => {
             this.#peer.revokeByHost(
                 workerHost,
