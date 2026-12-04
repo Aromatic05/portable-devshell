@@ -23,7 +23,7 @@ use crate::instance::storage::ensure_file_mode;
 use crate::instance::{InstanceLock, InstanceName, WorkerReverseConfig, read_config};
 use bridge::ReverseBridge;
 use direct::DirectUpgradePolicy;
-use websocket::{PromotedDirectWss, WssTarget};
+use websocket::{DirectUpgradeChannel, PromotedDirectWss, WssTarget};
 
 const WSS_FAILURES_BEFORE_SSE: u32 = 3;
 const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(30);
@@ -92,6 +92,23 @@ impl ReverseConnector {
             if let Some(promoted) = pending_direct.take() {
                 let direct_started = promoted.connected_at;
                 let direct_url = promoted.url.clone();
+                let _ = state::write_connection(
+                    &self.paths,
+                    promoted.generation,
+                    "connected",
+                    Some("wss"),
+                    None,
+                );
+                let _ = append_log(
+                    &self.paths,
+                    &format!(
+                        "reverse direct upgrade ready url={} scope={} rtt={}ms generation={}",
+                        promoted.url,
+                        promoted.scope,
+                        promoted.rtt.as_millis(),
+                        promoted.generation,
+                    ),
+                );
                 let direct_result = self.run_wss_session(
                     Arc::clone(&promoted.bridge),
                     promoted.socket,
@@ -104,7 +121,7 @@ impl ReverseConnector {
                 );
                 promoted.bridge.close();
                 match direct_result {
-                    Ok(()) => {
+                    Ok(_) => {
                         if !self.wait_for_reconnect() {
                             return;
                         }
@@ -181,6 +198,7 @@ impl ReverseConnector {
             // Invalidate the previous Ready before attempting a new physical connection.
             let _ = state::write(&self.paths, "connecting", None, None);
             let (upgrade_tx, upgrade_rx) = mpsc::channel::<PromotedDirectWss>();
+            let upgrade_in_flight = Arc::new(AtomicBool::new(false));
             let (transport, established, result) = if wss_failures < WSS_FAILURES_BEFORE_SSE {
                 match self.connect_wss_with_bridge(&self.bridge, generation, WssTarget::Relay) {
                     Ok((socket, protocol)) => (
@@ -194,16 +212,40 @@ impl ReverseConnector {
                             false,
                             false,
                             0,
-                            Some(upgrade_tx),
+                            Some(DirectUpgradeChannel {
+                                tx: upgrade_tx,
+                                rx: &upgrade_rx,
+                                in_flight: Arc::clone(&upgrade_in_flight),
+                            }),
                         ),
                     ),
                     Err(error) => ("wss", false, Err(error)),
                 }
             } else {
-                ("sse", false, self.run_sse(client, generation))
+                (
+                    "sse",
+                    false,
+                    self.run_sse(
+                        client,
+                        generation,
+                        DirectUpgradeChannel {
+                            tx: upgrade_tx,
+                            rx: &upgrade_rx,
+                            in_flight: Arc::clone(&upgrade_in_flight),
+                        },
+                    ),
+                )
             };
 
-            if let Ok(promoted) = upgrade_rx.try_recv() {
+            if let Ok(Some(promoted)) = result {
+                pending_direct = Some(promoted);
+                wss_failures = 0;
+                backoff = Duration::from_secs(1);
+                continue;
+            }
+            if let Some(promoted) =
+                recv_promoted_direct(&upgrade_rx, &upgrade_in_flight, &self.bridge)
+            {
                 pending_direct = Some(promoted);
                 wss_failures = 0;
                 backoff = Duration::from_secs(1);
@@ -214,7 +256,7 @@ impl ReverseConnector {
                 // Keep a terminal Control failure visible until an explicit
                 // reconnect. The daemon stays usable and can recover without
                 // stopping its tools or launching another connector thread.
-                Ok(()) => {
+                Ok(_) => {
                     if !self.wait_for_reconnect() {
                         return;
                     }
@@ -353,6 +395,31 @@ impl ReverseConnector {
         *current_guard = generation;
         Ok(generation)
     }
+}
+
+fn recv_promoted_direct(
+    upgrade_rx: &mpsc::Receiver<PromotedDirectWss>,
+    upgrade_in_flight: &AtomicBool,
+    bridge: &ReverseBridge,
+) -> Option<PromotedDirectWss> {
+    if let Ok(promoted) = upgrade_rx.try_recv() {
+        return Some(promoted);
+    }
+    // Control closes the superseded Relay connection right before sending
+    // DSR2:ready on the promoted Direct channel. Wait briefly while an
+    // in-flight Direct candidate completes its handshake instead of dropping it.
+    let deadline = Instant::now() + Duration::from_secs(22);
+    while upgrade_in_flight.load(std::sync::atomic::Ordering::SeqCst)
+        && !bridge.is_stopping()
+        && Instant::now() < deadline
+    {
+        match upgrade_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(promoted) => return Some(promoted),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    upgrade_rx.try_recv().ok()
 }
 
 fn build_http_client(config: &WorkerReverseConfig) -> Result<Client, String> {

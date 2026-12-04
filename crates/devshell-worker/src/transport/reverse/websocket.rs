@@ -22,6 +22,9 @@ use super::{ReverseConnector, proxy, reverse_endpoint};
 const WSS_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15);
 const WSS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const DIRECT_CANDIDATE_READY_TIMEOUT: Duration = Duration::from_secs(20);
+const INITIAL_IMMEDIATE_UPGRADE_WINDOW: Duration = Duration::from_secs(15);
+const IDLE_QUIET_WINDOW: Duration = Duration::from_millis(1500);
+const IDLE_WAIT_MAX: Duration = Duration::from_secs(15);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(15);
 pub(super) const HEARTBEAT_TIMEOUT_ERROR: &str = "reverse websocket heartbeat timed out";
@@ -62,9 +65,23 @@ pub(super) struct PromotedDirectWss {
     pub(super) connected_at: Instant,
     pub(super) generation: u64,
     pub(super) protocol: WssProtocol,
+    pub(super) rtt: Duration,
+    pub(super) scope: String,
     pub(super) sent_through: u64,
     pub(super) socket: WebSocket<MaybeTlsStream<TcpStream>>,
     pub(super) url: String,
+}
+
+pub(super) struct DirectUpgradeChannel<'a> {
+    pub(super) tx: mpsc::Sender<PromotedDirectWss>,
+    pub(super) rx: &'a mpsc::Receiver<PromotedDirectWss>,
+    pub(super) in_flight: Arc<AtomicBool>,
+}
+
+enum UpgradeStart {
+    Started,
+    InCooldown,
+    Skipped,
 }
 
 /// A readable TCP socket is not necessarily alive: blackholed networks do not
@@ -244,25 +261,72 @@ impl ReverseConnector {
         is_direct: bool,
         already_ready: bool,
         initial_sent_through: u64,
-        upgrade_tx: Option<mpsc::Sender<PromotedDirectWss>>,
-    ) -> Result<(), String> {
+        upgrade: Option<DirectUpgradeChannel<'_>>,
+    ) -> Result<Option<PromotedDirectWss>, String> {
         let acknowledged = protocol.acknowledged();
         let mut remote_frame_received = already_ready;
         // Progress is sent after staging so older Workers can finish the
         // transfer first. Allow Control's 120s transfer budget before staging.
-        let mut ready_deadline = Instant::now() + Duration::from_secs(180);
+        let session_started = Instant::now();
+        let mut ready_deadline = session_started + Duration::from_secs(180);
         let mut upgrading = false;
         // Each connection starts a fresh Frame/Envelope stream and sequence;
         // never replay raw DATA from the previous physical transport.
         let mut sent_through = initial_sent_through;
-        let mut heartbeat = WssHeartbeat::new(Instant::now());
-        let upgrade_in_flight = Arc::new(AtomicBool::new(false));
+        let mut heartbeat = WssHeartbeat::new(session_started);
+        let mut cached_announcement: Option<(DirectEndpointsAnnouncement, Instant)> = None;
+        let mut deferred_for_cooldown = false;
+        let rtt_reeval_needed = Arc::new(AtomicBool::new(false));
         while !bridge.is_stopping() {
+            // Zero-delay Make-Before-Break handoff: as soon as the background
+            // Direct candidate receives DSR2:ready, leave Relay immediately
+            // without waiting for the old tunnel to deliver Close.
+            if let Some(ref up) = upgrade
+                && let Ok(promoted) = up.rx.try_recv()
+            {
+                let _ = socket.close(None);
+                return Ok(Some(promoted));
+            }
             if !remote_frame_received && Instant::now() >= ready_deadline {
                 return Err("reverse Ready timed out".to_string());
             }
             if self.reconnect_requested.swap(false, Ordering::SeqCst) {
                 return Err("reverse reconnect requested".to_string());
+            }
+            if !is_direct
+                && let Some(ref up) = upgrade
+                && let Some((ref announcement, received_at)) = cached_announcement
+            {
+                let fresh = announcement.ttl_sec > 0
+                    && received_at.elapsed() < Duration::from_secs(announcement.ttl_sec);
+                if fresh {
+                    let retry_cooldown = deferred_for_cooldown
+                        && self
+                            .direct_policy
+                            .lock()
+                            .is_ok_and(|policy| !policy.in_cooldown(Instant::now()));
+                    let retry_rtt = heartbeat.last_rtt().is_some()
+                        && rtt_reeval_needed.swap(false, Ordering::SeqCst);
+                    if retry_cooldown || retry_rtt {
+                        deferred_for_cooldown = false;
+                        if matches!(
+                            self.spawn_direct_upgrade(
+                                announcement.clone(),
+                                heartbeat.last_rtt(),
+                                false,
+                                session_started,
+                                Arc::clone(&bridge),
+                                up.tx.clone(),
+                                Arc::clone(&up.in_flight),
+                                Some(Arc::clone(&rtt_reeval_needed)),
+                                retry_rtt,
+                            ),
+                            UpgradeStart::InCooldown
+                        ) {
+                            deferred_for_cooldown = true;
+                        }
+                    }
+                }
             }
             if let Some(token) = heartbeat.tick(Instant::now())? {
                 self.send_wss_with_bridge(&bridge, &mut socket, Message::Ping(token.into()))
@@ -308,7 +372,7 @@ impl ReverseConnector {
                             return Err("controller sent state without reverse WSS v3".to_string());
                         }
                         if self.accept_control_state(generation, "wss", data)? {
-                            return Ok(());
+                            return Ok(None);
                         }
                         if !upgrading {
                             upgrading = true;
@@ -319,13 +383,24 @@ impl ReverseConnector {
                             return Err("controller sent ctrl without reverse WSS v4".to_string());
                         }
                         if !is_direct
-                            && let Some(tx) = upgrade_tx.as_ref()
+                            && let Some(ref up) = upgrade
+                            && let Some(announcement) = parse_endpoints_control(data)
                         {
-                            self.handle_control_frame(
-                                data,
-                                heartbeat.last_rtt(),
-                                tx.clone(),
-                                Arc::clone(&upgrade_in_flight),
+                            cached_announcement = Some((announcement.clone(), Instant::now()));
+                            rtt_reeval_needed.store(false, Ordering::SeqCst);
+                            deferred_for_cooldown = matches!(
+                                self.spawn_direct_upgrade(
+                                    announcement,
+                                    heartbeat.last_rtt(),
+                                    false,
+                                    session_started,
+                                    Arc::clone(&bridge),
+                                    up.tx.clone(),
+                                    Arc::clone(&up.in_flight),
+                                    Some(Arc::clone(&rtt_reeval_needed)),
+                                    false,
+                                ),
+                                UpgradeStart::InCooldown
                             );
                         }
                     } else {
@@ -349,42 +424,63 @@ impl ReverseConnector {
         }
 
         let _ = socket.close(None);
-        Ok(())
+        Ok(None)
     }
 
-    fn handle_control_frame(
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::transport::reverse) fn handle_sse_control_frame(
         &self,
         data: &str,
-        relay_rtt: Option<Duration>,
+        session_started: Instant,
+        relay_bridge: Arc<ReverseBridge>,
         upgrade_tx: mpsc::Sender<PromotedDirectWss>,
         upgrade_in_flight: Arc<AtomicBool>,
     ) {
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
+        let Some(announcement) = parse_endpoints_control(data) else {
             return;
         };
-        if value.get("type").and_then(|v| v.as_str()) != Some("endpoints") {
-            // Forward-compatibility: ignore unknown control message types.
-            return;
-        }
-        let Ok(mut announcement) = serde_json::from_value::<DirectEndpointsAnnouncement>(value) else {
-            return;
-        };
+        let _ = self.spawn_direct_upgrade(
+            announcement,
+            None,
+            true,
+            session_started,
+            relay_bridge,
+            upgrade_tx,
+            upgrade_in_flight,
+            None,
+            false,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_direct_upgrade(
+        &self,
+        mut announcement: DirectEndpointsAnnouncement,
+        relay_rtt: Option<Duration>,
+        is_sse: bool,
+        session_started: Instant,
+        relay_bridge: Arc<ReverseBridge>,
+        upgrade_tx: mpsc::Sender<PromotedDirectWss>,
+        upgrade_in_flight: Arc<AtomicBool>,
+        rtt_reeval_needed: Option<Arc<AtomicBool>>,
+        bypass_cooldown: bool,
+    ) -> UpgradeStart {
         let now = Instant::now();
         {
             let Ok(mut policy) = self.direct_policy.lock() else {
-                return;
+                return UpgradeStart::Skipped;
             };
-            if policy.in_cooldown(now) {
-                return;
+            if !bypass_cooldown && policy.in_cooldown(now) {
+                return UpgradeStart::InCooldown;
             }
             announcement
                 .candidates
                 .retain(|candidate| !policy.is_blacklisted(&candidate.url, now));
             if announcement.candidates.is_empty() {
-                return;
+                return UpgradeStart::Skipped;
             }
             if upgrade_in_flight.swap(true, Ordering::SeqCst) {
-                return;
+                return UpgradeStart::Skipped;
             }
             policy.mark_attempt(now);
         }
@@ -392,15 +488,34 @@ impl ReverseConnector {
         let connector = self.clone();
         thread::spawn(move || {
             let _reset = ResetAtomicBoolOnDrop(Arc::clone(&upgrade_in_flight));
-            let stop = Arc::new(AtomicBool::new(false));
-            let Some(winner) = probe_candidates(&announcement, stop) else {
+            let stop_bridge = Arc::clone(&connector.bridge);
+            let stopping: Arc<dyn Fn() -> bool + Send + Sync> =
+                Arc::new(move || stop_bridge.is_stopping());
+            let Some(winner) = probe_candidates(&announcement, stopping) else {
                 return;
             };
-            if !DirectUpgradePolicy::should_upgrade(relay_rtt, winner.rtt, false) {
+            if !DirectUpgradePolicy::should_upgrade(relay_rtt, winner.rtt, is_sse) {
+                if relay_rtt.is_none()
+                    && !is_sse
+                    && let Some(flag) = rtt_reeval_needed
+                {
+                    flag.store(true, Ordering::SeqCst);
+                }
                 return;
             }
             if connector.bridge.is_stopping() {
                 return;
+            }
+            // Runtime re-probes wait for a brief quiet window so active
+            // streaming or large artifact transfers are not interrupted mid-flight.
+            if session_started.elapsed() > INITIAL_IMMEDIATE_UPGRADE_WINDOW {
+                let wait_deadline = Instant::now() + IDLE_WAIT_MAX;
+                while !relay_bridge.quiet_for(IDLE_QUIET_WINDOW) {
+                    if connector.bridge.is_stopping() || Instant::now() >= wait_deadline {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
             }
             let Ok(candidate_gen) = connector.allocate_generation() else {
                 return;
@@ -451,27 +566,16 @@ impl ReverseConnector {
                     }
                     Ok(Message::Text(text)) if acknowledged => {
                         if text.as_str() == "DSR2:ready" {
-                            let _ = super::state::write_connection(
-                                &connector.paths,
-                                candidate_gen,
-                                "connected",
-                                Some("wss"),
-                                None,
-                            );
-                            let _ = append_log(
-                                &connector.paths,
-                                &format!(
-                                    "reverse direct upgrade ready url={} scope={} rtt={}ms generation={candidate_gen}",
-                                    winner.candidate.url,
-                                    winner.candidate.scope,
-                                    winner.rtt.as_millis()
-                                ),
-                            );
+                            // Hand off immediately before disk I/O so the main loop
+                            // receives PromotedDirectWss without racing Control's close
+                            // of the superseded Relay connection.
                             let _ = upgrade_tx.send(PromotedDirectWss {
                                 bridge: candidate_bridge,
                                 connected_at: Instant::now(),
                                 generation: candidate_gen,
                                 protocol,
+                                rtt: winner.rtt,
+                                scope: winner.candidate.scope,
                                 sent_through,
                                 socket,
                                 url: winner.candidate.url,
@@ -507,6 +611,7 @@ impl ReverseConnector {
             candidate_bridge.close();
             let _ = socket.close(None);
         });
+        UpgradeStart::Started
     }
 
     fn flush_wss_responses_with_bridge(
@@ -575,6 +680,15 @@ impl ReverseConnector {
         }
         bridge.acknowledge_wss_frame(seq)
     }
+}
+
+fn parse_endpoints_control(data: &str) -> Option<DirectEndpointsAnnouncement> {
+    let value = serde_json::from_str::<serde_json::Value>(data).ok()?;
+    if value.get("type").and_then(|v| v.as_str()) != Some("endpoints") {
+        // Forward-compatibility: ignore unknown control message types.
+        return None;
+    }
+    serde_json::from_value::<DirectEndpointsAnnouncement>(value).ok()
 }
 
 struct ResetAtomicBoolOnDrop(Arc<AtomicBool>);

@@ -31,6 +31,7 @@ const UPSTREAM_SUFFIX = "/reverse/v1/frames";
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
 const WSS_RTT_INITIAL_DELAY_MS = 2_000;
 const WSS_RTT_INTERVAL_MS = 15_000;
+const DIRECT_ENDPOINTS_REFRESH_INTERVAL_MS = 240_000;
 
 interface ReverseAuthentication {
     readonly identity: ReverseConnectionIdentity;
@@ -179,6 +180,25 @@ export class ReverseIngress {
         });
     }
 
+    #startEndpointsRefresher(
+        identity: ReverseConnectionIdentity,
+        channel: WebServerChannel | ReverseSseChannel,
+        deliver: (endpoints: ReverseDirectEndpointsControlMessage) => void,
+    ): void {
+        const push = () => {
+            if (channel.closed || !this.#connections.isActive(identity, channel)) return;
+            const endpoints = this.#directEndpoints?.();
+            if (endpoints === undefined) return;
+            deliver(endpoints);
+        };
+        push();
+        const interval = setInterval(push, DIRECT_ENDPOINTS_REFRESH_INTERVAL_MS);
+        interval.unref();
+        channel.onClose(() => {
+            clearInterval(interval);
+        });
+    }
+
     async #handleEnroll(
         request: IncomingMessage,
         response: ServerResponse,
@@ -307,18 +327,22 @@ export class ReverseIngress {
                                 });
                             });
                             if (supportsControl && !isDirect) {
-                                const endpoints = this.#directEndpoints?.();
-                                if (endpoints !== undefined && webSocket.readyState === 1) {
-                                    webSocket.send(
-                                        `DSR2:ctrl:${JSON.stringify(endpoints)}`,
-                                        { binary: false },
-                                        (error) => {
-                                            if (error != null) {
-                                                console.warn("Reverse WSS control delivery failed:", error);
-                                            }
-                                        },
-                                    );
-                                }
+                                this.#startEndpointsRefresher(
+                                    authentication.identity,
+                                    channel,
+                                    (endpoints) => {
+                                        if (webSocket.readyState !== 1) return;
+                                        webSocket.send(
+                                            `DSR2:ctrl:${JSON.stringify(endpoints)}`,
+                                            { binary: false },
+                                            (error) => {
+                                                if (error != null) {
+                                                    console.warn("Reverse WSS control delivery failed:", error);
+                                                }
+                                            },
+                                        );
+                                    },
+                                );
                             }
                         }
                         if (ready && this.#connections.isActive(authentication.identity, channel)) {
@@ -373,10 +397,17 @@ export class ReverseIngress {
             );
             if (ready && this.#connections.isActive(authentication.identity, channel)) {
                 channel.signalReady();
-                const endpoints = this.#directEndpoints?.();
-                if (endpoints !== undefined) {
-                    channel.signalControl(endpoints);
-                }
+                this.#startEndpointsRefresher(
+                    authentication.identity,
+                    channel,
+                    (endpoints) => {
+                        try {
+                            channel.signalControl(endpoints);
+                        } catch (error) {
+                            console.warn("Reverse SSE control delivery failed:", error);
+                        }
+                    },
+                );
             }
         } catch (error) {
             if (!response.headersSent) {

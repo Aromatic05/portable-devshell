@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::capability::rpc::router::RpcRouter;
 use crate::transport::endpoint::channel::LocalIpcStream;
@@ -20,6 +20,7 @@ pub(super) struct ReverseBridge {
     wss_inflight: Mutex<VecDeque<(u64, Vec<u8>)>>,
     wss_session: Mutex<[u8; 16]>,
     wss_next_seq: AtomicU64,
+    last_activity_ms: AtomicU64,
     router: Arc<RpcRouter>,
     transport_endpoint: PathBuf,
     writer: Mutex<Option<LocalIpcStream>>,
@@ -33,10 +34,23 @@ impl ReverseBridge {
             wss_inflight: Mutex::new(VecDeque::new()),
             wss_session: Mutex::new(*uuid::Uuid::new_v4().as_bytes()),
             wss_next_seq: AtomicU64::new(1),
+            last_activity_ms: AtomicU64::new(0),
             router,
             transport_endpoint,
             writer: Mutex::new(None),
         }
+    }
+
+    pub(super) fn touch_activity(&self) {
+        self.last_activity_ms.store(now_epoch_ms(), Ordering::Relaxed);
+    }
+
+    pub(super) fn quiet_for(&self, window: Duration) -> bool {
+        let last = self.last_activity_ms.load(Ordering::Relaxed);
+        if last == 0 {
+            return true;
+        }
+        now_epoch_ms().saturating_sub(last) >= window.as_millis() as u64
     }
 
     pub(super) fn is_stopping(&self) -> bool {
@@ -131,6 +145,7 @@ impl ReverseBridge {
     }
 
     pub(super) fn accept_inbound(&self, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        self.touch_activity();
         {
             let mut writer = self
                 .writer
@@ -156,6 +171,7 @@ impl ReverseBridge {
             .map_err(|_| "reverse pending queue lock poisoned".to_string())?
             .pop_front()
         {
+            self.touch_activity();
             return Ok(Some(frame));
         }
         let output = self
@@ -166,7 +182,10 @@ impl ReverseBridge {
             return Ok(None);
         };
         match output.try_recv() {
-            Ok(Ok(frame)) => Ok(Some(frame)),
+            Ok(Ok(frame)) => {
+                self.touch_activity();
+                Ok(Some(frame))
+            }
             Ok(Err(error)) => Err(error),
             Err(TryRecvError::Empty) => Ok(None),
             Err(TryRecvError::Disconnected) => {
@@ -275,6 +294,14 @@ impl ReverseBridge {
             }
         }
     }
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
 }
 
 fn next_unacknowledged_frame(

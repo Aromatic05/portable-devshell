@@ -205,7 +205,7 @@ pub(super) fn build_pinned_tls_config(expected_spki_sha256: &str) -> Result<Arc<
 
 pub(super) fn probe_candidates(
     announcement: &DirectEndpointsAnnouncement,
-    stop: Arc<AtomicBool>,
+    stopping: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> Option<ProbeWinner> {
     let tls_config = build_pinned_tls_config(&announcement.spki_sha256).ok()?;
     let candidates: Vec<DirectCandidate> = announcement
@@ -230,11 +230,11 @@ pub(super) fn probe_candidates(
     let spawn_one = |candidate: DirectCandidate,
                      tls_config: Arc<ClientConfig>,
                      probe_token: String,
-                     stop: Arc<AtomicBool>,
+                     stopping: Arc<dyn Fn() -> bool + Send + Sync>,
                      cancel: Arc<AtomicBool>,
                      tx: mpsc::Sender<Option<(DirectCandidate, Duration)>>| {
         thread::spawn(move || {
-            let result = probe_single_candidate(&candidate, &tls_config, &probe_token, stop, cancel)
+            let result = probe_single_candidate(&candidate, &tls_config, &probe_token, stopping, cancel)
                 .ok()
                 .map(|rtt| (candidate, rtt));
             let _ = tx.send(result);
@@ -250,7 +250,7 @@ pub(super) fn probe_candidates(
                 candidate,
                 Arc::clone(&tls_config),
                 announcement.probe_token.clone(),
-                Arc::clone(&stop),
+                Arc::clone(&stopping),
                 Arc::clone(&cancel),
                 sender.clone(),
             );
@@ -293,7 +293,7 @@ pub(super) fn probe_candidates(
                     }
                 }
                 if first_success_at.is_none()
-                    && !stop.load(Ordering::SeqCst)
+                    && !stopping()
                     && let Some(next_candidate) = pending.next()
                 {
                     if let Some(sender) = tx_opt.as_ref() {
@@ -301,7 +301,7 @@ pub(super) fn probe_candidates(
                             next_candidate,
                             Arc::clone(&tls_config),
                             announcement.probe_token.clone(),
-                            Arc::clone(&stop),
+                            Arc::clone(&stopping),
                             Arc::clone(&cancel),
                             sender.clone(),
                         );
@@ -332,7 +332,7 @@ pub(super) fn probe_single_candidate(
     candidate: &DirectCandidate,
     tls_config: &Arc<ClientConfig>,
     probe_token: &str,
-    stop: Arc<AtomicBool>,
+    stopping: Arc<dyn Fn() -> bool + Send + Sync>,
     cancel: Arc<AtomicBool>,
 ) -> Result<Duration, String> {
     let url = Url::parse(&candidate.probe_url)
@@ -342,14 +342,37 @@ pub(super) fn probe_single_candidate(
     }
     let host = url.host_str().ok_or("probe URL missing host")?;
     let port = url.port_or_known_default().ok_or("probe URL missing port")?;
-    let addr = resolve_first_addr(&url, port)?;
+    let addrs = resolve_all_addrs(&url, port)?;
     let deadline = Instant::now() + PROBE_TIMEOUT;
 
-    let tcp = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT)
-        .map_err(|error| format!("probe TCP connect failed: {error}"))?;
+    let mut tcp = None;
+    let mut last_error = None;
+    for addr in addrs {
+        if stopping() || cancel.load(Ordering::SeqCst) {
+            return Err("probe cancelled".to_string());
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err("probe TCP connect timed out".to_string());
+        };
+        match TcpStream::connect_timeout(&addr, remaining) {
+            Ok(stream) => {
+                tcp = Some(stream);
+                break;
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    let tcp = tcp.ok_or_else(|| {
+        format!(
+            "probe TCP connect failed: {}",
+            last_error
+                .map(|error| error.to_string())
+                .unwrap_or_else(|| "no reachable address".to_string())
+        )
+    })?;
     let _ = tcp.set_nodelay(true);
     let _guard = SocketDeadline::new(&tcp, deadline, move || {
-        stop.load(Ordering::SeqCst) || cancel.load(Ordering::SeqCst)
+        stopping() || cancel.load(Ordering::SeqCst)
     })?;
 
     let server_name_host = host.trim_start_matches('[').trim_end_matches(']');
@@ -375,12 +398,8 @@ pub(super) fn probe_single_candidate(
     tls.flush()
         .map_err(|error| format!("probe flush failed: {error}"))?;
 
-    let mut response = [0_u8; 256];
-    let read = tls
-        .read(&mut response)
-        .map_err(|error| format!("probe read failed: {error}"))?;
+    let head = read_http_status_line(&mut tls)?;
     let rtt = started.elapsed();
-    let head = std::str::from_utf8(&response[..read]).unwrap_or("");
     if head.starts_with("HTTP/1.1 204") || head.starts_with("HTTP/1.0 204") {
         Ok(rtt)
     } else {
@@ -388,12 +407,33 @@ pub(super) fn probe_single_candidate(
     }
 }
 
-fn resolve_first_addr(url: &Url, port: u16) -> Result<SocketAddr, String> {
-    url.socket_addrs(|| Some(port))
-        .map_err(|error| format!("failed to resolve {url}: {error}"))?
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("no address resolved for {url}"))
+fn read_http_status_line(reader: &mut impl Read) -> Result<String, String> {
+    let mut buf = [0_u8; 256];
+    let mut filled = 0_usize;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => {
+                filled += n;
+                if buf[..filled].windows(2).any(|w| w == b"\r\n") {
+                    break;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("probe read failed: {error}")),
+        }
+    }
+    Ok(std::str::from_utf8(&buf[..filled]).unwrap_or("").to_string())
+}
+
+fn resolve_all_addrs(url: &Url, port: u16) -> Result<Vec<SocketAddr>, String> {
+    let addrs: Vec<SocketAddr> = url
+        .socket_addrs(|| Some(port))
+        .map_err(|error| format!("failed to resolve {url}: {error}"))?;
+    if addrs.is_empty() {
+        return Err(format!("no address resolved for {url}"));
+    }
+    Ok(addrs)
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -585,5 +625,24 @@ mod tests {
         let matching = URL_SAFE_NO_PAD.encode(Sha256::digest(&spki));
         let ok_verifier = PinnedSpkiVerifier::new(&matching).unwrap();
         assert!(ok_verifier.verify_server_cert(&cert_der, &[], &name, &[], UnixTime::now()).is_ok());
+    }
+
+    #[test]
+    fn read_http_status_line_handles_fragmented_reads() {
+        struct ChunkedReader<'a>(&'a [&'a [u8]]);
+        impl Read for ChunkedReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let Some((first, rest)) = self.0.split_first() else {
+                    return Ok(0);
+                };
+                self.0 = rest;
+                let n = first.len().min(buf.len());
+                buf[..n].copy_from_slice(&first[..n]);
+                Ok(n)
+            }
+        }
+        let mut reader = ChunkedReader(&[b"HT", b"TP/1.1 ", b"204 No Content\r\n", b"\r\n"]);
+        let head = read_http_status_line(&mut reader).unwrap();
+        assert!(head.starts_with("HTTP/1.1 204"), "unexpected head: {head:?}");
     }
 }

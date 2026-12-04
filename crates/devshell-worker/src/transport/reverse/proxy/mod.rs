@@ -53,9 +53,10 @@ pub(crate) fn connect_tcp(
 ) -> Result<(TcpStream, deadline::SocketDeadline), String> {
     let proxy = proxy_url.map(parse_proxy_url).transpose()?;
     let destination = proxy.as_ref().unwrap_or(target);
-    let proxy_host = destination
+    let proxy_host_raw = destination
         .host_str()
         .ok_or_else(|| "reverse connection URL requires a host".to_string())?;
+    let proxy_host = proxy_host_raw.trim_start_matches('[').trim_end_matches(']');
     let proxy_port = destination.port().unwrap_or(match destination.scheme() {
         "http" | "ws" => 80,
         "https" | "wss" => 443,
@@ -265,5 +266,29 @@ mod tests {
             "ok"
         );
         proxy.join().unwrap();
+    }
+
+    #[test]
+    fn connect_tcp_supports_bracketed_ipv6_urls() {
+        let Ok(listener) = TcpListener::bind(("::1", 0)) else {
+            // Skip cleanly on hosts without IPv6 loopback enabled.
+            return;
+        };
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+        });
+        let target = url::Url::parse(&format!("wss://[::1]:{port}/reverse/v1/connect")).unwrap();
+        let (stream, guard) = super::connect_tcp(
+            None,
+            &target,
+            std::time::Instant::now() + Duration::from_secs(2),
+            || false,
+        )
+        .unwrap();
+        assert!(stream.peer_addr().unwrap().is_ipv6());
+        drop(guard);
+        drop(stream);
+        server.join().unwrap();
     }
 }
