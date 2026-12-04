@@ -105,14 +105,18 @@ impl From<&str> for EndpointError {
 pub struct EndpointContext {
     host: String,
     router: Arc<RpcRouter>,
+    peer_router: Arc<router::EndpointRouter>,
     stream_factories: Vec<Arc<dyn StreamServiceFactory>>,
 }
 
 impl EndpointContext {
     pub fn new(instance: &str, router: Arc<RpcRouter>) -> Self {
+        let host = format!("{instance}-worker");
+        let peer_router = Arc::new(router::EndpointRouter::new(host.clone()));
         Self {
-            host: format!("{instance}-worker"),
+            host,
             router,
+            peer_router,
             stream_factories: Vec::new(),
         }
     }
@@ -333,6 +337,29 @@ where
     });
 
     let mut frame_decoder = FrameDecoder::default();
+    struct GatewayGuard {
+        router: Arc<router::EndpointRouter>,
+        link_id: u64,
+    }
+    impl Drop for GatewayGuard {
+        fn drop(&mut self) {
+            self.router.clear_gateway(self.link_id);
+        }
+    }
+    let (gw_out_tx, gw_out_rx) = mpsc::channel::<Envelope>();
+    let gw_events_tx = events_tx.clone();
+    thread::spawn(move || {
+        while let Ok(env) = gw_out_rx.recv() {
+            if gw_events_tx.send(EndpointEvent::Outbound(env)).is_err() {
+                break;
+            }
+        }
+    });
+    let gw_link_id = context.peer_router.set_gateway(gw_out_tx, Arc::new(|| {}));
+    let _gateway_guard = GatewayGuard {
+        router: Arc::clone(&context.peer_router),
+        link_id: gw_link_id,
+    };
     let mut state = EndpointState::new(events_tx, context);
 
     loop {

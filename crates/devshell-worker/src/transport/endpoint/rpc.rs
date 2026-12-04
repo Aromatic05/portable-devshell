@@ -9,8 +9,12 @@ use crate::capability::rpc::request::{RpcRequest, RpcRequestContext};
 use crate::capability::rpc::response::RpcResponse;
 use crate::capability::rpc::router::RpcRouter;
 use crate::transport::envelope::{Address, Envelope};
+use crate::transport::frame::FrameRole;
 use crate::transport::packet::{self, Packet, RpcError, RpcPacket};
+use crate::transport::webrtc_bridge;
 
+use super::peer::PeerGrant;
+use super::router::serve_direct_peer_channel;
 use super::{EndpointContext, EndpointEvent};
 
 pub(super) fn dispatch_rpc(
@@ -27,6 +31,7 @@ pub(super) fn dispatch_rpc(
             message,
         } => {
             let router = Arc::clone(&context.router);
+            let context_clone = context.clone();
             let events = events.clone();
             let port = dest.port.clone();
             // Admission must follow the incoming Envelope order, not thread
@@ -48,7 +53,7 @@ pub(super) fn dispatch_rpc(
                 let response = match prepared_tool {
                     Some(Ok((request, permit))) => router.dispatch_tool(request, permit),
                     Some(Err(error)) => RpcResponse::failure(id, error),
-                    None => route_rpc(&router, &port, id, method, message),
+                    None => route_rpc(&context_clone, &router, &port, id, method, message),
                 };
                 let packet = rpc_response(response);
                 let _ = events.send(EndpointEvent::Outbound(Envelope {
@@ -69,6 +74,7 @@ pub(super) fn dispatch_rpc(
 }
 
 fn route_rpc(
+    context: &EndpointContext,
     router: &Arc<RpcRouter>,
     port: &str,
     id: String,
@@ -83,6 +89,9 @@ fn route_rpc(
             id,
             serde_json::json!({ "pong": true, "ts": super::peer::now_epoch_ms() }),
         );
+    }
+    if port == "peer" {
+        return route_peer_rpc(context, id, &method, message);
     }
     if router.is_control_method(&method) {
         if control_port(&method) != port {
@@ -150,5 +159,107 @@ fn rpc_response(response: RpcResponse) -> RpcPacket {
                 retryable: Some(error.retryable),
             },
         }
+    }
+}
+
+fn route_peer_rpc(
+    context: &EndpointContext,
+    id: String,
+    method: &str,
+    message: Option<Value>,
+) -> RpcResponse {
+    match method {
+        "peer.acceptOffer" => {
+            let body = packet::message_object(message);
+            let Some(offer_sdp) = body.get("offerSdp").and_then(Value::as_str) else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("invalid_request", "Field 'offerSdp' is required."),
+                );
+            };
+            let Some(grant_val) = body.get("grant") else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new("invalid_request", "Field 'grant' is required."),
+                );
+            };
+            let grant: PeerGrant = match serde_json::from_value(grant_val.clone()) {
+                Ok(g) => g,
+                Err(err) => {
+                    return RpcResponse::failure(
+                        id,
+                        WorkerRpcError::new("invalid_request", format!("Invalid peer grant: {err}")),
+                    );
+                }
+            };
+            let stun_servers: Vec<String> = body
+                .get("stunServers")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let (answer_sdp, handle) =
+                match webrtc_bridge::accept_offer_in_process(offer_sdp, &stun_servers, &[], &[]) {
+                    Ok(pair) => pair,
+                    Err(err) => {
+                        return RpcResponse::failure(
+                            id,
+                            WorkerRpcError::new("peer.offerFailed", err),
+                        );
+                    }
+                };
+            let peer_router = Arc::clone(&context.peer_router);
+            let ctx = context.clone();
+            thread::spawn(move || {
+                let _ = serve_direct_peer_channel(
+                    peer_router,
+                    ctx,
+                    grant,
+                    FrameRole::Acceptor,
+                    handle,
+                    None,
+                );
+            });
+            RpcResponse::success(id, serde_json::json!({ "answerSdp": answer_sdp }))
+        }
+        "peer.revoke" => {
+            let body = packet::message_object(message);
+            let revoked = if let Some(grant_id) = body.get("grantId").and_then(Value::as_str) {
+                context.peer_router.revoke_by_grant_id(grant_id)
+            } else if let Some(peer_host) = body.get("peerHost").and_then(Value::as_str) {
+                context.peer_router.revoke_peer(peer_host, None)
+            } else {
+                return RpcResponse::failure(
+                    id,
+                    WorkerRpcError::new(
+                        "invalid_request",
+                        "Field 'grantId' or 'peerHost' is required.",
+                    ),
+                );
+            };
+            RpcResponse::success(id, serde_json::json!({ "revoked": revoked }))
+        }
+        "peer.status" => {
+            let body = packet::message_object(message);
+            let peer_host = body.get("peerHost").and_then(Value::as_str);
+            let connected = peer_host.is_some_and(|h| context.peer_router.has_peer(h));
+            let scope = peer_host.and_then(|h| context.peer_router.peer_scope(h));
+            RpcResponse::success(
+                id,
+                serde_json::json!({
+                    "connected": connected,
+                    "hasGateway": context.peer_router.has_gateway(),
+                    "scope": scope,
+                }),
+            )
+        }
+        _ => RpcResponse::failure(
+            id,
+            WorkerRpcError::new("rpc.methodNotFound", "Peer method not found."),
+        ),
     }
 }

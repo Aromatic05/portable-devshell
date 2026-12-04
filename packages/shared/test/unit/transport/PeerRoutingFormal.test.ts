@@ -441,4 +441,64 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
         worker.close();
         control.close();
     });
+
+    it("prevents TOCTOU zombie promotion when Control revokes a grant mid-handshake", async () => {
+        const worker = new Endpoint({ host: "worker-b" });
+        let releaseWaitOpen!: () => void;
+        const waitOpenGate = new Promise<void>((resolve) => {
+            releaseWaitOpen = resolve;
+        });
+        const [directTui, directWorker] = memoryChannelPair();
+        let aborted = false;
+
+        const workerMgr = new PeerLinkManager({
+            endpoint: worker,
+            pingIntervalMs: 0,
+            dialer: {
+                async createOffer() {
+                    throw new Error("unused");
+                },
+                async acceptOffer() {
+                    return {
+                        answerSdp: "ans-mid-revoke",
+                        async waitOpen(signal) {
+                            await waitOpenGate;
+                            signal?.throwIfAborted();
+                            return directWorker;
+                        },
+                        abort() {
+                            aborted = true;
+                        },
+                    };
+                },
+            },
+        });
+
+        const grant: PeerGrant = {
+            grantId: "grant-toctou-1",
+            initiatorHost: "tui-a",
+            targetHost: "worker-b",
+            allowedPorts: ["terminal"],
+            expiresAt: Date.now() + 60_000,
+            sessionSecret: generatePeerNonce() + generatePeerNonce(),
+        };
+
+        const { answerSdp } = await workerMgr.handleIncomingOffer(grant, "offer-1");
+        assert.equal(answerSdp, "ans-mid-revoke");
+
+        // Control revokes grant BEFORE waitOpen finishes!
+        assert.equal(workerMgr.revokeByGrantId("grant-toctou-1", "revoked mid-handshake"), true);
+        assert.equal(workerMgr.status("tui-a").state, "revoked");
+
+        // Even after waitOpen unblocks, the revoked grant MUST NOT be promoted.
+        releaseWaitOpen();
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(aborted, true);
+        assert.equal(worker.hasPeer("tui-a"), false);
+        assert.equal(workerMgr.status("tui-a").state, "revoked");
+
+        directTui.close();
+        workerMgr.close();
+        worker.close();
+    });
 });

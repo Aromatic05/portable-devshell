@@ -130,6 +130,11 @@ export class PeerLinkManager {
     readonly #active = new Map<Host, ActivePeerEntry>();
     readonly #inflight = new Map<Host, Promise<PeerLinkStatus>>();
     readonly #inflightAbort = new Map<Host, AbortController>();
+    readonly #pendingIncoming = new Map<
+        string,
+        { readonly host: Host; readonly controller: AbortController }
+    >();
+    readonly #revokedGrants = new Set<string>();
     readonly #cooldowns = new Map<Host, CooldownEntry>();
     readonly #statuses = new Map<Host, PeerLinkStatus>();
     readonly #listeners = new Map<Host, Set<StatusListener>>();
@@ -257,6 +262,9 @@ export class PeerLinkManager {
         if (this.#closed) {
             throw new Error("PeerLinkManager is closed.");
         }
+        if (this.#revokedGrants.has(grant.grantId)) {
+            throw new Error(`Peer grant ${grant.grantId} was already revoked.`);
+        }
         if (this.#dialer?.acceptOffer === undefined) {
             throw new Error("Peer dialer does not support accepting incoming offers.");
         }
@@ -320,10 +328,27 @@ export class PeerLinkManager {
         grantId?: string,
         reason?: string,
     ): boolean {
+        if (grantId !== undefined) {
+            this.#markGrantRevoked(grantId);
+        }
+        let abortedPending = false;
         const inflightAbort = this.#inflightAbort.get(peerHost);
         if (inflightAbort !== undefined) {
             inflightAbort.abort(new Error(reason ?? "Peer grant revoked."));
             this.#inflightAbort.delete(peerHost);
+            abortedPending = true;
+        }
+        for (const [pendingGrantId, pending] of [...this.#pendingIncoming]) {
+            if (
+                pending.host === peerHost &&
+                (grantId === undefined || pendingGrantId === grantId)
+            ) {
+                pending.controller.abort(
+                    new Error(reason ?? "Peer grant revoked."),
+                );
+                this.#pendingIncoming.delete(pendingGrantId);
+                abortedPending = true;
+            }
         }
         const active = this.#active.get(peerHost);
         if (active !== undefined && (grantId === undefined || active.grant.grantId === grantId)) {
@@ -331,7 +356,7 @@ export class PeerLinkManager {
             this.#active.delete(peerHost);
         }
         const revoked = this.#endpoint.revokePeer(peerHost, grantId, reason);
-        if (revoked || active !== undefined) {
+        if (revoked || active !== undefined || abortedPending) {
             this.#setStatus(
                 peerHost,
                 "revoked",
@@ -344,6 +369,19 @@ export class PeerLinkManager {
     }
 
     revokeByGrantId(grantId: string, reason?: string): boolean {
+        this.#markGrantRevoked(grantId);
+        const pending = this.#pendingIncoming.get(grantId);
+        if (pending !== undefined) {
+            pending.controller.abort(new Error(reason ?? "Peer grant revoked."));
+            this.#pendingIncoming.delete(grantId);
+            this.#setStatus(
+                pending.host,
+                "revoked",
+                reason ?? "Peer route revoked by Control.",
+                grantId,
+            );
+            return true;
+        }
         for (const [host, entry] of this.#active) {
             if (entry.grant.grantId === grantId) {
                 return this.revokePeer(host, grantId, reason);
@@ -359,6 +397,10 @@ export class PeerLinkManager {
             controller.abort(new Error("PeerLinkManager closed."));
         }
         this.#inflightAbort.clear();
+        for (const pending of this.#pendingIncoming.values()) {
+            pending.controller.abort(new Error("PeerLinkManager closed."));
+        }
+        this.#pendingIncoming.clear();
         for (const entry of this.#active.values()) {
             this.#clearTimers(entry);
             entry.detach();
@@ -449,6 +491,10 @@ export class PeerLinkManager {
     ): Promise<void> {
         const scope = peerScopeFromGrant(grant, this.#endpoint.host);
         const controller = new AbortController();
+        this.#pendingIncoming.set(grant.grantId, {
+            host: scope.peerHost,
+            controller,
+        });
         const timer = setTimeout(() => {
             controller.abort(
                 new Error(
@@ -457,6 +503,9 @@ export class PeerLinkManager {
             );
         }, this.#connectTimeoutMs);
         try {
+            if (this.#revokedGrants.has(grant.grantId)) {
+                throw new Error(`Peer grant ${grant.grantId} was revoked.`);
+            }
             this.#setStatus(scope.peerHost, "connecting", undefined, grant.grantId);
             const channel = await session.waitOpen(controller.signal);
             await this.attachVerifiedChannel(
@@ -467,14 +516,17 @@ export class PeerLinkManager {
             );
         } catch (error) {
             session.abort(toError(error));
-            this.#setStatus(
-                scope.peerHost,
-                "fallback",
-                error instanceof Error ? error.message : String(error),
-                grant.grantId,
-            );
+            if (!this.#revokedGrants.has(grant.grantId)) {
+                this.#setStatus(
+                    scope.peerHost,
+                    "fallback",
+                    error instanceof Error ? error.message : String(error),
+                    grant.grantId,
+                );
+            }
         } finally {
             clearTimeout(timer);
+            this.#pendingIncoming.delete(grant.grantId);
         }
     }
 
@@ -486,6 +538,17 @@ export class PeerLinkManager {
         channel: Channel,
         rttMs: number,
     ): PeerLinkStatus {
+        if (this.#closed || this.#revokedGrants.has(grant.grantId)) {
+            const err = new Error(
+                this.#closed
+                    ? "PeerLinkManager is closed."
+                    : `Peer grant ${grant.grantId} was revoked during handshake.`,
+            );
+            codec.close(err);
+            frame.close();
+            channel.close(err);
+            return this.#setStatus(peerHost, "revoked", err.message, grant.grantId);
+        }
         const previous = this.#active.get(peerHost);
         if (previous !== undefined) {
             this.#clearTimers(previous);
@@ -610,6 +673,14 @@ export class PeerLinkManager {
             failures,
             until: this.#now() + delay,
         });
+    }
+
+    #markGrantRevoked(grantId: string): void {
+        this.#revokedGrants.add(grantId);
+        if (this.#revokedGrants.size > 1000) {
+            const oldest = this.#revokedGrants.values().next().value;
+            if (oldest !== undefined) this.#revokedGrants.delete(oldest);
+        }
     }
 
     #clearTimers(entry: ActivePeerEntry): void {

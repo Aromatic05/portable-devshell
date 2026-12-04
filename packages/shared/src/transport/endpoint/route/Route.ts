@@ -277,12 +277,19 @@ export class Route {
             this.#channelScopes.set(channel, scope);
         }
         const previous = this.#peers.get(host);
+        const previousChannel =
+            previous === undefined ? undefined : this.#acceptedChannels.get(previous);
         this.#peers.set(host, codec);
         this.#refreshReachability();
         if (previous !== undefined && previous !== codec) {
-            // Close superseded direct peer channel asynchronously so in-flight
-            // promotion completes cleanly.
-            queueMicrotask(() => previous.close(new Error(`Peer route for ${host} replaced.`)));
+            // Close superseded direct peer codec and underlying channel
+            // asynchronously so in-flight promotion completes cleanly without
+            // leaking child transport resources.
+            const replacedError = new Error(`Peer route for ${host} replaced.`);
+            queueMicrotask(() => {
+                previous.close(replacedError);
+                previousChannel?.close(replacedError);
+            });
         }
 
         let detached = false;

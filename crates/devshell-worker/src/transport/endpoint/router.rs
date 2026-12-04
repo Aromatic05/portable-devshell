@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -58,6 +58,8 @@ pub struct EndpointRouter {
     next_link_id: AtomicU64,
     gateway: Mutex<Option<LinkSlot>>,
     peers: Mutex<HashMap<String, PeerSlot>>,
+    pending_grants: Mutex<HashMap<String, Arc<dyn Fn() + Send + Sync>>>,
+    revoked_grants: Mutex<HashSet<String>>,
     pending_rpc: Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>,
 }
 
@@ -68,6 +70,8 @@ impl EndpointRouter {
             next_link_id: AtomicU64::new(1),
             gateway: Mutex::new(None),
             peers: Mutex::new(HashMap::new()),
+            pending_grants: Mutex::new(HashMap::new()),
+            revoked_grants: Mutex::new(HashSet::new()),
             pending_rpc: Mutex::new(HashMap::new()),
         }
     }
@@ -101,15 +105,58 @@ impl EndpointRouter {
             .is_some()
     }
 
+    pub fn begin_pending_grant(
+        &self,
+        grant_id: &str,
+        close: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        let revoked = self
+            .revoked_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if revoked.contains(grant_id) {
+            return Err(format!("Peer grant {grant_id} was already revoked."));
+        }
+        let mut pending = self
+            .pending_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pending.insert(grant_id.to_string(), close);
+        Ok(())
+    }
+
+    pub fn clear_pending_grant(&self, grant_id: &str) {
+        let mut pending = self
+            .pending_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pending.remove(grant_id);
+    }
+
     pub fn register_peer(
         &self,
         scope: PeerScope,
         outbound: mpsc::Sender<Envelope>,
         close: Arc<dyn Fn() + Send + Sync>,
-    ) -> u64 {
+    ) -> Result<u64, String> {
         let id = self.next_link_id.fetch_add(1, Ordering::AcqRel);
         let peer_host = scope.peer_host.clone();
+        let grant_id = scope.grant_id.clone();
         let replaced = {
+            let revoked = self
+                .revoked_grants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if revoked.contains(&grant_id) {
+                return Err(format!(
+                    "Peer grant {grant_id} was revoked during handshake."
+                ));
+            }
+            let mut pending = self
+                .pending_grants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            pending.remove(&grant_id);
             let mut guard = self.peers.lock().unwrap_or_else(|e| e.into_inner());
             guard.insert(
                 peer_host,
@@ -122,7 +169,7 @@ impl EndpointRouter {
         if let Some(old) = replaced {
             (old.link.close)();
         }
-        id
+        Ok(id)
     }
 
     pub fn unregister_peer(&self, peer_host: &str, link_id: u64) {
@@ -180,6 +227,24 @@ impl EndpointRouter {
     }
 
     pub fn revoke_by_grant_id(&self, grant_id: &str) -> bool {
+        {
+            let mut revoked = self
+                .revoked_grants
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if revoked.len() > 1000 {
+                revoked.clear();
+            }
+            revoked.insert(grant_id.to_string());
+        }
+        let pending_close = self
+            .pending_grants
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(grant_id);
+        if let Some(close) = &pending_close {
+            close();
+        }
         let removed = {
             let mut guard = self.peers.lock().unwrap_or_else(|e| e.into_inner());
             let host = guard
@@ -192,7 +257,7 @@ impl EndpointRouter {
             (slot.link.close)();
             true
         } else {
-            false
+            pending_close.is_some()
         }
     }
 
@@ -484,6 +549,17 @@ pub fn serve_direct_peer_channel(
         }
         return Err(err);
     }
+    let pending_close = sender.clone();
+    if let Err(err) = router.begin_pending_grant(
+        &scope.grant_id,
+        Arc::new(move || pending_close.close()),
+    ) {
+        sender.close();
+        if let Some(tx) = ready_signal {
+            let _ = tx.send(Err(err.clone()));
+        }
+        return Err(err);
+    }
     let deadline = Instant::now() + DIRECT_HANDSHAKE_TIMEOUT;
 
     // 1. Wait for DataChannel Open.
@@ -527,6 +603,7 @@ pub fn serve_direct_peer_channel(
     let trailing_envelopes = match auth_result {
         Ok(trailing) => trailing,
         Err(err) => {
+            router.clear_pending_grant(&scope.grant_id);
             sender.close();
             if let Some(tx) = ready_signal {
                 let _ = tx.send(Err(err.clone()));
@@ -538,11 +615,20 @@ pub fn serve_direct_peer_channel(
     // 3. Register verified peer into EndpointRouter.
     let (outbound_tx, outbound_rx) = mpsc::channel::<Envelope>();
     let close_sender = sender.clone();
-    let link_id = router.register_peer(
+    let link_id = match router.register_peer(
         scope.clone(),
         outbound_tx,
         Arc::new(move || close_sender.close()),
-    );
+    ) {
+        Ok(id) => id,
+        Err(err) => {
+            sender.close();
+            if let Some(tx) = ready_signal {
+                let _ = tx.send(Err(err.clone()));
+            }
+            return Err(err);
+        }
+    };
     if let Some(tx) = ready_signal {
         let _ = tx.send(Ok(()));
     }
@@ -1140,7 +1226,8 @@ mod tests {
         // 2. Register verified peer -> peer preferred.
         let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let closed_flag = Arc::clone(&closed);
-        router.register_peer(
+        let _ = router
+            .register_peer(
             PeerScope {
                 grant_id: "g-1".to_string(),
                 peer_host: "beta-worker".to_string(),
@@ -1150,7 +1237,8 @@ mod tests {
             },
             peer_tx,
             Arc::new(move || closed_flag.store(true, Ordering::SeqCst)),
-        );
+        )
+            .unwrap();
         assert_eq!(
             router.route_outbound(env.clone()).unwrap(),
             RouteTarget::Peer {
@@ -1309,5 +1397,41 @@ mod tests {
         let _ = router_b.revoke_by_grant_id("grant-w2w-1");
         let _ = th_a.join();
         let _ = th_b.join();
+    }
+
+    #[test]
+    fn revoke_during_handshake_prevents_zombie_peer_registration() {
+        let router = EndpointRouter::new("beta-box-worker");
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let closed_flag = Arc::clone(&closed);
+
+        router
+            .begin_pending_grant(
+                "grant-toctou-rust",
+                Arc::new(move || closed_flag.store(true, Ordering::SeqCst)),
+            )
+            .expect("begin_pending_grant");
+
+        // Revoke while handshake is still pending.
+        assert!(router.revoke_by_grant_id("grant-toctou-rust"));
+        assert!(closed.load(Ordering::SeqCst));
+
+        // Subsequent register_peer for that revoked grant MUST fail-closed.
+        let (tx, _rx) = mpsc::channel();
+        let err = router
+            .register_peer(
+                PeerScope {
+                    grant_id: "grant-toctou-rust".to_string(),
+                    peer_host: "alpha-box-worker".to_string(),
+                    allowed_ports: vec!["artifact".to_string()],
+                    expires_at: now_epoch_ms() + 60_000,
+                    metadata: None,
+                },
+                tx,
+                Arc::new(|| {}),
+            )
+            .expect_err("revoked grant must never register");
+        assert!(err.contains("revoked"));
+        assert!(!router.has_peer("alpha-box-worker"));
     }
 }
