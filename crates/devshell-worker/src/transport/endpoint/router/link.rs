@@ -41,7 +41,16 @@ pub fn serve_direct_peer_channel(
     handle: DirectChannelHandle,
     ready_signal: Option<mpsc::Sender<Result<(), String>>>,
 ) -> Result<(), String> {
-    let scope = grant.scope_for(router.local_host())?;
+    let scope = match grant.scope_for(router.local_host()) {
+        Ok(scope) => scope,
+        Err(err) => {
+            handle.sender().close();
+            if let Some(tx) = ready_signal {
+                let _ = tx.send(Err(err.clone()));
+            }
+            return Err(err);
+        }
+    };
     let sender = handle.sender();
     if scope.is_expired(now_epoch_ms()) {
         sender.close();
@@ -350,13 +359,18 @@ fn handle_inbound_peer_envelope(
             dispatch_rpc(envelope.source, envelope.dest, packet, events_tx, context)
         }
         Packet::Event(_) => Ok(()),
-        Packet::Stream(packet) => dispatch_stream(
-            envelope.source,
-            envelope.dest,
-            packet,
-            streams,
-            events_tx,
-            context,
-        ),
+        Packet::Stream(packet) => {
+            if router.resolve_stream_packet(&packet) {
+                return Ok(());
+            }
+            dispatch_stream(
+                envelope.source,
+                envelope.dest,
+                packet,
+                streams,
+                events_tx,
+                context,
+            )
+        }
     }
 }

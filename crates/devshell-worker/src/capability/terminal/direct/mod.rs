@@ -11,7 +11,7 @@ mod session;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::json;
@@ -23,6 +23,7 @@ use super::adapter::TerminalManager;
 use super::model::{TerminalDescriptor, TerminalDirectOfferInput, TerminalDirectOfferResult};
 
 use session::serve_direct_channel;
+pub use session::TerminalStreamFactory;
 
 pub fn accept_direct_offer(
     manager: &TerminalManager,
@@ -97,24 +98,30 @@ impl AuthorizedDirectScope {
 }
 
 
-static ACTIVE_DIRECT_SENDERS: OnceLock<Mutex<HashMap<String, Vec<(u64, DirectChannelSender)>>>> =
+type DirectCloser = Arc<dyn Fn() + Send + Sync>;
+
+static ACTIVE_DIRECT_SENDERS: OnceLock<Mutex<HashMap<String, Vec<(u64, DirectCloser)>>>> =
     OnceLock::new();
 static NEXT_DIRECT_REGISTRATION_ID: AtomicU64 =
     AtomicU64::new(1);
 
-fn active_direct_registry() -> &'static Mutex<HashMap<String, Vec<(u64, DirectChannelSender)>>> {
+fn active_direct_registry() -> &'static Mutex<HashMap<String, Vec<(u64, DirectCloser)>>> {
     ACTIVE_DIRECT_SENDERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) fn register_direct_sender(terminal_id: &str, sender: DirectChannelSender) -> u64 {
+pub(super) fn register_direct_closer(terminal_id: &str, closer: DirectCloser) -> u64 {
     let id = NEXT_DIRECT_REGISTRATION_ID.fetch_add(1, Ordering::Relaxed);
     if let Ok(mut guard) = active_direct_registry().lock() {
         guard
             .entry(terminal_id.to_string())
             .or_default()
-            .push((id, sender));
+            .push((id, closer));
     }
     id
+}
+
+pub(super) fn register_direct_sender(terminal_id: &str, sender: DirectChannelSender) -> u64 {
+    register_direct_closer(terminal_id, Arc::new(move || sender.close()))
 }
 
 pub(super) fn unregister_direct_sender(terminal_id: &str, id: u64) {
@@ -135,8 +142,8 @@ pub fn invalidate_direct_sessions(terminal_id: &str) -> usize {
         .and_then(|mut guard| guard.remove(terminal_id))
         .unwrap_or_default();
     let count = senders.len();
-    for (_, sender) in senders {
-        sender.close();
+    for (_, closer) in senders {
+        closer();
     }
     count
 }

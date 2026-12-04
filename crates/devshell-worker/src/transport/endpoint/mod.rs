@@ -36,7 +36,10 @@ use stream::{
     fail_stream, finish_stream_if_ready, stream_envelope,
 };
 
-pub use stream::{StreamReader, StreamService, StreamServiceFactory, StreamWriter};
+pub use stream::{
+    MessageStreamSender, MessageStreamServiceFactory, MessageStreamSession, StreamReader,
+    StreamService, StreamServiceFactory, StreamWriter,
+};
 
 const ENVELOPE_SERVICE: &str = "envelope";
 const RECEIVE_WINDOW: u32 = 256 * 1024;
@@ -107,6 +110,7 @@ pub struct EndpointContext {
     router: Arc<RpcRouter>,
     peer_router: Arc<router::EndpointRouter>,
     stream_factories: Vec<Arc<dyn StreamServiceFactory>>,
+    message_stream_factories: Vec<Arc<dyn MessageStreamServiceFactory>>,
 }
 
 impl EndpointContext {
@@ -118,11 +122,20 @@ impl EndpointContext {
             router,
             peer_router,
             stream_factories: Vec::new(),
+            message_stream_factories: Vec::new(),
         }
     }
 
     pub fn with_stream_factory(mut self, factory: Arc<dyn StreamServiceFactory>) -> Self {
         self.stream_factories.push(factory);
+        self
+    }
+
+    pub fn with_message_stream_factory(
+        mut self,
+        factory: Arc<dyn MessageStreamServiceFactory>,
+    ) -> Self {
+        self.message_stream_factories.push(factory);
         self
     }
 }
@@ -257,14 +270,19 @@ impl EndpointState {
                 dispatch_rpc(source, dest, packet, &self.events_tx, &self.context)
             }
             Packet::Event(_) => Ok(()),
-            Packet::Stream(packet) => dispatch_stream(
-                source,
-                dest,
-                packet,
-                &mut self.streams,
-                &self.events_tx,
-                &self.context,
-            ),
+            Packet::Stream(packet) => {
+                if self.context.peer_router.resolve_stream_packet(&packet) {
+                    return Ok(());
+                }
+                dispatch_stream(
+                    source,
+                    dest,
+                    packet,
+                    &mut self.streams,
+                    &self.events_tx,
+                    &self.context,
+                )
+            }
         }
     }
 

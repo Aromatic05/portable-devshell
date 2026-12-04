@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::process::{ChildStdin, ChildStdout};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::transport::envelope::{Address, Envelope};
 use crate::transport::frame::FRAME_MAX_DATA_SIZE;
 use crate::transport::packet::stream::{ExecService, TcpService};
-use crate::transport::packet::{Packet, StreamPacket};
+use crate::transport::packet::{Packet, StreamError, StreamPacket};
 
 use super::output_budget::OutputBudget;
 use super::{EndpointContext, EndpointError, EndpointEvent, PendingOutput, queue_envelope};
@@ -47,6 +47,92 @@ pub trait StreamServiceFactory: Send + Sync {
         name: &str,
         message: Value,
     ) -> Option<Result<Box<dyn StreamService>, EndpointError>>;
+}
+
+/// Outbound sender for JSON-message bidirectional streams (e.g. `terminal:attach`).
+#[derive(Clone)]
+pub struct MessageStreamSender {
+    id: String,
+    local: Address,
+    remote: Address,
+    events: Sender<EndpointEvent>,
+    next_seq: Arc<Mutex<u64>>,
+}
+
+impl MessageStreamSender {
+    fn new(id: String, local: Address, remote: Address, events: Sender<EndpointEvent>) -> Self {
+        Self {
+            id,
+            local,
+            remote,
+            events,
+            next_seq: Arc::new(Mutex::new(1)),
+        }
+    }
+
+    pub fn send_message(&self, message: Value) -> Result<(), String> {
+        let mut seq_guard = self
+            .next_seq
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seq = *seq_guard;
+        *seq_guard += 1;
+        self.events
+            .send(EndpointEvent::Outbound(Envelope {
+                source: self.local.clone(),
+                dest: self.remote.clone(),
+                packet: Packet::Stream(StreamPacket::Data {
+                    id: self.id.clone(),
+                    seq,
+                    message: Some(message),
+                    bytes: None,
+                }),
+            }))
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn send_close(&self, message: Option<Value>) {
+        let _ = self.events.send(EndpointEvent::Outbound(Envelope {
+            source: self.local.clone(),
+            dest: self.remote.clone(),
+            packet: Packet::Stream(StreamPacket::Close {
+                id: self.id.clone(),
+                message,
+            }),
+        }));
+    }
+
+    pub fn send_cancel(&self, code: &str, message: impl Into<String>) {
+        let _ = self.events.send(EndpointEvent::Outbound(Envelope {
+            source: self.local.clone(),
+            dest: self.remote.clone(),
+            packet: Packet::Stream(StreamPacket::Cancel {
+                id: self.id.clone(),
+                error: Some(StreamError {
+                    message: message.into(),
+                    code: Some(code.to_string()),
+                    details: None,
+                    retryable: Some(false),
+                }),
+            }),
+        }));
+    }
+}
+
+pub trait MessageStreamSession: Send {
+    fn on_message(&mut self, message: Value);
+    fn on_fin(&mut self) {}
+    fn on_close(&mut self) {}
+}
+
+pub trait MessageStreamServiceFactory: Send + Sync {
+    fn open(
+        &self,
+        port: &str,
+        name: &str,
+        message: Value,
+        sender: MessageStreamSender,
+    ) -> Option<Result<Box<dyn MessageStreamSession>, EndpointError>>;
 }
 
 pub(super) enum StreamInputCommand {
@@ -116,6 +202,7 @@ pub(super) enum ByteService {
     Tcp(TcpService),
     Exec(ExecService),
     Custom(Box<dyn StreamService>),
+    Message(Box<dyn MessageStreamSession>),
 }
 
 impl ByteService {
@@ -164,6 +251,7 @@ impl ByteService {
                 .map(|value| StreamInput::Exec(Some(value)))
                 .map_err(EndpointError::from),
             Self::Custom(service) => service.take_input().map(StreamInput::Custom),
+            Self::Message(_) => Err(EndpointError::from("Message stream has no byte input.")),
         }
     }
 
@@ -179,6 +267,7 @@ impl ByteService {
                 .map(StreamOutput::Exec)
                 .map_err(EndpointError::from),
             Self::Custom(service) => service.take_output().map(StreamOutput::Custom),
+            Self::Message(_) => Err(EndpointError::from("Message stream has no byte output.")),
         }
     }
 
@@ -188,6 +277,7 @@ impl ByteService {
             Self::Tcp(_) => Ok(true),
             Self::Exec(service) => service.poll_status().map_err(EndpointError::from),
             Self::Custom(service) => service.output_complete(),
+            Self::Message(_) => Ok(false),
         }
     }
 
@@ -204,7 +294,7 @@ impl ByteService {
     pub(super) fn close_message(&self) -> Option<Value> {
         match self {
             Self::Custom(service) => service.close_message(),
-            Self::Opening(_) | Self::Tcp(_) | Self::Exec(_) => None,
+            Self::Opening(_) | Self::Tcp(_) | Self::Exec(_) | Self::Message(_) => None,
         }
     }
 
@@ -214,6 +304,7 @@ impl ByteService {
             Self::Tcp(service) => service.reset(),
             Self::Exec(service) => service.reset(),
             Self::Custom(service) => service.reset(),
+            Self::Message(session) => session.on_close(),
         }
     }
 }
@@ -295,6 +386,24 @@ impl ActiveStream {
             output_eof: false,
         })
     }
+
+    pub(super) fn message(
+        source: Address,
+        dest: Address,
+        session: Box<dyn MessageStreamSession>,
+    ) -> Self {
+        let (input_tx, _input_rx) = mpsc::channel();
+        Self {
+            service: ByteService::Message(session),
+            output_budget: Arc::new(OutputBudget::default()),
+            input: input_tx,
+            source,
+            dest,
+            recv_seq: 0,
+            send_seq: 0,
+            output_eof: false,
+        }
+    }
 }
 
 pub(super) fn dispatch_stream(
@@ -307,6 +416,37 @@ pub(super) fn dispatch_stream(
 ) -> Result<(), String> {
     match packet {
         StreamPacket::Open { id, name, message } => {
+            let open_payload = message.clone().unwrap_or(Value::Null);
+            for factory in &context.message_stream_factories {
+                let sender = MessageStreamSender::new(
+                    id.clone(),
+                    dest.clone(),
+                    source.clone(),
+                    events.clone(),
+                );
+                if let Some(opened) =
+                    factory.open(&dest.port, &name, open_payload.clone(), sender)
+                {
+                    match opened {
+                        Ok(session) => {
+                            streams.insert(id, ActiveStream::message(dest, source, session));
+                        }
+                        Err(error) => {
+                            events
+                                .send(EndpointEvent::Outbound(Envelope {
+                                    source: dest,
+                                    dest: source,
+                                    packet: Packet::Stream(StreamPacket::Cancel {
+                                        id,
+                                        error: Some(error.into_stream_error()),
+                                    }),
+                                }))
+                                .map_err(|error| error.to_string())?;
+                        }
+                    }
+                    return Ok(());
+                }
+            }
             if dest.port == "network" && name == "tcp" {
                 // Register the input queue before returning to dispatch so DATA,
                 // FIN and cancellation retain their arrival order during connect.
@@ -339,7 +479,12 @@ pub(super) fn dispatch_stream(
                 .map_err(|error| error.to_string())?;
             streams.insert(id, active);
         }
-        StreamPacket::Data { id, seq, bytes, .. } => {
+        StreamPacket::Data {
+            id,
+            seq,
+            message,
+            bytes,
+        } => {
             // DATA already on the wire can arrive after a stream failed or
             // was cancelled. Like FIN/CLOSE, it cannot kill the shared channel.
             let Some(active) = streams.get_mut(&id) else {
@@ -349,6 +494,12 @@ pub(super) fn dispatch_stream(
                 return Err(format!("Stream {id} sequence is invalid."));
             }
             active.recv_seq = seq;
+            if let ByteService::Message(session) = &mut active.service {
+                let value = message
+                    .ok_or_else(|| "Stream message packet is missing payload.".to_string())?;
+                session.on_message(value);
+                return Ok(());
+            }
             let bytes = bytes.ok_or_else(|| "Stream byte packet is invalid.".to_string())?;
             if let Err(error) = active.input.send(StreamInputCommand::Data(bytes)) {
                 events
@@ -360,15 +511,19 @@ pub(super) fn dispatch_stream(
             }
         }
         StreamPacket::Fin { id } => {
-            if let Some(active) = streams.get(&id)
-                && let Err(error) = active.input.send(StreamInputCommand::Finish)
-            {
-                events
-                    .send(EndpointEvent::StreamFailed {
-                        id,
-                        error: EndpointError::from(error.to_string()),
-                    })
-                    .map_err(|error| error.to_string())?;
+            if let Some(active) = streams.get_mut(&id) {
+                if let ByteService::Message(session) = &mut active.service {
+                    session.on_fin();
+                    return Ok(());
+                }
+                if let Err(error) = active.input.send(StreamInputCommand::Finish) {
+                    events
+                        .send(EndpointEvent::StreamFailed {
+                            id,
+                            error: EndpointError::from(error.to_string()),
+                        })
+                        .map_err(|error| error.to_string())?;
+                }
             }
         }
         StreamPacket::Close { id, .. } | StreamPacket::Cancel { id, .. } => {

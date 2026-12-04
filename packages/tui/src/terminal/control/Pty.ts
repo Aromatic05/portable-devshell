@@ -1,5 +1,7 @@
 import {
     STREAM_GAP_CODE,
+    type Endpoint,
+    type PeerLinkManager,
     type TerminalAttachment,
     type TerminalSessionDescriptor,
     type TerminalStreamMessage,
@@ -17,6 +19,7 @@ import {
     type TuiDirectLinkMode,
 } from "./Direct.js";
 import {
+    createPeerRoutedTerminalDialer,
     createTuiWebRtcDialer,
 } from "./WebRtcDialer.js";
 
@@ -33,14 +36,17 @@ export type TuiControlTerminalClient = Pick<
 export interface TuiControlTerminalDirectOptions {
     readonly connectTimeoutMs?: number;
     readonly enabled?: boolean;
+    readonly endpoint?: Endpoint;
     readonly onDirectError?: (instance: string, error: Error) => void;
     readonly onLinkModeChange?: (
         instance: string,
         mode: TuiDirectLinkMode,
     ) => void;
+    readonly peerManager?: PeerLinkManager;
     readonly stunServers?:
         | readonly string[]
         | (() => readonly string[]);
+    readonly targetHostForInstance?: (instance: string) => string;
     readonly workerExecutable?: string;
 }
 
@@ -56,14 +62,17 @@ export class TuiControlTerminalPtyFactory {
     readonly #client: (instance: string) => TuiControlTerminalClient;
     readonly #directConnectTimeoutMs?: number;
     readonly #directEnabled: boolean;
+    readonly #directEndpoint?: Endpoint;
     readonly #directOnDirectError?: (instance: string, error: Error) => void;
     readonly #directOnLinkModeChange?: (
         instance: string,
         mode: TuiDirectLinkMode,
     ) => void;
+    readonly #directPeerManager?: PeerLinkManager;
     readonly #directStunServers?:
         | readonly string[]
         | (() => readonly string[]);
+    readonly #directTargetHostForInstance?: (instance: string) => string;
     readonly #directWorkerExecutable?: string;
     readonly #linkModeListeners = new Set<() => void>();
     readonly #linkModes = new Map<string, TuiDirectLinkMode>();
@@ -84,9 +93,13 @@ export class TuiControlTerminalPtyFactory {
         this.#directEnabled =
             options.direct?.enabled ?? process.env.DEVSHELL_TUI_DIRECT !== "0";
         this.#directConnectTimeoutMs = options.direct?.connectTimeoutMs;
+        this.#directEndpoint = options.direct?.endpoint;
         this.#directOnDirectError = options.direct?.onDirectError;
         this.#directOnLinkModeChange = options.direct?.onLinkModeChange;
+        this.#directPeerManager = options.direct?.peerManager;
         this.#directStunServers = options.direct?.stunServers;
+        this.#directTargetHostForInstance =
+            options.direct?.targetHostForInstance;
         this.#directWorkerExecutable = options.direct?.workerExecutable;
         this.#operationAckTimeoutMs =
             options.operationAckTimeoutMs ?? OPERATION_ACK_TIMEOUT_MS;
@@ -114,8 +127,57 @@ export class TuiControlTerminalPtyFactory {
                 typeof this.#directStunServers === "function"
                     ? this.#directStunServers()
                     : this.#directStunServers;
-            const effectiveClient =
+            const unifiedDialer =
+                this.#directEnabled &&
+                this.#directEndpoint !== undefined &&
+                this.#directPeerManager !== undefined
+                    ? createPeerRoutedTerminalDialer({
+                          endpoint: this.#directEndpoint,
+                          instance: targetInstance,
+                          peerManager: this.#directPeerManager,
+                          ...(resolvedStunServers === undefined
+                              ? {}
+                              : { stunServers: resolvedStunServers }),
+                          ...(this.#directTargetHostForInstance === undefined
+                              ? {}
+                              : {
+                                    targetHost:
+                                        this.#directTargetHostForInstance(
+                                            targetInstance,
+                                        ),
+                                }),
+                      })
+                    : undefined;
+            const legacyDialer =
                 this.#directEnabled && baseClient.directOffer !== undefined
+                    ? createTuiWebRtcDialer({
+                          instance: targetInstance,
+                          signalOffer: async (offerInput) =>
+                              await baseClient.directOffer!({
+                                  fromSeq: offerInput.fromSeq,
+                                  generation: offerInput.generation,
+                                  sdp: offerInput.sdp,
+                                  ...(resolvedStunServers === undefined
+                                      ? {}
+                                      : { stunServers: resolvedStunServers }),
+                                  ...(offerInput.takeover === undefined
+                                      ? {}
+                                      : { takeover: offerInput.takeover }),
+                                  terminalId: offerInput.terminalId,
+                              }),
+                          ...(resolvedStunServers === undefined
+                              ? {}
+                              : { stunServers: resolvedStunServers }),
+                          ...(this.#directWorkerExecutable === undefined
+                              ? {}
+                              : {
+                                    workerExecutable:
+                                        this.#directWorkerExecutable,
+                                }),
+                      })
+                    : undefined;
+            const effectiveClient =
+                unifiedDialer !== undefined || legacyDialer !== undefined
                     ? new TuiDirectTerminalClient({
                           ...(this.#directConnectTimeoutMs === undefined
                               ? {}
@@ -123,31 +185,21 @@ export class TuiControlTerminalPtyFactory {
                                     connectTimeoutMs:
                                         this.#directConnectTimeoutMs,
                                 }),
-                          dialDirect: createTuiWebRtcDialer({
-                              instance: targetInstance,
-                              signalOffer: async (offerInput) =>
-                                  await baseClient.directOffer!({
-                                      fromSeq: offerInput.fromSeq,
-                                      generation: offerInput.generation,
-                                      sdp: offerInput.sdp,
-                                      ...(resolvedStunServers === undefined
-                                          ? {}
-                                          : { stunServers: resolvedStunServers }),
-                                      ...(offerInput.takeover === undefined
-                                          ? {}
-                                          : { takeover: offerInput.takeover }),
-                                      terminalId: offerInput.terminalId,
-                                  }),
-                              ...(resolvedStunServers === undefined
-                                  ? {}
-                                  : { stunServers: resolvedStunServers }),
-                              ...(this.#directWorkerExecutable === undefined
-                                  ? {}
-                                  : {
-                                        workerExecutable:
-                                            this.#directWorkerExecutable,
-                                    }),
-                          }),
+                          dialDirect: async (dialInput) => {
+                              if (unifiedDialer !== undefined) {
+                                  try {
+                                      return await unifiedDialer(dialInput);
+                                  } catch (unifiedError) {
+                                      if (
+                                          legacyDialer === undefined ||
+                                          dialInput.signal.aborted
+                                      ) {
+                                          throw unifiedError;
+                                      }
+                                  }
+                              }
+                              return await legacyDialer!(dialInput);
+                          },
                           onLinkModeChange: (mode) =>
                               this.#setLinkMode(targetInstance, mode),
                           ...(this.#directOnDirectError === undefined

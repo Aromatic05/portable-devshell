@@ -340,3 +340,175 @@ fn revoke_during_handshake_prevents_zombie_peer_registration() {
     assert!(err.contains("revoked"));
     assert!(!router.has_peer("alpha-box-worker"));
 }
+
+struct EchoMessageFactory;
+
+struct EchoMessageSession {
+    sender: crate::transport::endpoint::MessageStreamSender,
+}
+
+impl crate::transport::endpoint::MessageStreamSession for EchoMessageSession {
+    fn on_message(&mut self, message: serde_json::Value) {
+        let _ = self
+            .sender
+            .send_message(json!({ "echo": message }));
+    }
+}
+
+impl crate::transport::endpoint::MessageStreamServiceFactory for EchoMessageFactory {
+    fn open(
+        &self,
+        port: &str,
+        name: &str,
+        message: serde_json::Value,
+        sender: crate::transport::endpoint::MessageStreamSender,
+    ) -> Option<
+        Result<
+            Box<dyn crate::transport::endpoint::MessageStreamSession>,
+            crate::transport::endpoint::EndpointError,
+        >,
+    > {
+        if port != "terminal" || name != "attach" {
+            return None;
+        }
+        let _ = sender.send_message(json!({ "seed": message }));
+        Some(Ok(Box::new(EchoMessageSession { sender })))
+    }
+}
+
+#[test]
+fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
+    let (_dir_a, ctx_a) = test_context("alpha-box");
+    let (_dir_b, ctx_b) = test_context("beta-box");
+    let ctx_b = ctx_b.with_message_stream_factory(Arc::new(EchoMessageFactory));
+    let router_a = Arc::clone(&ctx_a.peer_router);
+    let router_b = Arc::clone(&ctx_b.peer_router);
+
+    let (gw_tx, gw_rx) = mpsc::channel();
+    router_a.set_gateway(gw_tx, Arc::new(|| {}));
+
+    let (offer_sdp, handle_a) =
+        webrtc_bridge::dial_in_process(&[], &[], &[]).expect("dial_in_process");
+    let (answer_sdp, handle_b) =
+        webrtc_bridge::accept_offer_in_process(&offer_sdp, &[], &[], &[])
+            .expect("accept_offer_in_process");
+    handle_a
+        .sender()
+        .accept_answer(answer_sdp)
+        .expect("accept_answer on initiator");
+
+    let secret = format!(
+        "{}{}",
+        generate_peer_nonce().unwrap(),
+        generate_peer_nonce().unwrap()
+    );
+    let grant = PeerGrant {
+        grant_id: "grant-stream-w2w".to_string(),
+        initiator_host: "alpha-box-worker".to_string(),
+        target_host: "beta-box-worker".to_string(),
+        allowed_ports: vec!["terminal".to_string()],
+        expires_at: now_epoch_ms() + 60_000,
+        session_secret: secret,
+        metadata: None,
+    };
+
+    let (ready_a_tx, ready_a_rx) = mpsc::channel();
+    let (ready_b_tx, ready_b_rx) = mpsc::channel();
+
+    let ra = Arc::clone(&router_a);
+    let ca = ctx_a.clone();
+    let ga = grant.clone();
+    let th_a = std::thread::spawn(move || {
+        let _ = serve_direct_peer_channel(
+            ra,
+            ca,
+            ga,
+            FrameRole::Opener,
+            handle_a,
+            Some(ready_a_tx),
+        );
+    });
+
+    let rb = Arc::clone(&router_b);
+    let cb = ctx_b.clone();
+    let gb = grant.clone();
+    let th_b = std::thread::spawn(move || {
+        let _ = serve_direct_peer_channel(
+            rb,
+            cb,
+            gb,
+            FrameRole::Acceptor,
+            handle_b,
+            Some(ready_b_tx),
+        );
+    });
+
+    ready_a_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("alpha ready recv")
+        .expect("alpha peer auth ok");
+    ready_b_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("beta ready recv")
+        .expect("beta peer auth ok");
+    assert!(router_a.has_peer("beta-box-worker"));
+
+    let (target, mut stream) = router_a
+        .open_stream(
+            "beta-box-worker",
+            "terminal",
+            "attach",
+            Some(json!({ "terminalId": "term-1", "generation": 1 })),
+        )
+        .expect("open_stream over direct peer");
+    assert_eq!(
+        target,
+        RouteTarget::Peer {
+            grant_id: "grant-stream-w2w".to_string()
+        }
+    );
+
+    let seed = stream
+        .recv(Duration::from_secs(5))
+        .expect("receive seed message");
+    match seed {
+        crate::transport::packet::StreamPacket::Data {
+            message: Some(val), ..
+        } => {
+            assert_eq!(val["seed"]["terminalId"], json!("term-1"));
+        }
+        other => panic!("expected seed StreamPacket::Data, got {other:?}"),
+    }
+
+    stream
+        .send_message(json!({ "name": "input", "data": "ls\n" }))
+        .expect("send_message");
+    let echoed = stream
+        .recv(Duration::from_secs(5))
+        .expect("receive echoed message");
+    match echoed {
+        crate::transport::packet::StreamPacket::Data {
+            message: Some(val), ..
+        } => {
+            assert_eq!(val["echo"]["name"], json!("input"));
+            assert_eq!(val["echo"]["data"], json!("ls\n"));
+        }
+        other => panic!("expected echo StreamPacket::Data, got {other:?}"),
+    }
+    stream.close();
+
+    // After revoking direct peer, open_stream transparently falls back to Control Gateway.
+    assert!(router_a.revoke_by_grant_id("grant-stream-w2w"));
+    let (gw_target, gw_stream) = router_a
+        .open_stream("beta-box-worker", "terminal", "attach", Some(json!({})))
+        .expect("open_stream fallback to gateway");
+    assert_eq!(gw_target, RouteTarget::Gateway);
+    let env = gw_rx.recv_timeout(Duration::from_secs(2)).expect("gateway envelope");
+    assert_eq!(env.dest.host, "beta-box-worker");
+    assert_eq!(env.dest.port, "terminal");
+    gw_stream.close();
+
+    let _ = router_b.revoke_by_grant_id("grant-stream-w2w");
+    let _ = th_a.join();
+    let _ = th_b.join();
+}

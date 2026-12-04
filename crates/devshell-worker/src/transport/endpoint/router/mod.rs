@@ -15,7 +15,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::transport::envelope::{Address, Envelope};
-use crate::transport::packet::{Packet, RpcPacket};
+use crate::transport::packet::{Packet, RpcPacket, StreamPacket};
 use crate::transport::webrtc_bridge::DirectChannelHandle;
 
 use super::peer::{PeerScope, is_peer_liveness_ping, now_epoch_ms};
@@ -69,8 +69,133 @@ pub struct EndpointRouter {
     state: Mutex<RouterState>,
     pending_dials: Mutex<HashMap<String, (Instant, DirectChannelHandle)>>,
     pending_rpc: Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>,
+    pending_streams: Mutex<HashMap<String, mpsc::Sender<StreamPacket>>>,
 }
 
+/// Outbound full-duplex Stream handle routed through `EndpointRouter`
+/// (`Direct Peer > Control Gateway`).
+pub struct PeerStreamHandle {
+    router: Arc<EndpointRouter>,
+    id: String,
+    dest_host: String,
+    dest_port: String,
+    send_seq: u64,
+    rx: mpsc::Receiver<StreamPacket>,
+    closed: bool,
+}
+
+#[allow(dead_code)]
+impl PeerStreamHandle {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn send_bytes(&mut self, bytes: Vec<u8>) -> Result<RouteTarget, String> {
+        self.send_seq += 1;
+        self.router.route_outbound(Envelope {
+            source: Address {
+                host: self.router.local_host.clone(),
+                port: self.dest_port.clone(),
+            },
+            dest: Address {
+                host: self.dest_host.clone(),
+                port: self.dest_port.clone(),
+            },
+            packet: Packet::Stream(StreamPacket::Data {
+                id: self.id.clone(),
+                seq: self.send_seq,
+                message: None,
+                bytes: Some(bytes),
+            }),
+        })
+    }
+
+    pub fn send_message(&mut self, message: Value) -> Result<RouteTarget, String> {
+        self.send_seq += 1;
+        self.router.route_outbound(Envelope {
+            source: Address {
+                host: self.router.local_host.clone(),
+                port: self.dest_port.clone(),
+            },
+            dest: Address {
+                host: self.dest_host.clone(),
+                port: self.dest_port.clone(),
+            },
+            packet: Packet::Stream(StreamPacket::Data {
+                id: self.id.clone(),
+                seq: self.send_seq,
+                message: Some(message),
+                bytes: None,
+            }),
+        })
+    }
+
+    pub fn finish(&self) -> Result<RouteTarget, String> {
+        self.router.route_outbound(Envelope {
+            source: Address {
+                host: self.router.local_host.clone(),
+                port: self.dest_port.clone(),
+            },
+            dest: Address {
+                host: self.dest_host.clone(),
+                port: self.dest_port.clone(),
+            },
+            packet: Packet::Stream(StreamPacket::Fin {
+                id: self.id.clone(),
+            }),
+        })
+    }
+
+    pub fn recv(&self, timeout: Duration) -> Result<StreamPacket, String> {
+        self.rx.recv_timeout(timeout).map_err(|err| match err {
+            mpsc::RecvTimeoutError::Timeout => {
+                format!("Stream {} to {}:{} timed out.", self.id, self.dest_host, self.dest_port)
+            }
+            mpsc::RecvTimeoutError::Disconnected => {
+                format!("Stream {} to {}:{} closed.", self.id, self.dest_host, self.dest_port)
+            }
+        })
+    }
+
+    pub fn close(mut self) {
+        self.close_internal();
+    }
+
+    fn close_internal(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
+        {
+            let mut guard = self
+                .router
+                .pending_streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.remove(&self.id);
+        }
+        let _ = self.router.route_outbound(Envelope {
+            source: Address {
+                host: self.router.local_host.clone(),
+                port: self.dest_port.clone(),
+            },
+            dest: Address {
+                host: self.dest_host.clone(),
+                port: self.dest_port.clone(),
+            },
+            packet: Packet::Stream(StreamPacket::Close {
+                id: self.id.clone(),
+                message: None,
+            }),
+        });
+    }
+}
+
+impl Drop for PeerStreamHandle {
+    fn drop(&mut self) {
+        self.close_internal();
+    }
+}
 impl EndpointRouter {
     pub fn new(local_host: impl Into<String>) -> Self {
         Self {
@@ -84,6 +209,7 @@ impl EndpointRouter {
             }),
             pending_dials: Mutex::new(HashMap::new()),
             pending_rpc: Mutex::new(HashMap::new()),
+            pending_streams: Mutex::new(HashMap::new()),
         }
     }
 
@@ -430,6 +556,89 @@ impl EndpointRouter {
             }
             _ => false,
         }
+    }
+
+    /// Opens a full-duplex outbound Stream to `dest_host:dest_port` using
+    /// `route_outbound` (`Direct Peer > Control Gateway`).
+    #[allow(dead_code)]
+    pub fn open_stream(
+        self: &Arc<Self>,
+        dest_host: &str,
+        dest_port: &str,
+        name: &str,
+        message: Option<Value>,
+    ) -> Result<(RouteTarget, PeerStreamHandle), String> {
+        let id = Uuid::new_v4().to_string();
+        let (tx, rx) = mpsc::channel();
+        {
+            let mut guard = self
+                .pending_streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.insert(id.clone(), tx);
+        }
+        let target = match self.route_outbound(Envelope {
+            source: Address {
+                host: self.local_host.clone(),
+                port: dest_port.to_string(),
+            },
+            dest: Address {
+                host: dest_host.to_string(),
+                port: dest_port.to_string(),
+            },
+            packet: Packet::Stream(StreamPacket::Open {
+                id: id.clone(),
+                name: name.to_string(),
+                message,
+            }),
+        }) {
+            Ok(target) => target,
+            Err(err) => {
+                let mut guard = self
+                    .pending_streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.remove(&id);
+                return Err(err);
+            }
+        };
+        Ok((
+            target,
+            PeerStreamHandle {
+                router: Arc::clone(self),
+                id,
+                dest_host: dest_host.to_string(),
+                dest_port: dest_port.to_string(),
+                send_seq: 0,
+                rx,
+                closed: false,
+            },
+        ))
+    }
+
+    /// Delivers an inbound `StreamPacket` to a matching outbound `PeerStreamHandle`.
+    pub fn resolve_stream_packet(&self, packet: &StreamPacket) -> bool {
+        let (id, terminal) = match packet {
+            StreamPacket::Open { .. } => return false,
+            StreamPacket::Data { id, .. } | StreamPacket::Fin { id } => (id.as_str(), false),
+            StreamPacket::Close { id, .. } | StreamPacket::Cancel { id, .. } => (id.as_str(), true),
+        };
+        let tx = {
+            let mut guard = self
+                .pending_streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if terminal {
+                guard.remove(id)
+            } else {
+                guard.get(id).cloned()
+            }
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(packet.clone());
+            return true;
+        }
+        false
     }
 }
 

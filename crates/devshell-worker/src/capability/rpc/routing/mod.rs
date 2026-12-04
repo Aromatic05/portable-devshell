@@ -40,6 +40,7 @@ pub struct RpcRouter {
     shutdown_requested: Arc<AtomicBool>,
     notifications: Arc<WorkerNotificationQueue>,
     reverse_reconnect_requested: Arc<AtomicBool>,
+    terminals: TerminalManager,
 }
 
 impl RpcRouter {
@@ -90,7 +91,12 @@ impl RpcRouter {
             shutdown_requested,
             notifications,
             reverse_reconnect_requested,
+            terminals,
         }
+    }
+
+    pub fn terminals(&self) -> TerminalManager {
+        self.terminals.clone()
     }
 
     pub fn reverse_reconnect_signal(&self) -> Arc<AtomicBool> {

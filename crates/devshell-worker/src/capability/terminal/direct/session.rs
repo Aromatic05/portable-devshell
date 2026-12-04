@@ -9,6 +9,10 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 
 use crate::capability::rpc::codec as rpc_codec;
+use crate::capability::rpc::error::RpcError;
+use crate::transport::endpoint::{
+    EndpointError, MessageStreamSender, MessageStreamServiceFactory, MessageStreamSession,
+};
 use crate::transport::endpoint::channel::LocalIpcStream;
 use crate::transport::envelope::{self, Address, Envelope, EnvelopeDecoder};
 use crate::transport::frame::FrameDecoder;
@@ -21,76 +25,454 @@ use super::super::model::{
     TerminalResizeInput, TerminalWriteInput,
 };
 use super::codec::{DirectFlowControl, FramedDirectLink, Utf8StreamDecoder};
-use super::{AuthorizedDirectScope, register_direct_sender, unregister_direct_sender};
+use super::{
+    AuthorizedDirectScope, register_direct_closer, register_direct_sender, unregister_direct_sender,
+};
 
 const DIRECT_OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 const CONTROL_RENEW_INTERVAL: Duration = Duration::from_secs(10);
 const CONTROL_ACQUIRE_RETRY_WINDOW: Duration = Duration::from_secs(2);
 const CONTROL_ACQUIRE_RETRY_STEP: Duration = Duration::from_millis(50);
 
-struct DirectStreamOut {
-    framed: Arc<FramedDirectLink>,
-    local: Address,
-    remote: Address,
-    stream_id: String,
-    next_seq: Mutex<u64>,
+enum DirectStreamSink {
+    Framed {
+        framed: Arc<FramedDirectLink>,
+        local: Address,
+        remote: Address,
+        stream_id: String,
+        next_seq: Mutex<u64>,
+    },
+    Envelope(MessageStreamSender),
 }
 
+struct DirectStreamOut {
+    sink: DirectStreamSink,
+}
 
 impl DirectStreamOut {
+    fn framed(
+        framed: Arc<FramedDirectLink>,
+        local: Address,
+        remote: Address,
+        stream_id: String,
+    ) -> Self {
+        Self {
+            sink: DirectStreamSink::Framed {
+                framed,
+                local,
+                remote,
+                stream_id,
+                next_seq: Mutex::new(1),
+            },
+        }
+    }
+
+    fn envelope(sender: MessageStreamSender) -> Self {
+        Self {
+            sink: DirectStreamSink::Envelope(sender),
+        }
+    }
+
+    fn matches_stream_id(&self, id: &str) -> bool {
+        match &self.sink {
+            DirectStreamSink::Framed { stream_id, .. } => stream_id == id,
+            DirectStreamSink::Envelope(_) => true,
+        }
+    }
+
     fn send_data(&self, message: Value, stop: &AtomicBool) -> Result<(), String> {
-        let mut seq_guard = self
-            .next_seq
-            .lock()
-            .map_err(|_| "direct stream lock poisoned".to_string())?;
-        let seq = *seq_guard;
-        *seq_guard += 1;
-        let bytes = envelope::encode(&Envelope {
-            source: self.local.clone(),
-            dest: self.remote.clone(),
-            packet: Packet::Stream(StreamPacket::Data {
-                id: self.stream_id.clone(),
-                seq,
-                message: Some(message),
-                bytes: None,
-            }),
-        })?;
-        self.framed.send_envelope_bytes(&bytes, stop)
+        match &self.sink {
+            DirectStreamSink::Framed {
+                framed,
+                local,
+                remote,
+                stream_id,
+                next_seq,
+            } => {
+                let mut seq_guard = next_seq
+                    .lock()
+                    .map_err(|_| "direct stream lock poisoned".to_string())?;
+                let seq = *seq_guard;
+                *seq_guard += 1;
+                let bytes = envelope::encode(&Envelope {
+                    source: local.clone(),
+                    dest: remote.clone(),
+                    packet: Packet::Stream(StreamPacket::Data {
+                        id: stream_id.clone(),
+                        seq,
+                        message: Some(message),
+                        bytes: None,
+                    }),
+                })?;
+                framed.send_envelope_bytes(&bytes, stop)
+            }
+            DirectStreamSink::Envelope(sender) => sender.send_message(message),
+        }
     }
 
     fn send_close(&self, message: Option<Value>, stop: &AtomicBool) {
-        if let Ok(bytes) = envelope::encode(&Envelope {
-            source: self.local.clone(),
-            dest: self.remote.clone(),
-            packet: Packet::Stream(StreamPacket::Close {
-                id: self.stream_id.clone(),
-                message,
-            }),
-        }) {
-            let _ = self.framed.send_envelope_bytes(&bytes, stop);
+        match &self.sink {
+            DirectStreamSink::Framed {
+                framed,
+                local,
+                remote,
+                stream_id,
+                ..
+            } => {
+                if let Ok(bytes) = envelope::encode(&Envelope {
+                    source: local.clone(),
+                    dest: remote.clone(),
+                    packet: Packet::Stream(StreamPacket::Close {
+                        id: stream_id.clone(),
+                        message,
+                    }),
+                }) {
+                    let _ = framed.send_envelope_bytes(&bytes, stop);
+                }
+            }
+            DirectStreamSink::Envelope(sender) => sender.send_close(message),
         }
     }
 
     fn send_cancel(&self, code: &str, message: impl Into<String>, stop: &AtomicBool) {
-        if let Ok(bytes) = envelope::encode(&Envelope {
-            source: self.local.clone(),
-            dest: self.remote.clone(),
-            packet: Packet::Stream(StreamPacket::Cancel {
-                id: self.stream_id.clone(),
-                error: Some(StreamError {
-                    message: message.into(),
-                    code: Some(code.to_string()),
-                    details: None,
-                    retryable: Some(false),
-                }),
-            }),
-        }) {
-            let _ = self.framed.send_envelope_bytes(&bytes, stop);
+        match &self.sink {
+            DirectStreamSink::Framed {
+                framed,
+                local,
+                remote,
+                stream_id,
+                ..
+            } => {
+                if let Ok(bytes) = envelope::encode(&Envelope {
+                    source: local.clone(),
+                    dest: remote.clone(),
+                    packet: Packet::Stream(StreamPacket::Cancel {
+                        id: stream_id.clone(),
+                        error: Some(StreamError {
+                            message: message.into(),
+                            code: Some(code.to_string()),
+                            details: None,
+                            retryable: Some(false),
+                        }),
+                    }),
+                }) {
+                    let _ = framed.send_envelope_bytes(&bytes, stop);
+                }
+            }
+            DirectStreamSink::Envelope(sender) => sender.send_cancel(code, message),
         }
     }
 
     fn close_channel(&self) {
-        self.framed.close();
+        if let DirectStreamSink::Framed { framed, .. } = &self.sink {
+            framed.close();
+        }
+    }
+}
+
+/// Unified Endpoint `terminal:attach` Stream service factory.
+///
+/// Serves the exact same `seed / output / ack / input / resize / control / exit`
+/// JSON message stream protocol over both multiplexed Direct Peer Routes and
+/// Control Gateway links, reusing `TerminalManager`, `DirectFlowControl`, and
+/// `pump_process_host_output`.
+pub struct TerminalStreamFactory {
+    manager: TerminalManager,
+}
+
+impl TerminalStreamFactory {
+    pub fn new(manager: TerminalManager) -> Arc<Self> {
+        Arc::new(Self { manager })
+    }
+}
+
+struct TerminalMessageSession {
+    manager: TerminalManager,
+    scope: AuthorizedDirectScope,
+    out: Arc<DirectStreamOut>,
+    active_controller: Arc<Mutex<Option<String>>>,
+    flow: Arc<DirectFlowControl>,
+    stop: Arc<AtomicBool>,
+    sub_closer: Arc<Mutex<Option<LocalIpcStream>>>,
+    reg_id: u64,
+    cleaned_up: bool,
+}
+
+impl TerminalMessageSession {
+    fn shutdown(&mut self) {
+        if self.cleaned_up {
+            return;
+        }
+        self.cleaned_up = true;
+        self.stop.store(true, Ordering::Release);
+        unregister_direct_sender(&self.scope.terminal_id, self.reg_id);
+        self.flow.close();
+        if let Ok(mut guard) = self.sub_closer.lock() {
+            if let Some(stream) = guard.take() {
+                let _ = stream.shutdown_both();
+            }
+        }
+        if let Some(ctrl) = self
+            .active_controller
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+        {
+            let _ = self.manager.control(TerminalControlInput {
+                terminal_id: self.scope.terminal_id.clone(),
+                generation: self.scope.generation,
+                controller: Some(ctrl),
+                renew: false,
+            });
+        }
+    }
+}
+
+impl MessageStreamSession for TerminalMessageSession {
+    fn on_message(&mut self, message: Value) {
+        if self.stop.load(Ordering::Acquire) {
+            return;
+        }
+        handle_client_stream_command(
+            &self.manager,
+            &self.scope,
+            &self.out,
+            &message,
+            &self.active_controller,
+            &self.flow,
+            &self.stop,
+        );
+    }
+
+    fn on_fin(&mut self) {
+        self.shutdown();
+    }
+
+    fn on_close(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl Drop for TerminalMessageSession {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl MessageStreamServiceFactory for TerminalStreamFactory {
+    fn open(
+        &self,
+        port: &str,
+        name: &str,
+        message: Value,
+        sender: MessageStreamSender,
+    ) -> Option<Result<Box<dyn MessageStreamSession>, EndpointError>> {
+        if port != "terminal" || name != "attach" {
+            return None;
+        }
+        Some(self.open_attach(message, sender))
+    }
+}
+
+impl TerminalStreamFactory {
+    fn open_attach(
+        &self,
+        msg: Value,
+        sender: MessageStreamSender,
+    ) -> Result<Box<dyn MessageStreamSession>, EndpointError> {
+        let terminal_id = msg["terminalId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                EndpointError::from(RpcError::new(
+                    "target.invalid",
+                    "terminalId is required.",
+                ))
+            })?
+            .to_string();
+        let generation = msg["generation"].as_u64().ok_or_else(|| {
+            EndpointError::from(RpcError::new(
+                "target.invalid",
+                "generation is required.",
+            ))
+        })?;
+        let req_from_seq = msg["fromSeq"].as_u64().unwrap_or(0);
+        let req_takeover = msg["takeover"].as_bool().unwrap_or(false);
+        let seq_offset = msg["seqOffset"].as_i64().unwrap_or(0);
+
+        let client = self.manager.require_client().map_err(EndpointError::from)?;
+        let described = client
+            .call_rpc(
+                "process.v1.describe",
+                json!({ "id": terminal_id }),
+                Duration::from_secs(5),
+            )
+            .map_err(EndpointError::from)?;
+        let session: TerminalDescriptor = serde_json::from_value(described["terminal"].clone())
+            .map_err(|err| {
+                EndpointError::from(RpcError::new("process.hostFailed", err.to_string()))
+            })?;
+        if session.generation != generation {
+            return Err(EndpointError::from(RpcError::new(
+                "instance.conflict",
+                "Terminal generation changed.",
+            )));
+        }
+        if !session.pty && req_takeover {
+            return Err(EndpointError::from(RpcError::new(
+                "target.invalid",
+                "Pipe tasks are read-only and do not support takeover.",
+            )));
+        }
+
+        let scope = AuthorizedDirectScope {
+            terminal_id: terminal_id.clone(),
+            generation,
+            allow_takeover: session.pty,
+            instance: self.manager.instance_name().to_string(),
+            seq_offset,
+        };
+        let worker_from_seq = scope.to_worker_seq(req_from_seq);
+        let want_restore = req_from_seq > 0;
+        let attached = self
+            .manager
+            .attach(TerminalAttachInput {
+                terminal_id: scope.terminal_id.clone(),
+                generation: scope.generation,
+                from_seq: worker_from_seq,
+                restore: want_restore,
+            })
+            .map_err(EndpointError::from)?;
+
+        let out = Arc::new(DirectStreamOut::envelope(sender));
+        let stop = Arc::new(AtomicBool::new(false));
+        let flow = Arc::new(DirectFlowControl::new());
+        let active_controller: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let sub_closer: Arc<Mutex<Option<LocalIpcStream>>> = Arc::new(Mutex::new(None));
+
+        let mut seed_payload = json!({
+            "session": descriptor_to_session_json(&attached.session, &scope),
+        });
+        if let Some(snapshot) = &attached.snapshot {
+            seed_payload["snapshot"] = json!({
+                "seq": scope.to_client_seq(snapshot.seq),
+                "data": snapshot.data,
+            });
+        }
+        out.send_data(json!({ "name": "seed", "payload": seed_payload }), &stop)
+            .map_err(EndpointError::from)?;
+
+        let mut utf8 = Utf8StreamDecoder::default();
+        let mut highest_worker_seq = attached
+            .snapshot
+            .as_ref()
+            .map_or(worker_from_seq, |s| s.seq);
+        for frame in &attached.replay {
+            if frame.seq <= highest_worker_seq {
+                continue;
+            }
+            highest_worker_seq = frame.seq;
+            let raw = BASE64.decode(&frame.data_base64).unwrap_or_default();
+            let decoded = utf8.write(&raw);
+            let client_seq = scope.to_client_seq(frame.seq);
+            flow.record_sent(client_seq, decoded.len());
+            out.send_data(
+                json!({
+                    "name": "output",
+                    "payload": {
+                        "seq": client_seq,
+                        "data": decoded,
+                    }
+                }),
+                &stop,
+            )
+            .map_err(EndpointError::from)?;
+        }
+
+        let closer_stop = Arc::clone(&stop);
+        let closer_flow = Arc::clone(&flow);
+        let closer_out = Arc::clone(&out);
+        let closer_sub = Arc::clone(&sub_closer);
+        let reg_id = register_direct_closer(
+            &scope.terminal_id,
+            Arc::new(move || {
+                closer_stop.store(true, Ordering::Release);
+                closer_flow.close();
+                closer_out.send_cancel(
+                    "terminal.invalidated",
+                    "Terminal direct session invalidated.",
+                    &closer_stop,
+                );
+                if let Ok(mut guard) = closer_sub.lock() {
+                    if let Some(stream) = guard.take() {
+                        let _ = stream.shutdown_both();
+                    }
+                }
+            }),
+        );
+
+        if let Some(exit) = attached.exit {
+            let trailing = utf8.finish();
+            if !trailing.is_empty() {
+                let _ = out.send_data(
+                    json!({
+                        "name": "output",
+                        "payload": {
+                            "seq": scope.to_client_seq(highest_worker_seq.saturating_add(1)),
+                            "data": trailing,
+                        }
+                    }),
+                    &stop,
+                );
+            }
+            let _ = out.send_data(
+                json!({
+                    "name": "exit",
+                    "payload": {
+                        "exitCode": exit.exit_code,
+                        "signal": exit.signal,
+                    }
+                }),
+                &stop,
+            );
+            out.send_close(
+                Some(descriptor_to_session_json(&attached.session, &scope)),
+                &stop,
+            );
+            stop.store(true, Ordering::Release);
+        } else {
+            let sub_manager = self.manager.clone();
+            let sub_out = Arc::clone(&out);
+            let sub_stop = Arc::clone(&stop);
+            let sub_closer_ref = Arc::clone(&sub_closer);
+            let sub_flow = Arc::clone(&flow);
+            let sub_scope = scope.clone();
+            let start_worker_seq = highest_worker_seq.max(attached.session.latest_seq);
+            std::thread::spawn(move || {
+                pump_process_host_output(
+                    sub_manager,
+                    sub_scope,
+                    start_worker_seq,
+                    utf8,
+                    sub_out,
+                    sub_stop,
+                    sub_closer_ref,
+                    sub_flow,
+                );
+            });
+        }
+
+        Ok(Box::new(TerminalMessageSession {
+            manager: self.manager.clone(),
+            scope,
+            out,
+            active_controller,
+            flow,
+            stop,
+            sub_closer,
+            reg_id,
+            cleaned_up: false,
+        }))
     }
 }
 
@@ -149,13 +531,12 @@ pub(super) fn serve_direct_channel(
                             if active_stream.is_some() {
                                 continue;
                             }
-                            let out = Arc::new(DirectStreamOut {
-                                framed: Arc::clone(&framed),
-                                local: env.dest.clone(),
-                                remote: env.source.clone(),
-                                stream_id: id,
-                                next_seq: Mutex::new(1),
-                            });
+                            let out = Arc::new(DirectStreamOut::framed(
+                                Arc::clone(&framed),
+                                env.dest.clone(),
+                                env.source.clone(),
+                                id,
+                            ));
                             if env.dest.port != "terminal" || name != "attach" {
                                 out.send_cancel(
                                     "target.invalid",
@@ -324,7 +705,7 @@ pub(super) fn serve_direct_channel(
                             let Some(out) = active_stream.as_ref() else {
                                 continue;
                             };
-                            if out.stream_id != id {
+                            if !out.matches_stream_id(&id) {
                                 continue;
                             }
                             handle_client_stream_command(

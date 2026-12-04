@@ -12,10 +12,13 @@ import {
     AuthViewModel,
     MessageViewModel,
     OverviewViewModel,
+    PEER_CONTROL_PORT,
+    PeerLinkManager,
     ProcessViewModel,
     ServerSession,
     ToolCallViewModel,
     connectControlChannel,
+    createPortClient,
     createApprovalTransport,
     createArtifactTransport,
     createConfigTransport,
@@ -41,12 +44,14 @@ import {
     type ControlChannelOptions,
     type MessageTransport,
     type ConnectionTransport,
+    type PeerOfferExchangeResult,
     type ServerTransport,
     type SecretTransport,
     type TerminalTransport,
     type TaskTransport,
     type ToolTransport,
 } from "@portable-devshell/shared";
+import { createWorkerBridgePeerDialer } from "../../terminal/control/WebRtcDialer.js";
 
 export interface TuiClientOptions extends ControlChannelOptions {}
 
@@ -78,6 +83,7 @@ export class TuiDomainSession {
     readonly reverse: ConnectionTransport;
     readonly serverTransport: ServerTransport;
     readonly secretTransport: SecretTransport;
+    readonly peerManager: PeerLinkManager;
 
     readonly #approvals = new Map<string, ApprovalViewModel>();
     readonly #endpoint: Endpoint;
@@ -92,6 +98,30 @@ export class TuiDomainSession {
             connectChannel: (signal) => connectControlChannel(options, signal),
         });
         this.#endpoint = endpoint;
+        const peerControlPort = createPortClient(
+            endpoint,
+            "@control",
+            PEER_CONTROL_PORT,
+        );
+        this.peerManager = new PeerLinkManager({
+            endpoint,
+            dialer: createWorkerBridgePeerDialer(),
+            signaler: {
+                exchangeOffer: async (input, signal) =>
+                    (await peerControlPort.request(
+                        "offer",
+                        {
+                            targetHost: input.targetHost,
+                            allowedPorts: input.allowedPorts,
+                            offerSdp: input.offerSdp,
+                            ...(input.metadata === undefined
+                                ? {}
+                                : { metadata: input.metadata }),
+                        },
+                        signal,
+                    )) as unknown as PeerOfferExchangeResult,
+            },
+        });
         this.serverTransport = createServerTransport(endpoint, {
             clientKind: "tui",
         });
@@ -174,6 +204,10 @@ export class TuiDomainSession {
         return createTaskTransport(this.#endpoint, instance);
     }
 
+    get endpoint(): Endpoint {
+        return this.#endpoint;
+    }
+
     toolTransport(instance: string): ToolTransport {
         return createToolTransport(this.#endpoint, instance);
     }
@@ -233,6 +267,7 @@ export class TuiDomainSession {
         this.#generation += 1;
         this.#unsubscribeInstances();
         this.#knownInstances = undefined;
+        this.peerManager.close();
         for (const viewModel of this.#runtimes.values()) viewModel.close();
         for (const viewModel of this.#approvals.values()) viewModel.close();
         this.#runtimes.clear();

@@ -12,14 +12,21 @@ import {
     CONTROL_PROTOCOL_VERSION,
     ChannelBase,
     Endpoint,
+    PEER_CONTROL_PORT,
+    PeerLinkManager,
+    Rpc,
+    createPortClient,
     createServerTransport,
     createTerminalTransport,
     normalizeConfigInstanceDraft,
     routeModule,
     type ControlHostDefinition,
+    type PeerOfferExchangeResult,
 } from "@portable-devshell/shared";
 
 import { TuiControlTerminalPtyFactory } from "../../../tui/src/terminal/control/Pty.ts";
+import { createWorkerBridgePeerDialer } from "../../../tui/src/terminal/control/WebRtcDialer.ts";
+import { PeerCoordinator, createPeerRouteModule } from "../../src/server/peer/index.ts";
 import { InstanceRegistry } from "../../src/instance/Registry.ts";
 import { ReverseCredentials } from "../../src/instance/reverse/Credentials.ts";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.ts";
@@ -153,6 +160,7 @@ test(
             await rm(workerHome, { force: true, recursive: true });
         });
 
+        const peerCoordinator = new PeerCoordinator();
         const [serverChannel, tuiChannel] = createChannelPair();
         let acceptServerChannel:
             | ((connection: {
@@ -172,6 +180,14 @@ test(
                     close: async () => undefined,
                 },
             ],
+            onSessionNegotiated: ({ connectionId, host, peer }) => {
+                peerCoordinator.registerNode({
+                    host,
+                    kind: peer === "tui" ? "tui" : "cli",
+                    ownerToken: connectionId,
+                    capabilities: ["peer_direct"],
+                });
+            },
             routes: {
                 hosts: (): ControlHostDefinition[] => [
                     {
@@ -183,6 +199,7 @@ test(
                                     protocolVersion: CONTROL_PROTOCOL_VERSION,
                                 }),
                             }),
+                            createPeerRouteModule(peerCoordinator),
                         ],
                     },
                     instance.host(),
@@ -280,5 +297,129 @@ test(
         assert.equal(factory.linkMode(instanceName), "direct");
         assert.ok(output.includes("TUI_WORKER_DIRECT_E2E_OK"));
         assert.ok(output.includes("RESIZE_UTF8_你好🚀_OK"));
+
+        // 2. Verify Unified Peer Route (`PeerLinkManager` -> `@control:peer` `offer` ->
+        //    Rust Worker `peer.acceptOffer` -> real str0m UDP/DTLS -> `TerminalStreamFactory`
+        //    `terminal:attach`) with legacy `directOffer` explicitly omitted so fallback is impossible.
+        const { endpoint: workerEndpoint, workerHost } = instance.workerTransport;
+        peerCoordinator.registerNode({
+            host: workerHost,
+            kind: "worker",
+            instance: instanceName,
+            capabilities: ["peer_direct"],
+            isOnline: () => workerEndpoint.connected,
+            acceptOffer: async (grant, offerSdp, signal) => {
+                const conn = await workerEndpoint.connect(
+                    workerHost,
+                    PEER_CONTROL_PORT,
+                    signal,
+                );
+                const rpc = new Rpc(conn);
+                try {
+                    return (await rpc.request(
+                        "peer.acceptOffer",
+                        { grant, offerSdp },
+                        signal,
+                    )) as { answerSdp: string };
+                } finally {
+                    rpc.close();
+                }
+            },
+            revokeGrant: async (grantId, reason) => {
+                const conn = await workerEndpoint.connect(workerHost, PEER_CONTROL_PORT);
+                const rpc = new Rpc(conn);
+                try {
+                    await rpc.request("peer.revoke", { grantId, reason });
+                } finally {
+                    rpc.close();
+                }
+            },
+        });
+
+        const peerControlPort = createPortClient(
+            tuiEndpoint,
+            "@control",
+            PEER_CONTROL_PORT,
+        );
+        const tuiPeerManager = new PeerLinkManager({
+            endpoint: tuiEndpoint,
+            dialer: createWorkerBridgePeerDialer({
+                workerExecutable: WORKER_BIN,
+            }),
+            signaler: {
+                exchangeOffer: async (input, signal) =>
+                    (await peerControlPort.request(
+                        "offer",
+                        {
+                            targetHost: input.targetHost,
+                            allowedPorts: input.allowedPorts,
+                            offerSdp: input.offerSdp,
+                            ...(input.metadata === undefined
+                                ? {}
+                                : { metadata: input.metadata }),
+                        },
+                        signal,
+                    )) as unknown as PeerOfferExchangeResult,
+            },
+        });
+        t.after(() => tuiPeerManager.close());
+
+        const unifiedOnlyClient = {
+            attach: terminalTransport.attach,
+            kill: terminalTransport.kill,
+            list: terminalTransport.list,
+            open: terminalTransport.open,
+        };
+        const unifiedFactory = new TuiControlTerminalPtyFactory({
+            client: () => unifiedOnlyClient,
+            direct: {
+                connectTimeoutMs: 10_000,
+                enabled: true,
+                endpoint: tuiEndpoint,
+                peerManager: tuiPeerManager,
+                targetHostForInstance: () => workerHost,
+                workerExecutable: WORKER_BIN,
+            },
+            workspaceForInstance: () => workspace,
+        });
+
+        const unifiedPty = unifiedFactory.create(instanceName)(instanceName, [], {
+            columns: 80,
+            environment: {},
+            rows: 24,
+        });
+        t.after(() => unifiedPty.kill());
+
+        let unifiedOutput = "";
+        unifiedPty.onData((chunk) => {
+            unifiedOutput += chunk;
+        });
+
+        await waitUntil(
+            () =>
+                unifiedFactory.linkMode(instanceName) === "direct" &&
+                tuiEndpoint.hasPeer(workerHost),
+            10_000,
+            () =>
+                `unified linkMode=${unifiedFactory.linkMode(instanceName)} hasPeer=${tuiEndpoint.hasPeer(workerHost)} output=${JSON.stringify(unifiedOutput)}`,
+        );
+
+        unifiedPty.write("echo UNIFIED_PEER_TERMINAL_ATTACH_OK\r");
+        await waitUntil(
+            () => unifiedOutput.includes("UNIFIED_PEER_TERMINAL_ATTACH_OK"),
+            10_000,
+            () => `waiting for unified direct PTY echo, got=${JSON.stringify(unifiedOutput)}`,
+        );
+
+        unifiedPty.resize(100, 30);
+        unifiedPty.write("echo UNIFIED_UTF8_你好🚀_OK\r");
+        await waitUntil(
+            () => unifiedOutput.includes("UNIFIED_UTF8_你好🚀_OK"),
+            10_000,
+            () => `waiting for unified resize+utf8 echo, got=${JSON.stringify(unifiedOutput)}`,
+        );
+
+        assert.equal(unifiedFactory.linkMode(instanceName), "direct");
+        assert.equal(tuiEndpoint.hasPeer(workerHost), true);
     },
 );
