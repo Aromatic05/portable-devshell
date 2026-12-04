@@ -342,7 +342,7 @@ fn handle_inbound_peer_envelope(
         Packet::Rpc(ref rpc)
             if matches!(rpc, RpcPacket::Reply { .. } | RpcPacket::Error { .. }) =>
         {
-            router.resolve_rpc_reply(rpc);
+            router.resolve_rpc_reply(&envelope.source, rpc);
             Ok(())
         }
         Packet::Rpc(RpcPacket::Request {
@@ -364,7 +364,7 @@ fn handle_inbound_peer_envelope(
         }
         Packet::Event(_) => Ok(()),
         Packet::Stream(packet) => {
-            if router.resolve_stream_packet(&envelope.source.host, &packet) {
+            if router.resolve_stream_packet(&envelope.source, &packet) {
                 return Ok(());
             }
             dispatch_stream(

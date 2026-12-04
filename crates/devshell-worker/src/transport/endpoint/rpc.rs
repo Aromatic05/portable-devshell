@@ -70,7 +70,7 @@ pub(super) fn dispatch_rpc(
             .map(|_| ())
             .map_err(|error| error.message),
         RpcPacket::Reply { .. } | RpcPacket::Error { .. } => {
-            context.peer_router.resolve_rpc_reply(&packet);
+            context.peer_router.resolve_rpc_reply(&source, &packet);
             Ok(())
         }
     }

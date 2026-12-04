@@ -277,7 +277,7 @@ impl EndpointState {
                 if self
                     .context
                     .peer_router
-                    .resolve_stream_packet(&source.host, &packet)
+                    .resolve_stream_packet(&source, &packet)
                 {
                     return Ok(());
                 }

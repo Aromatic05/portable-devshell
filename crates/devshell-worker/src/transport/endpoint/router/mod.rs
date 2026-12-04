@@ -5,7 +5,8 @@ mod tests;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::thread;
 use std::time::{Duration, Instant};
 
 const PENDING_DIAL_TTL: Duration = Duration::from_secs(30);
@@ -15,7 +16,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::transport::envelope::{Address, Envelope};
-use crate::transport::packet::{Packet, RpcPacket, StreamPacket};
+use crate::transport::packet::{Packet, RpcPacket, StreamError, StreamPacket};
 use crate::transport::webrtc_bridge::DirectChannelHandle;
 
 use super::peer::{PeerScope, is_peer_liveness_ping, now_epoch_ms};
@@ -57,6 +58,27 @@ struct RouterState {
     revoked_grants: HashSet<String>,
 }
 
+struct PendingDialTable {
+    entries: HashMap<String, (Instant, DirectChannelHandle)>,
+    ttl: Duration,
+    reaper_running: bool,
+    shutdown: bool,
+}
+
+struct PendingRpcEntry {
+    expected_host: String,
+    expected_port: String,
+    link_id: Option<u64>,
+    tx: mpsc::Sender<Result<Value, String>>,
+}
+
+struct PendingStreamEntry {
+    expected_host: String,
+    expected_port: String,
+    link_id: u64,
+    tx: mpsc::Sender<StreamPacket>,
+}
+
 /// Process-level shared application-layer Endpoint router for the Rust Worker.
 ///
 /// Mirrors TypeScript `Route`'s `ports / peers / gateway` hierarchy:
@@ -67,18 +89,37 @@ pub struct EndpointRouter {
     local_host: String,
     next_link_id: AtomicU64,
     state: Mutex<RouterState>,
-    pending_dials: Mutex<HashMap<String, (Instant, DirectChannelHandle)>>,
-    pending_rpc: Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>,
-    pending_streams: Mutex<HashMap<String, (String, mpsc::Sender<StreamPacket>)>>,
+    pending_dials: Arc<(Mutex<PendingDialTable>, Condvar)>,
+    pending_rpc: Mutex<HashMap<String, PendingRpcEntry>>,
+    pending_streams: Mutex<HashMap<String, PendingStreamEntry>>,
 }
 
-/// Outbound full-duplex Stream handle routed through `EndpointRouter`
-/// (`Direct Peer > Control Gateway`).
+impl Drop for EndpointRouter {
+    fn drop(&mut self) {
+        let handles: Vec<DirectChannelHandle> = {
+            let (lock, cv) = &*self.pending_dials;
+            let mut table = lock.lock().unwrap_or_else(|e| e.into_inner());
+            table.shutdown = true;
+            cv.notify_all();
+            table.entries.drain().map(|(_, (_, h))| h).collect()
+        };
+        for handle in handles {
+            handle.close();
+        }
+    }
+}
+
+/// Outbound full-duplex Stream handle pinned to the specific transport link
+/// (`Direct Peer` or `Control Gateway`) selected at `open_stream` time.
+/// Established streams never silently migrate across links; if the pinned link
+/// closes, subsequent sends fail explicitly and `recv` receives a Cancel packet.
 pub struct PeerStreamHandle {
     router: Arc<EndpointRouter>,
     id: String,
     dest_host: String,
     dest_port: String,
+    route_target: RouteTarget,
+    outbound: mpsc::Sender<Envelope>,
     send_seq: u64,
     rx: mpsc::Receiver<StreamPacket>,
     closed: bool,
@@ -90,59 +131,60 @@ impl PeerStreamHandle {
         &self.id
     }
 
+    fn send_pinned(&self, packet: StreamPacket) -> Result<RouteTarget, String> {
+        if self.closed {
+            return Err(format!(
+                "Stream {} to {}:{} is already closed.",
+                self.id, self.dest_host, self.dest_port
+            ));
+        }
+        self.outbound
+            .send(Envelope {
+                source: Address {
+                    host: self.router.local_host.clone(),
+                    port: self.dest_port.clone(),
+                },
+                dest: Address {
+                    host: self.dest_host.clone(),
+                    port: self.dest_port.clone(),
+                },
+                packet: Packet::Stream(packet),
+            })
+            .map(|()| self.route_target.clone())
+            .map_err(|_| {
+                format!(
+                    "Pinned {} link for stream {} to {}:{} closed.",
+                    self.route_target.as_label(),
+                    self.id,
+                    self.dest_host,
+                    self.dest_port
+                )
+            })
+    }
+
     pub fn send_bytes(&mut self, bytes: Vec<u8>) -> Result<RouteTarget, String> {
         self.send_seq += 1;
-        self.router.route_outbound(Envelope {
-            source: Address {
-                host: self.router.local_host.clone(),
-                port: self.dest_port.clone(),
-            },
-            dest: Address {
-                host: self.dest_host.clone(),
-                port: self.dest_port.clone(),
-            },
-            packet: Packet::Stream(StreamPacket::Data {
-                id: self.id.clone(),
-                seq: self.send_seq,
-                message: None,
-                bytes: Some(bytes),
-            }),
+        self.send_pinned(StreamPacket::Data {
+            id: self.id.clone(),
+            seq: self.send_seq,
+            message: None,
+            bytes: Some(bytes),
         })
     }
 
     pub fn send_message(&mut self, message: Value) -> Result<RouteTarget, String> {
         self.send_seq += 1;
-        self.router.route_outbound(Envelope {
-            source: Address {
-                host: self.router.local_host.clone(),
-                port: self.dest_port.clone(),
-            },
-            dest: Address {
-                host: self.dest_host.clone(),
-                port: self.dest_port.clone(),
-            },
-            packet: Packet::Stream(StreamPacket::Data {
-                id: self.id.clone(),
-                seq: self.send_seq,
-                message: Some(message),
-                bytes: None,
-            }),
+        self.send_pinned(StreamPacket::Data {
+            id: self.id.clone(),
+            seq: self.send_seq,
+            message: Some(message),
+            bytes: None,
         })
     }
 
     pub fn finish(&self) -> Result<RouteTarget, String> {
-        self.router.route_outbound(Envelope {
-            source: Address {
-                host: self.router.local_host.clone(),
-                port: self.dest_port.clone(),
-            },
-            dest: Address {
-                host: self.dest_host.clone(),
-                port: self.dest_port.clone(),
-            },
-            packet: Packet::Stream(StreamPacket::Fin {
-                id: self.id.clone(),
-            }),
+        self.send_pinned(StreamPacket::Fin {
+            id: self.id.clone(),
         })
     }
 
@@ -174,7 +216,7 @@ impl PeerStreamHandle {
                 .unwrap_or_else(|e| e.into_inner());
             guard.remove(&self.id);
         }
-        let _ = self.router.route_outbound(Envelope {
+        let _ = self.outbound.send(Envelope {
             source: Address {
                 host: self.router.local_host.clone(),
                 port: self.dest_port.clone(),
@@ -207,7 +249,15 @@ impl EndpointRouter {
                 pending_grants: HashMap::new(),
                 revoked_grants: HashSet::new(),
             }),
-            pending_dials: Mutex::new(HashMap::new()),
+            pending_dials: Arc::new((
+                Mutex::new(PendingDialTable {
+                    entries: HashMap::new(),
+                    ttl: PENDING_DIAL_TTL,
+                    reaper_running: false,
+                    shutdown: false,
+                }),
+                Condvar::new(),
+            )),
             pending_rpc: Mutex::new(HashMap::new()),
             pending_streams: Mutex::new(HashMap::new()),
         }
@@ -217,42 +267,84 @@ impl EndpointRouter {
         &self.local_host
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_pending_dial_ttl_for_test(&self, ttl: Duration) {
+        let (lock, cv) = &*self.pending_dials;
+        let mut table = lock.lock().unwrap_or_else(|e| e.into_inner());
+        table.ttl = ttl;
+        cv.notify_all();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_dial_count(&self) -> usize {
+        let (lock, _) = &*self.pending_dials;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).entries.len()
+    }
+
     pub fn store_pending_dial(&self, handle: DirectChannelHandle) -> Result<String, String> {
         let now = Instant::now();
         let dial_id = Uuid::new_v4().to_string();
-        let mut guard = self
-            .pending_dials
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        prune_expired_dials(&mut guard, now);
-        if guard.len() >= MAX_PENDING_DIALS {
-            handle.close();
-            return Err("Maximum concurrent pending peer dials reached.".to_string());
+        let (expired, spawn_reaper) = {
+            let (lock, cv) = &*self.pending_dials;
+            let mut table = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let expired = take_expired_dials(&mut table, now);
+            if table.entries.len() >= MAX_PENDING_DIALS {
+                drop(table);
+                for h in expired {
+                    h.close();
+                }
+                handle.close();
+                return Err("Maximum concurrent pending peer dials reached.".to_string());
+            }
+            table.entries.insert(dial_id.clone(), (now, handle));
+            let spawn = !table.reaper_running && !table.shutdown;
+            if spawn {
+                table.reaper_running = true;
+            }
+            cv.notify_all();
+            (expired, spawn)
+        };
+        for h in expired {
+            h.close();
         }
-        guard.insert(dial_id.clone(), (now, handle));
+        if spawn_reaper {
+            let dials = Arc::clone(&self.pending_dials);
+            let _ = thread::Builder::new()
+                .name("peer-dial-reaper".to_string())
+                .spawn(move || run_pending_dial_reaper(dials));
+        }
         Ok(dial_id)
     }
 
     pub fn take_pending_dial(&self, dial_id: &str) -> Option<DirectChannelHandle> {
         let now = Instant::now();
-        let mut guard = self
-            .pending_dials
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        prune_expired_dials(&mut guard, now);
-        guard.remove(dial_id).map(|(_, handle)| handle)
+        let (expired, taken) = {
+            let (lock, cv) = &*self.pending_dials;
+            let mut table = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let expired = take_expired_dials(&mut table, now);
+            let taken = table.entries.remove(dial_id).map(|(_, handle)| handle);
+            cv.notify_all();
+            (expired, taken)
+        };
+        for h in expired {
+            h.close();
+        }
+        taken
     }
 
     pub fn cancel_pending_dial(&self, dial_id: &str) -> bool {
         let now = Instant::now();
-        let removed = {
-            let mut guard = self
-                .pending_dials
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            prune_expired_dials(&mut guard, now);
-            guard.remove(dial_id)
+        let (expired, removed) = {
+            let (lock, cv) = &*self.pending_dials;
+            let mut table = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let expired = take_expired_dials(&mut table, now);
+            let removed = table.entries.remove(dial_id);
+            cv.notify_all();
+            (expired, removed)
         };
+        for h in expired {
+            h.close();
+        }
         if let Some((_, handle)) = removed {
             handle.close();
             true
@@ -267,15 +359,28 @@ impl EndpointRouter {
         close: Arc<dyn Fn() + Send + Sync>,
     ) -> u64 {
         let id = self.next_link_id.fetch_add(1, Ordering::AcqRel);
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.gateway = Some(LinkSlot { id, outbound, close });
+        let replaced = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.gateway.replace(LinkSlot { id, outbound, close })
+        };
+        if let Some(old) = replaced {
+            self.fail_link_dependents(old.id, "Control gateway link replaced.");
+        }
         id
     }
 
     pub fn clear_gateway(&self, link_id: u64) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.gateway.as_ref().is_some_and(|slot| slot.id == link_id) {
-            state.gateway = None;
+        let cleared = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.gateway.as_ref().is_some_and(|slot| slot.id == link_id) {
+                state.gateway = None;
+                true
+            } else {
+                false
+            }
+        };
+        if cleared {
+            self.fail_link_dependents(link_id, "Control gateway link closed.");
         }
     }
 
@@ -332,18 +437,26 @@ impl EndpointRouter {
         };
         if let Some(old) = replaced {
             (old.link.close)();
+            self.fail_link_dependents(old.link.id, "Direct peer link replaced.");
         }
         Ok(id)
     }
 
     pub fn unregister_peer(&self, peer_host: &str, link_id: u64) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state
-            .peers
-            .get(peer_host)
-            .is_some_and(|slot| slot.link.id == link_id)
-        {
-            state.peers.remove(peer_host);
+        let removed = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state
+                .peers
+                .get(peer_host)
+                .is_some_and(|slot| slot.link.id == link_id)
+            {
+                state.peers.remove(peer_host)
+            } else {
+                None
+            }
+        };
+        if removed.is_some() {
+            self.fail_link_dependents(link_id, "Direct peer link closed.");
         }
     }
 
@@ -359,6 +472,7 @@ impl EndpointRouter {
         };
         if let Some(expired) = expired {
             (expired.link.close)();
+            self.fail_link_dependents(expired.link.id, "Direct peer grant expired.");
         }
         false
     }
@@ -387,6 +501,7 @@ impl EndpointRouter {
         };
         if let Some(slot) = removed {
             (slot.link.close)();
+            self.fail_link_dependents(slot.link.id, "Direct peer link revoked.");
             true
         } else {
             false
@@ -414,20 +529,64 @@ impl EndpointRouter {
         }
         if let Some(slot) = removed {
             (slot.link.close)();
+            self.fail_link_dependents(slot.link.id, "Direct peer grant revoked.");
             true
         } else {
             pending_close.is_some()
         }
     }
 
-    /// Routes an outbound envelope according to `local > active scoped peer > gateway`.
-    pub fn route_outbound(&self, envelope: Envelope) -> Result<RouteTarget, String> {
+    fn fail_link_dependents(&self, link_id: u64, reason: &str) {
+        let failed_rpcs: Vec<mpsc::Sender<Result<Value, String>>> = {
+            let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = guard
+                .iter()
+                .filter_map(|(id, entry)| (entry.link_id == Some(link_id)).then_some(id.clone()))
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| guard.remove(&id).map(|entry| entry.tx))
+                .collect()
+        };
+        for tx in failed_rpcs {
+            let _ = tx.send(Err(reason.to_string()));
+        }
+
+        let failed_streams: Vec<(String, mpsc::Sender<StreamPacket>)> = {
+            let mut guard = self
+                .pending_streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = guard
+                .iter()
+                .filter_map(|(id, entry)| (entry.link_id == link_id).then_some(id.clone()))
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| guard.remove(&id).map(|entry| (id, entry.tx)))
+                .collect()
+        };
+        for (id, tx) in failed_streams {
+            let _ = tx.send(StreamPacket::Cancel {
+                id,
+                error: Some(StreamError {
+                    message: reason.to_string(),
+                    code: Some("transport.linkClosed".to_string()),
+                    details: None,
+                    retryable: Some(true),
+                }),
+            });
+        }
+    }
+
+    fn route_outbound_with_link(
+        &self,
+        envelope: Envelope,
+    ) -> Result<(RouteTarget, Option<(u64, mpsc::Sender<Envelope>)>), String> {
         if envelope.dest.host == self.local_host {
-            return Ok(RouteTarget::Local);
+            return Ok((RouteTarget::Local, None));
         }
 
         let now = now_epoch_ms();
-        let (expired, peer_candidate, gw_tx) = {
+        let (expired, peer_candidate, gw_candidate) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut expired = None;
             let peer_candidate = match state.peers.get(&envelope.dest.host) {
@@ -448,21 +607,25 @@ impl EndpointRouter {
                 Some(_) => None,
                 None => None,
             };
-            let gw_tx = state.gateway.as_ref().map(|slot| slot.outbound.clone());
-            (expired, peer_candidate, gw_tx)
+            let gw_candidate = state
+                .gateway
+                .as_ref()
+                .map(|slot| (slot.id, slot.outbound.clone()));
+            (expired, peer_candidate, gw_candidate)
         };
         if let Some(expired) = expired {
             (expired.link.close)();
+            self.fail_link_dependents(expired.link.id, "Direct peer grant expired.");
         }
         if let Some((link_id, grant_id, tx)) = peer_candidate {
             if tx.send(envelope.clone()).is_ok() {
-                return Ok(RouteTarget::Peer { grant_id });
+                return Ok((RouteTarget::Peer { grant_id }, Some((link_id, tx))));
             }
             self.unregister_peer(&envelope.dest.host, link_id);
         }
-        if let Some(tx) = gw_tx {
+        if let Some((link_id, tx)) = gw_candidate {
             if tx.send(envelope.clone()).is_ok() {
-                return Ok(RouteTarget::Gateway);
+                return Ok((RouteTarget::Gateway, Some((link_id, tx))));
             }
         }
 
@@ -470,6 +633,13 @@ impl EndpointRouter {
             "No route for {}:{}.",
             envelope.dest.host, envelope.dest.port
         ))
+    }
+
+    /// Routes an outbound envelope according to `local > active scoped peer > gateway`.
+    #[allow(dead_code)]
+    pub fn route_outbound(&self, envelope: Envelope) -> Result<RouteTarget, String> {
+        self.route_outbound_with_link(envelope)
+            .map(|(target, _)| target)
     }
 
     /// Sends an RPC request to `dest_host:dest_port` using `route_outbound`
@@ -486,10 +656,18 @@ impl EndpointRouter {
         let (reply_tx, reply_rx) = mpsc::channel();
         {
             let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
-            guard.insert(id.clone(), reply_tx);
+            guard.insert(
+                id.clone(),
+                PendingRpcEntry {
+                    expected_host: dest_host.to_string(),
+                    expected_port: dest_port.to_string(),
+                    link_id: None,
+                    tx: reply_tx,
+                },
+            );
         }
 
-        let target = match self.route_outbound(Envelope {
+        let (target, sent_link) = match self.route_outbound_with_link(Envelope {
             source: Address {
                 host: self.local_host.clone(),
                 port: dest_port.to_string(),
@@ -504,13 +682,19 @@ impl EndpointRouter {
                 message,
             }),
         }) {
-            Ok(target) => target,
+            Ok(pair) => pair,
             Err(err) => {
                 let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.remove(&id);
                 return Err(err);
             }
         };
+        if let Some((link_id, _)) = sent_link {
+            let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.get_mut(&id) {
+                entry.link_id = Some(link_id);
+            }
+        }
 
         let result = match reply_rx.recv_timeout(timeout) {
             Ok(reply) => reply,
@@ -528,38 +712,33 @@ impl EndpointRouter {
         result.map(|val| (target, val))
     }
 
-    pub fn resolve_rpc_reply(&self, packet: &RpcPacket) -> bool {
-        match packet {
+    pub fn resolve_rpc_reply(&self, source: &Address, packet: &RpcPacket) -> bool {
+        let (id, outcome) = match packet {
             RpcPacket::Reply { id, message } => {
-                let tx = self
-                    .pending_rpc
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(id);
-                if let Some(tx) = tx {
-                    let _ = tx.send(Ok(message.clone().unwrap_or(Value::Null)));
-                    return true;
-                }
-                false
+                (id.as_str(), Ok(message.clone().unwrap_or(Value::Null)))
             }
-            RpcPacket::Error { id, error } => {
-                let tx = self
-                    .pending_rpc
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(id);
-                if let Some(tx) = tx {
-                    let _ = tx.send(Err(error.message.clone()));
-                    return true;
-                }
-                false
+            RpcPacket::Error { id, error } => (id.as_str(), Err(error.message.clone())),
+            _ => return false,
+        };
+        let tx = {
+            let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
+            let matches_source = guard.get(id).is_some_and(|entry| {
+                entry.expected_host == source.host && entry.expected_port == source.port
+            });
+            if !matches_source {
+                return false;
             }
-            _ => false,
+            guard.remove(id).map(|entry| entry.tx)
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(outcome);
+            return true;
         }
+        false
     }
 
-    /// Opens a full-duplex outbound Stream to `dest_host:dest_port` using
-    /// `route_outbound` (`Direct Peer > Control Gateway`).
+    /// Opens a full-duplex outbound Stream to `dest_host:dest_port` pinned to the
+    /// transport link chosen by `route_outbound` (`Direct Peer > Control Gateway`).
     #[allow(dead_code)]
     pub fn open_stream(
         self: &Arc<Self>,
@@ -575,9 +754,17 @@ impl EndpointRouter {
                 .pending_streams
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            guard.insert(id.clone(), (dest_host.to_string(), tx));
+            guard.insert(
+                id.clone(),
+                PendingStreamEntry {
+                    expected_host: dest_host.to_string(),
+                    expected_port: dest_port.to_string(),
+                    link_id: 0,
+                    tx,
+                },
+            );
         }
-        let target = match self.route_outbound(Envelope {
+        let (target, link) = match self.route_outbound_with_link(Envelope {
             source: Address {
                 host: self.local_host.clone(),
                 port: dest_port.to_string(),
@@ -592,7 +779,25 @@ impl EndpointRouter {
                 message,
             }),
         }) {
-            Ok(target) => target,
+            Ok((target, Some(link))) => (target, link),
+            Ok((RouteTarget::Local, None)) => {
+                let mut guard = self
+                    .pending_streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.remove(&id);
+                return Err(format!(
+                    "Cannot open outbound PeerStreamHandle to local host {dest_host}."
+                ));
+            }
+            Ok((_, None)) => {
+                let mut guard = self
+                    .pending_streams
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.remove(&id);
+                return Err(format!("No route for {dest_host}:{dest_port}."));
+            }
             Err(err) => {
                 let mut guard = self
                     .pending_streams
@@ -602,13 +807,25 @@ impl EndpointRouter {
                 return Err(err);
             }
         };
+        let (link_id, outbound) = link;
+        {
+            let mut guard = self
+                .pending_streams
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.get_mut(&id) {
+                entry.link_id = link_id;
+            }
+        }
         Ok((
-            target,
+            target.clone(),
             PeerStreamHandle {
                 router: Arc::clone(self),
                 id,
                 dest_host: dest_host.to_string(),
                 dest_port: dest_port.to_string(),
+                route_target: target,
+                outbound,
                 send_seq: 0,
                 rx,
                 closed: false,
@@ -617,7 +834,7 @@ impl EndpointRouter {
     }
 
     /// Delivers an inbound `StreamPacket` to a matching outbound `PeerStreamHandle`.
-    pub fn resolve_stream_packet(&self, source_host: &str, packet: &StreamPacket) -> bool {
+    pub fn resolve_stream_packet(&self, source: &Address, packet: &StreamPacket) -> bool {
         let (id, terminal) = match packet {
             StreamPacket::Open { .. } => return false,
             StreamPacket::Data { id, .. } | StreamPacket::Fin { id } => (id.as_str(), false),
@@ -628,16 +845,16 @@ impl EndpointRouter {
                 .pending_streams
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let matches_host = guard
-                .get(id)
-                .is_some_and(|(expected_host, _)| expected_host == source_host);
-            if !matches_host {
+            let matches_source = guard.get(id).is_some_and(|entry| {
+                entry.expected_host == source.host && entry.expected_port == source.port
+            });
+            if !matches_source {
                 return false;
             }
             if terminal {
-                guard.remove(id).map(|(_, tx)| tx)
+                guard.remove(id).map(|entry| entry.tx)
             } else {
-                guard.get(id).map(|(_, tx)| tx.clone())
+                guard.get(id).map(|entry| entry.tx.clone())
             }
         };
         if let Some(tx) = tx {
@@ -648,18 +865,52 @@ impl EndpointRouter {
     }
 }
 
-fn prune_expired_dials(
-    dials: &mut HashMap<String, (Instant, DirectChannelHandle)>,
-    now: Instant,
-) {
-    let expired: Vec<String> = dials
+fn take_expired_dials(table: &mut PendingDialTable, now: Instant) -> Vec<DirectChannelHandle> {
+    let ttl = table.ttl;
+    let expired_ids: Vec<String> = table
+        .entries
         .iter()
         .filter_map(|(id, (created, _))| {
-            (now.saturating_duration_since(*created) >= PENDING_DIAL_TTL).then_some(id.clone())
+            (now.saturating_duration_since(*created) >= ttl).then_some(id.clone())
         })
         .collect();
-    for id in expired {
-        if let Some((_, handle)) = dials.remove(&id) {
+    expired_ids
+        .into_iter()
+        .filter_map(|id| table.entries.remove(&id).map(|(_, handle)| handle))
+        .collect()
+}
+
+fn run_pending_dial_reaper(dials: Arc<(Mutex<PendingDialTable>, Condvar)>) {
+    let (lock, cv) = &*dials;
+    loop {
+        let expired: Vec<DirectChannelHandle> = {
+            let mut table = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if table.shutdown || table.entries.is_empty() {
+                    table.reaper_running = false;
+                    return;
+                }
+                let now = Instant::now();
+                let expired = take_expired_dials(&mut table, now);
+                if !expired.is_empty() {
+                    break expired;
+                }
+                let ttl = table.ttl;
+                let next_wait = table
+                    .entries
+                    .values()
+                    .map(|(created, _)| {
+                        ttl.saturating_sub(now.saturating_duration_since(*created))
+                    })
+                    .min()
+                    .unwrap_or(ttl);
+                let (guard, _) = cv
+                    .wait_timeout(table, next_wait)
+                    .unwrap_or_else(|e| e.into_inner());
+                table = guard;
+            }
+        };
+        for handle in expired {
             handle.close();
         }
     }

@@ -513,3 +513,147 @@ fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
     let _ = th_a.join();
     let _ = th_b.join();
 }
+
+#[test]
+fn rpc_reply_enforces_source_host_and_port_binding() {
+    let router = Arc::new(EndpointRouter::new("alpha-worker"));
+    let (gw_tx, gw_rx) = mpsc::channel();
+    router.set_gateway(gw_tx, Arc::new(|| {}));
+
+    let r_call = Arc::clone(&router);
+    let call_thread = std::thread::spawn(move || {
+        r_call.call_rpc(
+            "beta-worker",
+            "artifact",
+            "artifact.stat",
+            None,
+            Duration::from_secs(2),
+        )
+    });
+
+    let outbound = gw_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("outbound rpc request");
+    let req_id = match outbound.packet {
+        Packet::Rpc(RpcPacket::Request { id, .. }) => id,
+        other => panic!("expected Rpc Request, got {other:?}"),
+    };
+
+    // Wrong host must be rejected.
+    assert!(!router.resolve_rpc_reply(
+        &Address {
+            host: "evil-worker".to_string(),
+            port: "artifact".to_string(),
+        },
+        &RpcPacket::Reply {
+            id: req_id.clone(),
+            message: Some(json!({ "spoofed": true })),
+        },
+    ));
+    // Wrong port must be rejected.
+    assert!(!router.resolve_rpc_reply(
+        &Address {
+            host: "beta-worker".to_string(),
+            port: "terminal".to_string(),
+        },
+        &RpcPacket::Reply {
+            id: req_id.clone(),
+            message: Some(json!({ "spoofed": true })),
+        },
+    ));
+    // Exact (host, port) succeeds.
+    assert!(router.resolve_rpc_reply(
+        &Address {
+            host: "beta-worker".to_string(),
+            port: "artifact".to_string(),
+        },
+        &RpcPacket::Reply {
+            id: req_id,
+            message: Some(json!({ "ok": true })),
+        },
+    ));
+
+    let (target, value) = call_thread
+        .join()
+        .expect("join")
+        .expect("call_rpc should succeed");
+    assert_eq!(target, RouteTarget::Gateway);
+    assert_eq!(value, json!({ "ok": true }));
+}
+
+#[test]
+fn peer_stream_handle_pins_to_link_and_cancels_on_teardown_without_gateway_leak() {
+    let router = Arc::new(EndpointRouter::new("alpha-worker"));
+    let (gw_tx, gw_rx) = mpsc::channel();
+    router.set_gateway(gw_tx, Arc::new(|| {}));
+
+    let (peer_tx, peer_rx) = mpsc::channel();
+    let scope = PeerScope {
+        grant_id: "g-pin-1".to_string(),
+        peer_host: "beta-worker".to_string(),
+        allowed_ports: vec!["artifact".to_string()],
+        expires_at: now_epoch_ms() + 60_000,
+        metadata: None,
+    };
+    let _link_id = router
+        .register_peer(scope, peer_tx, Arc::new(|| {}))
+        .expect("register peer");
+
+    let (target, mut stream) = router
+        .open_stream("beta-worker", "artifact", "pull", None)
+        .expect("open stream on direct peer");
+    assert_eq!(
+        target,
+        RouteTarget::Peer {
+            grant_id: "g-pin-1".to_string()
+        }
+    );
+    let _open_env = peer_rx.recv_timeout(Duration::from_secs(1)).expect("open env");
+
+    // Revoke peer and drop peer receiver (simulating direct link teardown while gateway stays up).
+    assert!(router.revoke_by_grant_id("g-pin-1"));
+    drop(peer_rx);
+
+    // Waiting receiver must be notified immediately with Cancel (not hang until timeout).
+    let packet = stream
+        .recv(Duration::from_millis(500))
+        .expect("cancel packet on link teardown");
+    match packet {
+        crate::transport::packet::StreamPacket::Cancel { error: Some(err), .. } => {
+            assert_eq!(err.code.as_deref(), Some("transport.linkClosed"));
+        }
+        other => panic!("expected Cancel on link teardown, got {other:?}"),
+    }
+
+    // Subsequent send must fail explicitly and MUST NOT silently leak onto Control Gateway.
+    assert!(stream.send_message(json!({ "chunk": 1 })).is_err());
+    assert!(
+        gw_rx.try_recv().is_err(),
+        "pinned direct stream must never silently spill Data frames onto gateway"
+    );
+    stream.close();
+}
+
+#[test]
+fn pending_dials_are_actively_reaped_upon_ttl_expiry() {
+    let router = Arc::new(EndpointRouter::new("alpha-worker"));
+    router.set_pending_dial_ttl_for_test(Duration::from_millis(50));
+
+    let (_offer_sdp, handle) =
+        webrtc_bridge::dial_in_process(&[], &[], &[]).expect("dial_in_process");
+    let _dial_id = router
+        .store_pending_dial(handle)
+        .expect("store_pending_dial");
+    assert_eq!(router.pending_dial_count(), 1);
+
+    // Wait for background reaper without calling store/take/cancel.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while router.pending_dial_count() > 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        router.pending_dial_count(),
+        0,
+        "expired pending dial should be actively reaped without subsequent operations"
+    );
+}
