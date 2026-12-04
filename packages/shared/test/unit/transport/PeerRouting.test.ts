@@ -300,4 +300,83 @@ describe("Peer Routing & PeerLinkManager", () => {
         mgr.close();
         tui.close();
     });
+
+    it("aborts superseded negotiation slots when handleIncomingOffer replaces an in-flight outgoing upgrade", async () => {
+        const hostA = new Endpoint({ host: "worker-a" });
+        let outgoingAborted = false;
+        const dialer: PeerDirectDialer = {
+            async createOffer(options) {
+                options?.signal?.addEventListener("abort", () => {
+                    outgoingAborted = true;
+                });
+                return {
+                    offerSdp: "v=0-out",
+                    async completeAnswer(_answer, signal) {
+                        return await new Promise((_resolve, reject) => {
+                            signal?.addEventListener("abort", () => {
+                                outgoingAborted = true;
+                                reject(new Error("aborted"));
+                            });
+                        });
+                    },
+                    abort() {
+                        outgoingAborted = true;
+                    },
+                };
+            },
+            async acceptOffer() {
+                return {
+                    answerSdp: "v=0-in-ans",
+                    async waitOpen(signal) {
+                        return await new Promise((_resolve, reject) => {
+                            signal?.addEventListener("abort", () =>
+                                reject(new Error("aborted")),
+                            );
+                        });
+                    },
+                    abort() {},
+                };
+            },
+        };
+        const signaler: PeerSignaler = {
+            async exchangeOffer(input) {
+                return {
+                    grant: makeGrant({
+                        initiatorHost: "worker-a",
+                        targetHost: input.targetHost,
+                    }),
+                    answerSdp: "v=0-out-ans",
+                };
+            },
+        };
+        const mgr = new PeerLinkManager({
+            endpoint: hostA,
+            dialer,
+            signaler,
+            connectTimeoutMs: 5_000,
+            pingIntervalMs: 0,
+        });
+
+        const outgoingPromise = mgr.ensurePeer("worker-b", {
+            allowedPorts: ["artifact"],
+        });
+        await new Promise((r) => setTimeout(r, 10));
+        await mgr.handleIncomingOffer(
+            makeGrant({
+                grantId: "g-incoming-supersede",
+                initiatorHost: "worker-b",
+                targetHost: "worker-a",
+                allowedPorts: ["artifact"],
+            }),
+            "v=0-in-offer",
+        );
+        assert.equal(
+            outgoingAborted,
+            true,
+            "superseded outgoing negotiation must be aborted immediately",
+        );
+        await outgoingPromise;
+        mgr.close();
+        hostA.close();
+    });
 });

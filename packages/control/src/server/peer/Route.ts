@@ -41,6 +41,12 @@ function readStringArray(value: unknown, field: string): string[] {
     return [...value];
 }
 
+function isLocalOwnerAdmin(context: {
+    readonly subject?: { readonly kind?: string };
+}): boolean {
+    return context.subject?.kind === "local-owner";
+}
+
 export function createPeerRouteModule(
     coordinator: PeerCoordinator,
 ): ControlPortDefinition {
@@ -113,7 +119,7 @@ export function createPeerRouteModule(
             // Only the initiator itself OR an authenticated local admin subject
             // may orchestrate an active Worker-to-Worker peer connection.
             const isSelfInitiator = context.sourceHost === initiatorHost;
-            const isLocalAdmin = context.subject?.kind === "local";
+            const isLocalAdmin = isLocalOwnerAdmin(context);
             if (!isSelfInitiator && !isLocalAdmin) {
                 throw createRemoteError({
                     code: "permission_denied",
@@ -150,29 +156,71 @@ export function createPeerRouteModule(
         },
         revoke: (request, context) => {
             const payload = readRecord(request.payload);
-            const grantId = readRequiredString(payload.grantId, "grantId");
-            const reason =
-                typeof payload.reason === "string" ? payload.reason : undefined;
-            const callerHost = context.sourceHost;
-            const owned = coordinator
-                .activeGrants(callerHost)
-                .some((g) => g.grantId === grantId);
-            if (!owned) {
+            const grantId =
+                typeof payload.grantId === "string" &&
+                payload.grantId.trim().length > 0
+                    ? payload.grantId
+                    : undefined;
+            const host =
+                typeof payload.host === "string" &&
+                payload.host.trim().length > 0
+                    ? payload.host
+                    : undefined;
+            if (grantId === undefined && host === undefined) {
                 throw createRemoteError({
-                    code: "permission_denied",
-                    message: `Caller ${callerHost} is not authorized to revoke grant ${grantId}.`,
+                    code: "invalid_request",
+                    message: "Field 'grantId' or 'host' must be a non-empty string.",
                     retryable: false,
                 });
             }
+            const reason =
+                typeof payload.reason === "string" ? payload.reason : undefined;
+            const callerHost = context.sourceHost;
+            const isLocalAdmin = isLocalOwnerAdmin(context);
+            if (grantId !== undefined) {
+                const owned =
+                    isLocalAdmin ||
+                    coordinator
+                        .activeGrants(callerHost)
+                        .some((g) => g.grantId === grantId);
+                if (!owned) {
+                    throw createRemoteError({
+                        code: "permission_denied",
+                        message: `Caller ${callerHost} is not authorized to revoke grant ${grantId}.`,
+                        retryable: false,
+                    });
+                }
+                return {
+                    revoked: coordinator.revokeGrant(grantId, reason),
+                } as JsonValue;
+            }
+            if (!isLocalAdmin && host !== callerHost) {
+                throw createRemoteError({
+                    code: "permission_denied",
+                    message: `Caller ${callerHost} is not authorized to revoke grants for host ${host}.`,
+                    retryable: false,
+                });
+            }
+            const count = coordinator.revokeByHost(host!, reason);
             return {
-                revoked: coordinator.revokeGrant(grantId, reason),
-            };
+                revoked: count > 0,
+                count,
+            } as JsonValue;
         },
-        grants: (_request, context) => {
-            // Scope strictly to the authenticated Envelope host and redact sessionSecret.
-            const host = context.sourceHost;
+        grants: (request, context) => {
+            const payload =
+                request.payload === undefined ? {} : readRecord(request.payload);
+            const requestedHost =
+                typeof payload.host === "string" &&
+                payload.host.trim().length > 0
+                    ? payload.host
+                    : undefined;
+            const isLocalAdmin = isLocalOwnerAdmin(context);
+            // Local admin may inspect any host (or all grants when omitted);
+            // non-local callers are strictly confined to their own sourceHost.
+            const scopeHost = isLocalAdmin ? requestedHost : context.sourceHost;
             return {
-                grants: coordinator.activeGrants(host).map((g) => ({
+                grants: coordinator.activeGrants(scopeHost).map((g) => ({
                     grantId: g.grantId,
                     initiatorHost: g.initiatorHost,
                     targetHost: g.targetHost,

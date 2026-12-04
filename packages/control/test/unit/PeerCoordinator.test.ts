@@ -606,7 +606,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                 connectionId: "conn-local",
                 sourceHost: "local-cli",
                 peer: "cli",
-                subject: { id: "local", kind: "local" },
+                subject: { id: "local", kind: "local-owner" },
                 signal: new AbortController().signal,
                 afterReply: () => undefined,
             } as never,
@@ -1043,5 +1043,78 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                 ),
             /not registered/i,
         );
+    });
+
+    it("supports local-admin CLI peer.grants(host) and peer.revoke({ host | grantId }) while restricting remote callers", async () => {
+        const coordinator = new PeerCoordinator();
+        coordinator.registerNode({
+            host: "worker-a",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+        });
+        coordinator.registerNode({
+            host: "worker-b",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            acceptOffer: async () => ({ answerSdp: "ans-1" }),
+        });
+        const exchanged = await coordinator.exchangeOffer({
+            initiatorHost: "worker-a",
+            targetHost: "worker-b",
+            allowedPorts: ["artifact"],
+            offerSdp: "offer-1",
+        });
+
+        const peerMod = createPeerRouteModule(coordinator);
+        const grantsOp = peerMod.operations.find((op) => op.name === "grants")!.handle;
+        const revokeOp = peerMod.operations.find((op) => op.name === "revoke")!.handle;
+
+        const localCtx = {
+            connectionId: "conn-cli",
+            sourceHost: "cli-admin",
+            peer: "cli",
+            subject: { id: "local", kind: "local-owner" },
+            signal: new AbortController().signal,
+            afterReply: () => undefined,
+        } as never;
+        const remoteCtx = {
+            connectionId: "conn-remote",
+            sourceHost: "remote-tui",
+            peer: "tui",
+            subject: { id: "remote-user", kind: "bearer" },
+            signal: new AbortController().signal,
+            afterReply: () => undefined,
+        } as never;
+
+        // Remote caller is strictly confined to its own grants and cannot revoke another host.
+        const remoteGrants = (await grantsOp(
+            { id: "g-1", name: "grants", payload: { host: "worker-a" } },
+            remoteCtx,
+        )) as { grants: unknown[] };
+        assert.equal(remoteGrants.grants.length, 0);
+        assert.throws(
+            () =>
+                revokeOp(
+                    { id: "r-1", name: "revoke", payload: { host: "worker-a" } },
+                    remoteCtx,
+                ),
+            /not authorized to revoke grants for host/i,
+        );
+
+        // Local admin can inspect worker-a's grants and revoke by host.
+        const inspected = (await grantsOp(
+            { id: "g-2", name: "grants", payload: { host: "worker-a" } },
+            localCtx,
+        )) as { grants: Array<{ grantId: string }> };
+        assert.equal(inspected.grants.length, 1);
+        assert.equal(inspected.grants[0]!.grantId, exchanged.grant.grantId);
+
+        const revoked = (await revokeOp(
+            { id: "r-2", name: "revoke", payload: { host: "worker-a", reason: "cli" } },
+            localCtx,
+        )) as { revoked: boolean; count: number };
+        assert.equal(revoked.revoked, true);
+        assert.equal(revoked.count, 1);
+        assert.equal(coordinator.activeGrants().length, 0);
     });
 });

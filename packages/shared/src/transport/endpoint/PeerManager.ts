@@ -626,7 +626,21 @@ export class PeerLinkManager {
     #setSlot(peerHost: Host, next: PeerSlot): PeerLinkStatus {
         const previous = this.#slots.get(peerHost);
         if (previous !== undefined && previous !== next) {
-            this.#cleanupSlot(previous);
+            const isSupersedingNegotiation =
+                (previous.state === "signaling" ||
+                    previous.state === "connecting" ||
+                    previous.state === "verifying") &&
+                (next.state === "signaling" ||
+                    next.state === "connecting" ||
+                    next.state === "verifying") &&
+                previous.abort !== next.abort;
+            this.#cleanupSlot(
+                previous,
+                isSupersedingNegotiation ? "Peer negotiation superseded." : undefined,
+            );
+            if (previous.state === "active" && next.state !== "active") {
+                previous.detach();
+            }
         }
         this.#slots.set(peerHost, next);
         return this.#emitStatus(peerHost, next);
