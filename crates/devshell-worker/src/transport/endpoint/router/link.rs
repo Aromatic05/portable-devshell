@@ -364,7 +364,7 @@ fn handle_inbound_peer_envelope(
         }
         Packet::Event(_) => Ok(()),
         Packet::Stream(packet) => {
-            if router.resolve_stream_packet(&packet) {
+            if router.resolve_stream_packet(&envelope.source.host, &packet) {
                 return Ok(());
             }
             dispatch_stream(

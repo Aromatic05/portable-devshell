@@ -217,20 +217,17 @@ export class ControlServer {
         if (this.#web.listener !== undefined) listeners.push(this.#web.listener);
         this.#transport = new ControlTransportServer({
             authorizeForward: async (envelope) => {
-                const packet = envelope.packet as
-                    | { protocol?: string; type?: string }
-                    | null
-                    | undefined;
-                const isReply =
-                    (packet?.protocol === "rpc" &&
-                        (packet.type === "reply" || packet.type === "error")) ||
-                    (packet?.protocol === "stream" &&
-                        (packet.type === "close" || packet.type === "cancel"));
                 const decision = await this.#peer.authorizeGatewayForward(
                     envelope.source.host,
                     envelope.dest.host,
                     envelope.dest.port,
-                    { isReply },
+                    {
+                        isReply: isReplyEnvelope(
+                            envelope.packet,
+                            this.#peer.node(envelope.source.host)?.kind,
+                            this.#peer.node(envelope.dest.host)?.kind,
+                        ),
+                    },
                 );
                 return decision.allowed;
             },
@@ -619,7 +616,13 @@ export class ControlServer {
                 envelope.source.host,
                 envelope.dest.host,
                 envelope.dest.port,
-                { isReply: isReplyEnvelope(envelope.packet) },
+                {
+                    isReply: isReplyEnvelope(
+                        envelope.packet,
+                        this.#peer.node(envelope.source.host)?.kind,
+                        this.#peer.node(envelope.dest.host)?.kind,
+                    ),
+                },
             );
             if (!decision.allowed) return "denied";
         }
@@ -679,11 +682,28 @@ export class ControlServer {
     }
 }
 
-function isReplyEnvelope(packet: unknown): boolean {
+function isReplyEnvelope(
+    packet: unknown,
+    sourceKind?: string,
+    destKind?: string,
+): boolean {
     if (typeof packet !== "object" || packet === null) return false;
     const p = packet as { protocol?: string; type?: string };
-    return (
-        (p.protocol === "rpc" && (p.type === "reply" || p.type === "error")) ||
-        (p.protocol === "stream" && (p.type === "close" || p.type === "cancel"))
-    );
+    if (p.protocol === "rpc") {
+        return p.type === "reply" || p.type === "error";
+    }
+    if (p.protocol === "stream") {
+        if (p.type === "open") return false;
+        if (
+            p.type === "data" ||
+            p.type === "fin" ||
+            p.type === "close" ||
+            p.type === "cancel"
+        ) {
+            // Stream data/fin/close/cancel flows bidirectionally after open:
+            // treat Worker -> Client as reply direction while keeping Client -> Worker forward.
+            return sourceKind === "worker" && destKind !== undefined && destKind !== "worker";
+        }
+    }
+    return false;
 }

@@ -274,7 +274,11 @@ impl EndpointState {
             }
             Packet::Event(_) => Ok(()),
             Packet::Stream(packet) => {
-                if self.context.peer_router.resolve_stream_packet(&packet) {
+                if self
+                    .context
+                    .peer_router
+                    .resolve_stream_packet(&source.host, &packet)
+                {
                     return Ok(());
                 }
                 dispatch_stream(

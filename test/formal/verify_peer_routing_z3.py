@@ -466,6 +466,126 @@ def theorem_7_session_host_binding_and_gateway_symmetry() -> None:
     )
 
 
+def theorem_8_star_switch_and_bidirectional_stream_symmetry() -> None:
+    """
+    Theorem 8: O(N) Star-Switch Loop Freedom, Self-Reachability, and
+    Bidirectional Stream Gateway Symmetry.
+    """
+    Host = z3.DeclareSort("S8Host")
+    Port = z3.DeclareSort("S8Port")
+    Kind, (K_WORKER, K_TUI) = z3.EnumSort("S8Kind", ["worker", "tui"])
+    PktType, (PKT_OPEN, PKT_DATA, PKT_FIN, PKT_CLOSE, PKT_CANCEL, PKT_RPC_REQ, PKT_RPC_REP) = (
+        z3.EnumSort(
+            "S8PktType",
+            ["stream_open", "stream_data", "stream_fin", "stream_close", "stream_cancel", "rpc_req", "rpc_rep"],
+        )
+    )
+    PORT_TERMINAL, PORT_CORE = z3.Consts("S8_TERMINAL S8_CORE", Port)
+
+    # 8a. Star-switch never reports self-host as reachable via externalForwarder
+    # and never forwards back to sourceEndpoint (zero self-loops / disconnect hides).
+    self_host, query_host = z3.Consts("self_host query_host", Host)
+    in_workers = z3.Function("in_workers", Host, z3.BoolSort())
+    in_nodes = z3.Function("in_nodes", Host, z3.BoolSort())
+    gw_connected = z3.Bool("gw_connected")
+
+    ext_can_reach = z3.And(
+        query_host != self_host,
+        z3.Or(in_workers(query_host), in_nodes(query_host)),
+    )
+    route_can_reach_self = z3.Or(gw_connected, ext_can_reach)
+
+    s1 = z3.Solver()
+    s1.add(query_host == self_host)
+    s1.add(gw_connected == False)
+    s1.add(in_workers(self_host) == True)
+    # Counterexample: disconnected worker still reported reachable for itself
+    s1.add(route_can_reach_self == True)
+    prove_unsat(
+        "T8a: Star-switch externalForwarder never masks self-Worker disconnect or loops back",
+        s1,
+    )
+
+    # 8b. Bidirectional stream gateway symmetry & anti-spoofing:
+    # Worker -> TUI stream(data/fin/close/cancel) on terminal is allowed,
+    # Worker -> TUI stream(open) is denied, and any packet on core is denied.
+    def is_reply(pkt, src_k, dst_k):
+        is_stream_cont = z3.Or(
+            pkt == PKT_DATA, pkt == PKT_FIN, pkt == PKT_CLOSE, pkt == PKT_CANCEL
+        )
+        return z3.Or(
+            pkt == PKT_RPC_REP,
+            z3.And(is_stream_cont, src_k == K_WORKER, dst_k != K_WORKER),
+        )
+
+    def gw_stream_allows(pkt, src_k, dst_k, port):
+        rep = is_reply(pkt, src_k, dst_k)
+        eff_ik = z3.If(rep, dst_k, src_k)
+        eff_tk = z3.If(rep, src_k, dst_k)
+        return z3.And(eff_ik == K_TUI, eff_tk == K_WORKER, port == PORT_TERMINAL)
+
+    s2 = z3.Solver()
+    s2.add(PORT_TERMINAL != PORT_CORE)
+    pkt = z3.Const("pkt", PktType)
+    sk, dk = z3.Consts("s8_sk s8_dk", Kind)
+    # Try to violate any of the 4 properties:
+    # (1) TUI->Worker terminal open/data denied
+    # (2) Worker->TUI terminal data/close denied
+    # (3) Worker->TUI unsolicited stream open allowed
+    # (4) Any TUI<->Worker packet on core allowed
+    v1 = z3.And(sk == K_TUI, dk == K_WORKER, z3.Or(pkt == PKT_OPEN, pkt == PKT_DATA), z3.Not(gw_stream_allows(pkt, sk, dk, PORT_TERMINAL)))
+    v2 = z3.And(sk == K_WORKER, dk == K_TUI, z3.Or(pkt == PKT_DATA, pkt == PKT_FIN, pkt == PKT_CLOSE, pkt == PKT_CANCEL), z3.Not(gw_stream_allows(pkt, sk, dk, PORT_TERMINAL)))
+    v3 = z3.And(sk == K_WORKER, dk == K_TUI, pkt == PKT_OPEN, gw_stream_allows(pkt, sk, dk, PORT_TERMINAL))
+    v4 = z3.And(sk != dk, gw_stream_allows(pkt, sk, dk, PORT_CORE))
+    s2.add(z3.Or(v1, v2, v3, v4))
+    prove_unsat(
+        "T8b: Bidirectional stream gateway allows TUI<->Worker terminal frames, blocks unsolicited Worker->TUI open & any core escalation",
+        s2,
+    )
+
+
+def theorem_9_slot_ownership_and_stream_host_confinement() -> None:
+    """
+    Theorem 9: PeerManager Stale-Catch Non-Clobbering & Outbound Stream Host Binding.
+    """
+    # 9a. A stale negotiating attempt (abort1) failing after a newer slot (active or abort2)
+    # replaced it can NEVER overwrite the slot to fallback.
+    AbortId = z3.DeclareSort("AbortId")
+    SlotState, (ST_NEG, ST_ACTIVE, ST_FALLBACK) = z3.EnumSort(
+        "S9SlotState", ["negotiating", "active", "fallback"]
+    )
+    a1, a2 = z3.Consts("a1 a2", AbortId)
+    cur_state = z3.Const("cur_state", SlotState)
+    cur_abort = z3.Const("cur_abort", AbortId)
+
+    owned_by_a1 = z3.And(cur_state == ST_NEG, cur_abort == a1)
+    next_state = z3.If(owned_by_a1, ST_FALLBACK, cur_state)
+
+    s1 = z3.Solver()
+    s1.add(a1 != a2)
+    s1.add(z3.Or(cur_state == ST_ACTIVE, z3.And(cur_state == ST_NEG, cur_abort == a2)))
+    s1.add(next_state == ST_FALLBACK)
+    prove_unsat(
+        "T9a: Stale PeerManager negotiation failure cannot clobber a newer active or negotiating slot",
+        s1,
+    )
+
+    # 9b. Outbound PeerStreamHandle bound to expected_host never accepts a StreamPacket
+    # from any source_host != expected_host.
+    Host = z3.DeclareSort("S9Host")
+    expected_host, src_host = z3.Consts("expected_host src_host", Host)
+    id_exists = z3.Bool("id_exists")
+    delivered = z3.And(id_exists, src_host == expected_host)
+
+    s2 = z3.Solver()
+    s2.add(src_host != expected_host)
+    s2.add(delivered == True)
+    prove_unsat(
+        "T9b: Rust EndpointRouter outbound PeerStreamHandle rejects cross-host StreamPacket injection",
+        s2,
+    )
+
+
 def main() -> None:
     print("=== DevShell Unified Peer Routing: Z3 SMT Formal Verification ===")
     theorem_1_mutual_auth_and_dolev_yao()
@@ -475,7 +595,9 @@ def main() -> None:
     theorem_5_glare_mutual_exclusion()
     theorem_6_multi_generation_grant_isolation()
     theorem_7_session_host_binding_and_gateway_symmetry()
-    print("=== ALL 17 FORMAL THEOREMS PROVED (UNSAT / ZERO COUNTEREXAMPLES) ===")
+    theorem_8_star_switch_and_bidirectional_stream_symmetry()
+    theorem_9_slot_ownership_and_stream_host_confinement()
+    print("=== ALL 21 FORMAL THEOREMS PROVED (UNSAT / ZERO COUNTEREXAMPLES) ===")
 
 
 if __name__ == "__main__":

@@ -69,7 +69,7 @@ pub struct EndpointRouter {
     state: Mutex<RouterState>,
     pending_dials: Mutex<HashMap<String, (Instant, DirectChannelHandle)>>,
     pending_rpc: Mutex<HashMap<String, mpsc::Sender<Result<Value, String>>>>,
-    pending_streams: Mutex<HashMap<String, mpsc::Sender<StreamPacket>>>,
+    pending_streams: Mutex<HashMap<String, (String, mpsc::Sender<StreamPacket>)>>,
 }
 
 /// Outbound full-duplex Stream handle routed through `EndpointRouter`
@@ -575,7 +575,7 @@ impl EndpointRouter {
                 .pending_streams
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            guard.insert(id.clone(), tx);
+            guard.insert(id.clone(), (dest_host.to_string(), tx));
         }
         let target = match self.route_outbound(Envelope {
             source: Address {
@@ -617,7 +617,7 @@ impl EndpointRouter {
     }
 
     /// Delivers an inbound `StreamPacket` to a matching outbound `PeerStreamHandle`.
-    pub fn resolve_stream_packet(&self, packet: &StreamPacket) -> bool {
+    pub fn resolve_stream_packet(&self, source_host: &str, packet: &StreamPacket) -> bool {
         let (id, terminal) = match packet {
             StreamPacket::Open { .. } => return false,
             StreamPacket::Data { id, .. } | StreamPacket::Fin { id } => (id.as_str(), false),
@@ -628,10 +628,16 @@ impl EndpointRouter {
                 .pending_streams
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
+            let matches_host = guard
+                .get(id)
+                .is_some_and(|(expected_host, _)| expected_host == source_host);
+            if !matches_host {
+                return false;
+            }
             if terminal {
-                guard.remove(id)
+                guard.remove(id).map(|(_, tx)| tx)
             } else {
-                guard.get(id).cloned()
+                guard.get(id).map(|(_, tx)| tx.clone())
             }
         };
         if let Some(tx) = tx {
