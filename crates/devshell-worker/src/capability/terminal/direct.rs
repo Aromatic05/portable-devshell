@@ -15,6 +15,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 
 use crate::capability::rpc::{codec, error::RpcError};
+use crate::transport::endpoint::channel::LocalIpcStream;
 use crate::transport::envelope::{self, Address, Envelope, EnvelopeDecoder};
 use crate::transport::frame::{
     FRAME_MAX_DATA_SIZE, Frame, FrameDecoder, RESET_UNSUPPORTED_SERVICE, encode_frame,
@@ -189,6 +190,7 @@ fn serve_direct_channel(
     let mut envelope_stream_id: Option<u32> = None;
     let mut decoder = EnvelopeDecoder::default();
     let stop = Arc::new(AtomicBool::new(false));
+    let sub_closer: Arc<Mutex<Option<LocalIpcStream>>> = Arc::new(Mutex::new(None));
     let mut active_stream: Option<Arc<DirectStreamOut>> = None;
     let mut active_controller: Option<String> = None;
 
@@ -367,6 +369,7 @@ fn serve_direct_channel(
                             let sub_manager = manager.clone();
                             let sub_out = Arc::clone(&out);
                             let sub_stop = Arc::clone(&stop);
+                            let sub_closer_ref = Arc::clone(&sub_closer);
                             let sub_tid = scope.terminal_id.clone();
                             let sub_instance = scope.instance.clone();
                             let start_seq = highest_seq.max(attached.session.latest_seq);
@@ -378,6 +381,7 @@ fn serve_direct_channel(
                                     start_seq,
                                     sub_out,
                                     sub_stop,
+                                    sub_closer_ref,
                                 );
                             });
 
@@ -415,6 +419,19 @@ fn serve_direct_channel(
     }
 
     stop.store(true, Ordering::Release);
+    if let Ok(mut guard) = sub_closer.lock() {
+        if let Some(stream) = guard.take() {
+            let _ = stream.shutdown_both();
+        }
+    }
+    if let Some(ctrl) = active_controller.take() {
+        let _ = manager.control(TerminalControlInput {
+            terminal_id: scope.terminal_id.clone(),
+            generation: scope.generation,
+            controller: Some(ctrl),
+            renew: false,
+        });
+    }
     handle.close();
 }
 
@@ -448,16 +465,21 @@ fn handle_client_stream_command(
                 },
                 data: BASE64.encode(data.as_bytes()),
             };
-            if manager.write(write_input).is_ok() {
-                let _ = out.send_data(json!({
-                    "name": "inputAccepted",
-                    "payload": {
-                        "clientSeq": client_seq,
-                        "terminalId": scope.terminal_id,
-                        "generation": scope.generation,
-                        "version": version,
-                    }
-                }));
+            match manager.write(write_input) {
+                Ok(_) => {
+                    let _ = out.send_data(json!({
+                        "name": "inputAccepted",
+                        "payload": {
+                            "clientSeq": client_seq,
+                            "terminalId": scope.terminal_id,
+                            "generation": scope.generation,
+                            "version": version,
+                        }
+                    }));
+                }
+                Err(err) => {
+                    out.send_cancel(&err.code, err.message);
+                }
             }
         }
         "resize" => {
@@ -481,16 +503,21 @@ fn handle_client_stream_command(
                 cols,
                 rows,
             };
-            if manager.resize(resize_input).is_ok() {
-                let _ = out.send_data(json!({
-                    "name": "resized",
-                    "payload": {
-                        "clientSeq": client_seq,
-                        "terminalId": scope.terminal_id,
-                        "generation": scope.generation,
-                        "version": version,
-                    }
-                }));
+            match manager.resize(resize_input) {
+                Ok(_) => {
+                    let _ = out.send_data(json!({
+                        "name": "resized",
+                        "payload": {
+                            "clientSeq": client_seq,
+                            "terminalId": scope.terminal_id,
+                            "generation": scope.generation,
+                            "version": version,
+                        }
+                    }));
+                }
+                Err(err) => {
+                    out.send_cancel(&err.code, err.message);
+                }
             }
         }
         "control" => {
@@ -555,6 +582,7 @@ fn pump_process_host_output(
     mut forwarded_seq: u64,
     out: Arc<DirectStreamOut>,
     stop: Arc<AtomicBool>,
+    closer: Arc<Mutex<Option<LocalIpcStream>>>,
 ) {
     let Ok(client) = manager.require_client() else {
         return;
@@ -562,6 +590,15 @@ fn pump_process_host_output(
     let Ok(mut channel) = client.subscribe_from(&terminal_id, false, Some(forwarded_seq)) else {
         return;
     };
+    if let Ok(cloned) = channel.try_clone() {
+        if let Ok(mut guard) = closer.lock() {
+            *guard = Some(cloned);
+        }
+    }
+    if stop.load(Ordering::Acquire) {
+        let _ = channel.shutdown_both();
+        return;
+    }
     let Ok(Some(first)) = codec::read_response(&mut channel) else {
         return;
     };

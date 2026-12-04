@@ -253,7 +253,9 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                 if (
                     sourceMode === "direct" &&
                     !this.#exited &&
-                    message.error !== undefined
+                    (message.error !== undefined ||
+                        message.session === undefined ||
+                        message.session.state === "running")
                 ) {
                     await this.#fallbackToRelay(stream);
                     return;

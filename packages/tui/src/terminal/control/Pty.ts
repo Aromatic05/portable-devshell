@@ -168,6 +168,15 @@ export class TuiControlTerminalPtyFactory {
                 onDispose: () => {
                     if (this.#activePtys.get(key) === pty)
                         this.#activePtys.delete(key);
+                    const hasRemaining = [...this.#activePtys.keys()].some(
+                        (activeKey) =>
+                            activeKey === targetInstance ||
+                            activeKey.startsWith(`${targetInstance}:`),
+                    );
+                    if (!hasRemaining && this.#linkModes.delete(targetInstance)) {
+                        for (const listener of this.#linkModeListeners)
+                            listener();
+                    }
                 },
                 operationAckTimeoutMs: this.#operationAckTimeoutMs,
                 options,
