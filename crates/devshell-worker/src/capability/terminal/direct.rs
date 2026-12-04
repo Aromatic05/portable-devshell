@@ -16,6 +16,9 @@ use serde_json::{Value, json};
 
 use crate::capability::rpc::{codec, error::RpcError};
 use crate::transport::envelope::{self, Address, Envelope, EnvelopeDecoder};
+use crate::transport::frame::{
+    FRAME_MAX_DATA_SIZE, Frame, FrameDecoder, RESET_UNSUPPORTED_SERVICE, encode_frame,
+};
 use crate::transport::packet::{Packet, StreamError, StreamPacket};
 use crate::transport::webrtc_bridge::{
     self, DirectChannelEvent, DirectChannelHandle, DirectChannelSender,
@@ -89,6 +92,7 @@ struct AuthorizedDirectScope {
 
 struct DirectStreamOut {
     sender: DirectChannelSender,
+    frame_stream_id: u32,
     local: Address,
     remote: Address,
     stream_id: String,
@@ -96,6 +100,17 @@ struct DirectStreamOut {
 }
 
 impl DirectStreamOut {
+    fn send_envelope_bytes(&self, bytes: &[u8]) -> Result<(), String> {
+        for chunk in bytes.chunks(FRAME_MAX_DATA_SIZE) {
+            let framed = encode_frame(&Frame::Data {
+                stream_id: self.frame_stream_id,
+                data: chunk.to_vec(),
+            })?;
+            self.sender.send(framed)?;
+        }
+        Ok(())
+    }
+
     fn send_data(&self, message: Value) -> Result<(), String> {
         let mut seq_guard = self
             .next_seq
@@ -113,7 +128,7 @@ impl DirectStreamOut {
                 bytes: None,
             }),
         })?;
-        self.sender.send(bytes)
+        self.send_envelope_bytes(&bytes)
     }
 
     fn send_close(&self, message: Option<Value>) {
@@ -125,7 +140,7 @@ impl DirectStreamOut {
                 message,
             }),
         }) {
-            let _ = self.sender.send(bytes);
+            let _ = self.send_envelope_bytes(&bytes);
         }
     }
 
@@ -143,7 +158,7 @@ impl DirectStreamOut {
                 }),
             }),
         }) {
-            let _ = self.sender.send(bytes);
+            let _ = self.send_envelope_bytes(&bytes);
         }
     }
 }
@@ -170,19 +185,71 @@ fn serve_direct_channel(
     }
 
     let sender = handle.sender();
+    let mut frame_decoder = FrameDecoder::new();
+    let mut envelope_stream_id: Option<u32> = None;
     let mut decoder = EnvelopeDecoder::default();
     let stop = Arc::new(AtomicBool::new(false));
     let mut active_stream: Option<Arc<DirectStreamOut>> = None;
     let mut active_controller: Option<String> = None;
 
-    while let Ok(event) = handle.rx.recv() {
+    'recv: while let Ok(event) = handle.rx.recv() {
         match event {
             DirectChannelEvent::Open => {}
-            DirectChannelEvent::Closed(_) => break,
+            DirectChannelEvent::Closed(_) => break 'recv,
             DirectChannelEvent::Data(bytes) => {
-                let envelopes = match decoder.push(&bytes) {
-                    Ok(envelopes) => envelopes,
-                    Err(_) => break,
+                let frames = match frame_decoder.push(&bytes) {
+                    Ok(frames) => frames,
+                    Err(_) => break 'recv,
+                };
+                let mut envelopes = Vec::new();
+                for frame in frames {
+                    match frame {
+                        Frame::Open {
+                            stream_id,
+                            service,
+                            ..
+                        } => {
+                            if service != ENVELOPE_SERVICE || envelope_stream_id.is_some() {
+                                if let Ok(reset) = encode_frame(&Frame::Reset {
+                                    stream_id,
+                                    code: RESET_UNSUPPORTED_SERVICE,
+                                    message: "Unsupported direct frame service.".to_string(),
+                                }) {
+                                    let _ = sender.send(reset);
+                                }
+                                break 'recv;
+                            }
+                            envelope_stream_id = Some(stream_id);
+                            if let Ok(win) = encode_frame(&Frame::Window {
+                                stream_id,
+                                credit_delta: RECEIVE_WINDOW,
+                            }) {
+                                let _ = sender.send(win);
+                            }
+                        }
+                        Frame::Data { stream_id, data } => {
+                            if envelope_stream_id != Some(stream_id) {
+                                continue;
+                            }
+                            if !data.is_empty() {
+                                if let Ok(win) = encode_frame(&Frame::Window {
+                                    stream_id,
+                                    credit_delta: data.len() as u32,
+                                }) {
+                                    let _ = sender.send(win);
+                                }
+                            }
+                            match decoder.push(&data) {
+                                Ok(decoded) => envelopes.extend(decoded),
+                                Err(_) => break 'recv,
+                            }
+                        }
+                        Frame::Window { .. } => {}
+                        Frame::Fin { .. } | Frame::Reset { .. } => break 'recv,
+                    }
+                }
+                let Some(frame_sid) = envelope_stream_id else {
+                    continue;
                 };
                 for env in envelopes {
                     match env.packet {
@@ -192,6 +259,7 @@ fn serve_direct_channel(
                             }
                             let out = Arc::new(DirectStreamOut {
                                 sender: sender.clone(),
+                                frame_stream_id: frame_sid,
                                 local: env.dest.clone(),
                                 remote: env.source.clone(),
                                 stream_id: id,
@@ -337,7 +405,7 @@ fn serve_direct_channel(
                         Packet::Stream(StreamPacket::Close { .. })
                         | Packet::Stream(StreamPacket::Cancel { .. })
                         | Packet::Stream(StreamPacket::Fin { .. }) => {
-                            break;
+                            break 'recv;
                         }
                         _ => {}
                     }
@@ -378,7 +446,7 @@ fn handle_client_stream_command(
                     client_seq,
                     controller: active_controller.clone(),
                 },
-                data: data.to_string(),
+                data: BASE64.encode(data.as_bytes()),
             };
             if manager.write(write_input).is_ok() {
                 let _ = out.send_data(json!({
@@ -622,3 +690,5 @@ fn format_epoch_ms_iso(ms: u128) -> String {
     let year = if m <= 2 { y + 1 } else { y };
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
+const ENVELOPE_SERVICE: &str = "envelope";
+const RECEIVE_WINDOW: u32 = 256 * 1024;

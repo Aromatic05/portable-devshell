@@ -468,6 +468,17 @@ export function toConfigView(
                       }
                     : { ...config.mcp.oauth2 },
         },
+        ...(config.network === undefined
+            ? {}
+            : {
+                  network: {
+                      ...config.network,
+                      advertisePorts: [...config.network.advertisePorts],
+                      excludeInterfaces: [...config.network.excludeInterfaces],
+                      includeInterfaces: [...config.network.includeInterfaces],
+                      stunServers: [...config.network.stunServers],
+                  },
+              }),
         restartControlRequired,
         web: toWebView(config.web),
     };

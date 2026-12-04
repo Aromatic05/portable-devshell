@@ -21,6 +21,7 @@ export type TuiDirectDialer = (
 export interface TuiDirectTerminalClientOptions {
     readonly connectTimeoutMs?: number;
     readonly dialDirect: TuiDirectDialer;
+    readonly onDirectError?: (error: Error) => void;
     readonly onLinkModeChange?: (mode: TuiDirectLinkMode) => void;
     readonly relay: TuiControlTerminalClient;
 }
@@ -35,12 +36,14 @@ const DEFAULT_DIRECT_CONNECT_TIMEOUT_MS = 5_000;
 export class TuiDirectTerminalClient implements TuiControlTerminalClient {
     readonly #connectTimeoutMs: number;
     readonly #dialDirect: TuiDirectDialer;
+    readonly #onDirectError?: (error: Error) => void;
     readonly #onLinkModeChange?: (mode: TuiDirectLinkMode) => void;
     readonly #relay: TuiControlTerminalClient;
 
     constructor(options: TuiDirectTerminalClientOptions) {
         this.#relay = options.relay;
         this.#dialDirect = options.dialDirect;
+        this.#onDirectError = options.onDirectError;
         this.#onLinkModeChange = options.onLinkModeChange;
         this.#connectTimeoutMs =
             options.connectTimeoutMs ?? DEFAULT_DIRECT_CONNECT_TIMEOUT_MS;
@@ -61,6 +64,7 @@ export class TuiDirectTerminalClient implements TuiControlTerminalClient {
             connectTimeoutMs: this.#connectTimeoutMs,
             dialDirect: this.#dialDirect,
             initialRelay: relayStream,
+            onDirectError: this.#onDirectError,
             onLinkModeChange: this.#onLinkModeChange,
             reattachRelay: (nextInput) => this.#relay.attach(nextInput),
         });
@@ -72,6 +76,7 @@ interface AttachmentOptions {
     readonly connectTimeoutMs: number;
     readonly dialDirect: TuiDirectDialer;
     readonly initialRelay: TerminalAttachment;
+    readonly onDirectError?: (error: Error) => void;
     readonly onLinkModeChange?: (mode: TuiDirectLinkMode) => void;
     readonly reattachRelay: (
         input: TerminalAttachInput,
@@ -82,6 +87,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
     readonly #attachInput: TerminalAttachInput;
     readonly #connectTimeoutMs: number;
     readonly #dialDirect: TuiDirectDialer;
+    readonly #onDirectError?: (error: Error) => void;
     readonly #onLinkModeChange?: (mode: TuiDirectLinkMode) => void;
     readonly #reattachRelay: (
         input: TerminalAttachInput,
@@ -102,6 +108,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         this.#attachInput = options.attachInput;
         this.#connectTimeoutMs = options.connectTimeoutMs;
         this.#dialDirect = options.dialDirect;
+        this.#onDirectError = options.onDirectError;
         this.#onLinkModeChange = options.onLinkModeChange;
         this.#reattachRelay = options.reattachRelay;
         this.#active = options.initialRelay;
@@ -203,6 +210,9 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                 }),
             ]);
             if (this.#closed || this.#exited || first.kind === "closed") {
+                if (first.kind === "closed" && first.error !== undefined) {
+                    this.#onDirectError?.(first.error);
+                }
                 direct.close();
                 return;
             }
@@ -214,7 +224,10 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             previousRelay.close();
             this.#handleMessage(first, direct, "direct");
             void this.#pump(direct, "direct");
-        } catch {
+        } catch (error) {
+            this.#onDirectError?.(
+                error instanceof Error ? error : new Error(String(error)),
+            );
             direct?.close();
         } finally {
             clearTimeout(timer);

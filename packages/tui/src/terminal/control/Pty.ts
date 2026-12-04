@@ -31,11 +31,14 @@ export type TuiControlTerminalClient = Pick<
 export interface TuiControlTerminalDirectOptions {
     readonly connectTimeoutMs?: number;
     readonly enabled?: boolean;
+    readonly onDirectError?: (instance: string, error: Error) => void;
     readonly onLinkModeChange?: (
         instance: string,
         mode: TuiDirectLinkMode,
     ) => void;
-    readonly stunServers?: readonly string[];
+    readonly stunServers?:
+        | readonly string[]
+        | (() => readonly string[]);
     readonly workerExecutable?: string;
 }
 
@@ -51,11 +54,14 @@ export class TuiControlTerminalPtyFactory {
     readonly #client: (instance: string) => TuiControlTerminalClient;
     readonly #directConnectTimeoutMs?: number;
     readonly #directEnabled: boolean;
+    readonly #directOnDirectError?: (instance: string, error: Error) => void;
     readonly #directOnLinkModeChange?: (
         instance: string,
         mode: TuiDirectLinkMode,
     ) => void;
-    readonly #directStunServers?: readonly string[];
+    readonly #directStunServers?:
+        | readonly string[]
+        | (() => readonly string[]);
     readonly #directWorkerExecutable?: string;
     readonly #linkModeListeners = new Set<() => void>();
     readonly #linkModes = new Map<string, TuiDirectLinkMode>();
@@ -76,6 +82,7 @@ export class TuiControlTerminalPtyFactory {
         this.#directEnabled =
             options.direct?.enabled ?? process.env.DEVSHELL_TUI_DIRECT !== "0";
         this.#directConnectTimeoutMs = options.direct?.connectTimeoutMs;
+        this.#directOnDirectError = options.direct?.onDirectError;
         this.#directOnLinkModeChange = options.direct?.onLinkModeChange;
         this.#directStunServers = options.direct?.stunServers;
         this.#directWorkerExecutable = options.direct?.workerExecutable;
@@ -101,6 +108,10 @@ export class TuiControlTerminalPtyFactory {
                     ? targetInstance
                     : `${targetInstance}:${terminalId}`;
             const baseClient = this.#client(targetInstance);
+            const resolvedStunServers =
+                typeof this.#directStunServers === "function"
+                    ? this.#directStunServers()
+                    : this.#directStunServers;
             const effectiveClient =
                 this.#directEnabled && baseClient.directOffer !== undefined
                     ? new TuiDirectTerminalClient({
@@ -117,20 +128,20 @@ export class TuiControlTerminalPtyFactory {
                                       fromSeq: offerInput.fromSeq,
                                       generation: offerInput.generation,
                                       sdp: offerInput.sdp,
-                                      ...(this.#directStunServers === undefined
+                                      ...(resolvedStunServers === undefined
                                           ? {}
                                           : {
                                                 stunServers:
-                                                    this.#directStunServers,
+                                                    resolvedStunServers,
                                             }),
                                       ...(offerInput.takeover === undefined
                                           ? {}
                                           : { takeover: offerInput.takeover }),
                                       terminalId: offerInput.terminalId,
                                   }),
-                              ...(this.#directStunServers === undefined
+                              ...(resolvedStunServers === undefined
                                   ? {}
-                                  : { stunServers: this.#directStunServers }),
+                                  : { stunServers: resolvedStunServers }),
                               ...(this.#directWorkerExecutable === undefined
                                   ? {}
                                   : {
@@ -140,6 +151,15 @@ export class TuiControlTerminalPtyFactory {
                           }),
                           onLinkModeChange: (mode) =>
                               this.#setLinkMode(targetInstance, mode),
+                          ...(this.#directOnDirectError === undefined
+                              ? {}
+                              : {
+                                    onDirectError: (error) =>
+                                        this.#directOnDirectError?.(
+                                            targetInstance,
+                                            error,
+                                        ),
+                                }),
                           relay: baseClient,
                       })
                     : baseClient;

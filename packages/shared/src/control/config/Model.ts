@@ -599,6 +599,7 @@ export interface ConfigView {
     control: ControlGlobalConfig["control"];
     instances: ConfigInstanceView[];
     mcp: ControlGlobalConfig["mcp"];
+    network?: ControlNetworkConfig;
     restartControlRequired: boolean;
     web: ConfigWebView;
 }

@@ -229,6 +229,11 @@ export class TuiRuntime {
         if (dependencies.terminal === undefined) {
             this.#controlTerminalPty = new TuiControlTerminalPtyFactory({
                 client: (instance) => domains.terminalTransport(instance),
+                direct: {
+                    stunServers: () =>
+                        domains.config.state.view?.network
+                            ?.stunServers ?? [],
+                },
                 workspaceForInstance: (instance) =>
                     this.#requireInstanceHome(instance),
             });
