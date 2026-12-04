@@ -543,11 +543,20 @@ class WorkerTerminalProcess implements TerminalProcess {
             // localSeq contiguously by 1 so downstream attachments receive the
             // full screen reset frame without tripping a fatal sequence gap.
             this.#decoder.end();
+            const previousOffset = this.#localSeq - this.#lastSeq;
             this.#lastSeq = attached.snapshot.seq;
             this.#localSeq =
                 this.#localSeq === 0
                     ? attached.snapshot.seq + 1
                     : this.#localSeq + 1;
+            const nextOffset = this.#localSeq - this.#lastSeq;
+            if (nextOffset !== previousOffset) {
+                void this.#worker
+                    .directInvalidate?.({
+                        terminalId: this.#descriptor.terminalId,
+                    })
+                    .catch(() => undefined);
+            }
             this.#emitData(attached.snapshot.data, this.#localSeq);
         } else if (
             this.#descriptor.pty === false &&

@@ -64,3 +64,14 @@ pub fn direct_offer(manager: TerminalManager) -> Arc<dyn ControlHandler> {
         serialize(manager.direct_offer(parse_params::<TerminalDirectOfferInput>(request)?)?)
     })
 }
+
+pub fn direct_invalidate(manager: TerminalManager) -> Arc<dyn ControlHandler> {
+    control_handler(move |request| {
+        let params = request.params.as_object();
+        let terminal_id = params
+            .and_then(|obj| obj.get("terminalId"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        Ok(manager.direct_invalidate(terminal_id))
+    })
+}

@@ -120,6 +120,11 @@ impl TerminalManager {
         super::direct::accept_direct_offer(self, input)
     }
 
+    pub fn direct_invalidate(&self, terminal_id: &str) -> Value {
+        let closed = super::direct::invalidate_direct_sessions(terminal_id);
+        json!({ "closed": closed })
+    }
+
     pub fn open(&self, input: TerminalOpenInput) -> Result<TerminalDescriptor, RpcError> {
         validate_dimensions(input.cols, input.rows)?;
         resolve_cwd(

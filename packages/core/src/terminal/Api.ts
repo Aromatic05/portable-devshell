@@ -125,6 +125,9 @@ export interface WorkerTerminalPort {
         takeover?: boolean;
         terminalId: string;
     }): Promise<{ sdp: string }>;
+    directInvalidate?(input: {
+        terminalId: string;
+    }): Promise<{ closed: number }>;
     control?(input: {
         terminalId: string;
         generation: number;

@@ -56,6 +56,12 @@ export class WorkerTerminal implements WorkerTerminalPort {
         return await this.#request("terminal.directOffer", input);
     }
 
+    async directInvalidate(input: {
+        terminalId: string;
+    }): Promise<{ closed: number }> {
+        return await this.#request("terminal.directInvalidate", input);
+    }
+
     async control(input: {
         terminalId: string;
         generation: number;

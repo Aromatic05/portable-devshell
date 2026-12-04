@@ -191,6 +191,10 @@ pub fn register_control_handlers(
         "terminal.directOffer".to_string(),
         terminal::direct_offer(terminals.clone()),
     );
+    handlers.insert(
+        "terminal.directInvalidate".to_string(),
+        terminal::direct_invalidate(terminals.clone()),
+    );
     handlers.insert("terminal.list".to_string(), terminal::list(terminals));
     handlers.insert(
         "worker.handshake".to_string(),

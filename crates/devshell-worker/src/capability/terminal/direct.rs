@@ -6,9 +6,9 @@
 //! serves the standard `Endpoint` / `FrameProtocol` / `Envelope` / `StreamPacket`
 //! `terminal.attach` protocol scoped strictly to that authorized terminal.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -471,6 +471,7 @@ fn serve_direct_channel(
     }
 
     let sender = handle.sender();
+    let reg_id = register_direct_sender(&scope.terminal_id, sender.clone());
     let framed = Arc::new(FramedDirectLink::new(sender));
     let mut frame_decoder = FrameDecoder::new();
     let mut decoder = EnvelopeDecoder::default();
@@ -703,6 +704,7 @@ fn serve_direct_channel(
     }
 
     stop.store(true, Ordering::Release);
+    unregister_direct_sender(&scope.terminal_id, reg_id);
     flow.close();
     framed.close();
     if let Ok(mut guard) = sub_closer.lock() {
@@ -1324,4 +1326,48 @@ mod tests {
         }
         writer.join().unwrap();
     }
+}
+
+static ACTIVE_DIRECT_SENDERS: OnceLock<Mutex<HashMap<String, Vec<(u64, DirectChannelSender)>>>> =
+    OnceLock::new();
+static NEXT_DIRECT_REGISTRATION_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
+fn active_direct_registry() -> &'static Mutex<HashMap<String, Vec<(u64, DirectChannelSender)>>> {
+    ACTIVE_DIRECT_SENDERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_direct_sender(terminal_id: &str, sender: DirectChannelSender) -> u64 {
+    let id = NEXT_DIRECT_REGISTRATION_ID.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut guard) = active_direct_registry().lock() {
+        guard
+            .entry(terminal_id.to_string())
+            .or_default()
+            .push((id, sender));
+    }
+    id
+}
+
+fn unregister_direct_sender(terminal_id: &str, id: u64) {
+    if let Ok(mut guard) = active_direct_registry().lock() {
+        if let Some(entries) = guard.get_mut(terminal_id) {
+            entries.retain(|(entry_id, _)| *entry_id != id);
+            if entries.is_empty() {
+                guard.remove(terminal_id);
+            }
+        }
+    }
+}
+
+pub fn invalidate_direct_sessions(terminal_id: &str) -> usize {
+    let senders = active_direct_registry()
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.remove(terminal_id))
+        .unwrap_or_default();
+    let count = senders.len();
+    for (_, sender) in senders {
+        sender.close();
+    }
+    count
 }
