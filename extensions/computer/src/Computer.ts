@@ -440,7 +440,14 @@ export class ComputerRuntime {
             },
             signal === undefined ? {} : { signal },
         );
-        session.addWebRtcViewer(args.viewerId);
+        const sessionId =
+            typeof reply === "object" &&
+            reply !== null &&
+            !Array.isArray(reply) &&
+            typeof (reply as { sessionId?: unknown }).sessionId === "number"
+                ? (reply as { sessionId: number }).sessionId
+                : undefined;
+        session.addWebRtcViewer(args.viewerId, sessionId);
         return reply;
     }
 

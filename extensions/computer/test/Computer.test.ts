@@ -645,7 +645,7 @@ describe("Computer extension code.objects and CLI run JS sandbox", () => {
             { peer: "web", signal },
         );
         assert.deepEqual(capturedOfferArgs?.stunServers, ["stun:stun.example.internal:3478"]);
-        assert.deepEqual(capturedOfferArgs?.advertiseIps, ["10.10.20.100:17890"]);
+        assert.equal(capturedOfferArgs?.advertiseIps, undefined);
 
         const statusWithWebRtc = (await routeHandler(
             { payload: { instance: "niri-box", op: "status" } },

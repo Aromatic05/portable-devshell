@@ -94,8 +94,8 @@ impl WebRtcHub {
         advertise_ips: &[String],
         stun_servers: &[String],
         on_activity: Arc<dyn Fn() + Send + Sync>,
-        on_viewer_closed: Arc<dyn Fn(String) + Send + Sync>,
-    ) -> Result<String, String> {
+        on_viewer_closed: Arc<dyn Fn(String, u64) + Send + Sync>,
+    ) -> Result<(String, u64), String> {
         self.close_viewer(&viewer_id).await;
         {
             let guard = self.viewers.lock().await;
@@ -167,7 +167,7 @@ impl WebRtcHub {
                     guard.remove(&viewer_id_task);
                 }
             }
-            on_viewer_closed(viewer_id_task);
+            on_viewer_closed(viewer_id_task, session_id);
             on_done_notify();
         });
 
@@ -180,7 +180,7 @@ impl WebRtcHub {
             },
         );
 
-        Ok(answer_sdp)
+        Ok((answer_sdp, session_id))
     }
 }
 
@@ -596,14 +596,14 @@ mod tests {
         let client_cid = change.add_channel("frames".to_string());
         let (offer, pending) = change.apply().unwrap();
 
-        let answer_sdp = hub
+        let (answer_sdp, _session_id) = hub
             .accept_offer(
                 "viewer-1".to_string(),
                 &offer.to_sdp_string(),
                 &[],
                 &[],
                 Arc::new(|| {}),
-                Arc::new(|_| {}),
+                Arc::new(|_, _| {}),
             )
             .await
             .unwrap();

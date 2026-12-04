@@ -466,7 +466,6 @@ export async function activate(context: ExtensionContext): Promise<void> {
             return await computer.webrtcOffer(
                 instance,
                 {
-                    advertiseIps: trusted.advertiseIps,
                     sdp: requireString(body.sdp, "sdp"),
                     stunServers: trusted.stunServers,
                     viewerId: requireString(body.viewerId, "viewerId"),

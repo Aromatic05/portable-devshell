@@ -26,6 +26,7 @@ interface Reply {
     event?: "desktop_changed" | "window_changed" | "webrtc_viewer_closed";
     revision?: number;
     activeWindowId?: string;
+    sessionId?: number;
     viewerId?: string;
 }
 
@@ -59,7 +60,7 @@ export class ComputerSession {
     #frameSequence = 0;
     #frame?: { sequence: number; bytes: Uint8Array };
     #viewers = 0;
-    readonly #webrtcViewers = new Set<string>();
+    readonly #webrtcViewers = new Map<string, number | undefined>();
     #cast: Promise<ExtensionJsonValue> = Promise.resolve(null);
     #castActive = false;
     #castAcked = false;
@@ -98,11 +99,17 @@ export class ComputerSession {
         return this.#viewers + this.#webrtcViewers.size;
     }
 
-    addWebRtcViewer(viewerId: string): void {
-        if (!this.#closed) this.#webrtcViewers.add(viewerId);
+    addWebRtcViewer(viewerId: string, sessionId?: number): void {
+        if (!this.#closed) this.#webrtcViewers.set(viewerId, sessionId);
     }
 
-    removeWebRtcViewer(viewerId: string): void {
+    removeWebRtcViewer(viewerId: string, sessionId?: number): void {
+        if (
+            sessionId !== undefined &&
+            this.#webrtcViewers.get(viewerId) !== sessionId
+        ) {
+            return;
+        }
         this.#webrtcViewers.delete(viewerId);
     }
 
@@ -354,7 +361,12 @@ export class ComputerSession {
                     reply.event === "webrtc_viewer_closed" &&
                     typeof reply.viewerId === "string"
                 ) {
-                    this.removeWebRtcViewer(reply.viewerId);
+                    this.removeWebRtcViewer(
+                        reply.viewerId,
+                        typeof reply.sessionId === "number"
+                            ? reply.sessionId
+                            : undefined,
+                    );
                     continue;
                 }
                 if (reply.event === "desktop_changed" || reply.event === "window_changed") {
