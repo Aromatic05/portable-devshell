@@ -267,7 +267,7 @@ export class ControlServer {
             routes: this.#routes,
         });
         this.#transport.setExternalForwarder({
-            canReach: (host) => this.#workerEndpoints.has(host),
+            canReach: (host) => this.#workerEndpoints.get(host)?.connected === true,
             forward: (envelope) =>
                 this.#forwardAcrossEndpoints(envelope, this.#transport, true),
         });
@@ -482,10 +482,17 @@ export class ControlServer {
         // Star-topology switch: hook this Worker Endpoint once into the central
         // Control Envelope forwarder (O(N) wiring instead of O(N^2) pairwise routes).
         endpoint.setExternalForwarder({
-            canReach: (host) =>
-                host !== workerHost &&
-                (this.#workerEndpoints.has(host) ||
-                    this.#peer.node(host) !== undefined),
+            canReach: (host) => {
+                if (host === workerHost) return false;
+                const destWorker = this.#workerEndpoints.get(host);
+                if (destWorker !== undefined) return destWorker.connected;
+                const node = this.#peer.node(host);
+                return (
+                    node !== undefined &&
+                    node.kind !== "worker" &&
+                    node.isOnline?.() !== false
+                );
+            },
             forward: (envelope) =>
                 this.#forwardAcrossEndpoints(envelope, endpoint, false),
         });
@@ -603,13 +610,25 @@ export class ControlServer {
         alreadyAuthorized: boolean,
     ): Promise<"forwarded" | "denied" | "unroutable"> {
         const destWorker = this.#workerEndpoints.get(envelope.dest.host);
-        const target =
-            destWorker !== undefined && destWorker !== sourceEndpoint
-                ? destWorker
-                : sourceEndpoint !== this.#transport &&
-                    this.#peer.node(envelope.dest.host) !== undefined
-                  ? this.#transport
-                  : undefined;
+        let target: Endpoint | ControlTransportServer | undefined;
+        if (destWorker !== undefined) {
+            // Destination is a registered Worker host: deliver only to that
+            // Worker's connected Endpoint, never looping back to sourceEndpoint
+            // or misrouting a Worker host to the client transport server.
+            target =
+                destWorker !== sourceEndpoint && destWorker.connected
+                    ? destWorker
+                    : undefined;
+        } else if (sourceEndpoint !== this.#transport) {
+            const destNode = this.#peer.node(envelope.dest.host);
+            if (
+                destNode !== undefined &&
+                destNode.kind !== "worker" &&
+                destNode.isOnline?.() !== false
+            ) {
+                target = this.#transport;
+            }
+        }
         if (target === undefined) return "unroutable";
         if (!alreadyAuthorized) {
             const decision = await this.#peer.authorizeGatewayForward(
@@ -626,8 +645,12 @@ export class ControlServer {
             );
             if (!decision.allowed) return "denied";
         }
-        await target.forwardEnvelope(envelope);
-        return "forwarded";
+        try {
+            await target.forwardEnvelope(envelope);
+            return "forwarded";
+        } catch {
+            return "unroutable";
+        }
     }
 
     async stop(): Promise<void> {

@@ -430,14 +430,60 @@ export class Route {
 
     /**
      * Dispatches a raw Envelope from another bridged Endpoint into this Route.
-     * Schedules delivery on a microtask to preserve non-blocking send semantics
-     * (matching physical Channels so stream.open() never deadlocks with remote onOpen).
+     * Enforces single-hop termination: forwarded envelopes only deliver to local
+     * ports, directly attached peers, or this Route's gateway, never re-entering
+     * external routes or forwarders. Local port callbacks run on a microtask so
+     * stream.open() cannot deadlock with an in-process onOpen handler; wire sends
+     * propagate errors directly to the caller.
      */
     forwardEnvelope(envelope: Envelope): Promise<void> {
-        queueMicrotask(() => {
-            void this.#dispatch(envelope).catch(() => undefined);
-        });
-        return Promise.resolve();
+        if (envelope.dest.host === "*") {
+            return Promise.reject(
+                new Error(
+                    "External envelope forwarding does not permit wildcard destinations.",
+                ),
+            );
+        }
+        const exact = this.#ports
+            .get(envelope.dest.host)
+            ?.get(envelope.dest.port);
+        if (exact !== undefined) {
+            queueMicrotask(() => {
+                void exact
+                    .receive(envelope.packet, envelope.source, envelope.dest)
+                    .catch(() => undefined);
+            });
+            return Promise.resolve();
+        }
+        const peer = this.#activePeerFor(
+            envelope.dest.host,
+            envelope.dest.port,
+            isPeerLivenessPing(envelope),
+        );
+        if (peer !== undefined) {
+            return peer.send(envelope);
+        }
+        if (this.#gateway !== undefined) {
+            return this.#gateway.send(envelope);
+        }
+        const fallback = this.#ports.get("*")?.get(envelope.dest.port);
+        if (fallback !== undefined) {
+            queueMicrotask(() => {
+                void fallback
+                    .receive(envelope.packet, envelope.source, envelope.dest)
+                    .catch(() => undefined);
+            });
+            return Promise.resolve();
+        }
+        return Promise.reject(
+            new Error(
+                "No route for " +
+                    envelope.dest.host +
+                    ":" +
+                    envelope.dest.port +
+                    ".",
+            ),
+        );
     }
 
     onUnreachable(
@@ -713,7 +759,11 @@ export class Route {
             await external(envelope);
             return;
         }
-        if (this.#externalForwarder !== undefined) {
+        if (
+            this.#externalForwarder !== undefined &&
+            (this.#externalForwarder.canReach === undefined ||
+                this.#externalForwarder.canReach(envelope.dest.host))
+        ) {
             if (incoming !== undefined && this.#authorizeForward !== undefined) {
                 const allowed = await this.#authorizeForward(envelope);
                 if (!allowed) {

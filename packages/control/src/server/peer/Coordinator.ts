@@ -527,6 +527,28 @@ export class PeerCoordinator {
             });
             return { allowed: false, reason };
         }
+        // 0. Both endpoints must be registered and currently online.
+        const sourceNode = this.#nodes.get(sourceHost);
+        const destNode = this.#nodes.get(destHost);
+        if (
+            sourceNode === undefined ||
+            sourceNode.isOnline?.() === false ||
+            destNode === undefined ||
+            destNode.isOnline?.() === false
+        ) {
+            const reason =
+                sourceNode === undefined || sourceNode.isOnline?.() === false
+                    ? `Host ${sourceHost} is offline or not registered.`
+                    : `Host ${destHost} is offline.`;
+            this.#recordAudit({
+                event: "peer.gateway.denied",
+                initiatorHost: sourceHost,
+                targetHost: destHost,
+                ports: [destPort],
+                reason,
+            });
+            return { allowed: false, reason };
+        }
         // 1. If an active grant already covers (sourceHost <-> destHost, destPort), allow.
         for (const record of this.#grants.values()) {
             if (record.status !== "active") continue;
@@ -546,24 +568,8 @@ export class PeerCoordinator {
             }
         }
         // 2. Otherwise evaluate policy dynamically for initial gateway fallback before upgrade.
-        const effectiveInitiatorHost = options?.isReply ? destHost : sourceHost;
-        const effectiveTargetHost = options?.isReply ? sourceHost : destHost;
-        const initiator = this.#nodes.get(effectiveInitiatorHost);
-        const target = this.#nodes.get(effectiveTargetHost);
-        if (initiator === undefined || target === undefined) {
-            const reason =
-                initiator === undefined
-                    ? `Host ${effectiveInitiatorHost} is not registered.`
-                    : `Host ${effectiveTargetHost} is offline.`;
-            this.#recordAudit({
-                event: "peer.gateway.denied",
-                initiatorHost: sourceHost,
-                targetHost: destHost,
-                ports: [destPort],
-                reason,
-            });
-            return { allowed: false, reason };
-        }
+        const initiator = options?.isReply ? destNode : sourceNode;
+        const target = options?.isReply ? sourceNode : destNode;
         const decision = await this.#policy({
             initiator,
             target,

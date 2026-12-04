@@ -611,4 +611,110 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         epA.close();
         epB.close();
     });
+
+    it("prevents cross-endpoint forwarding loops, enforces target online checks, and propagates forwardEnvelope errors", async () => {
+        const coordinator = new PeerCoordinator();
+        let workerOnline = false;
+        coordinator.registerNode({
+            host: "tui-1",
+            kind: "tui",
+            capabilities: ["peer_direct"],
+        });
+        coordinator.registerNode({
+            host: "alpha-worker",
+            kind: "worker",
+            instance: "alpha",
+            capabilities: ["peer_direct"],
+            isOnline: () => workerOnline,
+            acceptOffer: async () => ({ answerSdp: "ans-1" }),
+        });
+
+        // 1. Offline target must be denied by authorizeGatewayForward (both dynamic and active-grant paths).
+        const offlineDyn = await coordinator.authorizeGatewayForward(
+            "tui-1",
+            "alpha-worker",
+            "terminal",
+        );
+        assert.equal(offlineDyn.allowed, false);
+        assert.match(offlineDyn.reason ?? "", /offline/i);
+
+        workerOnline = true;
+        await coordinator.exchangeOffer({
+            initiatorHost: "tui-1",
+            targetHost: "alpha-worker",
+            allowedPorts: ["terminal"],
+            offerSdp: "offer-1",
+        });
+        workerOnline = false;
+        const offlineGrant = await coordinator.authorizeGatewayForward(
+            "tui-1",
+            "alpha-worker",
+            "terminal",
+        );
+        assert.equal(offlineGrant.allowed, false);
+        assert.match(offlineGrant.reason ?? "", /offline/i);
+
+        // 2. forwardEnvelope enforces single-hop termination (never re-enters externalForwarder)
+        //    and rejects when undeliverable instead of silently swallowing errors.
+        const isolated = new Endpoint({ host: "alpha" });
+        let forwarderCalls = 0;
+        isolated.setExternalForwarder({
+            canReach: () => true,
+            forward: async () => {
+                forwarderCalls += 1;
+                return "forwarded";
+            },
+        });
+        await assert.rejects(
+            () =>
+                isolated.forwardEnvelope({
+                    source: { host: "tui-1", port: "terminal" },
+                    dest: { host: "alpha-worker", port: "terminal" },
+                    packet: {
+                        protocol: "rpc",
+                        type: "request",
+                        id: "r-offline",
+                        method: "ping",
+                    },
+                }),
+            /No route for alpha-worker:terminal/i,
+        );
+        assert.equal(
+            forwarderCalls,
+            0,
+            "forwardEnvelope must never bounce back into externalForwarder",
+        );
+        isolated.close();
+
+        // 3. When externalForwarder.canReach(workerHost) is false, Route.#dispatch routes
+        //    directly to #gateway instead of bouncing into #externalForwarder.
+        let forwardCalls = 0;
+        const epWithExternal = new Endpoint({ host: "alpha" });
+        epWithExternal.setExternalForwarder({
+            canReach: (host) => host !== "alpha-worker",
+            forward: async () => {
+                forwardCalls += 1;
+                return "forwarded";
+            },
+        });
+        await assert.rejects(
+            () =>
+                epWithExternal.bind("terminal").send(
+                    { host: "alpha-worker", port: "terminal" },
+                    {
+                        protocol: "rpc",
+                        type: "request",
+                        id: "r-local",
+                        method: "ping",
+                    },
+                ),
+            /No route for alpha-worker:terminal/i,
+        );
+        assert.equal(
+            forwardCalls,
+            0,
+            "externalForwarder must not be invoked when canReach(dest.host) is false",
+        );
+        epWithExternal.close();
+    });
 });
