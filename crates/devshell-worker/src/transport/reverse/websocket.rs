@@ -5,10 +5,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use reqwest::header::AUTHORIZATION;
+use rustls::{ClientConnection, StreamOwned};
+use rustls_pki_types::ServerName;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
 use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Connector, Error as WebSocketError, Message, WebSocket, client_tls, client_tls_with_config};
+use tungstenite::{Error as WebSocketError, Message, WebSocket, client, client_tls};
 use url::Url;
 
 use crate::daemon::log::append_log;
@@ -211,7 +213,21 @@ impl ReverseConnector {
         )?;
         let result = if let Some((_, spki_sha256)) = direct_info {
             let tls_config = build_pinned_tls_config(spki_sha256)?;
-            client_tls_with_config(request, stream, None, Some(Connector::Rustls(tls_config)))
+            // Wrap with rustls directly instead of tungstenite::client_tls_with_config,
+            // because tungstenite passes bracketed IPv6 hosts ("[fd00::1]") into
+            // ServerName::try_from() which rejects square brackets with InvalidDnsName.
+            let server_name_host = endpoint
+                .host_str()
+                .unwrap_or("devshell-reverse-direct.local")
+                .trim_start_matches('[')
+                .trim_end_matches(']');
+            let server_name = ServerName::try_from(server_name_host.to_string())
+                .or_else(|_| ServerName::try_from("devshell-reverse-direct.local".to_string()))
+                .map_err(|error| format!("invalid direct TLS server name: {error}"))?;
+            let conn = ClientConnection::new(tls_config, server_name)
+                .map_err(|error| format!("failed to init direct TLS client: {error}"))?;
+            let tls_stream = MaybeTlsStream::Rustls(StreamOwned::new(conn, stream));
+            client(request, tls_stream)
                 .map_err(|error| format!("failed to connect direct reverse websocket: {error}"))
         } else {
             client_tls(request, stream)
@@ -530,9 +546,19 @@ impl ReverseConnector {
                     url: &winner.candidate.url,
                 },
             );
-            let Ok((mut socket, protocol)) = connect_result else {
-                candidate_bridge.close();
-                return;
+            let (mut socket, protocol) = match connect_result {
+                Ok(pair) => pair,
+                Err(error) => {
+                    let _ = append_log(
+                        &connector.paths,
+                        &format!(
+                            "reverse direct upgrade connect failed url={}: {error}",
+                            winner.candidate.url
+                        ),
+                    );
+                    candidate_bridge.close();
+                    return;
+                }
             };
             let acknowledged = protocol.acknowledged();
             let mut sent_through = 0_u64;
