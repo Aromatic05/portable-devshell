@@ -12,8 +12,11 @@ import {
     controlRemoteRpcPath,
     controlWebBasePath,
     type ControlConfig,
+    type ControlNetworkConfig,
     type ControlWebAuthConfig,
 } from "@portable-devshell/shared";
+
+const DEFAULT_WEBRTC_STUN_SERVERS = ["stun:stun.cloudflare.com:3478"] as const;
 
 import type { ExtensionRuntime } from "../../extension/Api.js";
 import { toMcpOAuthApprovalConfig } from "../mcp/Runtime.js";
@@ -43,6 +46,7 @@ export interface ControlWebTransportPort {
 export interface ControlWebRuntimeOptions {
     config: ControlConfig;
     extensions: ExtensionRuntime;
+    homeDirectory?: string;
     http: ControlHttpServer;
     mcp: ControlWebMcpPort;
     oauthDirectory: string;
@@ -57,6 +61,7 @@ interface WebRuntimeGeneration {
 export class ControlWebRuntime {
     #auth: ControlWebAuthConfig;
     readonly #extensions: ExtensionRuntime;
+    readonly #homeDirectory?: string;
     readonly #http: ControlHttpServer;
     #mcpSharesListener: boolean;
     #enabled: boolean;
@@ -65,15 +70,18 @@ export class ControlWebRuntime {
     #host?: HttpHost;
     #listener?: ControlWebSocketListener;
     readonly #mcp: ControlWebMcpPort;
+    #network?: ControlNetworkConfig;
     readonly #oauthDirectory: string;
     #publicBaseUrl?: string;
     #trustProxy: boolean;
 
     constructor(options: ControlWebRuntimeOptions) {
         this.#extensions = options.extensions;
+        this.#homeDirectory = options.homeDirectory;
         this.#http = options.http;
         this.#mcpSharesListener = options.config.mcp.enabled && sameEndpoint(options.config.mcp, options.config.web);
         this.#mcp = options.mcp;
+        this.#network = options.config.network;
         this.#oauthDirectory = options.oauthDirectory;
         this.#auth = options.config.web.auth;
         this.#enabled = options.config.web.enabled;
@@ -244,6 +252,18 @@ export class ControlWebRuntime {
                         loginPath: `${basePath}/`,
                     }).install(host, webSessions),
                 sessions,
+                webrtc: {
+                    enabled: this.#network?.direct !== false,
+                    excludeInterfaces: this.#network?.excludeInterfaces ?? [],
+                    ...(this.#homeDirectory === undefined
+                        ? {}
+                        : { homeDirectory: this.#homeDirectory }),
+                    includeInterfaces: this.#network?.includeInterfaces ?? [],
+                    stunServers:
+                        (this.#network?.stunServers.length ?? 0) > 0
+                            ? [...this.#network!.stunServers]
+                            : [...DEFAULT_WEBRTC_STUN_SERVERS],
+                },
             }),
         };
     }
@@ -322,6 +342,7 @@ export class ControlWebRuntime {
         this.#mcpSharesListener = config.mcp.enabled && sameEndpoint(config.mcp, config.web);
         this.#auth = config.web.auth;
         this.#enabled = config.web.enabled;
+        this.#network = config.network;
         this.#publicBaseUrl = config.web.enabled
             ? config.web.publicBaseUrl
             : undefined;
@@ -338,6 +359,7 @@ export class ControlWebRuntime {
         this.#mcpSharesListener = config.mcp.enabled && sameEndpoint(config.mcp, config.web);
         this.#auth = config.web.auth;
         this.#enabled = config.web.enabled;
+        this.#network = config.network;
         this.#publicBaseUrl = config.web.enabled
             ? config.web.publicBaseUrl
             : undefined;

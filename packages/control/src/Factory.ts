@@ -411,6 +411,9 @@ export class ControlFactory {
                 http,
                 config: options.config.require(),
                 extensions,
+                ...(options.homeDirectory === undefined
+                    ? {}
+                    : { homeDirectory: options.homeDirectory }),
                 mcp,
                 oauthDirectory: join(controlPaths.oauthDir, "web"),
             });
