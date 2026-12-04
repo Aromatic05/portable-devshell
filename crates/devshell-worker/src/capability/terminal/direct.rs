@@ -538,11 +538,15 @@ fn serve_direct_channel(
                             }
 
                             let worker_from_seq = scope.to_worker_seq(req_from_seq);
+                            // When resuming mid-session (req_from_seq > 0), request a VT100
+                            // snapshot so cross-link cutover starts on a guaranteed UTF-8
+                            // character boundary and resyncs terminal state.
+                            let want_restore = req_from_seq > 0;
                             let attached = match manager.attach(TerminalAttachInput {
                                 terminal_id: scope.terminal_id.clone(),
                                 generation: scope.generation,
                                 from_seq: worker_from_seq,
-                                restore: false,
+                                restore: want_restore,
                             }) {
                                 Ok(res) => res,
                                 Err(err) => {
@@ -641,23 +645,6 @@ fn serve_direct_channel(
                             }
 
                             // Migrate & renew humanControl lease when takeover=true.
-                            // During Make-Before-Break cutover, Relay releases its lease right after
-                            // receiving `seed`, so retry briefly before failing.
-                            if req_takeover {
-                                let ctrl_manager = manager.clone();
-                                let ctrl_scope = scope.clone();
-                                let ctrl_holder = Arc::clone(&active_controller);
-                                let ctrl_stop = Arc::clone(&stop);
-                                std::thread::spawn(move || {
-                                    acquire_and_renew_control_lease(
-                                        ctrl_manager,
-                                        ctrl_scope,
-                                        ctrl_holder,
-                                        ctrl_stop,
-                                    );
-                                });
-                            }
-
                             // Spawn live Process Host output forwarder directly over DataChannel.
                             let sub_manager = manager.clone();
                             let sub_out = Arc::clone(&out);
@@ -734,45 +721,12 @@ fn serve_direct_channel(
     handle.close();
 }
 
-fn acquire_and_renew_control_lease(
-    manager: TerminalManager,
-    scope: AuthorizedDirectScope,
-    holder: Arc<Mutex<Option<String>>>,
-    stop: Arc<AtomicBool>,
-) {
-    let acquire_deadline = Instant::now() + CONTROL_ACQUIRE_RETRY_WINDOW;
-    while !stop.load(Ordering::Acquire) {
-        if holder.lock().ok().is_some_and(|g| g.is_some()) {
-            break;
-        }
-        match manager.control(TerminalControlInput {
-            terminal_id: scope.terminal_id.clone(),
-            generation: scope.generation,
-            controller: None,
-            renew: false,
-        }) {
-            Ok(val) => {
-                if let Some(ctrl) = val["controller"].as_str() {
-                    if let Ok(mut guard) = holder.lock() {
-                        *guard = Some(ctrl.to_string());
-                    }
-                }
-                break;
-            }
-            Err(_) if Instant::now() < acquire_deadline => {
-                std::thread::sleep(CONTROL_ACQUIRE_RETRY_STEP);
-            }
-            Err(_) => return,
-        }
-    }
-    renew_control_lease_loop(manager, scope, holder, stop);
-}
-
 fn renew_control_lease_loop(
     manager: TerminalManager,
     scope: AuthorizedDirectScope,
     holder: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
+    out: Arc<DirectStreamOut>,
 ) {
     let mut last_renew = Instant::now();
     while !stop.load(Ordering::Acquire) {
@@ -800,6 +754,12 @@ fn renew_control_lease_loop(
             if let Ok(mut guard) = holder.lock() {
                 *guard = None;
             }
+            out.send_cancel(
+                "terminal.controlLost",
+                "Direct terminal control lease renewal failed.",
+                &stop,
+            );
+            out.close_channel();
             return;
         }
     }
@@ -808,7 +768,7 @@ fn renew_control_lease_loop(
 fn handle_client_stream_command(
     manager: &TerminalManager,
     scope: &AuthorizedDirectScope,
-    out: &DirectStreamOut,
+    out: &Arc<DirectStreamOut>,
     msg: &Value,
     active_controller: &Arc<Mutex<Option<String>>>,
     flow: &DirectFlowControl,
@@ -915,15 +875,47 @@ fn handle_client_stream_command(
                 return;
             }
             if takeover && !scope.allow_takeover {
+                if let Ok(attached) = manager.attach(TerminalAttachInput {
+                    terminal_id: scope.terminal_id.clone(),
+                    generation: scope.generation,
+                    from_seq: 0,
+                    restore: false,
+                }) {
+                    let _ = out.send_data(
+                        json!({
+                            "name": "controlChanged",
+                            "payload": {
+                                "clientSeq": client_seq,
+                                "error": "Takeover is not authorized for this direct terminal session.",
+                                "humanControl": attached.session.human_control,
+                                "session": descriptor_to_session_json(&attached.session, scope),
+                            }
+                        }),
+                        stop,
+                    );
+                }
                 return;
             }
             let result = if takeover {
-                manager.control(TerminalControlInput {
-                    terminal_id: scope.terminal_id.clone(),
-                    generation: scope.generation,
-                    controller: None,
-                    renew: false,
-                })
+                let acquire_deadline = Instant::now() + CONTROL_ACQUIRE_RETRY_WINDOW;
+                loop {
+                    match manager.control(TerminalControlInput {
+                        terminal_id: scope.terminal_id.clone(),
+                        generation: scope.generation,
+                        controller: None,
+                        renew: false,
+                    }) {
+                        Ok(val) => break Ok(val),
+                        Err(err)
+                            if !stop.load(Ordering::Acquire)
+                                && Instant::now() < acquire_deadline =>
+                        {
+                            let _ = err;
+                            std::thread::sleep(CONTROL_ACQUIRE_RETRY_STEP);
+                        }
+                        Err(err) => break Err(err),
+                    }
+                }
             } else if let Some(ctrl) = active_controller.lock().ok().and_then(|mut g| g.take()) {
                 manager.control(TerminalControlInput {
                     terminal_id: scope.terminal_id.clone(),
@@ -932,6 +924,24 @@ fn handle_client_stream_command(
                     renew: false,
                 })
             } else {
+                if let Ok(attached) = manager.attach(TerminalAttachInput {
+                    terminal_id: scope.terminal_id.clone(),
+                    generation: scope.generation,
+                    from_seq: 0,
+                    restore: false,
+                }) {
+                    let _ = out.send_data(
+                        json!({
+                            "name": "controlChanged",
+                            "payload": {
+                                "clientSeq": client_seq,
+                                "humanControl": attached.session.human_control,
+                                "session": descriptor_to_session_json(&attached.session, scope),
+                            }
+                        }),
+                        stop,
+                    );
+                }
                 return;
             };
             match result {
@@ -945,12 +955,14 @@ fn handle_client_stream_command(
                             let renew_scope = scope.clone();
                             let renew_holder = Arc::clone(active_controller);
                             let renew_stop = Arc::clone(stop);
+                            let renew_out = Arc::clone(out);
                             std::thread::spawn(move || {
                                 renew_control_lease_loop(
                                     renew_manager,
                                     renew_scope,
                                     renew_holder,
                                     renew_stop,
+                                    renew_out,
                                 );
                             });
                         }

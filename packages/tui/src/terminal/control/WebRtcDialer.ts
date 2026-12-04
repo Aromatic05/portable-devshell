@@ -264,18 +264,30 @@ export function createTuiWebRtcDialer(
                 ),
             );
             const openChannel = await openPromise;
-            input.signal.removeEventListener("abort", onAbort);
-
             endpoint = new Endpoint({
                 connectChannel: async () => openChannel,
             });
             const transport = createTerminalTransport(endpoint, options.instance);
-            const attachment = await transport.attach({
-                fromSeq: input.fromSeq,
-                generation: input.generation,
-                takeover: input.takeover,
-                terminalId: input.terminalId,
-            });
+            const attachment = await Promise.race([
+                transport.attach({
+                    fromSeq: input.fromSeq,
+                    generation: input.generation,
+                    takeover: input.takeover,
+                    terminalId: input.terminalId,
+                }),
+                new Promise<never>((_resolve, reject) => {
+                    if (input.signal.aborted) {
+                        reject(new Error("TUI WebRTC attach aborted."));
+                        return;
+                    }
+                    input.signal.addEventListener(
+                        "abort",
+                        () => reject(new Error("TUI WebRTC attach aborted.")),
+                        { once: true },
+                    );
+                }),
+            ]);
+            input.signal.removeEventListener("abort", onAbort);
 
             return {
                 ack: (identity, throughSeq) => attachment.ack(identity, throughSeq),

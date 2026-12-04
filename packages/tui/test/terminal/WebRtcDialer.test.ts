@@ -99,6 +99,16 @@ test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/in
                                     },
                                 });
                             }
+                            if (record.name === "control") {
+                                void incoming.send({
+                                    name: "controlChanged",
+                                    payload: {
+                                        clientSeq: record.payload?.clientSeq ?? 0,
+                                        humanControl: true,
+                                        session: { ...sampleSession, humanControl: true },
+                                    },
+                                });
+                            }
                         });
                         await incoming.send({
                             name: "seed",
@@ -161,9 +171,20 @@ test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/in
 
     const first = await attachment.next();
     assert.equal(first.kind, "seed");
-    const second = await attachment.next();
-    assert.equal(second.kind, "output");
-    assert.equal(second.frame.data, "webrtc-direct-ok\r\n");
+    let seenOutput = false;
+    let seenControl = false;
+    for (let i = 0; i < 2; i += 1) {
+        const nextMsg = await attachment.next();
+        if (nextMsg.kind === "output") {
+            assert.equal(nextMsg.frame.data, "webrtc-direct-ok\r\n");
+            seenOutput = true;
+        } else if (nextMsg.kind === "controlChanged") {
+            assert.equal(nextMsg.humanControl, true);
+            seenControl = true;
+        }
+    }
+    assert.equal(seenOutput, true);
+    assert.equal(seenControl, true);
     assert.equal(relayClosed, true, "relay attachment must close after real WebRTC direct promotion");
     assert.deepEqual(modes, ["relay", "direct"]);
 
@@ -226,6 +247,22 @@ test("TuiControlTerminalPtyFactory auto-upgrades via directOffer and updates lin
                         const streamServer = new Stream(ep.bind("terminal"));
                         streamServer.onOpen(async (incoming, name) => {
                             if (name !== "attach") return;
+                            incoming.onData((msg) => {
+                                const record = msg as {
+                                    name?: string;
+                                    payload?: { clientSeq?: number };
+                                };
+                                if (record.name === "control") {
+                                    void incoming.send({
+                                        name: "controlChanged",
+                                        payload: {
+                                            clientSeq: record.payload?.clientSeq ?? 0,
+                                            humanControl: true,
+                                            session: { ...sampleSession, humanControl: true },
+                                        },
+                                    });
+                                }
+                            });
                             await incoming.send({
                                 name: "seed",
                                 payload: { session: sampleSession },

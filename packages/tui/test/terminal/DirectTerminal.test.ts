@@ -243,10 +243,10 @@ test("TuiDirectTerminalClient drains in-flight relay operation ACKs before closi
     });
 
     // Promote direct before relay ACK for clientSeq=7 arrives.
+    // Gate 1 holds promotion until relay drains clientSeq=7 ACK.
     releaseDirect();
     directStream.push({ frame: { data: "direct-out", seq: 1 }, kind: "output" });
-    const outMsg = await attachment.next();
-    assert.equal(outMsg.kind, "output");
+    await new Promise((r) => setTimeout(r, 20));
     assert.equal(relayStream.closed, false, "relay must stay open while clientSeq=7 ACK is pending");
 
     // Relay delivers the in-flight ACK -> forwarded to TUI and relay closes cleanly.
@@ -258,6 +258,79 @@ test("TuiDirectTerminalClient drains in-flight relay operation ACKs before closi
     const ackMsg = await attachment.next();
     assert.equal(ackMsg.kind, "inputAccepted");
     assert.equal(ackMsg.clientSeq, 7);
+    const outMsg = await attachment.next();
+    assert.equal(outMsg.kind, "output");
+    assert.equal(outMsg.frame.data, "direct-out");
     assert.equal(relayStream.closed, true, "relay must close once pending ACKs drain");
+    attachment.close();
+});
+
+test("TuiDirectTerminalClient preserves fallback snapshot and buffers writes during fallback", async () => {
+    const firstRelay = new MockAttachment();
+    const fallbackRelay = new MockAttachment();
+    const directStream = new MockAttachment();
+    let releaseFallback!: () => void;
+    const fallbackGate = new Promise<void>((resolve) => {
+        releaseFallback = resolve;
+    });
+    let attachCount = 0;
+
+    const client = new TuiDirectTerminalClient({
+        dialDirect: async () => directStream,
+        relay: {
+            attach: async () => {
+                attachCount += 1;
+                if (attachCount === 1) return firstRelay;
+                await fallbackGate;
+                return fallbackRelay;
+            },
+            kill: async () => sampleSession,
+            open: async () => sampleSession,
+        },
+    });
+
+    const attachment = await client.attach({
+        fromSeq: 0,
+        generation: 1,
+        takeover: true,
+        terminalId: "term-1",
+    });
+
+    directStream.push({
+        kind: "seed",
+        session: sampleSession,
+        snapshot: { data: "init", seq: 1 },
+    });
+    const seedMsg = await attachment.next();
+    assert.equal(seedMsg.kind, "seed");
+
+    // Trigger fallback while fallback relay attach is still pending.
+    directStream.push({ error: new Error("ICE lost"), kind: "closed" });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Write during fallback must wait for fallback relay instead of failing on closed direct.
+    const writePromise = attachment.sendInput("after-drop\n", {
+        clientSeq: 9,
+        generation: 1,
+        terminalId: "term-1",
+        version: 1,
+    });
+
+    releaseFallback();
+    await writePromise;
+    assert.deepEqual(fallbackRelay.inputs, ["after-drop\n"]);
+
+    // Fallback relay emits a seed carrying a newer screen snapshot (seq=5).
+    // P1-03: Must be delivered as controlChanged with snapshot, never silently dropped.
+    fallbackRelay.push({
+        kind: "seed",
+        session: { ...sampleSession, latestSeq: 5, version: 2 },
+        snapshot: { data: "FULL_SCREEN_RESET", seq: 5 },
+    });
+    const resyncMsg = await attachment.next();
+    assert.equal(resyncMsg.kind, "controlChanged");
+    assert.equal(resyncMsg.snapshot?.seq, 5);
+    assert.equal(resyncMsg.snapshot?.data, "FULL_SCREEN_RESET");
+    assert.equal(resyncMsg.session.version, 2);
     attachment.close();
 });
