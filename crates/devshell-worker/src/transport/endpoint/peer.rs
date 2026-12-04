@@ -166,12 +166,6 @@ pub fn check_peer_inbound_scope(
     if is_peer_liveness_ping(envelope) {
         return Ok(());
     }
-    match &envelope.packet {
-        Packet::Rpc(RpcPacket::Error { .. }) | Packet::Stream(StreamPacket::Cancel { .. }) => {
-            return Ok(());
-        }
-        _ => {}
-    }
     if !scope.allows_port(&envelope.dest.port) {
         return Err(format!(
             "Peer grant {} does not permit port {}.",

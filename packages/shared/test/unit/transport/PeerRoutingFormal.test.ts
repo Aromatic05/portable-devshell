@@ -13,6 +13,7 @@ import {
 
 class MemoryChannel extends ChannelBase {
     #peer?: MemoryChannel;
+    blackhole = false;
 
     connect(peer: MemoryChannel): void {
         this.#peer = peer;
@@ -20,6 +21,7 @@ class MemoryChannel extends ChannelBase {
 
     async write(data: Uint8Array): Promise<void> {
         if (this.closed) throw new Error("Channel closed.");
+        if (this.blackhole) return;
         const copy = Uint8Array.from(data);
         queueMicrotask(() => {
             if (!this.#peer?.closed) this.#peer?.emitData(copy);
@@ -359,6 +361,82 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
         wCore.close();
         bootRpc.close();
         rogue.close();
+        tui.close();
+        worker.close();
+        control.close();
+    });
+
+    it("detects a blackholed direct peer via direct-pinned liveness ping even while Control Gateway stays healthy", async () => {
+        const control = new Endpoint({ host: "control" });
+        const [tuiGw, ctrlTui] = memoryChannelPair();
+        const [workerGw, ctrlWorker] = memoryChannelPair();
+        const acceptTui = control.accept(ctrlTui);
+        const acceptWorker = control.accept(ctrlWorker);
+
+        const tui = new Endpoint({ host: "tui-a", connectChannel: async () => tuiGw });
+        const worker = new Endpoint({ host: "worker-b", connectChannel: async () => workerGw });
+
+        const bootRpc = new Rpc(control.bind("bootstrap"));
+        bootRpc.handle("ready", () => ({ ok: true }));
+        const wBoot = new Rpc(await worker.connect("control", "bootstrap"));
+        await wBoot.request("ready", {});
+        wBoot.close();
+        await acceptWorker;
+
+        const wTerm = new Rpc(worker.bind("terminal"));
+        wTerm.handle("ping", () => ({ ok: true }));
+        const tuiTerm = new Rpc(await tui.connect("worker-b", "terminal"));
+        await acceptTui;
+        assert.deepEqual(await tuiTerm.request("ping", {}), { ok: true });
+
+        const grant: PeerGrant = {
+            grantId: "grant-liveness-1",
+            initiatorHost: "tui-a",
+            targetHost: "worker-b",
+            allowedPorts: ["terminal"],
+            expiresAt: Date.now() + 60_000,
+            sessionSecret: generatePeerNonce() + generatePeerNonce(),
+        };
+        const [directTui, directWorker] = memoryChannelPair();
+        const tuiMgr = new PeerLinkManager({
+            endpoint: tui,
+            pingIntervalMs: 25,
+            pingTimeoutMs: 60,
+        });
+        const workerMgr = new PeerLinkManager({
+            endpoint: worker,
+            pingIntervalMs: 0,
+        });
+
+        await Promise.all([
+            tuiMgr.attachVerifiedChannel(grant, directTui, "opener"),
+            workerMgr.attachVerifiedChannel(grant, directWorker, "acceptor"),
+        ]);
+        assert.equal(tuiMgr.status("worker-b").state, "active");
+
+        // Silently blackhole the direct channel while Gateway remains healthy.
+        const fellBack = new Promise<void>((resolve) => {
+            tuiMgr.onStatusChange("worker-b", (s) => {
+                if (s.state === "fallback") resolve();
+            });
+        });
+        directTui.blackhole = true;
+
+        await Promise.race([
+            fellBack,
+            new Promise<never>((_r, reject) =>
+                setTimeout(() => reject(new Error("Liveness ping failed to detect blackholed direct peer")), 1500),
+            ),
+        ]);
+        assert.equal(tui.hasPeer("worker-b"), false);
+        // Gateway fallback still works seamlessly.
+        assert.deepEqual(await tuiTerm.request("ping", {}), { ok: true });
+
+        tuiTerm.close();
+        tuiMgr.close();
+        workerMgr.close();
+        wTerm.close();
+        bootRpc.close();
         tui.close();
         worker.close();
         control.close();

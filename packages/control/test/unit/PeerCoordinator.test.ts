@@ -128,6 +128,41 @@ describe("Control PeerCoordinator & ControlGatewayForwarder", () => {
         releaseWorkerB();
         const res = await offerFromA;
         assert.equal(res.answerSdp, "answer-b");
+
+        // Reverse ordering: worker-b starts first, worker-a arrives concurrently ->
+        // strict per-pair mutual exclusion must reject the second concurrent offer.
+        let releaseWorkerA!: () => void;
+        const workerAReady = new Promise<void>((resolve) => {
+            releaseWorkerA = resolve;
+        });
+        coordinator.registerNode({
+            host: "worker-a",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            acceptOffer: async () => {
+                await workerAReady;
+                return { answerSdp: "answer-a-2" };
+            },
+        });
+        const offerFromB = coordinator.exchangeOffer({
+            initiatorHost: "worker-b",
+            targetHost: "worker-a",
+            allowedPorts: ["artifact"],
+            offerSdp: "offer-b-2",
+        });
+        await assert.rejects(
+            () =>
+                coordinator.exchangeOffer({
+                    initiatorHost: "worker-a",
+                    targetHost: "worker-b",
+                    allowedPorts: ["artifact"],
+                    offerSdp: "offer-a-2",
+                }),
+            /glare conflict/i,
+        );
+        releaseWorkerA();
+        const resB = await offerFromB;
+        assert.equal(resB.answerSdp, "answer-a-2");
     });
 
     it("forwards fallback RPC through ControlGatewayForwarder under the same policy boundary", async () => {

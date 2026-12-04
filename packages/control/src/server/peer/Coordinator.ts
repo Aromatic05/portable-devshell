@@ -258,16 +258,14 @@ export class PeerCoordinator {
             throw new Error(decision.reason);
         }
 
-        // Deterministic glare arbitration for simultaneous bi-directional offers.
+        // Strict per-pair mutual exclusion & deterministic glare arbitration:
+        // at most one offer exchange may be in flight for an unordered pair
+        // `{initiatorHost, targetHost}` at any instant.
         const key = canonicalPairKey(request.initiatorHost, request.targetHost);
         const existingInitiator = this.#inflightPairs.get(key);
-        if (
-            existingInitiator !== undefined &&
-            existingInitiator !== request.initiatorHost &&
-            request.initiatorHost > request.targetHost
-        ) {
+        if (existingInitiator !== undefined) {
             throw new Error(
-                `Peer glare conflict: ${existingInitiator} is the elected initiator for pair ${key}.`,
+                `Peer glare conflict: offer from ${existingInitiator} is already in flight for pair ${key}.`,
             );
         }
 

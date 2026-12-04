@@ -571,6 +571,7 @@ pub fn serve_direct_peer_channel(
             while let Ok(ev) = events_rx.try_recv() {
                 handle_local_event(&mut link, &mut streams, &events_tx, ev)?;
             }
+            poll_ready_streams(&mut streams, &mut link)?;
             link.flush_outbound()?;
 
             match handle.rx.recv_timeout(LINK_POLL_INTERVAL) {
@@ -670,6 +671,27 @@ fn handle_local_event(
         }
         _ => Ok(()),
     }
+}
+
+fn poll_ready_streams(
+    streams: &mut HashMap<String, ActiveStream>,
+    link: &mut DirectFrameLink,
+) -> Result<(), String> {
+    let ready_ids = streams
+        .iter()
+        .filter_map(|(id, active)| active.output_eof.then_some(id.clone()))
+        .collect::<Vec<_>>();
+    if ready_ids.is_empty() {
+        return Ok(());
+    }
+    let mut pending = VecDeque::new();
+    for id in ready_ids {
+        finish_stream_if_ready(&id, streams, &mut pending)?;
+    }
+    for item in pending {
+        link.pending_out.push_back((item.data, item.offset));
+    }
+    Ok(())
 }
 
 fn handle_inbound_peer_envelope(

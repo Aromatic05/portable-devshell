@@ -99,6 +99,8 @@ export interface EnsurePeerOptions {
 interface ActivePeerEntry {
     readonly host: Host;
     readonly grant: PeerGrant;
+    readonly codec: EnvelopeCodec;
+    readonly channel: Channel;
     readonly detach: () => void;
     readonly establishedAt: number;
     readonly rttMs: number;
@@ -520,6 +522,8 @@ export class PeerLinkManager {
         const entry: ActivePeerEntry = {
             host: peerHost,
             grant,
+            codec,
+            channel,
             detach,
             establishedAt,
             rttMs,
@@ -557,7 +561,16 @@ export class PeerLinkManager {
         }, this.#pingTimeoutMs);
         try {
             const rpc = new Rpc(
-                this.#endpoint.bind(PEER_AUTH_PORT).connect(entry.host, PEER_AUTH_PORT),
+                // Pin liveness ping strictly to the direct peer codec/channel so
+                // it can never silently fall back and measure the Control Gateway.
+                this.#endpoint
+                    .bind(PEER_AUTH_PORT)
+                    .connectVia(
+                        entry.host,
+                        PEER_AUTH_PORT,
+                        entry.codec,
+                        entry.channel,
+                    ),
             );
             try {
                 await rpc.request(PEER_PING_METHOD, {}, controller.signal);

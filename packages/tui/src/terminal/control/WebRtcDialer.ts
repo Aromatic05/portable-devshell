@@ -214,13 +214,23 @@ function spawnBridgeSession(
             const payload = buffer.subarray(5, 4 + frameLen);
             buffer = buffer.subarray(4 + frameLen);
             if (kind === KIND_CTRL_OUT) {
-                const event = JSON.parse(payload.toString("utf8")) as {
+                let event: {
                     event: string;
                     message?: string;
                     reason?: string;
                     sdp?: string;
                     sessionId?: string;
                 };
+                try {
+                    event = JSON.parse(payload.toString("utf8")) as typeof event;
+                } catch (parseError) {
+                    failAll(
+                        parseError instanceof Error
+                            ? parseError
+                            : new Error("Invalid JSON from WebRTC bridge."),
+                    );
+                    return;
+                }
                 if (event.sessionId !== sessionId) continue;
                 if (event.event === "offer" && event.sdp !== undefined) {
                     resolveOffer(event.sdp);
@@ -292,19 +302,25 @@ export function createWorkerBridgePeerDialer(
             const stunServers = [
                 ...(callOptions?.stunServers ?? options.stunServers ?? []),
             ];
-            writeBridgeFrame(
-                session.child,
-                KIND_CTRL_IN,
-                Buffer.from(
-                    JSON.stringify({
-                        op: "dial",
-                        sessionId: session.sessionId,
-                        stunServers,
-                    }),
-                    "utf8",
-                ),
-            );
-            const offerSdp = await session.offerPromise;
+            let offerSdp: string;
+            try {
+                writeBridgeFrame(
+                    session.child,
+                    KIND_CTRL_IN,
+                    Buffer.from(
+                        JSON.stringify({
+                            op: "dial",
+                            sessionId: session.sessionId,
+                            stunServers,
+                        }),
+                        "utf8",
+                    ),
+                );
+                offerSdp = await session.offerPromise;
+            } catch (error) {
+                session.cleanup();
+                throw error;
+            }
             return {
                 offerSdp,
                 async completeAnswer(answerSdp, signal): Promise<Channel> {
@@ -342,20 +358,26 @@ export function createWorkerBridgePeerDialer(
             const stunServers = [
                 ...(callOptions?.stunServers ?? options.stunServers ?? []),
             ];
-            writeBridgeFrame(
-                session.child,
-                KIND_CTRL_IN,
-                Buffer.from(
-                    JSON.stringify({
-                        op: "offer",
-                        sdp: offerSdp,
-                        sessionId: session.sessionId,
-                        stunServers,
-                    }),
-                    "utf8",
-                ),
-            );
-            const answerSdp = await session.answerPromise;
+            let answerSdp: string;
+            try {
+                writeBridgeFrame(
+                    session.child,
+                    KIND_CTRL_IN,
+                    Buffer.from(
+                        JSON.stringify({
+                            op: "offer",
+                            sdp: offerSdp,
+                            sessionId: session.sessionId,
+                            stunServers,
+                        }),
+                        "utf8",
+                    ),
+                );
+                answerSdp = await session.answerPromise;
+            } catch (error) {
+                session.cleanup();
+                throw error;
+            }
             return {
                 answerSdp,
                 async waitOpen(signal): Promise<Channel> {

@@ -735,13 +735,6 @@ function checkPeerInboundScope(
         return `Peer grant ${scope.grantId} has expired.`;
     }
     if (isPeerLivenessPing(envelope)) return undefined;
-    const packet = envelope.packet as { protocol?: string; type?: string } | null;
-    if (
-        (packet?.protocol === "rpc" && packet.type === "error") ||
-        (packet?.protocol === "stream" && packet.type === "cancel")
-    ) {
-        return undefined;
-    }
     if (!isPeerPortAllowed(scope, envelope.dest.port)) {
         return `Peer grant ${scope.grantId} does not permit port ${envelope.dest.port}.`;
     }
