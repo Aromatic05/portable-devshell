@@ -150,7 +150,7 @@ test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/in
     });
 
     const attachment = await client.attach({
-        fromSeq: 1,
+        fromSeq: 0,
         generation: 1,
         takeover: true,
         terminalId: "term-rtc-1",

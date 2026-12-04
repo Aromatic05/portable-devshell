@@ -97,8 +97,11 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
     readonly #dialAbort = new AbortController();
 
     #active: TerminalAttachment;
+    #drainingRelay?: TerminalAttachment;
+    #drainingTimer?: ReturnType<typeof setTimeout>;
     #mode: TuiDirectLinkMode = "relay";
     #highestSeq: number;
+    readonly #pendingRelayOps = new Set<number>();
     #closed = false;
     #exited = false;
     #seeded = false;
@@ -112,7 +115,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         this.#onLinkModeChange = options.onLinkModeChange;
         this.#reattachRelay = options.reattachRelay;
         this.#active = options.initialRelay;
-        this.#highestSeq = Math.max(0, options.attachInput.fromSeq - 1);
+        this.#highestSeq = Math.max(0, options.attachInput.fromSeq);
         this.#takeover = options.attachInput.takeover === true;
         this.#onLinkModeChange?.("relay");
         void this.#pump(options.initialRelay, "relay");
@@ -135,6 +138,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         if (this.#closed) return;
         this.#closed = true;
         this.#dialAbort.abort();
+        this.#finishRelayDrain();
         this.#active.close();
         this.#emit({ kind: "closed" });
     }
@@ -156,6 +160,9 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         if (this.#active.sendControl === undefined) {
             throw new Error("Terminal control toggle is unavailable.");
         }
+        if (this.#mode === "relay") {
+            this.#pendingRelayOps.add(command.clientSeq);
+        }
         await this.#active.sendControl(takeover, command);
         this.#takeover = takeover;
     }
@@ -165,6 +172,9 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         command: TerminalStreamCommandIdentity,
     ): Promise<void> {
         if (this.#closed) throw new Error("Terminal attachment is closed.");
+        if (this.#mode === "relay") {
+            this.#pendingRelayOps.add(command.clientSeq);
+        }
         await this.#active.sendInput(data, command);
     }
 
@@ -174,6 +184,9 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         command: TerminalStreamCommandIdentity,
     ): Promise<void> {
         if (this.#closed) throw new Error("Terminal attachment is closed.");
+        if (this.#mode === "relay") {
+            this.#pendingRelayOps.add(command.clientSeq);
+        }
         await this.#active.sendResize(cols, rows, command);
     }
 
@@ -187,7 +200,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         try {
             direct = await this.#dialDirect({
                 ...this.#attachInput,
-                fromSeq: this.#highestSeq + 1,
+                fromSeq: this.#highestSeq,
                 signal: this.#dialAbort.signal,
                 takeover: this.#takeover,
             });
@@ -221,7 +234,15 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             this.#active = direct;
             this.#mode = "direct";
             this.#onLinkModeChange?.("direct");
-            previousRelay.close();
+            if (this.#pendingRelayOps.size > 0) {
+                this.#drainingRelay = previousRelay;
+                this.#drainingTimer = setTimeout(() => {
+                    this.#finishRelayDrain();
+                }, RELAY_DRAIN_TIMEOUT_MS);
+                this.#drainingTimer.unref?.();
+            } else {
+                previousRelay.close();
+            }
             this.#handleMessage(first, direct, "direct");
             void this.#pump(direct, "direct");
         } catch (error) {
@@ -238,7 +259,10 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         stream: TerminalAttachment,
         sourceMode: TuiDirectLinkMode,
     ): Promise<void> {
-        while (!this.#closed && this.#active === stream) {
+        while (
+            !this.#closed &&
+            (this.#active === stream || this.#drainingRelay === stream)
+        ) {
             let message: TerminalStreamMessage;
             try {
                 message = await stream.next();
@@ -248,7 +272,30 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                     kind: "closed",
                 };
             }
-            if (this.#closed || this.#active !== stream) return;
+            if (this.#closed) return;
+            if (this.#drainingRelay === stream) {
+                if (message.kind === "closed") {
+                    this.#finishRelayDrain();
+                    return;
+                }
+                if (
+                    (message.kind === "inputAccepted" ||
+                        message.kind === "resized" ||
+                        message.kind === "controlChanged") &&
+                    this.#pendingRelayOps.delete(message.clientSeq)
+                ) {
+                    if (message.kind === "controlChanged") {
+                        this.#takeover = message.humanControl;
+                    }
+                    this.#emit(message);
+                    if (this.#pendingRelayOps.size === 0) {
+                        this.#finishRelayDrain();
+                        return;
+                    }
+                }
+                continue;
+            }
+            if (this.#active !== stream) return;
             if (message.kind === "closed") {
                 if (
                     sourceMode === "direct" &&
@@ -271,7 +318,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
     #handleMessage(
         message: TerminalStreamMessage,
         stream: TerminalAttachment,
-        _sourceMode: TuiDirectLinkMode,
+        sourceMode: TuiDirectLinkMode,
     ): void {
         if (this.#closed || this.#active !== stream) return;
         if (message.kind === "seed") {
@@ -295,6 +342,9 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             return;
         }
         if (message.kind === "controlChanged") {
+            if (sourceMode === "relay") {
+                this.#pendingRelayOps.delete(message.clientSeq);
+            }
             if (
                 message.snapshot !== undefined &&
                 message.snapshot.seq > this.#highestSeq
@@ -304,6 +354,12 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             this.#takeover = message.humanControl;
             this.#emit(message);
             return;
+        }
+        if (
+            sourceMode === "relay" &&
+            (message.kind === "inputAccepted" || message.kind === "resized")
+        ) {
+            this.#pendingRelayOps.delete(message.clientSeq);
         }
         if (message.kind === "exit") {
             this.#exited = true;
@@ -319,7 +375,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         try {
             const relay = await this.#reattachRelay({
                 ...this.#attachInput,
-                fromSeq: this.#highestSeq + 1,
+                fromSeq: this.#highestSeq,
                 takeover: this.#takeover,
             });
             if (this.#closed || this.#exited) {
@@ -347,4 +403,16 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         }
         this.#queue.push(message);
     }
+
+    #finishRelayDrain(): void {
+        if (this.#drainingTimer !== undefined) {
+            clearTimeout(this.#drainingTimer);
+            this.#drainingTimer = undefined;
+        }
+        const draining = this.#drainingRelay;
+        this.#drainingRelay = undefined;
+        this.#pendingRelayOps.clear();
+        draining?.close();
+    }
 }
+const RELAY_DRAIN_TIMEOUT_MS = 5_000;

@@ -120,6 +120,7 @@ export interface WorkerTerminalPort {
         generation: number;
         instance?: string;
         sdp: string;
+        seqOffset?: number;
         stunServers?: readonly string[];
         takeover?: boolean;
         terminalId: string;
@@ -236,10 +237,12 @@ export interface TerminalBackend {
         generation: number;
         instance: string;
         sdp: string;
+        seqOffset?: number;
         stunServers?: readonly string[];
         takeover?: boolean;
         terminalId: string;
     }): Promise<{ sdp: string }>;
+    seqOffset?(terminalId: string): number;
 }
 
 export interface TerminalSessionRuntimeOptions {

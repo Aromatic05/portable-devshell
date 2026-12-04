@@ -82,7 +82,7 @@ test("TuiDirectTerminalClient upgrades Make-Before-Break, deduplicates overlappi
     });
 
     const attachment = await client.attach({
-        fromSeq: 1,
+        fromSeq: 0,
         generation: 1,
         takeover: true,
         terminalId: "term-1",
@@ -141,7 +141,7 @@ test("TuiDirectTerminalClient falls back seamlessly to relay with fromSeq = high
     });
 
     const attachment = await client.attach({
-        fromSeq: 1,
+        fromSeq: 0,
         generation: 1,
         takeover: true,
         terminalId: "term-1",
@@ -161,7 +161,7 @@ test("TuiDirectTerminalClient falls back seamlessly to relay with fromSeq = high
     assert.equal(msg2.frame.seq, 2);
     assert.equal(msg2.frame.data, "relay-2");
     assert.equal(relayAttachInputs.length, 2);
-    assert.equal(relayAttachInputs[1]?.fromSeq, 2);
+    assert.equal(relayAttachInputs[1]?.fromSeq, 1);
     assert.deepEqual(modes, ["relay", "direct", "relay"]);
     attachment.close();
 });
@@ -189,7 +189,7 @@ test("TuiDirectTerminalClient keeps relay untouched when direct dial times out",
     });
 
     const attachment = await client.attach({
-        fromSeq: 1,
+        fromSeq: 0,
         generation: 1,
         takeover: true,
         terminalId: "term-1",
@@ -204,5 +204,60 @@ test("TuiDirectTerminalClient keeps relay untouched when direct dial times out",
     assert.equal(msg.kind, "output");
     assert.equal(msg.frame.data, "still-alive");
     assert.deepEqual(modes, ["relay"]);
+    attachment.close();
+});
+
+test("TuiDirectTerminalClient drains in-flight relay operation ACKs before closing relay on promotion", async () => {
+    const relayStream = new MockAttachment();
+    const directStream = new MockAttachment();
+    let releaseDirect!: () => void;
+    const directGate = new Promise<void>((resolve) => {
+        releaseDirect = resolve;
+    });
+
+    const client = new TuiDirectTerminalClient({
+        dialDirect: async () => {
+            await directGate;
+            return directStream;
+        },
+        relay: {
+            attach: async () => relayStream,
+            kill: async () => sampleSession,
+            open: async () => sampleSession,
+        },
+    });
+
+    const attachment = await client.attach({
+        fromSeq: 0,
+        generation: 1,
+        takeover: true,
+        terminalId: "term-1",
+    });
+
+    // Send input while still on relay (in-flight before direct promotes).
+    await attachment.sendInput("ls\n", {
+        clientSeq: 7,
+        generation: 1,
+        terminalId: "term-1",
+        version: 1,
+    });
+
+    // Promote direct before relay ACK for clientSeq=7 arrives.
+    releaseDirect();
+    directStream.push({ frame: { data: "direct-out", seq: 1 }, kind: "output" });
+    const outMsg = await attachment.next();
+    assert.equal(outMsg.kind, "output");
+    assert.equal(relayStream.closed, false, "relay must stay open while clientSeq=7 ACK is pending");
+
+    // Relay delivers the in-flight ACK -> forwarded to TUI and relay closes cleanly.
+    relayStream.push({
+        clientSeq: 7,
+        identity: { generation: 1, terminalId: "term-1", version: 1 },
+        kind: "inputAccepted",
+    });
+    const ackMsg = await attachment.next();
+    assert.equal(ackMsg.kind, "inputAccepted");
+    assert.equal(ackMsg.clientSeq, 7);
+    assert.equal(relayStream.closed, true, "relay must close once pending ACKs drain");
     attachment.close();
 });

@@ -153,6 +153,7 @@ export function createTerminalRouteModule(
                     ...input,
                     instance: options.instance,
                     sdp,
+                    seqOffset: options.backend.seqOffset?.(input.terminalId) ?? 0,
                     ...(stunServers === undefined ? {} : { stunServers }),
                 });
                 return result as unknown as JsonValue;

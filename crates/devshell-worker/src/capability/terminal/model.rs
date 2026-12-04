@@ -153,6 +153,8 @@ pub struct TerminalDirectOfferInput {
     #[serde(default = "default_from_seq")]
     pub from_seq: u64,
     #[serde(default)]
+    pub seq_offset: i64,
+    #[serde(default)]
     pub takeover: bool,
     pub sdp: String,
     #[serde(default)]

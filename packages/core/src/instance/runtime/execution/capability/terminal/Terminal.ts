@@ -48,6 +48,7 @@ export class WorkerTerminal implements WorkerTerminalPort {
         generation: number;
         instance?: string;
         sdp: string;
+        seqOffset?: number;
         stunServers?: readonly string[];
         takeover?: boolean;
         terminalId: string;

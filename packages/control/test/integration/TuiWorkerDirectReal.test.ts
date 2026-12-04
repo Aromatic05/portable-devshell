@@ -268,7 +268,17 @@ test(
             () => `waiting for direct PTY echo, got=${JSON.stringify(output)}`,
         );
 
+        // Verify P1-04 (resize returns updated version) + subsequent input + P1-05 (UTF-8 multi-byte).
+        pty.resize(100, 30);
+        pty.write("echo RESIZE_UTF8_你好🚀_OK\r");
+        await waitUntil(
+            () => output.includes("RESIZE_UTF8_你好🚀_OK"),
+            10_000,
+            () => `waiting for resize+utf8 echo, got=${JSON.stringify(output)}`,
+        );
+
         assert.equal(factory.linkMode(instanceName), "direct");
         assert.ok(output.includes("TUI_WORKER_DIRECT_E2E_OK"));
+        assert.ok(output.includes("RESIZE_UTF8_你好🚀_OK"));
     },
 );
