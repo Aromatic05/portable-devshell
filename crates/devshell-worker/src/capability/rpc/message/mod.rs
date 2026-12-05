@@ -72,6 +72,9 @@ pub mod request {
         pub params: serde_json::Value,
         #[serde(default)]
         pub context: Option<RpcRequestContext>,
+        /// Internal transport identity, never deserialized from a request body.
+        #[serde(skip)]
+        pub owner: Option<(String, String, String)>,
     }
 
     impl RpcRequest {
@@ -86,6 +89,7 @@ pub mod request {
                 method: method.into(),
                 params,
                 context: None,
+                owner: None,
             }
         }
     }

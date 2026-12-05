@@ -1,5 +1,6 @@
 import {
     PEER_CONTROL_PORT,
+    isSecurePacket,
     Rpc,
     controlErrorCodes,
     createRemoteError,
@@ -218,21 +219,7 @@ export class ControlServer {
         const listeners: ControlTransportListener[] = [this.#socketListener];
         if (this.#web.listener !== undefined) listeners.push(this.#web.listener);
         this.#transport = new ControlTransportServer({
-            authorizeForward: async (envelope) => {
-                const decision = await this.#peer.authorizeGatewayForward(
-                    envelope.source.host,
-                    envelope.dest.host,
-                    envelope.dest.port,
-                    {
-                        isReply: isReplyEnvelope(
-                            envelope.packet,
-                            this.#peer.node(envelope.source.host)?.kind,
-                            this.#peer.node(envelope.dest.host)?.kind,
-                        ),
-                    },
-                );
-                return decision.allowed;
-            },
+            authorizeForward: (envelope) => isSecurePacket(envelope.packet),
             listeners,
             onConnectionDetached: (connectionId) => {
                 const host = this.#clientPeerHosts.get(connectionId);
@@ -275,7 +262,7 @@ export class ControlServer {
         this.#transport.setExternalForwarder({
             canReach: (host) => this.#workerEndpoints.get(host)?.connected === true,
             forward: (envelope) =>
-                this.#forwardAcrossEndpoints(envelope, this.#transport, true),
+                this.#forwardAcrossEndpoints(envelope, this.#transport),
         });
         for (const instance of options.instances.list()) {
             this.#registerPeerWorker(instance);
@@ -500,7 +487,7 @@ export class ControlServer {
                 );
             },
             forward: (envelope) =>
-                this.#forwardAcrossEndpoints(envelope, endpoint, false, workerHost),
+                this.#forwardAcrossEndpoints(envelope, endpoint),
         });
         const offTransportClose = endpoint.onTransportClose(() => {
             this.#peer.revokeByHost(
@@ -508,6 +495,14 @@ export class ControlServer {
                 `Worker ${workerHost} transport disconnected.`,
             );
         });
+        const trustRequest = async (method: string, payload: Record<string, string>) => {
+            const rpc = new Rpc(await endpoint.connect(workerHost, PEER_CONTROL_PORT));
+            try {
+                return await rpc.request(method, payload);
+            } finally {
+                rpc.close();
+            }
+        };
         const unregisterNode = this.#peer.registerNode({
             host: workerHost,
             kind: "worker",
@@ -515,6 +510,13 @@ export class ControlServer {
             ownerToken: instance.incarnation,
             capabilities: ["peer_direct"],
             isOnline: () => endpoint.connected,
+            configureTrust: async (authorityKey) => {
+                const reply = await trustRequest("peer.trust", { authorityKey }) as { publicKey?: string };
+                if (typeof reply?.publicKey !== "string") throw new Error("Worker did not provide a public key.");
+                return reply.publicKey;
+            },
+            installCredential: async (credential) => { await trustRequest("peer.installCredential", { credential }); },
+            revokeCredential: async (grantId) => { await trustRequest("peer.revokeCredential", { grantId }); },
             resolveTerminalScope: ({ terminalId, generation, takeover }) => {
                 const scope = instance.terminalDirectScope(terminalId);
                 if (scope.generation === undefined) {
@@ -647,15 +649,8 @@ export class ControlServer {
     async #forwardAcrossEndpoints(
         envelope: Parameters<Endpoint["forwardEnvelope"]>[0],
         sourceEndpoint: Endpoint | ControlTransportServer,
-        alreadyAuthorized: boolean,
-        expectedSourceHost?: string,
     ): Promise<"forwarded" | "denied" | "unroutable"> {
-        if (
-            expectedSourceHost !== undefined &&
-            envelope.source.host !== expectedSourceHost
-        ) {
-            return "denied";
-        }
+        if (!isSecurePacket(envelope.packet)) return "denied";
         const destWorker = this.#workerEndpoints.get(envelope.dest.host);
         let target: Endpoint | ControlTransportServer | undefined;
         if (destWorker !== undefined) {
@@ -677,48 +672,8 @@ export class ControlServer {
             }
         }
         if (target === undefined) return "unroutable";
-        if (!alreadyAuthorized) {
-            const decision = await this.#peer.authorizeGatewayForward(
-                envelope.source.host,
-                envelope.dest.host,
-                envelope.dest.port,
-                {
-                    isReply: isReplyEnvelope(
-                        envelope.packet,
-                        this.#peer.node(envelope.source.host)?.kind,
-                        this.#peer.node(envelope.dest.host)?.kind,
-                    ),
-                },
-            );
-            if (!decision.allowed) return "denied";
-        }
-        // Terminal attach is a business-level operation. Before forwarding
-        // a raw Gateway stream open to a Worker, bind its sequence mapping
-        // to Control rather than accepting a caller-supplied seqOffset.
-        let forwardedEnvelope = envelope;
-        if (destWorker !== undefined && envelope.dest.port === "terminal") {
-            const packet = envelope.packet as
-                | { protocol?: unknown; type?: unknown; name?: unknown; message?: unknown }
-                | null;
-            if (packet?.protocol === "stream" && packet.type === "open" && packet.name === "attach") {
-                try {
-                    forwardedEnvelope = {
-                        ...envelope,
-                        packet: {
-                            ...packet,
-                            message: this.#peer.prepareGatewayTerminalAttach(
-                                envelope.dest.host,
-                                packet.message,
-                            ),
-                        },
-                    };
-                } catch {
-                    return "denied";
-                }
-            }
-        }
         try {
-            await target.forwardEnvelope(forwardedEnvelope);
+            await target.forwardEnvelope(envelope);
             return "forwarded";
         } catch {
             return "unroutable";
@@ -775,30 +730,4 @@ export class ControlServer {
             );
         }
     }
-}
-
-function isReplyEnvelope(
-    packet: unknown,
-    sourceKind?: string,
-    destKind?: string,
-): boolean {
-    if (typeof packet !== "object" || packet === null) return false;
-    const p = packet as { protocol?: string; type?: string };
-    if (p.protocol === "rpc") {
-        return p.type === "reply" || p.type === "error";
-    }
-    if (p.protocol === "stream") {
-        if (p.type === "open") return false;
-        if (
-            p.type === "data" ||
-            p.type === "fin" ||
-            p.type === "close" ||
-            p.type === "cancel"
-        ) {
-            // Stream data/fin/close/cancel flows bidirectionally after open:
-            // treat Worker -> Client as reply direction while keeping Client -> Worker forward.
-            return sourceKind === "worker" && destKind !== undefined && destKind !== "worker";
-        }
-    }
-    return false;
 }

@@ -8,6 +8,7 @@ import {
     LocalChannel,
     PEER_CONTROL_PORT,
     Rpc,
+    type SignedPeerCredential,
     createInstanceTransport,
     createPortClient,
     createProcessTransport,
@@ -38,7 +39,7 @@ async function waitUntil(
 }
 
 test(
-    "Production ControlServer enforces host ownership, forwards Gateway RPCs without loops, handles offline targets cleanly, and resolves authoritative terminalScope",
+    "Production ControlServer enforces host ownership, relays encrypted terminal streams, rejects plaintext forwarding and handles offline credential issuance",
     { timeout: 30_000 },
     async (t) => {
         const worker = resolveTestWorkerBinary();
@@ -129,14 +130,10 @@ test(
         );
         spoofWorkerClient.close();
 
-        // 2. P0-2 (Online Worker): Real ControlServer star-switch forwards Client -> Worker
-        //    on allowed port (`terminal`) directly to Worker's gateway with ZERO loop.
-        const gwTermRpc = new Rpc(
-            await ownerClient.connect(workerHost, "terminal"),
-        );
-        t.after(() => gwTermRpc.close());
-        const listed = await gwTermRpc.request("terminal.list", {});
-        assert.ok(Array.isArray(listed));
+        // A raw cross-node request is not a valid Gateway operation.
+        const rawRpc = new Rpc(await ownerClient.connect(workerHost, "terminal"));
+        await assert.rejects(() => rawRpc.request("terminal.list", {}), /denied/i);
+        rawRpc.close();
 
         // Unauthorized port (`core`) over ControlServer Gateway is denied cleanly.
         const gwCoreRpc = new Rpc(await ownerClient.connect(workerHost, "core"));
@@ -153,21 +150,27 @@ test(
             rows: 24,
             workspace,
         });
-        const scope = (await peerPort.request("terminalScope", {
+        const request = {
             targetHost: workerHost,
-            terminalId: opened.terminalId,
-            generation: opened.generation,
-            takeover: true,
-        })) as {
-            terminalId: string;
-            generation: number;
-            allowTakeover: boolean;
-            seqOffset: number;
+            publicKey: await ownerClient.securePublicKey(),
+            allowedPorts: ["terminal"],
+            metadata: { terminalId: opened.terminalId, generation: opened.generation, takeover: false },
         };
+        const issued = await peerPort.request("authorize", request) as SignedPeerCredential & {
+            terminalScope: { terminalId: string; generation: number; allowTakeover: boolean; seqOffset: number };
+        };
+        const scope = issued.terminalScope;
         assert.equal(scope.terminalId, opened.terminalId);
         assert.equal(scope.generation, opened.generation);
-        assert.equal(scope.allowTakeover, true);
-        assert.equal(typeof scope.seqOffset, "number");
+        assert.equal(scope.allowTakeover, false);
+        await ownerClient.installPeerCredential(issued);
+        const attached = await createTerminalTransport(ownerClient, workerHost).attach({
+            terminalId: scope.terminalId, generation: scope.generation,
+            seqOffset: scope.seqOffset, fromSeq: 0, takeover: false,
+        });
+        t.after(() => attached.close());
+        assert.equal((await attached.next()).kind, "seed");
+        attached.close();
 
         // 4. Local-admin CLI peer.grants and peer.revoke(host) contract works cleanly.
         const cliClient = openClient("local-cli-admin");
@@ -186,8 +189,8 @@ test(
             host: workerHost,
             reason: "admin cleanup",
         })) as { revoked: boolean; count: number };
-        assert.equal(hostRevoke.revoked, false);
-        assert.equal(hostRevoke.count, 0);
+        assert.equal(hostRevoke.revoked, true);
+        assert.equal(hostRevoke.count, 1);
 
         // 5. P0-2 + P1-1 (Offline Worker): Disable instance so Worker goes offline;
         //    Gateway RPC must fail immediately with route_not_found instead of looping or timing out.
@@ -204,8 +207,8 @@ test(
         );
 
         await assert.rejects(
-            () => gwTermRpc.request("terminal.list", {}),
-            /No route for alpha-local-worker:terminal/i,
+            () => peerPort.request("authorize", request),
+            /unavailable/i,
         );
     },
 );

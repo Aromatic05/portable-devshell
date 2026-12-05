@@ -418,115 +418,37 @@ export function createWorkerBridgePeerDialer(
     };
 }
 
-function readGrantTerminalScope(
-    metadata: Readonly<Record<string, unknown>> | undefined,
-): PeerRoutedTerminalScope | undefined {
-    const raw = metadata?.terminalScope;
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
-        return undefined;
-    }
-    const record = raw as Record<string, unknown>;
-    if (
-        typeof record.terminalId !== "string" ||
-        typeof record.generation !== "number" ||
-        typeof record.allowTakeover !== "boolean" ||
-        typeof record.seqOffset !== "number"
-    ) {
-        return undefined;
-    }
-    return {
-        terminalId: record.terminalId,
-        generation: record.generation,
-        allowTakeover: record.allowTakeover,
-        seqOffset: record.seqOffset,
-    };
-}
-
-/**
- * Unified Endpoint/Route-backed TUI direct terminal dialer.
- * Delegates signaling, ICE/DTLS establishment, mutual HMAC authentication,
- * liveness probing, cooldowns, and revocation to `PeerLinkManager`, then opens
- * the standard `TerminalTransport` directly over the registered Peer Route.
- */
 export function createPeerRoutedTerminalDialer(
     options: PeerRoutedTerminalDialerOptions,
 ): TuiDirectDialer {
     const targetHost = options.targetHost ?? options.instance;
     return async (input) => {
-        let resolvedScope: PeerRoutedTerminalScope | undefined;
-        if (options.resolveTerminalScope !== undefined) {
-            try {
-                resolvedScope = await options.resolveTerminalScope(
-                    {
-                        targetHost,
-                        terminalId: input.terminalId,
-                        generation: input.generation,
-                        ...(input.takeover === undefined
-                            ? {}
-                            : { takeover: input.takeover }),
-                    },
-                    input.signal,
-                );
-            } catch (error) {
-                if (input.signal.aborted) throw error;
-                // Older Control servers may not expose `peer.terminalScope`;
-                // proceed to `peer.offer` which injects authoritative metadata.
-            }
+        if (!options.resolveTerminalScope) throw new Error("Secure terminal credential is unavailable.");
+        const scope = await options.resolveTerminalScope({
+            targetHost,
+            terminalId: input.terminalId,
+            generation: input.generation,
+            ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
+        }, input.signal);
+        // A credential authorizes the operation, not the link. Reuse any direct
+        // link; an unavailable direct route leaves the secure gateway available.
+        try {
+            await options.peerManager.ensurePeer(targetHost, {
+                allowedPorts: ["terminal"],
+                stunServers: options.stunServers,
+                signal: input.signal,
+            });
+        } catch (error) {
+            if (input.signal.aborted) throw error;
         }
-        const existingGrantScope = readGrantTerminalScope(
-            options.endpoint.peerScopeFor(targetHost)?.metadata,
-        );
-        // A Peer route is keyed by Worker host, but a terminal grant is scoped
-        // to one terminal. Do not evict a different terminal's live route:
-        // the caller can use its independent legacy direct/relay attachment.
-        if (existingGrantScope !== undefined &&
-            existingGrantScope.terminalId !== input.terminalId) {
-            throw new Error("Worker already has a direct route scoped to another terminal.");
-        }
-        const needsScopeRefresh =
-            existingGrantScope !== undefined &&
-            (existingGrantScope.generation !== input.generation ||
-                (input.takeover === true && !existingGrantScope.allowTakeover) ||
-                (resolvedScope !== undefined &&
-                    existingGrantScope.seqOffset !== resolvedScope.seqOffset));
-        const status = await options.peerManager.ensurePeer(targetHost, {
-            allowedPorts: ["terminal"],
-            metadata: {
-                terminalId: input.terminalId,
-                generation: input.generation,
-                takeover: input.takeover,
-                fromSeq: input.fromSeq,
-            },
-            ...(needsScopeRefresh ? { force: true } : {}),
-            stunServers: options.stunServers,
-            signal: input.signal,
-        });
-        if (status.state !== "active" || !options.endpoint.hasPeer(targetHost)) {
-            throw new Error(
-                status.reason ?? `Direct peer route to ${targetHost} is unavailable.`,
-            );
-        }
-        const activeGrantScope = readGrantTerminalScope(
-            options.endpoint.peerScopeFor(targetHost)?.metadata,
-        );
-        // Concurrent attaches may share an in-flight negotiation. Verify the
-        // resulting grant before opening a stream, without replacing it.
-        if (activeGrantScope !== undefined &&
-            (activeGrantScope.terminalId !== input.terminalId ||
-                activeGrantScope.generation !== input.generation ||
-                (input.takeover === true && !activeGrantScope.allowTakeover) ||
-                (resolvedScope !== undefined &&
-                    activeGrantScope.seqOffset !== resolvedScope.seqOffset))) {
-            throw new Error("Direct peer grant does not match the requested terminal scope.");
-        }
-        const seqOffset =
-            activeGrantScope?.seqOffset ?? resolvedScope?.seqOffset;
+        input.signal.throwIfAborted();
+        const seqOffset = scope.seqOffset;
         const transport = createTerminalTransport(options.endpoint, targetHost);
         return await attachWithAbort(
             transport.attach({
                 fromSeq: input.fromSeq,
                 generation: input.generation,
-                ...(seqOffset === undefined ? {} : { seqOffset }),
+                seqOffset,
                 takeover: input.takeover,
                 terminalId: input.terminalId,
             }),

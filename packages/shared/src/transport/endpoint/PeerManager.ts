@@ -219,13 +219,7 @@ export class PeerLinkManager {
         if (
             !options.force &&
             current?.state === "active" &&
-            !isPeerScopeExpired(
-                peerScopeFromGrant(current.grant, this.#endpoint.host),
-                this.#now(),
-            ) &&
-            options.allowedPorts.every((port) =>
-                current.grant.allowedPorts.includes(port),
-            )
+            current.grant.expiresAt > this.#now()
         ) {
             return this.#slotToStatus(targetHost, current);
         }

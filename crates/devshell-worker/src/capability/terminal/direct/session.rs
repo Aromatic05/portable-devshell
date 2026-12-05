@@ -14,7 +14,6 @@ use crate::transport::endpoint::{
     EndpointError, MessageStreamSender, MessageStreamServiceFactory, MessageStreamSession,
 };
 use crate::transport::endpoint::channel::LocalIpcStream;
-use crate::transport::endpoint::peer::PeerScope;
 use crate::transport::envelope::{self, Address, Envelope, EnvelopeDecoder};
 use crate::transport::frame::FrameDecoder;
 use crate::transport::packet::{Packet, StreamError, StreamPacket};
@@ -267,12 +266,12 @@ impl MessageStreamServiceFactory for TerminalStreamFactory {
         name: &str,
         message: Value,
         sender: MessageStreamSender,
-        peer_scope: Option<&PeerScope>,
+        credential_metadata: Option<&Value>,
     ) -> Option<Result<Box<dyn MessageStreamSession>, EndpointError>> {
         if port != "terminal" || name != "attach" {
             return None;
         }
-        Some(self.open_attach(message, sender, peer_scope))
+        Some(self.open_attach(message, sender, credential_metadata))
     }
 }
 
@@ -283,10 +282,9 @@ fn resolve_authorized_attach_scope(
     req_takeover: Option<bool>,
     client_seq_offset: i64,
     session_pty: bool,
-    peer_scope: Option<&PeerScope>,
+    credential_metadata: Option<&Value>,
 ) -> Result<AuthorizedDirectScope, EndpointError> {
-    if let Some(auth) = peer_scope
-        .and_then(|s| s.metadata.as_ref())
+    if let Some(auth) = credential_metadata
         .and_then(|m| m.get("terminalScope"))
         .and_then(Value::as_object)
     {
@@ -351,7 +349,7 @@ impl TerminalStreamFactory {
         &self,
         msg: Value,
         sender: MessageStreamSender,
-        peer_scope: Option<&PeerScope>,
+        credential_metadata: Option<&Value>,
     ) -> Result<Box<dyn MessageStreamSession>, EndpointError> {
         let terminal_id = msg["terminalId"]
             .as_str()
@@ -405,7 +403,7 @@ impl TerminalStreamFactory {
             req_takeover,
             client_seq_offset,
             session.pty,
-            peer_scope,
+            credential_metadata,
         )?;
         let worker_from_seq = scope.to_worker_seq(req_from_seq);
         let want_restore = req_from_seq > 0;
@@ -1355,24 +1353,14 @@ fn format_epoch_ms_iso(ms: u128) -> String {
 mod tests {
     use super::*;
 
-    fn peer_scope_with_terminal_scope(terminal_scope: Value) -> PeerScope {
-        PeerScope {
-            grant_id: "g-term-1".to_string(),
-            peer_host: "tui-1".to_string(),
-            allowed_ports: vec!["terminal".to_string()],
-            expires_at: u64::MAX,
-            metadata: Some(json!({ "terminalScope": terminal_scope })),
-        }
-    }
-
     #[test]
     fn resolve_authorized_attach_scope_enforces_control_terminal_scope_and_seq_offset() {
-        let peer_scope = peer_scope_with_terminal_scope(json!({
+        let credential_metadata = json!({ "terminalScope": {
             "terminalId": "t-1",
             "generation": 2,
             "allowTakeover": false,
             "seqOffset": 17
-        }));
+        }});
 
         // Client spoofed seqOffset=999 must be ignored in favor of Control's seqOffset=17.
         let resolved = resolve_authorized_attach_scope(
@@ -1382,7 +1370,7 @@ mod tests {
             Some(false),
             999,
             true,
-            Some(&peer_scope),
+            Some(&credential_metadata),
         )
         .expect("matching terminal scope should succeed");
         assert_eq!(resolved.seq_offset, 17);
@@ -1392,17 +1380,17 @@ mod tests {
 
         // Wrong terminalId rejected.
         assert!(
-            resolve_authorized_attach_scope("alpha", "t-2", 2, Some(false), 0, true, Some(&peer_scope))
+            resolve_authorized_attach_scope("alpha", "t-2", 2, Some(false), 0, true, Some(&credential_metadata))
                 .is_err()
         );
         // Wrong generation rejected.
         assert!(
-            resolve_authorized_attach_scope("alpha", "t-1", 3, Some(false), 0, true, Some(&peer_scope))
+            resolve_authorized_attach_scope("alpha", "t-1", 3, Some(false), 0, true, Some(&credential_metadata))
                 .is_err()
         );
         // Takeover denied when allowTakeover is false.
         assert!(
-            resolve_authorized_attach_scope("alpha", "t-1", 2, Some(true), 0, true, Some(&peer_scope))
+            resolve_authorized_attach_scope("alpha", "t-1", 2, Some(true), 0, true, Some(&credential_metadata))
                 .is_err()
         );
     }

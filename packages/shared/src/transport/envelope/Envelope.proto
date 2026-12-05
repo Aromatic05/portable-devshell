@@ -17,6 +17,7 @@ message Packet {
   oneof value {
     bytes json = 1;
     StreamData stream_data = 2;
+    SecurePacket secure = 3;
   }
 }
 
@@ -24,4 +25,18 @@ message StreamData {
   string id = 1;
   uint64 seq = 2;
   bytes data = 3;
+}
+
+// Routers see only the outer host addresses and this opaque ciphertext.
+message SecurePacket {
+  bytes sender_key = 1;
+  bytes encapsulated_key = 2;
+  bytes ciphertext = 3;
+  uint32 hops = 4;
+}
+
+message SecurePayload {
+  string credential = 1;
+  uint64 sequence = 2;
+  bytes envelope = 3;
 }

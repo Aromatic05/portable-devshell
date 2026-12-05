@@ -35,6 +35,7 @@ enum ToolCallClass {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ActiveToolCallKey {
+    owner: Option<(String, String, String)>,
     rpc_request_id: String,
     ctx_id: String,
 }
@@ -42,6 +43,7 @@ struct ActiveToolCallKey {
 impl ActiveToolCallKey {
     fn from_request(request: &RpcRequest) -> Self {
         Self {
+            owner: request.owner.clone(),
             rpc_request_id: request.id.clone(),
             ctx_id: request
                 .context
@@ -172,6 +174,7 @@ impl ActiveToolCallRegistry {
             )
         })?;
         let key = ActiveToolCallKey {
+            owner: None,
             rpc_request_id: rpc_request_id.to_string(),
             ctx_id: ctx_id.to_string(),
         };
@@ -182,7 +185,7 @@ impl ActiveToolCallRegistry {
         Ok(true)
     }
 
-    pub fn cancel_request(&self, rpc_request_id: &str) -> Result<bool, RpcError> {
+    pub fn cancel_request(&self, rpc_request_id: &str, owner: Option<&(String, String, String)>) -> Result<bool, RpcError> {
         let state = self.state.lock().map_err(|_| {
             RpcError::new(
                 "worker.toolSchedulerFailed",
@@ -193,7 +196,7 @@ impl ActiveToolCallRegistry {
             .calls
             .iter()
             .find_map(|(key, cancellation)| {
-                (key.rpc_request_id == rpc_request_id).then_some(cancellation)
+                (key.rpc_request_id == rpc_request_id && key.owner.as_ref() == owner).then_some(cancellation)
             })
         else {
             return Ok(false);
@@ -516,6 +519,19 @@ mod tests {
 
         drop((observations, standard, urgent_one, urgent_two));
         assert!(registry.wait_idle(Duration::from_millis(10)).is_ok());
+    }
+
+    #[test]
+    fn request_cancellation_is_bound_to_logical_source() {
+        let registry = Arc::new(ActiveToolCallRegistry::new());
+        let mut request = RpcRequest::request("same", "artifact.payload.open", serde_json::json!({}));
+        let management = registry.acquire_control(&request).unwrap();
+        let owner = ("peer-a".to_string(), "artifact".to_string(), "artifact".to_string());
+        request.owner = Some(owner.clone());
+        let peer = registry.acquire_control(&request).unwrap();
+        assert!(registry.cancel_request("same", Some(&owner)).unwrap());
+        assert!(peer.cancellation().check().is_err());
+        assert!(management.cancellation().check().is_ok());
     }
 
     #[test]

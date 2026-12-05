@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { authorizeEndpoints } from "./fixtures/authorize.js";
 
 import {
     ChannelBase,
@@ -97,6 +98,10 @@ describe("Peer Routing & PeerLinkManager", () => {
         await wBoot.request("ready", {});
         wBoot.close();
         await acceptWorker;
+        const tBoot = new Rpc(await tui.connect("control", "bootstrap"));
+        await tBoot.request("ready", {});
+        tBoot.close();
+        await authorizeEndpoints(tui, worker, ["terminal"]);
 
         // 1. Before direct peer upgrade, tui -> worker-b goes through Control Gateway.
         const conn = await tui.connect("worker-b", "terminal");
@@ -154,7 +159,7 @@ describe("Peer Routing & PeerLinkManager", () => {
         control.close();
     });
 
-    it("enforces PeerScope allowedPorts and rejects unauthorized port access on direct peer links", async () => {
+    it("authorizes business ports independently of the physical peer grant", async () => {
         const tui = new Endpoint({ host: "tui-a" });
         const worker = new Endpoint({ host: "worker-b" });
 
@@ -165,17 +170,13 @@ describe("Peer Routing & PeerLinkManager", () => {
         const workerCoreStream = new Stream(worker.bind("tool"));
         workerCoreStream.onOpen(() => undefined);
 
-        // Grant only permits `terminal`, NOT `core` or `tool`.
-        // Simulate a compromised initiator that widens its local scope to attempt
-        // sending unauthorized `core`/`tool` traffic over the direct channel;
-        // worker's inbound PeerScope MUST hard-reject both with permission_denied.
-        const grant = makeGrant({ allowedPorts: ["terminal"] });
-        const rogueInitiatorGrant = { ...grant, allowedPorts: ["terminal", "core", "tool"] };
+        await authorizeEndpoints(tui, worker, ["terminal"]);
+        const grant = makeGrant({ allowedPorts: ["core"] });
         const [directTui, directWorker] = memoryChannelPair();
         const tuiMgr = new PeerLinkManager({ endpoint: tui, pingIntervalMs: 0 });
         const workerMgr = new PeerLinkManager({ endpoint: worker, pingIntervalMs: 0 });
         await Promise.all([
-            tuiMgr.attachVerifiedChannel(rogueInitiatorGrant, directTui, "opener"),
+            tuiMgr.attachVerifiedChannel(grant, directTui, "opener"),
             workerMgr.attachVerifiedChannel(grant, directWorker, "acceptor"),
         ]);
 
@@ -188,17 +189,13 @@ describe("Peer Routing & PeerLinkManager", () => {
         const coreRpc = new Rpc(await tui.connect("worker-b", "core"));
         await assert.rejects(
             () => coreRpc.request("secretOp", {}),
-            /does not permit port core/i,
+            /credential/i,
         );
         coreRpc.close();
 
-        // Unauthorized Stream open is cancelled with permission_denied.
+        // Unauthorized Stream cannot be sealed or sent.
         const toolStream = new Stream(await tui.connect("worker-b", "tool"));
-        const stream = await toolStream.open("exec", {});
-        await assert.rejects(
-            () => stream.read(),
-            /does not permit port tool/i,
-        );
+        await assert.rejects(() => toolStream.open("exec", {}), /credential/i);
         toolStream.close();
 
         tuiMgr.close();

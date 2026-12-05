@@ -20,6 +20,7 @@ use crate::transport::packet::{Packet, RpcPacket, StreamError, StreamPacket};
 use crate::transport::webrtc_bridge::DirectChannelHandle;
 
 use super::peer::{PeerScope, is_peer_liveness_ping, now_epoch_ms};
+use super::secure::SecurePeer;
 
 pub use link::serve_direct_peer_channel;
 
@@ -83,10 +84,12 @@ struct PendingStreamEntry {
 ///
 /// Mirrors TypeScript `Route`'s `ports / peers / gateway` hierarchy:
 /// 1. Local host delivery
-/// 2. Active, verified direct Peer Route (`peers[dest.host]`) when port is within `PeerScope`
+/// 2. Active, verified direct Peer Route (`peers[dest.host]`) when the link is live
 /// 3. Default Control Gateway fallback (`gateway`)
 pub struct EndpointRouter {
     local_host: String,
+    management_host: String,
+    secure: Mutex<SecurePeer>,
     next_link_id: AtomicU64,
     state: Mutex<RouterState>,
     pending_dials: Arc<(Mutex<PendingDialTable>, Condvar)>,
@@ -149,7 +152,7 @@ impl PeerStreamHandle {
             ));
         }
         self.outbound
-            .send(Envelope {
+            .send(self.router.protect(Envelope {
                 source: Address {
                     host: self.router.local_host.clone(),
                     port: self.dest_port.clone(),
@@ -159,7 +162,7 @@ impl PeerStreamHandle {
                     port: self.dest_port.clone(),
                 },
                 packet: Packet::Stream(packet),
-            })
+            })?)
             .map(|()| self.route_target.clone())
             .map_err(|_| {
                 format!(
@@ -226,7 +229,7 @@ impl PeerStreamHandle {
                 .unwrap_or_else(|e| e.into_inner());
             guard.remove(&self.id);
         }
-        let _ = self.outbound.send(Envelope {
+        let envelope = Envelope {
             source: Address {
                 host: self.router.local_host.clone(),
                 port: self.dest_port.clone(),
@@ -239,7 +242,10 @@ impl PeerStreamHandle {
                 id: self.id.clone(),
                 message: None,
             }),
-        });
+        };
+        if let Ok(envelope) = self.router.protect(envelope) {
+            let _ = self.outbound.send(envelope);
+        }
     }
 }
 
@@ -250,8 +256,12 @@ impl Drop for PeerStreamHandle {
 }
 impl EndpointRouter {
     pub fn new(local_host: impl Into<String>) -> Self {
+        let local_host = local_host.into();
+        let management_host = local_host.strip_suffix("-worker").unwrap_or(&local_host).to_string();
         Self {
-            local_host: local_host.into(),
+            secure: Mutex::new(SecurePeer::new(local_host.clone())),
+            local_host,
+            management_host,
             next_link_id: AtomicU64::new(1),
             state: Mutex::new(RouterState {
                 gateway: None,
@@ -275,6 +285,45 @@ impl EndpointRouter {
 
     pub fn local_host(&self) -> &str {
         &self.local_host
+    }
+
+    pub(super) fn configure_trust(&self, key: &str) -> Result<String, String> {
+        let mut secure = self.secure.lock().map_err(|_| "Secure peer state poisoned.")?;
+        secure.set_authority(key)?;
+        Ok(secure.public_key())
+    }
+
+    pub(super) fn install_credential(&self, token: &str) -> Result<(), String> {
+        self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.install(token)
+    }
+
+    pub(super) fn revoke_credential(&self, grant_id: &str) -> Result<(), String> {
+        self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.revoke(grant_id);
+        Ok(())
+    }
+
+    pub(super) fn protect(&self, envelope: Envelope) -> Result<Envelope, String> {
+        if envelope.dest.host == self.management_host || envelope.dest.host == self.local_host
+            || matches!(envelope.packet, Packet::Secure(_)) || is_peer_liveness_ping(&envelope)
+        {
+            return Ok(envelope);
+        }
+        self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.seal(envelope)
+    }
+
+    pub(super) fn open_secure(&self, envelope: Envelope) -> Result<(Envelope, Option<Value>), String> {
+        if envelope.source.host == self.management_host || envelope.source.host == self.local_host {
+            return Err("Reserved management identity cannot be a secure peer.".into());
+        }
+        self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.open(envelope)
+    }
+
+    pub(super) fn forward_secure(&self, mut envelope: Envelope, incoming: u64) -> Result<(), String> {
+        let Packet::Secure(packet) = &mut envelope.packet else { return Err("Expected secure packet.".into()); };
+        if packet.hops == 0 || envelope.dest.host == "*" { return Err("Invalid secure route.".into()); }
+        packet.hops -= 1;
+        self.route_outbound_with_link(envelope, |id, tx, envelope| id != incoming && tx.send(envelope.clone()).is_ok(), Some(incoming))?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -605,11 +654,13 @@ impl EndpointRouter {
         &self,
         envelope: Envelope,
         mut send: impl FnMut(u64, &mpsc::Sender<Envelope>, &Envelope) -> bool,
+        incoming: Option<u64>,
     ) -> Result<(RouteTarget, Option<(u64, mpsc::Sender<Envelope>)>), String> {
         if envelope.dest.host == self.local_host {
             return Ok((RouteTarget::Local, None));
         }
 
+        let envelope = self.protect(envelope)?;
         let now = now_epoch_ms();
         let (expired, peer_candidate, gw_candidate) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -620,8 +671,8 @@ impl EndpointRouter {
                     None
                 }
                 Some(slot)
-                    if slot.scope.allows_port(&envelope.dest.port)
-                        || is_peer_liveness_ping(&envelope) =>
+                    if Some(slot.link.id) != incoming && (matches!(envelope.packet, Packet::Secure(_))
+                        || is_peer_liveness_ping(&envelope)) =>
                 {
                     Some((
                         slot.link.id,
@@ -635,6 +686,7 @@ impl EndpointRouter {
             let gw_candidate = state
                 .gateway
                 .as_ref()
+                .filter(|slot| Some(slot.id) != incoming)
                 .map(|slot| (slot.id, slot.outbound.clone()));
             (expired, peer_candidate, gw_candidate)
         };
@@ -663,7 +715,7 @@ impl EndpointRouter {
     /// Routes an outbound envelope according to `local > active scoped peer > gateway`.
     #[allow(dead_code)]
     pub fn route_outbound(&self, envelope: Envelope) -> Result<RouteTarget, String> {
-        self.route_outbound_with_link(envelope, |_, tx, envelope| tx.send(envelope.clone()).is_ok())
+        self.route_outbound_with_link(envelope, |_, tx, envelope| tx.send(envelope.clone()).is_ok(), None)
             .map(|(target, _)| target)
     }
 
@@ -716,7 +768,7 @@ impl EndpointRouter {
                 entry.link_id = None;
                 false
             }
-        }) {
+        }, None) {
             Ok(pair) => pair,
             Err(err) => {
                 let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
@@ -825,7 +877,7 @@ impl EndpointRouter {
                 entry.link_id = 0;
                 false
             }
-        }) {
+        }, None) {
             Ok((target, Some(link))) => (target, link),
             Ok((RouteTarget::Local, None)) => {
                 let mut guard = self

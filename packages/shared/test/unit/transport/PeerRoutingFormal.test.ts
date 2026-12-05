@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { authorizeEndpoints } from "./fixtures/authorize.js";
 
 import {
     ChannelBase,
@@ -67,9 +68,8 @@ function encodeState(s: ModelState): string {
 
 function nextRouteDecision(
     s: ModelState,
-    portAllowedByPeer: boolean,
 ): "direct" | "gateway" | "unreachable" {
-    if (s.peerInRouteTable && !s.grantExpired && portAllowedByPeer) {
+    if (s.peerInRouteTable && !s.grantExpired) {
         return "direct";
     }
     if (s.gatewayAlive) {
@@ -93,34 +93,23 @@ function checkModelInvariants(s: ModelState, trace: readonly string[]): void {
         assert.equal(s.peerInRouteTable, false, `INV-2 violated: revoked/expired peer still routable (${ctx})`);
     }
 
-    // INV-3 (Direct Preference): active valid peer always wins for authorized ports
+    // INV-3 (Direct Preference): active valid peer always wins
     if (s.peerInRouteTable && !s.grantExpired) {
         assert.equal(
-            nextRouteDecision(s, true),
+            nextRouteDecision(s),
             "direct",
-            `INV-3 violated: authorized port did not prefer direct peer (${ctx})`,
+            `INV-3 violated: active peer did not win route selection (${ctx})`,
         );
     }
-
-    // INV-4 (Scoped Non-Escalation): unauthorized port NEVER routes over direct peer
-    assert.notEqual(
-        nextRouteDecision(s, false),
-        "direct",
-        `INV-4 violated: unauthorized port routed over direct peer (${ctx})`,
-    );
 
     // INV-5 (Gateway Fallback Liveness): if gateway is alive, host is NEVER unreachable
     if (s.gatewayAlive) {
         assert.notEqual(
-            nextRouteDecision(s, true),
+            nextRouteDecision(s),
             "unreachable",
             `INV-5 violated: unreachable despite live gateway (${ctx})`,
         );
-        assert.notEqual(
-            nextRouteDecision(s, false),
-            "unreachable",
-            `INV-5 violated: unscoped port unreachable despite live gateway (${ctx})`,
-        );
+
     }
 }
 
@@ -247,9 +236,7 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
         );
     });
 
-    it("enforces anti-multi-hop, anti-wildcard, and scoped outbound gateway fallback on live Endpoints", async () => {
-        // Control Gateway bridges tui-a and worker-b for privileged `core`, while
-        // direct peer link is scoped ONLY to `terminal`.
+    it("uses one authenticated link independently of business-port authorization", async () => {
         const control = new Endpoint({ host: "control" });
         const [tuiGw, ctrlTui] = memoryChannelPair();
         const [workerGw, ctrlWorker] = memoryChannelPair();
@@ -265,6 +252,10 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
         await wBoot.request("ready", {});
         wBoot.close();
         await acceptWorker;
+        const tBoot = new Rpc(await tui.connect("control", "bootstrap"));
+        await tBoot.request("ready", {});
+        tBoot.close();
+        await authorizeEndpoints(tui, worker, ["terminal"]);
 
         const seen: Array<{ port: string; via: string }> = [];
         const wTerm = new Rpc(worker.bind("terminal"));
@@ -297,70 +288,24 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
             workerMgr.attachVerifiedChannel(grant, directWorker, "acceptor"),
         ]);
 
-        // Connect gateway as well.
         const coreRpc = new Rpc(await tui.connect("worker-b", "core"));
-        await acceptTui;
         const termRpc = new Rpc(await tui.connect("worker-b", "terminal"));
-
-        // INV-3 + INV-4: terminal -> direct, core -> gateway fallback (never escalated onto direct).
         assert.deepEqual(await termRpc.request("op", {}), { via: "direct" });
-        assert.deepEqual(await coreRpc.request("op", {}), { via: "gateway" });
-        assert.deepEqual(seen, [
-            { port: "terminal", via: "direct" },
-            { port: "core", via: "gateway" },
-        ]);
+        await assert.rejects(() => coreRpc.request("op", {}), /credential/i);
+        assert.deepEqual(seen, [{ port: "terminal", via: "direct" }]);
 
-        // Adversarial inbound test: an unrestricted malicious endpoint injects
-        // wildcard (`*`), non-local multi-hop (`worker-c`), and unauthorized port (`core`)
-        // directly over the authenticated peer channel -> worker MUST hard-reject all 3.
-        const rogue = new Endpoint({ host: "tui-a" });
-        const [rogueCh, workerDirectCh] = memoryChannelPair();
-        const grant2: PeerGrant = {
-            grantId: "grant-adv-2",
-            initiatorHost: "tui-a",
-            targetHost: "worker-b",
-            allowedPorts: ["terminal"],
-            expiresAt: Date.now() + 60_000,
-            sessionSecret: generatePeerNonce() + generatePeerNonce(),
-        };
-        const rogueMgr = new PeerLinkManager({ endpoint: rogue, pingIntervalMs: 0 });
-        await Promise.all([
-            // Rogue side registers WITHOUT scope enforcement to simulate a compromised peer!
-            rogueMgr.attachVerifiedChannel(
-                { ...grant2, allowedPorts: ["terminal", "core"] },
-                rogueCh,
-                "opener",
-            ),
-            workerMgr.attachVerifiedChannel(grant2, workerDirectCh, "acceptor"),
-        ]);
-
-        // 1. Unauthorized port `core` injected over direct channel -> permission_denied
-        const rogueCore = new Rpc(await rogue.connect("worker-b", "core"));
-        await assert.rejects(
-            () => rogueCore.request("op", {}),
-            /does not permit port core/i,
-        );
-        rogueCore.close();
-
-        // 2. Non-local multi-hop destination (`worker-c`) -> rejected
-        // Force sending to worker-c over rogue's direct channel to worker-b via wildcard/direct:
-        const rogueWildcard = new Rpc(rogue.bind("terminal").connect("*", "terminal"));
-        // Wildcard broadcast is dropped/denied on direct peer inbound; verify worker did NOT dispatch it.
-        const seenBefore = seen.length;
-        void rogueWildcard.request("op", {}).catch(() => undefined);
-        await new Promise((r) => setTimeout(r, 20));
-        assert.equal(seen.length, seenBefore, "wildcard broadcast over direct peer must never dispatch");
-        rogueWildcard.close();
+        // Revoking only a physical route does not revoke the data credential.
+        tuiMgr.revokePeer("worker-b", grant.grantId);
+        assert.deepEqual(await termRpc.request("op", {}), { via: "gateway" });
+        await assert.rejects(() => coreRpc.request("op", {}), /credential/i);
 
         termRpc.close();
         coreRpc.close();
-        rogueMgr.close();
         tuiMgr.close();
         workerMgr.close();
         wTerm.close();
         wCore.close();
         bootRpc.close();
-        rogue.close();
         tui.close();
         worker.close();
         control.close();
@@ -382,6 +327,10 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
         await wBoot.request("ready", {});
         wBoot.close();
         await acceptWorker;
+        const tBoot = new Rpc(await tui.connect("control", "bootstrap"));
+        await tBoot.request("ready", {});
+        tBoot.close();
+        await authorizeEndpoints(tui, worker, ["terminal"]);
 
         const wTerm = new Rpc(worker.bind("terminal"));
         wTerm.handle("ping", () => ({ ok: true }));

@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::process::{ChildStdin, ChildStdout};
@@ -14,8 +14,7 @@ use crate::transport::packet::stream::{ExecService, TcpService};
 use crate::transport::packet::{Packet, StreamError, StreamPacket};
 
 use super::output_budget::OutputBudget;
-use super::peer::PeerScope;
-use super::{EndpointContext, EndpointError, EndpointEvent, PendingOutput, queue_envelope};
+use super::{EndpointContext, EndpointError, EndpointEvent};
 
 pub trait StreamWriter: Send {
     fn write(&mut self, data: &[u8]) -> Result<(), EndpointError>;
@@ -170,7 +169,7 @@ pub trait MessageStreamServiceFactory: Send + Sync {
         name: &str,
         message: Value,
         sender: MessageStreamSender,
-        peer_scope: Option<&PeerScope>,
+        credential_metadata: Option<&Value>,
     ) -> Option<Result<Box<dyn MessageStreamSession>, EndpointError>>;
 }
 
@@ -455,7 +454,7 @@ pub(super) fn dispatch_stream(
     streams: &mut ActiveStreams,
     events: &Sender<EndpointEvent>,
     context: &EndpointContext,
-    peer_scope: Option<&PeerScope>,
+    credential_metadata: Option<&Value>,
 ) -> Result<(), String> {
     match packet {
         StreamPacket::Open { id, name, message } => {
@@ -469,7 +468,7 @@ pub(super) fn dispatch_stream(
             for factory in &context.message_stream_factories {
                 let sender = MessageStreamSender::new(token.clone(), events.clone());
                 if let Some(opened) =
-                    factory.open(&dest.port, &name, open_payload.clone(), sender, peer_scope)
+                    factory.open(&dest.port, &name, open_payload.clone(), sender, credential_metadata)
                 {
                     match opened {
                         Ok(session) => {
@@ -621,13 +620,12 @@ pub(super) fn fail_stream(
     id: StreamToken,
     error: EndpointError,
     streams: &mut ActiveStreams,
-    pending: &mut VecDeque<PendingOutput>,
+    queue: impl FnOnce(Envelope) -> Result<(), String>,
 ) -> Result<(), String> {
     if current_stream(streams, &id).is_some() {
         let mut active = streams.remove(&id.key).expect("current stream exists");
         active.service.reset();
-        queue_envelope(
-            pending,
+        queue(
             stream_envelope(
                 &active,
                 StreamPacket::Cancel {
@@ -643,7 +641,7 @@ pub(super) fn fail_stream(
 pub(super) fn finish_stream_if_ready(
     id: &StreamKey,
     streams: &mut ActiveStreams,
-    pending: &mut VecDeque<PendingOutput>,
+    queue: impl FnOnce(Envelope) -> Result<(), String>,
 ) -> Result<(), String> {
     let ready = match streams.get_mut(id) {
         Some(active) if active.output_eof => active.service.output_complete(),
@@ -653,8 +651,7 @@ pub(super) fn finish_stream_if_ready(
         Ok(true) => {
             let active = streams.remove(id).expect("stream exists");
             let message = active.service.close_message();
-            queue_envelope(
-                pending,
+            queue(
                 stream_envelope(
                     &active,
                     StreamPacket::Close {
@@ -668,8 +665,7 @@ pub(super) fn finish_stream_if_ready(
         Err(error) => {
             let mut active = streams.remove(id).expect("stream exists");
             active.service.reset();
-            queue_envelope(
-                pending,
+            queue(
                 stream_envelope(
                     &active,
                     StreamPacket::Cancel {

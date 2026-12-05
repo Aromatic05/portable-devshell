@@ -1,6 +1,6 @@
 use prost::Message;
 
-use crate::transport::packet::{self, Packet, StreamPacket};
+use crate::transport::packet::{self, Packet, SecurePacket, StreamPacket};
 use crate::transport::wire::generated as wire;
 
 pub const ENVELOPE_MAX_SIZE: usize = 16 * 1024 * 1024;
@@ -24,6 +24,8 @@ pub struct EnvelopeDecoder {
 }
 
 impl EnvelopeDecoder {
+    pub fn is_empty(&self) -> bool { self.buffer.is_empty() }
+
     pub fn push(&mut self, data: &[u8]) -> Result<Vec<Envelope>, String> {
         self.buffer.extend_from_slice(data);
         let mut envelopes = Vec::new();
@@ -91,6 +93,12 @@ fn from_wire(envelope: wire::Envelope) -> Result<Envelope, String> {
 
 fn to_wire_packet(packet: &Packet) -> Result<wire::Packet, String> {
     let value = match packet {
+        Packet::Secure(packet) => wire::packet::Value::Secure(wire::SecurePacket {
+            sender_key: packet.sender_key.clone(),
+            encapsulated_key: packet.encapsulated_key.clone(),
+            ciphertext: packet.ciphertext.clone(),
+            hops: packet.hops,
+        }),
         Packet::Stream(StreamPacket::Data {
             id,
             seq,
@@ -118,6 +126,12 @@ fn from_wire_packet(packet: wire::Packet) -> Result<Packet, String> {
         .value
         .ok_or_else(|| "Envelope packet value is missing.".to_string())?
     {
+        wire::packet::Value::Secure(value) => Ok(Packet::Secure(SecurePacket {
+            sender_key: value.sender_key,
+            encapsulated_key: value.encapsulated_key,
+            ciphertext: value.ciphertext,
+            hops: value.hops,
+        })),
         wire::packet::Value::Json(value) => {
             let value = serde_json::from_slice(&value).map_err(|error| error.to_string())?;
             packet::from_json(value)

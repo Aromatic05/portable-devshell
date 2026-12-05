@@ -59,29 +59,16 @@ export function createPeerRouteModule(
         list: () => ({
             nodes: coordinator.listNodes(),
         }) as unknown as JsonValue,
-        terminalScope: (request, context) => {
+        authorize: async (request, context) => {
             const payload = readRecord(request.payload);
-            const targetHost = readRequiredString(payload.targetHost, "targetHost");
-            const terminalId = readRequiredString(payload.terminalId, "terminalId");
-            if (coordinator.node(context.sourceHost) === undefined) {
-                throw createRemoteError({
-                    code: "permission_denied",
-                    message: `Caller ${context.sourceHost} is not registered.`,
-                    retryable: false,
-                });
-            }
-            const generation =
-                typeof payload.generation === "number"
-                    ? payload.generation
-                    : undefined;
-            const takeover =
-                typeof payload.takeover === "boolean"
-                    ? payload.takeover
-                    : undefined;
-            return coordinator.resolveTerminalScope(targetHost, {
-                terminalId,
-                ...(generation === undefined ? {} : { generation }),
-                ...(takeover === undefined ? {} : { takeover }),
+            return await coordinator.authorizeCredential({
+                initiatorHost: context.sourceHost,
+                targetHost: readRequiredString(payload.targetHost, "targetHost"),
+                allowedPorts: readStringArray(payload.allowedPorts, "allowedPorts"),
+                publicKey: typeof payload.publicKey === "string" ? payload.publicKey : undefined,
+                metadata: typeof payload.metadata === "object" && payload.metadata !== null &&
+                    !Array.isArray(payload.metadata) ? payload.metadata as Record<string, unknown> : undefined,
+                signal: context.signal,
             }) as unknown as JsonValue;
         },
         offer: async (request, context) => {
@@ -180,6 +167,7 @@ export function createPeerRouteModule(
             if (grantId !== undefined) {
                 const owned =
                     isLocalAdmin ||
+                    coordinator.ownsCredential(callerHost, grantId) ||
                     coordinator
                         .activeGrants(callerHost)
                         .some((g) => g.grantId === grantId);
@@ -220,7 +208,7 @@ export function createPeerRouteModule(
             // non-local callers are strictly confined to their own sourceHost.
             const scopeHost = isLocalAdmin ? requestedHost : context.sourceHost;
             return {
-                grants: coordinator.activeGrants(scopeHost).map((g) => ({
+                grants: [...coordinator.activeGrants(scopeHost), ...coordinator.activeCredentials(scopeHost)].map((g) => ({
                     grantId: g.grantId,
                     initiatorHost: g.initiatorHost,
                     targetHost: g.targetHost,

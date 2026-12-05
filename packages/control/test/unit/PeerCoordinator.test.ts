@@ -5,6 +5,7 @@ import {
     CONTROL_PROTOCOL_VERSION,
     ChannelBase,
     Endpoint,
+    isSecurePacket,
     Rpc,
     Stream,
     controlErrorCodes,
@@ -209,80 +210,46 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         assert.equal(resB.answerSdp, "answer-a-2");
     });
 
-    it("forwards fallback RPC through O(N) star-switch setExternalForwarder under the same policy boundary", async () => {
+    it("forwards authenticated RPC through the star switch without exposing business ports", async () => {
         const coordinator = new PeerCoordinator();
-        coordinator.registerNode({
-            host: "worker-a",
-            kind: "worker",
-            capabilities: ["peer_direct"],
-        });
-        coordinator.registerNode({
-            host: "worker-b",
-            kind: "worker",
-            capabilities: ["peer_direct"],
-        });
-
         const workerA = new Endpoint({ host: "worker-a" });
         const workerB = new Endpoint({ host: "worker-b" });
-        const endpoints = new Map<string, Endpoint>([
-            ["worker-a", workerA],
-            ["worker-b", workerB],
-        ]);
-        for (const [selfHost, endpoint] of endpoints) {
-            endpoint.setExternalForwarder({
-                canReach: (host) => host !== selfHost && endpoints.has(host),
-                forward: async (envelope) => {
-                    const target = endpoints.get(envelope.dest.host);
-                    if (target === undefined || target === endpoint) return "unroutable";
-                    const packet =
-                        typeof envelope.packet === "object" && envelope.packet !== null
-                            ? (envelope.packet as { type?: unknown })
-                            : undefined;
-                    const isReply = packet?.type === "reply" || packet?.type === "error";
-                    const decision = await coordinator.authorizeGatewayForward(
-                        envelope.source.host,
-                        envelope.dest.host,
-                        envelope.dest.port,
-                        { isReply },
-                    );
-                    if (!decision.allowed) return "denied";
+        let authorityKey = "";
+        coordinator.registerNode({
+            host: "worker-a", kind: "worker", capabilities: ["peer_direct"],
+            configureTrust: async key => { authorityKey = key; return workerA.securePublicKey(); },
+            installCredential: async credential => workerA.installPeerCredential({ authorityKey, credential }),
+        });
+        coordinator.registerNode({
+            host: "worker-b", kind: "worker", capabilities: ["peer_direct"],
+            configureTrust: async () => workerB.securePublicKey(),
+        });
+        const input = { initiatorHost: "worker-a", targetHost: "worker-b", allowedPorts: ["artifact"] };
+        const issued = await coordinator.authorizeCredential(input);
+        await workerB.installPeerCredential(issued);
+        for (const [source, target] of [[workerA, workerB], [workerB, workerA]]) {
+            source.setExternalForwarder({
+                canReach: host => host === target.host,
+                forward: async envelope => {
+                    assert.ok(isSecurePacket(envelope.packet));
+                    assert.equal(envelope.dest.port, "secure");
                     await target.forwardEnvelope(envelope);
                     return "forwarded";
                 },
             });
         }
-
         const artifactRpc = new Rpc(workerB.bind("artifact"));
-        artifactRpc.handle("stat", (payload) => ({ ok: true, payload }));
-        const coreRpc = new Rpc(workerB.bind("core"));
-        let coreCalled = false;
-        coreRpc.handle("admin", () => {
-            coreCalled = true;
-            return { secret: true };
-        });
-
-        // Allowed port forwards cleanly over star switch.
-        const clientArtifact = new Rpc(
-            workerA.bind("artifact").connect("worker-b", "artifact"),
-        );
-        const ok = await clientArtifact.request("stat", { id: "art-1" });
-        assert.deepEqual(ok, { ok: true, payload: { id: "art-1" } });
-
-        // Privileged port denied by Control Gateway policy.
-        const denyDecision = await coordinator.authorizeGatewayForward(
-            "worker-a",
-            "worker-b",
-            "core",
-        );
-        assert.equal(denyDecision.allowed, false);
-        assert.match(denyDecision.reason ?? "", /denies port\(s\) \[core\]/i);
-        assert.equal(coreCalled, false);
-
-        clientArtifact.close();
-        artifactRpc.close();
-        coreRpc.close();
-        workerA.close();
-        workerB.close();
+        artifactRpc.handle("stat", payload => ({ ok: true, payload }));
+        const client = new Rpc(workerA.bind("artifact").connect("worker-b", "artifact"));
+        try {
+            assert.deepEqual(await client.request("stat", { id: "art-1" }), { ok: true, payload: { id: "art-1" } });
+            await assert.rejects(coordinator.authorizeCredential({ ...input, allowedPorts: ["core"] }), /denies port/);
+            const denied = new Rpc(workerA.bind("core").connect("worker-b", "core"));
+            try { await assert.rejects(denied.request("admin", {}), /credential/); }
+            finally { denied.close(); }
+        } finally {
+            client.close(); artifactRpc.close(); workerA.close(); workerB.close();
+        }
     });
 
     it("@control:peer route binds initiator to authenticated sourceHost, redacts sessionSecret, and blocks cross-tenant revoke", async () => {
@@ -433,7 +400,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         assert.ok(revokedIds.length >= 1, "target must receive cleanup revokeGrant");
     });
 
-    it("orchestrates active Worker-to-Worker connectPeers, denies broadcast *, and allows symmetric reply-direction gateway forwarding", async () => {
+    it("orchestrates active Worker-to-Worker connectPeers", async () => {
         const coordinator = new PeerCoordinator();
         let completedDial: { dialId: string; grantId: string; answerSdp: string } | undefined;
 
@@ -473,27 +440,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             answerSdp: "answer-for:offer-w2w",
         });
 
-        // 2. Broadcast `*` forwarding over Control Gateway is strictly denied.
-        const bc = await coordinator.authorizeGatewayForward("tui-1", "*", "terminal");
-        assert.equal(bc.allowed, false);
 
-        // 3. Reply-direction Worker -> Client forwarding on `terminal` is allowed symmetrically.
-        const replyAllowed = await coordinator.authorizeGatewayForward(
-            "worker-b",
-            "tui-1",
-            "terminal",
-            { isReply: true },
-        );
-        assert.equal(replyAllowed.allowed, true);
-
-        // 4. Reply-direction Worker -> Client on privileged `core` is still denied.
-        const replyDenied = await coordinator.authorizeGatewayForward(
-            "worker-b",
-            "tui-1",
-            "core",
-            { isReply: true },
-        );
-        assert.equal(replyDenied.allowed, false);
     });
 
     it("enforces host ownership/generation, peer.connect caller authorization, isOnline status, cancelDial cleanup, and transparent Envelope bridging", async () => {
@@ -617,12 +564,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         const epA = new Endpoint({ host: "worker-a" });
         const epB = new Endpoint({ host: "worker-b" });
         epA.registerExternalRoute("worker-b", async (env) => {
-            const dec = await coordinator.authorizeGatewayForward(
-                env.source.host,
-                env.dest.host,
-                env.dest.port,
-            );
-            if (dec.allowed) await epB.forwardEnvelope(env);
+            await epB.forwardEnvelope(env);
         });
         epB.registerExternalRoute("worker-a", async (env) => {
             await epA.forwardEnvelope(env);
@@ -674,30 +616,10 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             acceptOffer: async () => ({ answerSdp: "ans-1" }),
         });
 
-        // 1. Offline target must be denied by authorizeGatewayForward (both dynamic and active-grant paths).
-        const offlineDyn = await coordinator.authorizeGatewayForward(
-            "tui-1",
-            "alpha-worker",
-            "terminal",
-        );
-        assert.equal(offlineDyn.allowed, false);
-        assert.match(offlineDyn.reason ?? "", /offline/i);
-
-        workerOnline = true;
-        await coordinator.exchangeOffer({
-            initiatorHost: "tui-1",
-            targetHost: "alpha-worker",
-            allowedPorts: ["terminal"],
-            offerSdp: "offer-1",
-        });
-        workerOnline = false;
-        const offlineGrant = await coordinator.authorizeGatewayForward(
-            "tui-1",
-            "alpha-worker",
-            "terminal",
-        );
-        assert.equal(offlineGrant.allowed, false);
-        assert.match(offlineGrant.reason ?? "", /offline/i);
+        // Offline peers cannot obtain an end-to-end credential.
+        await assert.rejects(coordinator.authorizeCredential({
+            initiatorHost: "tui-1", targetHost: "alpha-worker", allowedPorts: ["terminal"],
+        }), /unavailable/i);
 
         // 2. forwardEnvelope enforces single-hop termination (never re-enters externalForwarder)
         //    and rejects when undeliverable instead of silently swallowing errors.
@@ -776,28 +698,20 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             },
         };
         const workerEndpoint = new Endpoint({ host: "alpha-worker" });
-        const workerTermRpc = new Rpc(workerEndpoint.bind("terminal"));
-        workerTermRpc.handle("ping", (_payload, context) => ({
-            ok: true,
-            from: context.peer.host,
-        }));
+        const workerTermStream = new Stream(workerEndpoint.bind("terminal"));
+        workerTermStream.onOpen(async stream => {
+            await stream.send({ ok: true });
+            await stream.close();
+        });
         coordinator.registerNode({
-            host: "alpha-worker",
-            kind: "worker",
-            instance: "alpha",
-            ownerToken: "inc-alpha",
-            capabilities: ["peer_direct"],
+            host: "alpha-worker", kind: "worker", instance: "alpha",
+            ownerToken: "inc-alpha", capabilities: ["peer_direct"],
+            configureTrust: async () => workerEndpoint.securePublicKey(),
+            resolveTerminalScope: ({ terminalId }) => ({ terminalId, generation: 1, allowTakeover: false, seqOffset: 0 }),
         });
 
         const server = new ControlTransportServer({
-            authorizeForward: async (envelope) => {
-                const decision = await coordinator.authorizeGatewayForward(
-                    envelope.source.host,
-                    envelope.dest.host,
-                    envelope.dest.port,
-                );
-                return decision.allowed;
-            },
+            authorizeForward: envelope => isSecurePacket(envelope.packet),
             listeners: [listener],
             onConnectionDetached: (connectionId) => {
                 const host = clientHosts.get(connectionId);
@@ -878,11 +792,20 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         // 1. Legitimate owner negotiates hello and can forward to alpha-worker.
         const owner = connectClient("tui-owner");
         await createServerTransport(owner, { clientKind: "tui" }).hello();
-        const ownerTermRpc = new Rpc(await owner.connect("alpha-worker", "terminal"));
-        assert.deepEqual(await ownerTermRpc.request("ping", {}), {
-            ok: true,
-            from: "tui-owner",
+        const issued = await coordinator.authorizeCredential({
+            initiatorHost: owner.host, targetHost: workerEndpoint.host, allowedPorts: ["terminal"],
+            publicKey: await owner.securePublicKey(), metadata: { terminalId: "t", generation: 1, takeover: false },
         });
+        await owner.installPeerCredential(issued);
+        await workerEndpoint.installPeerCredential(issued);
+        const ownerTermStream = new Stream(await owner.connect("alpha-worker", "terminal"));
+        const verifyOwner = async () => {
+            const stream = await ownerTermStream.open("attach", { terminalId: "t", generation: 1, seqOffset: 0, takeover: false });
+            const message = await stream.readMessage();
+            assert.equal(message.type, "data");
+            assert.deepEqual(message.message, { ok: true });
+        };
+        await verifyOwner();
 
         // 2. Duplicate connection claiming the same host fails server.hello,
         //    cannot run control RPCs, cannot spoof gateway forwarding, and
@@ -914,22 +837,27 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         );
         workerSpoofer.close();
 
-        // 4. Legitimate owner still receives forwarded replies from alpha-worker unaffected.
-        assert.deepEqual(await ownerTermRpc.request("ping", {}), {
-            ok: true,
-            from: "tui-owner",
-        });
+        const controlSpoofer = connectClient("server");
+        await assert.rejects(
+            () => createServerTransport(controlSpoofer, { clientKind: "cli" }).hello(),
+            /reserved by Control/i,
+        );
+        controlSpoofer.close();
 
-        ownerTermRpc.close();
+        // 4. Legitimate owner still receives forwarded replies from alpha-worker unaffected.
+        await verifyOwner();
+        ownerTermStream.close();
         owner.close();
-        workerTermRpc.close();
+        workerTermStream.close();
         workerEndpoint.close();
         await server.close();
     });
 
-    it("injects Control-authoritative terminalScope and seqOffset into peer grants and exposes peer.terminalScope", async () => {
+    it("injects Control-authoritative terminalScope into signed credentials, not physical grants", async () => {
         const coordinator = new PeerCoordinator();
         let currentOffset = 12;
+        const tui = new Endpoint({ host: "tui-1" });
+        const worker = new Endpoint({ host: "alpha-worker" });
         coordinator.registerNode({
             host: "tui-1",
             kind: "tui",
@@ -940,6 +868,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             kind: "worker",
             instance: "alpha",
             capabilities: ["peer_direct"],
+            configureTrust: async () => worker.securePublicKey(),
             resolveTerminalScope: ({ terminalId, generation, takeover }) => {
                 if (terminalId !== "term-1") {
                     throw new Error(`Unknown terminal ${terminalId}`);
@@ -959,118 +888,41 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             }),
         });
 
-        // Client attempts to spoof seqOffset=999 and terminalScope; Control strips and injects authoritative values.
-        const exchanged = await coordinator.exchangeOffer({
-            initiatorHost: "tui-1",
-            targetHost: "alpha-worker",
-            allowedPorts: ["terminal"],
-            offerSdp: "offer-1",
+        const input = {
+            initiatorHost: "tui-1", targetHost: "alpha-worker", allowedPorts: ["terminal"],
+            publicKey: await tui.securePublicKey(),
             metadata: {
-                terminalId: "term-1",
-                generation: 3,
-                takeover: false,
-                seqOffset: 999,
-                terminalScope: {
-                    terminalId: "term-evil",
-                    generation: 1,
-                    allowTakeover: true,
-                    seqOffset: 999,
-                },
+                terminalId: "term-1", generation: 3, takeover: false, seqOffset: 999,
+                terminalScope: { terminalId: "term-evil", generation: 1, allowTakeover: true, seqOffset: 999 },
             },
-        });
-        assert.equal(exchanged.answerSdp, "ans:12");
-        assert.deepEqual(
-            (exchanged.grant.metadata as Record<string, unknown>)?.terminalScope,
-            {
-                terminalId: "term-1",
-                generation: 3,
-                allowTakeover: false,
-                seqOffset: 12,
-            },
-        );
-        assert.equal(
-            (exchanged.grant.metadata as Record<string, unknown>)?.seqOffset,
-            12,
-        );
+        };
+        const issued = await coordinator.authorizeCredential(input);
+        const expected = { terminalId: "term-1", generation: 3, allowTakeover: false, seqOffset: 12 };
+        assert.deepEqual(issued.terminalScope, expected);
+        await tui.installPeerCredential(issued);
+        assert.deepEqual(coordinator.activeCredentials("tui-1")[0].metadata?.terminalScope, expected);
+        const exchanged = await coordinator.exchangeOffer({ ...input, offerSdp: "offer-1" });
+        assert.equal(exchanged.grant.metadata, undefined);
 
-        // A Gateway fallback attach does not need a direct grant, but its
-        // terminal coordinates must still come from the Control resolver.
         currentOffset = 25;
-        assert.deepEqual(
-            coordinator.prepareGatewayTerminalAttach("alpha-worker", {
-                terminalId: "term-1",
-                generation: 3,
-                takeover: false,
-                seqOffset: 999,
-                fromSeq: 42,
-            }),
-            {
-                terminalId: "term-1",
-                generation: 3,
-                takeover: false,
-                seqOffset: 25,
-                fromSeq: 42,
-            },
-        );
-        assert.throws(() => coordinator.prepareGatewayTerminalAttach("alpha-worker", {
-            terminalId: "term-1",
-            generation: 2,
-            seqOffset: 999,
-        }), /generation changed/i);
-        assert.throws(() => coordinator.prepareGatewayTerminalAttach("alpha-worker", {
-            terminalId: "unknown",
-            generation: 3,
-        }), /unknown terminal/i);
+        assert.deepEqual((await coordinator.authorizeCredential(input)).terminalScope, { ...expected, seqOffset: 25 });
+        await assert.rejects(coordinator.authorizeCredential({ ...input, metadata: { terminalId: "term-1", generation: 2 } }), /generation changed/i);
+        await assert.rejects(coordinator.authorizeCredential({ ...input, metadata: { terminalId: "unknown", generation: 3 } }), /unknown terminal/i);
+        tui.close();
+        worker.close();
 
-        // peer.terminalScope RPC returns updated authoritative seqOffset and rejects unregistered callers.
-        const peerMod = createPeerRouteModule(coordinator);
-        const scopeOp = peerMod.operations.find((op) => op.name === "terminalScope")!.handle;
-        const fresh = await scopeOp(
-            {
-                id: "ts-1",
-                name: "terminalScope",
-                payload: {
-                    targetHost: "alpha-worker",
-                    terminalId: "term-1",
-                    generation: 3,
-                    takeover: true,
-                },
+        // The public signing route binds the initiator to the authenticated session.
+        const authorize = createPeerRouteModule(coordinator).operations.find(op => op.name === "authorize")!.handle;
+        await assert.rejects(async () => authorize({
+            id: "ts-2", name: "authorize", payload: {
+                targetHost: "alpha-worker", allowedPorts: ["terminal"],
+                publicKey: input.publicKey, metadata: input.metadata,
+                initiatorHost: "tui-1",
             },
-            {
-                connectionId: "c-1",
-                sourceHost: "tui-1",
-                peer: "tui",
-                signal: new AbortController().signal,
-                afterReply: () => undefined,
-            } as never,
-        );
-        assert.deepEqual(fresh, {
-            terminalId: "term-1",
-            generation: 3,
-            allowTakeover: true,
-            seqOffset: 25,
-        });
-        assert.throws(
-            () =>
-                scopeOp(
-                    {
-                        id: "ts-2",
-                        name: "terminalScope",
-                        payload: {
-                            targetHost: "alpha-worker",
-                            terminalId: "term-1",
-                        },
-                    },
-                    {
-                        connectionId: "c-2",
-                        sourceHost: "unknown-client",
-                        peer: "cli",
-                        signal: new AbortController().signal,
-                        afterReply: () => undefined,
-                    } as never,
-                ),
-            /not registered/i,
-        );
+        }, {
+            connectionId: "c-2", sourceHost: "unknown-client", peer: "cli",
+            signal: new AbortController().signal, afterReply: () => undefined,
+        } as never), /unavailable/i);
     });
 
     it("supports local-admin CLI peer.grants(host) and peer.revoke({ host | grantId }) while restricting remote callers", async () => {
@@ -1146,7 +998,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         assert.equal(coordinator.activeGrants().length, 0);
     });
 
-    it("rejects unscoped client terminal offers when resolveTerminalScope is set and prevents zombie hosts on mid-hello disconnect", async () => {
+    it("rejects unscoped terminal credentials and prevents zombie hosts on mid-hello disconnect", async () => {
         const coordinator = new PeerCoordinator();
         coordinator.registerNode({
             host: "tui-1",
@@ -1158,6 +1010,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             kind: "worker",
             instance: "alpha",
             capabilities: ["peer_direct"],
+            configureTrust: async () => { throw new Error("Unscoped credential must be rejected before key exchange."); },
             resolveTerminalScope: ({ terminalId }) => ({
                 terminalId,
                 generation: 1,
@@ -1167,17 +1020,9 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             acceptOffer: async () => ({ answerSdp: "ans-1" }),
         });
 
-        // 1. Client omitting metadata.terminalId cannot bypass terminalScope confinement.
-        await assert.rejects(
-            () =>
-                coordinator.exchangeOffer({
-                    initiatorHost: "tui-1",
-                    targetHost: "alpha-worker",
-                    allowedPorts: ["terminal"],
-                    offerSdp: "offer-no-tid",
-                }),
-            /requires metadata\.terminalId/i,
-        );
+        await assert.rejects(coordinator.authorizeCredential({
+            initiatorHost: "tui-1", targetHost: "alpha-worker", allowedPorts: ["terminal"],
+        }), /requires terminalId/i);
 
         // 2. Disconnecting mid-server.hello must never leave a zombie owner in ControlTransportServer or PeerCoordinator.
         const clientHosts = new Map<string, string>();

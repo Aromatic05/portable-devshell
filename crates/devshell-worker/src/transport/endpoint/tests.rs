@@ -147,7 +147,7 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
         )
         .unwrap();
         if failure_first {
-            fail_stream(id.clone(), error.clone(), &mut streams, &mut pending).unwrap();
+            fail_stream(id.clone(), error.clone(), &mut streams, |e| queue_envelope(&mut pending, e)).unwrap();
         }
         dispatch_stream(
             address("artifact"),
@@ -172,7 +172,7 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
         )
         .unwrap();
         if !failure_first {
-            fail_stream(id, error, &mut streams, &mut pending).unwrap();
+            fail_stream(id, error, &mut streams, |e| queue_envelope(&mut pending, e)).unwrap();
         }
         // Drain duplicate writer-queue failure events and the sibling reply
         // using the same production failure handler as serve().
@@ -181,7 +181,7 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
             let event = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
             match event {
                 EndpointEvent::StreamFailed { id, error } => {
-                    fail_stream(id, error, &mut streams, &mut pending).unwrap()
+                    fail_stream(id, error, &mut streams, |e| queue_envelope(&mut pending, e)).unwrap()
                 }
                 EndpointEvent::Outbound(envelope) => {
                     assert!(
@@ -295,7 +295,7 @@ fn failed_artifact_writer_keeps_serve_channel_and_sibling_rpc_alive() {
     ];
     for packet in packets {
         let envelope = Envelope {
-            source: address("artifact"),
+            source: Address { host: "endpoint-fixture".into(), port: "artifact".into() },
             dest: address("artifact"),
             packet,
         };
@@ -350,7 +350,7 @@ fn failed_artifact_writer_keeps_serve_channel_and_sibling_rpc_alive() {
             "artifact"
         };
         let envelope = Envelope {
-            source: address(port),
+            source: Address { host: "endpoint-fixture".into(), port: port.into() },
             dest: address(port),
             packet,
         };
@@ -660,7 +660,7 @@ fn tcp_open_dispatch_registers_pending_stream_and_reports_async_failure() {
         panic!("expected asynchronous open failure");
     };
     let mut pending = VecDeque::new();
-    fail_stream(id, error, &mut streams, &mut pending).unwrap();
+    fail_stream(id, error, &mut streams, |e| queue_envelope(&mut pending, e)).unwrap();
     assert!(streams.is_empty());
     let decoded = EnvelopeDecoder::default().push(&pending.pop_front().unwrap().data).unwrap();
     assert!(matches!(
@@ -856,7 +856,7 @@ fn late_open_completion_cannot_replace_a_new_stream_with_the_same_id() {
     assert!(receiver.try_recv().is_err());
     let stale = StreamToken::new(key.clone());
     let mut pending = VecDeque::new();
-    fail_stream(stale.clone(), EndpointError::from("stale failure"), &mut streams, &mut pending).unwrap();
+    fail_stream(stale.clone(), EndpointError::from("stale failure"), &mut streams, |e| queue_envelope(&mut pending, e)).unwrap();
     assert!(pending.is_empty());
     assert!(message_stream_envelope(&mut streams, &stale, StreamPacket::Close {
         id: key.id.clone(), message: None,
@@ -877,7 +877,7 @@ fn idle_endpoint_wakes_immediately_on_notification_without_polling() {
     let input = socket.try_clone().unwrap();
     let serving = thread::spawn(move || serve(input, socket, context));
 
-    // Open the envelope stream and send one RPC to establish peer_host.
+    // Open the envelope stream and send a management RPC.
     let mut wire = encode_frame(&Frame::Open {
         stream_id: 1,
         service: ENVELOPE_SERVICE.into(),
@@ -886,7 +886,7 @@ fn idle_endpoint_wakes_immediately_on_notification_without_polling() {
     })
     .unwrap();
     let promote = Envelope {
-        source: address("transport"),
+        source: Address { host: "endpoint-fixture".into(), port: "transport".into() },
         dest: address("transport"),
         packet: Packet::Rpc(RpcPacket::Request {
             id: "init".into(),
@@ -939,6 +939,7 @@ fn idle_endpoint_wakes_immediately_on_notification_without_polling() {
                     if let Packet::Event(event) = envelope.packet
                         && event.name == "exit"
                     {
+                        assert_eq!(envelope.dest.host, "endpoint-fixture");
                         received_exit = true;
                     }
                 }

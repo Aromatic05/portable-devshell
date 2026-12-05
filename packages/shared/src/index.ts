@@ -94,10 +94,8 @@ export {
     PEER_CONTROL_PORT,
     PEER_PING_METHOD,
     computePeerAuthProof,
-    constantTimeEqualUtf8,
     fromBase64Url,
     generatePeerNonce,
-    isPeerPortAllowed,
     isPeerScopeExpired,
     peerScopeFromGrant,
     toBase64Url,
@@ -107,6 +105,11 @@ export {
     type PeerRouteState,
     type PeerScope,
 } from "./transport/endpoint/PeerGrant.js";
+export { isSecurePacket, type SecurePacket } from "./transport/envelope/Wire.js";
+export {
+    SecurePeer, SECURE_PORT, CREDENTIAL_HEADER,
+    type PeerCredential, type SignedPeerCredential,
+} from "./transport/endpoint/SecurePeer.js";
 export {
     PeerLinkManager,
     authenticatePeerChannel,

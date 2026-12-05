@@ -8,6 +8,15 @@ pub enum Packet {
     Rpc(RpcPacket),
     Event(EventPacket),
     Stream(StreamPacket),
+    Secure(SecurePacket),
+}
+
+#[derive(Clone, Debug)]
+pub struct SecurePacket {
+    pub sender_key: Vec<u8>,
+    pub encapsulated_key: Vec<u8>,
+    pub ciphertext: Vec<u8>,
+    pub hops: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -117,6 +126,7 @@ pub fn to_json(packet: &Packet) -> Result<Value, String> {
     match packet {
         Packet::Rpc(packet) => encode("rpc", packet),
         Packet::Event(packet) => encode("event", packet),
+        Packet::Secure(_) => Err("Secure packet requires binary encoding.".to_string()),
         Packet::Stream(packet) => {
             if matches!(packet, StreamPacket::Data { bytes: Some(_), .. }) {
                 return Err("Raw Stream DATA must use protobuf bytes.".to_string());

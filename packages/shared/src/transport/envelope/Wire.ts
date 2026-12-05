@@ -21,6 +21,43 @@ export class EnvelopeSizeError extends Error {
     }
 }
 
+export interface SecurePacket {
+    readonly protocol: "secure";
+    readonly senderKey: Uint8Array;
+    readonly encapsulatedKey: Uint8Array;
+    readonly ciphertext: Uint8Array;
+    readonly hops: number;
+}
+
+export function isSecurePacket(packet: Packet): packet is SecurePacket {
+    return typeof packet === "object" && packet !== null &&
+        (packet as { protocol?: unknown }).protocol === "secure";
+}
+
+export function encodeSecurePayload(credential: string, sequence: number, envelope: Envelope): Uint8Array {
+    return protobuf.Writer.create().uint32(10).string(credential)
+        .uint32(16).uint64(sequence).uint32(26).bytes(encodeWireEnvelope(envelope)).finish();
+}
+
+export function decodeSecurePayload(bytes: Uint8Array): { credential: string; sequence: number; envelope: Envelope } {
+    const reader = protobuf.Reader.create(bytes);
+    let credential: unknown, sequence: unknown, envelopeBytes: Uint8Array | undefined;
+    while (reader.pos < reader.len) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: credential = reader.string(); break;
+            case 2: sequence = uint64Number(reader.uint64()); break;
+            case 3: envelopeBytes = reader.bytes(); break;
+            default: reader.skipType(tag & 7);
+        }
+    }
+    const decoded = envelopeBytes && decodeWireEnvelope(envelopeBytes);
+    if (!decoded || decoded.bytesRead !== envelopeBytes!.length)
+        throw new Error("Invalid secure payload envelope.");
+    return { credential: requiredString(credential, "Credential"),
+        sequence: requiredInteger(sequence, "Sequence"), envelope: decoded.envelope };
+}
+
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
 export function encodeWireEnvelope(envelope: Envelope): Uint8Array {
@@ -73,6 +110,15 @@ function encodeAddress(writer: protobuf.Writer, value: Address): protobuf.Writer
 }
 
 function encodePacket(writer: protobuf.Writer, value: Packet): protobuf.Writer {
+    if (isSecurePacket(value)) {
+        const secure = writer.uint32(26).fork();
+        secure.uint32(10).bytes(requiredBytes(value.senderKey, "Sender key"));
+        secure.uint32(18).bytes(requiredBytes(value.encapsulatedKey, "Encapsulated key"));
+        secure.uint32(26).bytes(requiredBytes(value.ciphertext, "Ciphertext"));
+        secure.uint32(32).uint32(requiredInteger(value.hops, "Hop count"));
+        secure.ldelim();
+        return writer;
+    }
     const packet = asRecord(value, "Packet");
     if (
         packet.protocol === "stream" &&
@@ -159,8 +205,27 @@ function decodePacketMessage(
                 value.streamData = decodeStreamData(reader, readEnd(reader));
                 value.value = "streamData";
                 break;
+            case 3:
+                value.secure = decodeSecurePacket(reader, readEnd(reader));
+                value.value = "secure";
+                break;
             default:
                 reader.skipType(tag & 7);
+        }
+    }
+    return value;
+}
+
+function decodeSecurePacket(reader: protobuf.Reader, end: number): Record<string, unknown> {
+    const value: Record<string, unknown> = { hops: 0 };
+    while (reader.pos < end) {
+        const tag = reader.uint32();
+        switch (tag >>> 3) {
+            case 1: value.senderKey = reader.bytes(); break;
+            case 2: value.encapsulatedKey = reader.bytes(); break;
+            case 3: value.ciphertext = reader.bytes(); break;
+            case 4: value.hops = reader.uint32(); break;
+            default: reader.skipType(tag & 7);
         }
     }
     return value;
@@ -203,6 +268,16 @@ function uint64Number(value: number | { toString(): string }): number {
 
 function decodePacket(value: unknown): Packet {
     const packet = asRecord(value, "Packet");
+    if (packet.value === "secure") {
+        const secure = asRecord(packet.secure, "Secure packet");
+        return {
+            protocol: "secure",
+            senderKey: Uint8Array.from(requiredBytes(secure.senderKey, "Sender key")),
+            encapsulatedKey: Uint8Array.from(requiredBytes(secure.encapsulatedKey, "Encapsulated key")),
+            ciphertext: Uint8Array.from(requiredBytes(secure.ciphertext, "Ciphertext")),
+            hops: requiredInteger(secure.hops, "Hop count"),
+        } satisfies SecurePacket;
+    }
     if (packet.value === "streamData") {
         const data = asRecord(packet.streamData, "Stream DATA");
         return {
@@ -215,7 +290,9 @@ function decodePacket(value: unknown): Packet {
     }
     if (packet.value === "json") {
         const data = requiredBytes(packet.json, "Packet JSON");
-        return JSON.parse(decoder.decode(data)) as Packet;
+        const decoded = JSON.parse(decoder.decode(data)) as Packet;
+        if (isSecurePacket(decoded)) throw new Error("Secure packet requires binary encoding.");
+        return decoded;
     }
     throw new Error("Packet value is missing.");
 }

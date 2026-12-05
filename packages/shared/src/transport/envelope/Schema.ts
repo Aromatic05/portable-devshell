@@ -39,7 +39,8 @@ export const envelopeSchema = {
                                 "value": {
                                     "oneof": [
                                         "json",
-                                        "streamData"
+                                        "streamData",
+                                        "secure"
                                     ]
                                 }
                             },
@@ -51,6 +52,10 @@ export const envelopeSchema = {
                                 "streamData": {
                                     "type": "StreamData",
                                     "id": 2
+                                },
+                                "secure": {
+                                    "type": "SecurePacket",
+                                    "id": 3
                                 }
                             }
                         },
@@ -65,6 +70,42 @@ export const envelopeSchema = {
                                     "id": 2
                                 },
                                 "data": {
+                                    "type": "bytes",
+                                    "id": 3
+                                }
+                            }
+                        },
+                        "SecurePacket": {
+                            "fields": {
+                                "senderKey": {
+                                    "type": "bytes",
+                                    "id": 1
+                                },
+                                "encapsulatedKey": {
+                                    "type": "bytes",
+                                    "id": 2
+                                },
+                                "ciphertext": {
+                                    "type": "bytes",
+                                    "id": 3
+                                },
+                                "hops": {
+                                    "type": "uint32",
+                                    "id": 4
+                                }
+                            }
+                        },
+                        "SecurePayload": {
+                            "fields": {
+                                "credential": {
+                                    "type": "string",
+                                    "id": 1
+                                },
+                                "sequence": {
+                                    "type": "uint64",
+                                    "id": 2
+                                },
+                                "envelope": {
                                     "type": "bytes",
                                     "id": 3
                                 }

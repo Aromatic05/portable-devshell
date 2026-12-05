@@ -53,9 +53,33 @@ fn test_context(instance: &str) -> (tempfile::TempDir, EndpointContext) {
     (dir, EndpointContext::new(instance, rpc_router))
 }
 
+// Public synthetic test identities, issued through the same management API
+// used by Control. Never disable endpoint authentication in a test.
+fn authorize(a: &EndpointRouter, b: &EndpointRouter, ports: &[&str]) {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    use ring::{rand::SystemRandom, signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING, KeyPair}};
+    let rng = SystemRandom::new();
+    let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+    let signer = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, doc.as_ref(), &rng).unwrap();
+    let authority = URL_SAFE_NO_PAD.encode(signer.public_key().as_ref());
+    let claims = json!({
+        "grantId": uuid::Uuid::new_v4().to_string(),
+        "initiatorHost": a.local_host(), "targetHost": b.local_host(),
+        "initiatorKey": a.configure_trust(&authority).unwrap(),
+        "targetKey": b.configure_trust(&authority).unwrap(),
+        "allowedPorts": ports, "expiresAt": now_epoch_ms() + 60_000,
+    });
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256","typ":"devshell-peer-v1"}"#);
+    let signed = format!("{header}.{}", URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap()));
+    let signature = signer.sign(&rng, signed.as_bytes()).unwrap();
+    a.install_credential(&format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()))).unwrap();
+}
+
 #[test]
 fn route_outbound_prefers_peer_over_gateway_and_falls_back_on_revoke() {
     let router = EndpointRouter::new("alpha-worker");
+    let remote = EndpointRouter::new("beta-worker");
+    authorize(&router, &remote, &["artifact"]);
     let (gw_tx, gw_rx) = mpsc::channel();
     let (peer_tx, peer_rx) = mpsc::channel();
 
@@ -77,6 +101,7 @@ fn route_outbound_prefers_peer_over_gateway_and_falls_back_on_revoke() {
         }),
     };
 
+    let env = router.protect(env).unwrap();
     assert_eq!(router.route_outbound(env.clone()).unwrap(), RouteTarget::Gateway);
     assert!(gw_rx.try_recv().is_ok());
 
@@ -87,9 +112,9 @@ fn route_outbound_prefers_peer_over_gateway_and_falls_back_on_revoke() {
             PeerScope {
                 grant_id: "g-1".to_string(),
                 peer_host: "beta-worker".to_string(),
-                allowed_ports: vec!["artifact".to_string()],
+
                 expires_at: now_epoch_ms() + 60_000,
-                metadata: None,
+
             },
             peer_tx,
             Arc::new(move || closed_flag.store(true, Ordering::SeqCst)),
@@ -111,31 +136,39 @@ fn route_outbound_prefers_peer_over_gateway_and_falls_back_on_revoke() {
 }
 
 #[test]
+fn foreign_business_packets_never_downgrade_to_plaintext() {
+    let router = EndpointRouter::new("alpha-worker");
+    let (tx, rx) = mpsc::channel();
+    router.set_gateway(tx, Arc::new(|| {}));
+    assert!(router.call_rpc("beta-worker", "artifact", "artifact.list", None, Duration::from_millis(10)).is_err());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn gateway_rpc_reply_resolves_endpoint_router_pending_call() {
     let (_dir, ctx) = test_context("alpha-box");
+    let remote = EndpointRouter::new("beta-box-worker");
+    authorize(&ctx.peer_router, &remote, &["artifact"]);
     let (gw_tx, gw_rx) = mpsc::channel::<Envelope>();
     let gateway_link_id = ctx.peer_router.set_gateway(gw_tx, Arc::new(|| {}));
 
     let ctx_for_reply = ctx.clone();
     let responder = thread::spawn(move || {
         let req = gw_rx.recv_timeout(Duration::from_secs(5)).expect("gateway req");
+        let (req, _) = remote.open_secure(req).unwrap();
         let req_id = match req.packet {
             Packet::Rpc(RpcPacket::Request { id, .. }) => id,
             other => panic!("expected RPC request, got {other:?}"),
         };
         let (events_tx, _events_rx) = mpsc::channel();
-        dispatch_rpc(
-            req.dest,
-            req.source,
-            RpcPacket::Reply {
-                id: req_id,
-                message: Some(json!({ "via": "gateway-ok" })),
-            },
-            &events_tx,
-            &ctx_for_reply,
-            gateway_link_id,
-        )
-        .expect("dispatch gateway reply");
+        let reply = remote.protect(Envelope {
+            source: req.dest, dest: req.source,
+            packet: Packet::Rpc(RpcPacket::Reply { id: req_id, message: Some(json!({ "via": "gateway-ok" })) }),
+        }).unwrap();
+        let (reply, _) = ctx_for_reply.peer_router.open_secure(reply).unwrap();
+        let Packet::Rpc(packet) = reply.packet else { panic!("expected RPC reply"); };
+        dispatch_rpc(reply.source, reply.dest, packet, &events_tx, &ctx_for_reply, gateway_link_id)
+            .expect("dispatch gateway reply");
     });
 
     let (target, val) = ctx
@@ -160,6 +193,7 @@ fn worker_to_worker_real_udp_dtls_peer_route_auth_scope_management_isolation_and
 
     let router_a = Arc::clone(&ctx_a.peer_router);
     let router_b = Arc::clone(&ctx_b.peer_router);
+    authorize(&router_a, &router_b, &["artifact"]);
 
     let (gw_tx, gw_rx) = mpsc::channel();
     router_a.set_gateway(gw_tx, Arc::new(|| {}));
@@ -183,21 +217,17 @@ fn worker_to_worker_real_udp_dtls_peer_route_auth_scope_management_isolation_and
         grant_id: "grant-w2w-1".to_string(),
         initiator_host: "alpha-box-worker".to_string(),
         target_host: "beta-box-worker".to_string(),
-        allowed_ports: vec!["artifact".to_string()],
+
         expires_at: now_epoch_ms() + 60_000,
         session_secret: secret,
-        metadata: None,
+
     };
 
     let (ready_a_tx, ready_a_rx) = mpsc::channel();
     let (ready_b_tx, ready_b_rx) = mpsc::channel();
 
     let ra = Arc::clone(&router_a);
-    let mut ga = grant.clone();
-    // Simulate compromised initiator trying to send `core` AND management port `peer`
-    // directly over the peer channel.
-    ga.allowed_ports.push("core".to_string());
-    ga.allowed_ports.push("peer".to_string());
+    let ga = grant.clone();
     let th_a = thread::spawn(move || {
         let _ = serve_direct_peer_channel(
             ra,
@@ -249,7 +279,7 @@ fn worker_to_worker_real_udp_dtls_peer_route_auth_scope_management_isolation_and
     );
     assert_eq!(pong.get("pong").and_then(Value::as_bool), Some(true));
 
-    // 2. Unauthorized data port (`core`) is strictly denied by beta's PeerScope.
+    // 2. Unauthorized data port (`core`) is strictly denied by the end-to-end credential.
     let denied_core = router_a
         .call_rpc(
             "beta-box-worker",
@@ -260,7 +290,7 @@ fn worker_to_worker_real_udp_dtls_peer_route_auth_scope_management_isolation_and
         )
         .expect_err("unauthorized core port must fail");
     assert!(
-        denied_core.contains("does not permit port core"),
+        denied_core.contains("credential"),
         "unexpected error: {denied_core}"
     );
 
@@ -275,7 +305,7 @@ fn worker_to_worker_real_udp_dtls_peer_route_auth_scope_management_isolation_and
         )
         .expect_err("management port peer must be blocked over direct peer channel");
     assert!(
-        denied_peer.contains("restricted to Control Gateway"),
+        denied_peer.contains("credential"),
         "unexpected error: {denied_peer}"
     );
 
@@ -330,9 +360,9 @@ fn revoke_during_handshake_prevents_zombie_peer_registration() {
             PeerScope {
                 grant_id: "grant-toctou-rust".to_string(),
                 peer_host: "alpha-box-worker".to_string(),
-                allowed_ports: vec!["artifact".to_string()],
+
                 expires_at: now_epoch_ms() + 60_000,
-                metadata: None,
+
             },
             tx,
             Arc::new(|| {}),
@@ -363,7 +393,7 @@ impl crate::transport::endpoint::MessageStreamServiceFactory for EchoMessageFact
         name: &str,
         message: serde_json::Value,
         sender: crate::transport::endpoint::MessageStreamSender,
-        _peer_scope: Option<&PeerScope>,
+        _credential_metadata: Option<&Value>,
     ) -> Option<
         Result<
             Box<dyn crate::transport::endpoint::MessageStreamSession>,
@@ -385,6 +415,7 @@ fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
     let ctx_b = ctx_b.with_message_stream_factory(Arc::new(EchoMessageFactory));
     let router_a = Arc::clone(&ctx_a.peer_router);
     let router_b = Arc::clone(&ctx_b.peer_router);
+    authorize(&router_a, &router_b, &["terminal"]);
 
     let (gw_tx, gw_rx) = mpsc::channel();
     router_a.set_gateway(gw_tx, Arc::new(|| {}));
@@ -408,10 +439,10 @@ fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
         grant_id: "grant-stream-w2w".to_string(),
         initiator_host: "alpha-box-worker".to_string(),
         target_host: "beta-box-worker".to_string(),
-        allowed_ports: vec!["terminal".to_string()],
+
         expires_at: now_epoch_ms() + 60_000,
         session_secret: secret,
-        metadata: None,
+
     };
 
     let (ready_a_tx, ready_a_rx) = mpsc::channel();
@@ -507,7 +538,7 @@ fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
     assert_eq!(gw_target, RouteTarget::Gateway);
     let env = gw_rx.recv_timeout(Duration::from_secs(2)).expect("gateway envelope");
     assert_eq!(env.dest.host, "beta-box-worker");
-    assert_eq!(env.dest.port, "terminal");
+    assert_eq!(env.dest.port, "secure");
     gw_stream.close();
 
     let _ = router_b.revoke_by_grant_id("grant-stream-w2w");
@@ -518,6 +549,8 @@ fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
 #[test]
 fn rpc_reply_enforces_source_host_and_port_binding() {
     let router = Arc::new(EndpointRouter::new("alpha-worker"));
+    let remote = EndpointRouter::new("beta-worker");
+    authorize(&router, &remote, &["artifact"]);
     let (gw_tx, gw_rx) = mpsc::channel();
     let link_id = router.set_gateway(gw_tx, Arc::new(|| {}));
 
@@ -535,6 +568,7 @@ fn rpc_reply_enforces_source_host_and_port_binding() {
     let outbound = gw_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("outbound rpc request");
+    let (outbound, _) = remote.open_secure(outbound).unwrap();
     let req_id = match outbound.packet {
         Packet::Rpc(RpcPacket::Request { id, .. }) => id,
         other => panic!("expected Rpc Request, got {other:?}"),
@@ -594,6 +628,8 @@ fn rpc_reply_enforces_source_host_and_port_binding() {
 #[test]
 fn peer_stream_handle_pins_to_link_and_cancels_on_teardown_without_gateway_leak() {
     let router = Arc::new(EndpointRouter::new("alpha-worker"));
+    let remote = EndpointRouter::new("beta-worker");
+    authorize(&router, &remote, &["artifact"]);
     let (gw_tx, gw_rx) = mpsc::channel();
     let gateway_id = router.set_gateway(gw_tx, Arc::new(|| {}));
 
@@ -601,9 +637,9 @@ fn peer_stream_handle_pins_to_link_and_cancels_on_teardown_without_gateway_leak(
     let scope = PeerScope {
         grant_id: "g-pin-1".to_string(),
         peer_host: "beta-worker".to_string(),
-        allowed_ports: vec!["artifact".to_string()],
+
         expires_at: now_epoch_ms() + 60_000,
-        metadata: None,
+
     };
     let link_id = router
         .register_peer(scope, peer_tx, Arc::new(|| {}))

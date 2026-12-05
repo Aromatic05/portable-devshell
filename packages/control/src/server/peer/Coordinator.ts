@@ -1,6 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
-import type { Host, PeerGrant, PortName } from "@portable-devshell/shared";
+import { PeerTrustAuthority } from "./Trust.js";
+
+import type { Host, PeerGrant, PortName, PeerCredential, SignedPeerCredential } from "@portable-devshell/shared";
 
 export type PeerNodeKind = "worker" | "tui" | "cli" | "web";
 
@@ -27,6 +29,9 @@ export interface PeerNodeEntry {
         readonly generation?: number;
         readonly takeover?: boolean;
     }): PeerTerminalScope;
+    configureTrust?(authorityKey: string): Promise<string>;
+    installCredential?(credential: string): Promise<void>;
+    revokeCredential?(grantId: string): Promise<void>;
     dialOffer?(
         stunServers?: readonly string[],
         signal?: AbortSignal,
@@ -69,9 +74,7 @@ export interface PeerAuditEvent {
     readonly event:
         | "peer.grant.issued"
         | "peer.grant.denied"
-        | "peer.grant.revoked"
-        | "peer.gateway.forwarded"
-        | "peer.gateway.denied";
+        | "peer.grant.revoked";
     readonly timestamp: string;
     readonly grantId?: string;
     readonly initiatorHost: Host;
@@ -157,6 +160,9 @@ type GrantRecord =
     | { readonly status: "active"; readonly grant: PeerGrant };
 
 export class PeerCoordinator {
+    readonly #trust = new PeerTrustAuthority();
+    readonly #credentials = new Map<string, PeerCredential>();
+    readonly #clientKeys = new WeakMap<PeerNodeEntry, string>();
     readonly #nodes = new Map<Host, PeerNodeEntry>();
     readonly #grants = new Map<string, GrantRecord>();
     readonly #revokedGrants = new Set<string>();
@@ -264,6 +270,14 @@ export class PeerCoordinator {
         );
     }
 
+    activeCredentials(host?: Host): readonly PeerCredential[] {
+        const now = this.#now();
+        for (const [id, credential] of this.#credentials)
+            if (credential.expiresAt <= now) this.#credentials.delete(id);
+        return [...this.#credentials.values()].filter(c =>
+            host === undefined || c.initiatorHost === host || c.targetHost === host);
+    }
+
     auditLog(): readonly PeerAuditEvent[] {
         return [...this.#audit];
     }
@@ -356,46 +370,11 @@ export class PeerCoordinator {
                     "Peer node disconnected or was replaced during policy evaluation.",
                 );
             }
-            // Strip any untrusted client-supplied seqOffset/terminalScope and,
-            // when the target exposes a Control-authoritative terminal scope
-            // resolver, validate & inject authoritative terminalScope metadata.
-            let grantMetadata: Record<string, unknown> | undefined =
-                decision.metadata === undefined
-                    ? undefined
-                    : Object.fromEntries(
-                          Object.entries(decision.metadata).filter(
-                              ([k]) => k !== "seqOffset" && k !== "terminalScope",
-                          ),
-                      );
-            if (
-                decision.allowedPorts.includes("terminal") &&
-                target.resolveTerminalScope !== undefined
-            ) {
-                const hasTerminalId =
-                    typeof grantMetadata?.terminalId === "string" &&
-                    grantMetadata.terminalId.length > 0;
-                if (!hasTerminalId && initiator.kind !== "worker") {
-                    throw new Error(
-                        "Terminal direct peer offer requires metadata.terminalId.",
-                    );
-                }
-                if (hasTerminalId) {
-                    const terminalScope = target.resolveTerminalScope({
-                        terminalId: grantMetadata!.terminalId as string,
-                        ...(typeof grantMetadata!.generation === "number"
-                            ? { generation: grantMetadata!.generation }
-                            : {}),
-                        ...(typeof grantMetadata!.takeover === "boolean"
-                            ? { takeover: grantMetadata!.takeover }
-                            : {}),
-                    });
-                    grantMetadata = {
-                        ...grantMetadata,
-                        seqOffset: terminalScope.seqOffset,
-                        terminalScope,
-                    };
-                }
-            }
+            if (target.configureTrust) await target.configureTrust(this.#trust.publicKey);
+            if (initiator.configureTrust) await initiator.configureTrust(this.#trust.publicKey);
+            if (this.#nodes.get(initiator.host) !== initiator ||
+                this.#nodes.get(target.host) !== target)
+                throw new Error("Peer identity changed while establishing link.");
             const grant: PeerGrant = {
                 grantId,
                 initiatorHost: request.initiatorHost,
@@ -403,9 +382,7 @@ export class PeerCoordinator {
                 allowedPorts: [...decision.allowedPorts],
                 expiresAt: this.#now() + (decision.ttlMs ?? this.#defaultTtlMs),
                 sessionSecret: randomBytes(32).toString("base64url"),
-                ...(grantMetadata === undefined
-                    ? {}
-                    : { metadata: grantMetadata }),
+
             };
             this.#grants.set(grantId, { status: "pending", grant });
             const accepted = await target.acceptOffer(
@@ -457,10 +434,108 @@ export class PeerCoordinator {
         }
     }
 
+    /** Authorize an end-to-end operation independently of any physical route. */
+    async authorizeCredential(input: {
+        readonly initiatorHost: Host;
+        readonly targetHost: Host;
+        readonly allowedPorts: readonly PortName[];
+        readonly publicKey?: string;
+        readonly metadata?: Readonly<Record<string, unknown>>;
+        readonly signal?: AbortSignal;
+    }): Promise<SignedPeerCredential & { terminalScope?: PeerTerminalScope }> {
+        const initiator = this.#nodes.get(input.initiatorHost);
+        const target = this.#nodes.get(input.targetHost);
+        if (!initiator || !target || initiator === target || initiator.host === target.instance ||
+            initiator.isOnline?.() === false || target.isOnline?.() === false ||
+            !target.configureTrust)
+            throw new Error("Secure peer is unavailable.");
+        const decision = await this.#policy({
+            initiator, target, requestedPorts: input.allowedPorts, metadata: input.metadata,
+        });
+        if (!decision.allowed) throw new Error(decision.reason);
+        const metadata = { ...decision.metadata };
+        delete metadata.terminalScope;
+        delete metadata.seqOffset;
+        let terminalScope: PeerTerminalScope | undefined;
+        if (decision.allowedPorts.includes("terminal")) {
+            if (typeof metadata.terminalId === "string" && metadata.terminalId.length > 0) {
+                terminalScope = this.resolveTerminalScope(target.host, {
+                    terminalId: metadata.terminalId,
+                    generation: typeof metadata.generation === "number" ? metadata.generation : undefined,
+                    takeover: typeof metadata.takeover === "boolean" ? metadata.takeover : undefined,
+                });
+                metadata.terminalScope = terminalScope;
+            } else if (initiator.kind !== "worker") {
+                throw new Error("Terminal credential requires terminalId.");
+            }
+        }
+        const validateKey = (key: string | undefined): string => {
+            if (!key || Buffer.from(key, "base64url").length !== 32 ||
+                Buffer.from(key, "base64url").toString("base64url") !== key)
+                throw new Error("Invalid secure peer public key.");
+            return key;
+        };
+        const initiatorKey = validateKey(initiator.kind === "worker"
+            ? await initiator.configureTrust?.(this.#trust.publicKey)
+            : input.publicKey);
+        const targetKey = validateKey(await target.configureTrust(this.#trust.publicKey));
+        input.signal?.throwIfAborted();
+        if (this.#nodes.get(initiator.host) !== initiator ||
+            this.#nodes.get(target.host) !== target ||
+            initiator.isOnline?.() === false || target.isOnline?.() === false)
+            throw new Error("Peer identity changed while issuing credential.");
+        if (initiator.kind !== "worker") {
+            const prior = this.#clientKeys.get(initiator);
+            if (prior !== undefined && prior !== initiatorKey)
+                throw new Error("Client public key changed within its session.");
+            this.#clientKeys.set(initiator, initiatorKey);
+        }
+        this.activeCredentials();
+        const now = this.#now();
+        const claims: PeerCredential = {
+            grantId: randomUUID(), initiatorHost: initiator.host, targetHost: target.host,
+            initiatorKey, targetKey, allowedPorts: [...new Set(decision.allowedPorts)],
+            expiresAt: now + (decision.ttlMs ?? this.#defaultTtlMs), metadata,
+        };
+        const issued = this.#trust.issue(claims);
+        this.#credentials.set(claims.grantId, claims);
+        try {
+            if (initiator.kind === "worker") {
+                if (!initiator.installCredential) throw new Error("Worker cannot install credentials.");
+                await initiator.installCredential(issued.credential);
+            }
+            input.signal?.throwIfAborted();
+            if (this.#nodes.get(initiator.host) !== initiator ||
+                this.#nodes.get(target.host) !== target ||
+                initiator.isOnline?.() === false || target.isOnline?.() === false ||
+                !this.#credentials.has(claims.grantId))
+                throw new Error("Peer identity changed while installing credential.");
+        } catch (error) {
+            this.revokeGrant(claims.grantId);
+            throw error;
+        }
+        return { ...issued, ...(terminalScope === undefined ? {} : { terminalScope }) };
+    }
+
+    ownsCredential(host: Host, id: string): boolean {
+        return this.activeCredentials(host).some(c => c.grantId === id);
+    }
+
+    #revokeCredential(id: string): boolean {
+        const c = this.#credentials.get(id);
+        if (!c) return false;
+        this.#credentials.delete(id);
+        for (const host of [c.initiatorHost, c.targetHost]) {
+            const revoke = this.#nodes.get(host)?.revokeCredential;
+            if (revoke) void revoke(id).catch(() => undefined);
+        }
+        return true;
+    }
+
     revokeGrant(grantId: string, reason = "Revoked by Control."): boolean {
         this.#markRevoked(grantId);
         const record = this.#grants.get(grantId);
-        if (record === undefined) return false;
+        if (record === undefined) return this.#revokeCredential(grantId);
         this.#grants.delete(grantId);
         this.#notifyRevoked(record.grant, reason);
         return true;
@@ -468,6 +543,10 @@ export class PeerCoordinator {
 
     revokeByHost(host: Host, reason = "Peer host disconnected."): number {
         let count = 0;
+        for (const [id, credential] of this.#credentials)
+            if (credential.initiatorHost === host || credential.targetHost === host) {
+                if (this.#revokeCredential(id)) count++;
+            }
         for (const [grantId, record] of [...this.#grants]) {
             const { grant } = record;
             if (grant.initiatorHost === host || grant.targetHost === host) {
@@ -521,38 +600,6 @@ export class PeerCoordinator {
     }
 
     /**
-     * Terminal attach through the authenticated Gateway must use the same
-     * authoritative sequence coordinates as direct attach. Gateway access
-     * does not require a Direct Grant, so resolve the scope per stream open.
-     */
-    prepareGatewayTerminalAttach(targetHost: Host, payload: unknown): Record<string, unknown> {
-        if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-            throw new Error("Terminal attach payload must be an object.");
-        }
-        const input = payload as Record<string, unknown>;
-        if (typeof input.terminalId !== "string" || input.terminalId.length === 0 ||
-            typeof input.generation !== "number" || !Number.isSafeInteger(input.generation) ||
-            input.generation < 0 ||
-            (input.takeover !== undefined && typeof input.takeover !== "boolean")) {
-            throw new Error("Invalid terminal attach scope.");
-        }
-        const scope = this.resolveTerminalScope(targetHost, {
-            terminalId: input.terminalId,
-            generation: input.generation,
-            ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
-        });
-        if (input.takeover === true && !scope.allowTakeover) {
-            throw new Error("Terminal takeover is not authorized.");
-        }
-        return {
-            ...input,
-            terminalId: scope.terminalId,
-            generation: scope.generation,
-            seqOffset: scope.seqOffset,
-        };
-    }
-
-    /**
      * Orchestrates an active Worker-to-Worker (or peer-to-peer) direct link
      * end-to-end: initiator `peer.dial` -> Control policy/glare arbitration &
      * target `peer.acceptOffer` -> initiator `peer.completeDial`.
@@ -576,6 +623,7 @@ export class PeerCoordinator {
                 `Initiator host ${input.initiatorHost} does not support active peer dialing.`,
             );
         }
+        if (initiator.configureTrust) await this.authorizeCredential(input);
         const { dialId, offerSdp } = await initiator.dialOffer(
             input.stunServers,
             input.signal,
@@ -614,97 +662,6 @@ export class PeerCoordinator {
             );
             throw error;
         }
-    }
-
-    /**
-     * Authorizes Control Gateway fallback forwarding between two hosts for a
-     * destination port using the same policy boundary as direct peer links.
-     * When `options.isReply` is true, evaluates policy in the reverse direction
-     * so Worker -> Client responses over Control Gateway are permitted symmetrically.
-     */
-    async authorizeGatewayForward(
-        sourceHost: Host,
-        destHost: Host,
-        destPort: PortName,
-        options?: { readonly isReply?: boolean },
-    ): Promise<{ readonly allowed: boolean; readonly reason?: string }> {
-        this.#pruneExpired();
-        if (destHost === "*") {
-            const reason = "Control Gateway does not permit wildcard broadcast forwarding.";
-            this.#recordAudit({
-                event: "peer.gateway.denied",
-                initiatorHost: sourceHost,
-                targetHost: destHost,
-                ports: [destPort],
-                reason,
-            });
-            return { allowed: false, reason };
-        }
-        // 0. Both endpoints must be registered and currently online.
-        const sourceNode = this.#nodes.get(sourceHost);
-        const destNode = this.#nodes.get(destHost);
-        if (
-            sourceNode === undefined ||
-            sourceNode.isOnline?.() === false ||
-            destNode === undefined ||
-            destNode.isOnline?.() === false
-        ) {
-            const reason =
-                sourceNode === undefined || sourceNode.isOnline?.() === false
-                    ? `Host ${sourceHost} is offline or not registered.`
-                    : `Host ${destHost} is offline.`;
-            this.#recordAudit({
-                event: "peer.gateway.denied",
-                initiatorHost: sourceHost,
-                targetHost: destHost,
-                ports: [destPort],
-                reason,
-            });
-            return { allowed: false, reason };
-        }
-        // 1. If an active grant already covers (sourceHost <-> destHost, destPort), allow.
-        for (const record of this.#grants.values()) {
-            if (record.status !== "active") continue;
-            const { grant } = record;
-            const matchesPair =
-                (grant.initiatorHost === sourceHost && grant.targetHost === destHost) ||
-                (grant.initiatorHost === destHost && grant.targetHost === sourceHost);
-            if (matchesPair && grant.allowedPorts.includes(destPort)) {
-                this.#recordAudit({
-                    event: "peer.gateway.forwarded",
-                    grantId: grant.grantId,
-                    initiatorHost: sourceHost,
-                    targetHost: destHost,
-                    ports: [destPort],
-                });
-                return { allowed: true };
-            }
-        }
-        // 2. Otherwise evaluate policy dynamically for initial gateway fallback before upgrade.
-        const initiator = options?.isReply ? destNode : sourceNode;
-        const target = options?.isReply ? sourceNode : destNode;
-        const decision = await this.#policy({
-            initiator,
-            target,
-            requestedPorts: [destPort],
-        });
-        if (!decision.allowed) {
-            this.#recordAudit({
-                event: "peer.gateway.denied",
-                initiatorHost: sourceHost,
-                targetHost: destHost,
-                ports: [destPort],
-                reason: decision.reason,
-            });
-            return { allowed: false, reason: decision.reason };
-        }
-        this.#recordAudit({
-            event: "peer.gateway.forwarded",
-            initiatorHost: sourceHost,
-            targetHost: destHost,
-            ports: [destPort],
-        });
-        return { allowed: true };
     }
 
     #notifyRevoked(grant: PeerGrant, reason: string): void {

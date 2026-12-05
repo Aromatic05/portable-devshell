@@ -1,4 +1,4 @@
-import {
+import { type SignedPeerCredential,
     ApprovalViewModel,
     ArtifactViewModel,
     ConfigViewModel,
@@ -214,11 +214,23 @@ export class TuiDomainSession {
         },
         signal?: AbortSignal,
     ): Promise<PeerRoutedTerminalScope> {
-        return (await this.#peerControlPort.request(
-            "terminalScope",
-            input,
+        const issued = await this.#peerControlPort.request(
+            "authorize",
+            {
+                targetHost: input.targetHost,
+                allowedPorts: ["terminal"],
+                publicKey: await this.#endpoint.securePublicKey(),
+                metadata: {
+                    terminalId: input.terminalId,
+                    generation: input.generation,
+                    ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
+                },
+            },
             signal,
-        )) as unknown as PeerRoutedTerminalScope;
+        ) as unknown as SignedPeerCredential & { terminalScope: PeerRoutedTerminalScope };
+        if (!issued.terminalScope) throw new Error("Terminal credential is missing its scope.");
+        await this.#endpoint.installPeerCredential(issued);
+        return issued.terminalScope;
     }
 
     taskTransport(instance: string): TaskTransport {

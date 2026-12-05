@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
     Endpoint,
+    isSecurePacket,
     Rpc,
     Stream,
     createRemoteError,
@@ -113,8 +114,9 @@ export class ControlTransportServer {
             authorizeForward: (envelope, incoming) => {
                 if (
                     incoming !== undefined &&
-                    this.#hostOwners.get(envelope.source.host)?.channel !==
-                        incoming
+                    (isSecurePacket(envelope.packet)
+                        ? ![...this.#hostOwners.values()].some((owner) => owner.channel === incoming)
+                        : this.#hostOwners.get(envelope.source.host)?.channel !== incoming)
                 ) {
                     return false;
                 }
@@ -539,6 +541,13 @@ export class ControlTransportServer {
                     code: controlErrorCodes.clientIdentityInvalid,
                     message:
                         "Control connection identity negotiation is already in progress.",
+                    retryable: false,
+                });
+            if (rpc.peer.host === "*" || rpc.peer.host === this.#endpoint.host ||
+                this.#routes.hosts().some(route => route.host === rpc.peer.host))
+                throw createRemoteError({
+                    code: controlErrorCodes.clientIdentityInvalid,
+                    message: "Client host is reserved by Control.",
                     retryable: false,
                 });
             const request = readControlHelloRequest(payload);

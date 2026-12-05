@@ -40,6 +40,7 @@
         "test": "node ../../test/RunPackageTests.mjs --loader ./test/RegisterWorkspacePackages.mjs \"test/*.test.mjs\" \"test/unit/*.test.ts\" \"test/unit/presentation/*.test.ts\" \"test/unit/protocol/*.test.ts\" \"test/unit/protocol/control/*.test.ts\" \"test/unit/transport/*.test.ts\" \"test/unit/transport/frame/*.test.ts\" \"test/unit/transport/protocol/*.test.ts\""
     },
     "dependencies": {
+        "@hpke/core": "1.10.1",
         "protobufjs": "7.6.6"
     }
 }

@@ -3,11 +3,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
+use ring::hmac;
 
 use crate::transport::envelope::Envelope;
-use crate::transport::packet::{Packet, RpcError, RpcPacket, StreamError, StreamPacket};
+use crate::transport::packet::{Packet, RpcPacket};
 
 pub const PEER_AUTH_PORT: &str = "transport";
 pub const PEER_AUTH_METHOD: &str = "transport.peer.auth";
@@ -20,10 +19,7 @@ const MIN_SESSION_SECRET_BYTES: usize = 16;
 pub struct PeerScope {
     pub grant_id: String,
     pub peer_host: String,
-    pub allowed_ports: Vec<String>,
     pub expires_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,11 +28,8 @@ pub struct PeerGrant {
     pub grant_id: String,
     pub initiator_host: String,
     pub target_host: String,
-    pub allowed_ports: Vec<String>,
     pub expires_at: u64,
     pub session_secret: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<Value>,
 }
 
 impl PeerGrant {
@@ -70,9 +63,7 @@ impl PeerGrant {
         Ok(PeerScope {
             grant_id: self.grant_id.clone(),
             peer_host,
-            allowed_ports: self.allowed_ports.clone(),
             expires_at: self.expires_at,
-            metadata: self.metadata.clone(),
         })
     }
 }
@@ -80,10 +71,6 @@ impl PeerGrant {
 impl PeerScope {
     pub fn is_expired(&self, now_ms: u64) -> bool {
         now_ms >= self.expires_at
-    }
-
-    pub fn allows_port(&self, port: &str) -> bool {
-        self.allowed_ports.iter().any(|allowed| allowed == port)
     }
 }
 
@@ -109,19 +96,9 @@ pub fn compute_peer_auth_proof(
     initiator_nonce: &str,
     target_nonce: &str,
 ) -> Result<String, String> {
-    let key = URL_SAFE_NO_PAD
-        .decode(session_secret.as_bytes())
-        .map_err(|err| format!("invalid base64url sessionSecret: {err}"))?;
-    if key.len() < MIN_SESSION_SECRET_BYTES {
-        return Err(format!(
-            "Peer sessionSecret must be at least {MIN_SESSION_SECRET_BYTES} bytes."
-        ));
-    }
-    let message = format!(
-        "{PEER_AUTH_DOMAIN}\n{grant_id}\n{role}\n{initiator_host}\n{target_host}\n{initiator_nonce}\n{target_nonce}"
-    );
-    let mac = hmac_sha256(&key, message.as_bytes());
-    Ok(URL_SAFE_NO_PAD.encode(mac))
+    let key = peer_auth_key(session_secret)?;
+    let message = peer_auth_message(grant_id, role, initiator_host, target_host, initiator_nonce, target_nonce);
+    Ok(URL_SAFE_NO_PAD.encode(hmac::sign(&key, message.as_bytes()).as_ref()))
 }
 
 pub fn verify_peer_auth_proof(
@@ -134,77 +111,27 @@ pub fn verify_peer_auth_proof(
     initiator_nonce: &str,
     target_nonce: &str,
 ) -> Result<bool, String> {
-    let actual = compute_peer_auth_proof(
-        session_secret,
-        grant_id,
-        role,
-        initiator_host,
-        target_host,
-        initiator_nonce,
-        target_nonce,
-    )?;
-    Ok(constant_time_eq(expected_proof.as_bytes(), actual.as_bytes()))
+    let key = peer_auth_key(session_secret)?;
+    let Ok(proof) = URL_SAFE_NO_PAD.decode(expected_proof) else { return Ok(false); };
+    let message = peer_auth_message(grant_id, role, initiator_host, target_host, initiator_nonce, target_nonce);
+    Ok(URL_SAFE_NO_PAD.encode(&proof) == expected_proof
+        && hmac::verify(&key, message.as_bytes(), &proof).is_ok())
 }
 
-pub fn check_peer_inbound_scope(
-    envelope: &Envelope,
-    scope: &PeerScope,
-    now_ms: u64,
-) -> Result<(), String> {
-    if envelope.source.host != scope.peer_host {
-        return Err(format!(
-            "Peer source host {} does not match authenticated host {}.",
-            envelope.source.host, scope.peer_host
-        ));
+fn peer_auth_key(secret: &str) -> Result<hmac::Key, String> {
+    let bytes = URL_SAFE_NO_PAD.decode(secret)
+        .map_err(|err| format!("invalid base64url sessionSecret: {err}"))?;
+    if bytes.len() < MIN_SESSION_SECRET_BYTES {
+        return Err(format!("Peer sessionSecret must be at least {MIN_SESSION_SECRET_BYTES} bytes."));
     }
-    if envelope.dest.host == "*" {
-        return Err("Direct peer links do not permit wildcard broadcast destinations.".to_string());
-    }
-    if scope.is_expired(now_ms) {
-        return Err(format!("Peer grant {} has expired.", scope.grant_id));
-    }
-    if is_peer_liveness_ping(envelope) {
-        return Ok(());
-    }
-    if !scope.allows_port(&envelope.dest.port) {
-        return Err(format!(
-            "Peer grant {} does not permit port {}.",
-            scope.grant_id, envelope.dest.port
-        ));
-    }
-    Ok(())
+    Ok(hmac::Key::new(hmac::HMAC_SHA256, &bytes))
 }
 
-pub fn build_peer_scope_denied_reply(envelope: &Envelope, message: String) -> Option<Envelope> {
-    match &envelope.packet {
-        Packet::Rpc(RpcPacket::Request { id, .. }) => Some(Envelope {
-            source: envelope.dest.clone(),
-            dest: envelope.source.clone(),
-            packet: Packet::Rpc(RpcPacket::Error {
-                id: id.clone(),
-                error: RpcError {
-                    message,
-                    code: Some("permission_denied".to_string()),
-                    details: None,
-                    retryable: Some(false),
-                },
-            }),
-        }),
-        Packet::Stream(StreamPacket::Open { id, .. }) => Some(Envelope {
-            source: envelope.dest.clone(),
-            dest: envelope.source.clone(),
-            packet: Packet::Stream(StreamPacket::Cancel {
-                id: id.clone(),
-                error: Some(StreamError {
-                    message,
-                    code: Some("permission_denied".to_string()),
-                    details: None,
-                    retryable: Some(false),
-                }),
-            }),
-        }),
-        _ => None,
-    }
+fn peer_auth_message(
+    grant_id: &str, role: &str, initiator_host: &str, target_host: &str,
+    initiator_nonce: &str, target_nonce: &str,
+) -> String {
+    format!("{PEER_AUTH_DOMAIN}\n{grant_id}\n{role}\n{initiator_host}\n{target_host}\n{initiator_nonce}\n{target_nonce}")
 }
 
 pub fn is_peer_liveness_ping(envelope: &Envelope) -> bool {
@@ -218,46 +145,4 @@ pub fn is_peer_liveness_ping(envelope: &Envelope) -> bool {
         &envelope.packet,
         Packet::Rpc(RpcPacket::Reply { .. } | RpcPacket::Error { .. })
     )
-}
-
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&a, &b) in left.iter().zip(right.iter()) {
-        diff |= a ^ b;
-    }
-    diff == 0
-}
-
-fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
-    const BLOCK_SIZE: usize = 64;
-    let mut key_block = [0u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let digest = Sha256::digest(key);
-        key_block[..32].copy_from_slice(&digest);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut i_pad = [0u8; BLOCK_SIZE];
-    let mut o_pad = [0u8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
-        i_pad[i] = key_block[i] ^ 0x36;
-        o_pad[i] = key_block[i] ^ 0x5c;
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(i_pad);
-    inner.update(message);
-    let inner_digest = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(o_pad);
-    outer.update(inner_digest);
-    let out = outer.finalize();
-    let mut result = [0u8; 32];
-    result.copy_from_slice(&out);
-    result
 }

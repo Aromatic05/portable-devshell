@@ -53,61 +53,50 @@ const sampleSession: TerminalSessionDescriptor = {
     version: 1,
 };
 
-test("unified terminal dialer preserves another terminal's existing direct route", async () => {
-    const scope = {
-        terminalId: "term-a",
-        generation: 1,
-        allowTakeover: true,
-        seqOffset: 0,
-    };
-    let upgrades = 0;
+test("unified terminal dialer authorizes each terminal without replacing the host route", async () => {
+    const requested: string[] = [];
+    const upgrades: unknown[] = [];
     const endpoint = {
-        peerScopeFor: () => ({ metadata: { terminalScope: scope } }),
-        hasPeer: () => true,
+        connect: async (host: string, port: string) => {
+            assert.equal(host, "worker-a");
+            assert.equal(port, "terminal");
+            throw new Error("attach reached");
+        },
     } as unknown as Endpoint;
     const peerManager = {
-        ensurePeer: async () => {
-            upgrades++;
+        ensurePeer: async (_host: string, options: { force?: boolean }) => {
+            upgrades.push(options.force);
             return { state: "active" };
         },
     } as unknown as PeerLinkManager;
     const dial = createPeerRoutedTerminalDialer({
-        endpoint,
-        instance: "worker-a",
-        peerManager,
+        endpoint, instance: "worker-a", peerManager,
+        resolveTerminalScope: async ({ terminalId, generation }) => {
+            requested.push(terminalId);
+            return { terminalId, generation, allowTakeover: true, seqOffset: 0 };
+        },
     });
-    await assert.rejects(dial({
-        terminalId: "term-b",
-        generation: 1,
-        fromSeq: 0,
-        signal: new AbortController().signal,
-    }), /scoped to another terminal/);
-    assert.equal(upgrades, 0, "must not replace another terminal's active route");
+    for (const terminalId of ["term-a", "term-b"])
+        await assert.rejects(dial({ terminalId, generation: 1, fromSeq: 0,
+            signal: new AbortController().signal }), /attach reached/);
+    assert.deepEqual(requested, ["term-a", "term-b"]);
+    assert.deepEqual(upgrades, [undefined, undefined]);
 });
 
-test("unified terminal dialer rejects a mismatched result from a shared negotiation", async () => {
-    let scope: object | undefined;
+test("unified terminal dialer uses secure gateway when direct route is unavailable", async () => {
     const endpoint = {
-        peerScopeFor: () => scope === undefined ? undefined : ({ metadata: { terminalScope: scope } }),
-        hasPeer: () => true,
+        connect: async () => { throw new Error("gateway attach reached"); },
     } as unknown as Endpoint;
     const peerManager = {
-        ensurePeer: async () => {
-            scope = { terminalId: "term-a", generation: 1, allowTakeover: true, seqOffset: 0 };
-            return { state: "active" };
-        },
+        ensurePeer: async () => { throw new Error("direct unavailable"); },
     } as unknown as PeerLinkManager;
     const dial = createPeerRoutedTerminalDialer({
-        endpoint,
-        instance: "worker-a",
-        peerManager,
+        endpoint, instance: "worker-a", peerManager,
+        resolveTerminalScope: async ({ terminalId, generation }) =>
+            ({ terminalId, generation, allowTakeover: true, seqOffset: 0 }),
     });
-    await assert.rejects(dial({
-        terminalId: "term-b",
-        generation: 1,
-        fromSeq: 0,
-        signal: new AbortController().signal,
-    }), /does not match the requested terminal scope/);
+    await assert.rejects(dial({ terminalId: "term-b", generation: 1, fromSeq: 0,
+        signal: new AbortController().signal }), /gateway attach reached/);
 });
 
 test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/input end-to-end over local UDP DTLS", { timeout: 20_000 }, async (t) => {

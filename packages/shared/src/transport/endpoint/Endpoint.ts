@@ -5,6 +5,7 @@ import { Rpc } from "../packet/Rpc.js";
 import { createTransportId, type Host, type PortName } from "./Address.js";
 import type { Channel } from "./channel/Channel.js";
 import type { PeerScope } from "./PeerGrant.js";
+import type { SignedPeerCredential } from "./SecurePeer.js";
 import {
     Connection, Port, Route, PEER_PROMOTION_METHOD, PEER_PROMOTION_PORT,
     type ExternalForwarder, type ExternalForwardResult,
@@ -62,6 +63,14 @@ export class Endpoint {
         this.#authorizePeerHost = options.authorizePeerHost;
     }
 
+    securePublicKey(): Promise<string> {
+        return this.#route.securePublicKey();
+    }
+
+    installPeerCredential(input: SignedPeerCredential): Promise<void> {
+        return this.#route.installCredential(input);
+    }
+
     get connected(): boolean {
         return this.#gateway !== undefined;
     }
@@ -88,7 +97,7 @@ export class Endpoint {
     ): Promise<Connection> {
         const lifecycle = this.#lifecycle;
         signal?.throwIfAborted();
-        if (host !== this.host && !this.#route.hasPeer(host, port)) {
+        if (host !== this.host && !this.#route.hasPeer(host)) {
             await this.#connect(signal);
         }
         lifecycle.signal.throwIfAborted();
@@ -96,8 +105,8 @@ export class Endpoint {
         return this.bind(port).connect(host, port);
     }
 
-    hasPeer(host: Host, port?: PortName): boolean {
-        return this.#route.hasPeer(host, port);
+    hasPeer(host: Host): boolean {
+        return this.#route.hasPeer(host);
     }
 
     peerScopeFor(host: Host): PeerScope | undefined {

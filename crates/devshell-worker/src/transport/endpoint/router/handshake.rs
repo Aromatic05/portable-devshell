@@ -5,7 +5,7 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::transport::envelope::{Address, Envelope, EnvelopeDecoder, encode as encode_envelope};
+use crate::transport::envelope::{Address, Envelope, EnvelopeDecoder};
 use crate::transport::frame::{
     Frame, FrameDecoder, FrameEvent, FrameProtocol, FrameRole, RESET_UNSUPPORTED_SERVICE,
     encode_frame,
@@ -17,7 +17,7 @@ use super::super::peer::{
     PEER_AUTH_METHOD, PEER_AUTH_PORT, PeerGrant, compute_peer_auth_proof, generate_peer_nonce,
     verify_peer_auth_proof,
 };
-use super::super::{ENVELOPE_SERVICE, RECEIVE_WINDOW};
+use super::super::{ENVELOPE_SERVICE, PendingOutput, RECEIVE_WINDOW, flush_pending, queue_envelope};
 
 pub(super) struct DirectFrameLink {
     pub(super) frame: FrameProtocol,
@@ -25,7 +25,7 @@ pub(super) struct DirectFrameLink {
     envelope_decoder: EnvelopeDecoder,
     pub(super) envelope_stream: Option<u32>,
     sender: DirectChannelSender,
-    pub(super) pending_out: VecDeque<(Vec<u8>, usize)>,
+    pub(super) pending_out: VecDeque<PendingOutput>,
 }
 
 impl DirectFrameLink {
@@ -54,8 +54,7 @@ impl DirectFrameLink {
     }
 
     pub(super) fn queue_envelope(&mut self, envelope: &Envelope) -> Result<(), String> {
-        let encoded = encode_envelope(envelope)?;
-        self.pending_out.push_back((encoded, 0));
+        queue_envelope(&mut self.pending_out, envelope)?;
         self.flush_outbound()
     }
 
@@ -66,25 +65,10 @@ impl DirectFrameLink {
         if !self.frame.is_accepted(stream_id) {
             return Ok(());
         }
-        while let Some((data, offset)) = self.pending_out.front_mut() {
-            let remaining = data.len() - *offset;
-            if remaining == 0 {
-                self.pending_out.pop_front();
-                continue;
-            }
-            let Some((written, frame)) = self
-                .frame
-                .next_data_frame(stream_id, &data[*offset..])?
-            else {
-                break;
-            };
-            *offset += written;
-            let done = *offset >= data.len();
-            if done {
-                self.pending_out.pop_front();
-            }
-            self.send_raw_frame(&frame)?;
-        }
+        let sender = &self.sender;
+        flush_pending(&mut self.frame, stream_id, &mut self.pending_out, |frame| {
+            sender.send(encode_frame(frame)?)
+        })?;
         Ok(())
     }
 

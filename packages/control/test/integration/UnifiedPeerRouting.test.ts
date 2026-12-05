@@ -1,3 +1,4 @@
+import { authorizeEndpoints } from "../../../shared/test/unit/transport/fixtures/authorize.js";
 import assert from "node:assert/strict";
 import { access } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -67,7 +68,7 @@ function memoryChannelPair(): [MemoryChannel, MemoryChannel] {
 }
 
 test(
-    "Unified TUI <-> Worker direct Peer Route over real str0m UDP/DTLS with Control arbitration, scope enforcement, and gateway fallback",
+    "Unified TUI <-> Worker direct Peer Route over real str0m UDP/DTLS with Control arbitration, credential enforcement, and gateway fallback",
     { timeout: 30_000 },
     async (t) => {
         if (!(await hasWorkerBinary())) {
@@ -180,6 +181,11 @@ test(
             },
         });
 
+        const tBoot = new Rpc(await tui.connect("control", "bootstrap"));
+        await tBoot.request("ready", {});
+        tBoot.close();
+        await authorizeEndpoints(tui, worker, ["terminal"]);
+
         // 1. Before upgrade: TUI -> Worker routes via Control Gateway.
         const termConn = await tui.connect("alpha-worker", "terminal");
         await acceptTui;
@@ -217,14 +223,10 @@ test(
         assert.deepEqual(reply.message, { echo: { hello: "world" }, direct: true });
         tuiStreamClient.close();
 
-        // 4. Security boundary & backward compat: `core` is outside the terminal-only
-        //    direct PeerScope, so outbound traffic stays on Control Gateway (never
-        //    escalates onto the direct Peer Route).
+        // 4. Business authorization is independent of the physical route.
         const coreRpc = new Rpc(await tui.connect("alpha-worker", "core"));
-        assert.deepEqual(await coreRpc.request("privilegedOp", {}), {
-            via: "gateway",
-        });
-        assert.deepEqual(workerCoreSeen, ["gateway"]);
+        await assert.rejects(() => coreRpc.request("privilegedOp", {}), /credential/i);
+        assert.deepEqual(workerCoreSeen, []);
         coreRpc.close();
 
         // 5. Control revokes grant -> immediate teardown & transparent fallback to Control Gateway.
