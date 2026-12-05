@@ -29,8 +29,8 @@ use crate::transport::packet::{Packet, RpcPacket, StreamPacket};
 use super::output_budget::{OUTPUT_BUFFER_BYTES, OutputBudget};
 use super::rpc::dispatch_rpc;
 use super::stream::{
-    ActiveStream, ByteService, StreamInputCommand, complete_stream_open, dispatch_stream,
-    fail_stream, spawn_stream_input,
+    ActiveStream, ByteService, StreamInputCommand, StreamKey, StreamToken, complete_stream_open, dispatch_stream,
+    fail_stream, message_stream_envelope, spawn_stream_input,
 };
 use super::{
     ENVELOPE_SERVICE, EndpointContext, EndpointError, EndpointEvent, NOTIFICATION_PENDING_BYTES,
@@ -91,7 +91,9 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
         )
         .unwrap();
         let stream_input = service.take_input().unwrap();
+        let token = StreamToken::new(StreamKey::new("failed", address("artifact"), address("artifact")));
         let active = ActiveStream {
+            generation: Arc::clone(&token.generation),
             service,
             input,
             source: address("artifact"),
@@ -101,8 +103,8 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
             send_seq: 0,
             output_eof: true,
         };
-        spawn_stream_input("failed".into(), stream_input, commands, events.clone());
-        let mut streams = HashMap::from([("failed".to_string(), active)]);
+        spawn_stream_input(token.clone(), stream_input, commands, events.clone());
+        let mut streams = HashMap::from([(token.key, active)]);
         let data = |seq| StreamPacket::Data {
             id: "failed".into(),
             seq,
@@ -141,6 +143,7 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
             },
             &events,
             &context,
+        0,
         )
         .unwrap();
         if failure_first {
@@ -566,7 +569,7 @@ fn exec_output_stops_at_byte_budget_until_flush_and_cancel_wakes_reader() {
                 source: address("process"),
                 dest: address("process"),
                 packet: Packet::Stream(StreamPacket::Data {
-                    id,
+                    id: id.key.id,
                     seq: 1,
                     message: None,
                     bytes: Some(data),
@@ -639,29 +642,31 @@ fn tcp_open_dispatch_registers_pending_stream_and_reports_async_failure() {
     )
     .unwrap();
     assert!(matches!(
-        &streams["invalid"].service,
+        &streams[&StreamKey::new("invalid", address("network"), address("network"))].service,
         ByteService::Opening(_)
     ));
     let EndpointEvent::StreamOpened {
         id,
-        generation,
         result,
         input,
     } = receiver.recv_timeout(Duration::from_secs(1)).unwrap()
     else {
         panic!("expected asynchronous open completion");
     };
-    complete_stream_open(&id, &generation, result, input, &mut streams, &events).unwrap();
+    complete_stream_open(&id, result, input, &mut streams, &events).unwrap();
+    let EndpointEvent::StreamFailed { id, error } =
+        receiver.recv_timeout(Duration::from_secs(1)).unwrap()
+    else {
+        panic!("expected asynchronous open failure");
+    };
+    let mut pending = VecDeque::new();
+    fail_stream(id, error, &mut streams, &mut pending).unwrap();
     assert!(streams.is_empty());
+    let decoded = EnvelopeDecoder::default().push(&pending.pop_front().unwrap().data).unwrap();
     assert!(matches!(
-        receiver.recv_timeout(Duration::from_secs(1)).unwrap(),
-        EndpointEvent::Outbound(Envelope {
-            packet: Packet::Stream(StreamPacket::Cancel {
-                id,
-                error: Some(error)
-            }),
-            ..
-        }) if id == "invalid" && error.message.contains("host must not be empty")
+        &decoded[0].packet,
+        Packet::Stream(StreamPacket::Cancel { id, error: Some(error) })
+            if id == "invalid" && error.message.contains("host must not be empty")
     ));
 }
 
@@ -684,7 +689,7 @@ fn pending_tcp_open_keeps_dispatch_responsive_and_preserves_input_until_cancel()
         },
     );
     assert!(started.elapsed() < Duration::from_millis(500));
-    let mut streams = HashMap::from([("slow".to_string(), active)]);
+    let mut streams = HashMap::from([(StreamKey::new("slow", address("network"), address("network")), active)]);
     for packet in [
         StreamPacket::Data {
             id: "slow".to_string(),
@@ -717,6 +722,7 @@ fn pending_tcp_open_keeps_dispatch_responsive_and_preserves_input_until_cancel()
         },
         &events_tx,
         &context,
+        0,
     )
     .unwrap();
     let reply = events_rx.recv_timeout(Duration::from_millis(500)).unwrap();
@@ -740,7 +746,6 @@ fn pending_tcp_open_keeps_dispatch_responsive_and_preserves_input_until_cancel()
     release_tx.send(()).unwrap();
     let EndpointEvent::StreamOpened {
         id,
-        generation,
         result,
         input,
     } = events_rx.recv_timeout(Duration::from_secs(1)).unwrap()
@@ -756,9 +761,64 @@ fn pending_tcp_open_keeps_dispatch_responsive_and_preserves_input_until_cancel()
     ));
     // A completion from the cancelled open cannot emit a late error or
     // resurrect the removed Stream.
-    complete_stream_open(&id, &generation, result, input, &mut streams, &events_tx).unwrap();
+    complete_stream_open(&id, result, input, &mut streams, &events_tx).unwrap();
     assert!(streams.is_empty());
     assert!(events_rx.try_recv().is_err());
+}
+
+#[test]
+fn inbound_streams_are_isolated_by_both_addresses_and_wire_id() {
+    let root = crate::testing::temp_dir();
+    let context = context(root.path());
+    let (events, _receiver) = mpsc::channel();
+    let local = address("network");
+    let a = Address { host: "client-a".into(), port: "network".into() };
+    let b = Address { host: "client-b".into(), port: "network".into() };
+    let other_port = Address { host: "client-a".into(), port: "other".into() };
+    let mut streams = HashMap::new();
+    let mut receivers = Vec::new();
+    for remote in [&a, &b, &other_port] {
+        let key = StreamKey::new("same-id", remote.clone(), local.clone());
+        let (input, receiver) = mpsc::channel();
+        let generation = Arc::new(());
+        streams.insert(key, ActiveStream {
+            generation: Arc::clone(&generation),
+            service: ByteService::Opening(generation),
+            input,
+            source: local.clone(),
+            dest: remote.clone(),
+            output_budget: Arc::new(OutputBudget::default()),
+            recv_seq: 0,
+            send_seq: 0,
+            output_eof: false,
+        });
+        receivers.push(receiver);
+    }
+    // A duplicate Open for an existing identity must not replace its session.
+    let key_a = StreamKey::new("same-id", a.clone(), local.clone());
+    let generation = Arc::clone(&streams[&key_a].generation);
+    dispatch_stream(a.clone(), local.clone(), StreamPacket::Open {
+        id: "same-id".into(), name: "tcp".into(), message: None,
+    }, &mut streams, &events, &context, None).unwrap();
+    assert!(Arc::ptr_eq(&streams[&key_a].generation, &generation));
+    for (index, remote) in [&a, &b, &other_port].into_iter().enumerate() {
+        dispatch_stream(remote.clone(), local.clone(), StreamPacket::Data {
+            id: "same-id".into(), seq: 1, message: None, bytes: Some(vec![index as u8]),
+        }, &mut streams, &events, &context, None).unwrap();
+    }
+    for (index, receiver) in receivers.iter().enumerate() {
+        assert!(matches!(receiver.try_recv(), Ok(StreamInputCommand::Data(bytes)) if bytes == vec![index as u8]));
+        assert!(receiver.try_recv().is_err());
+    }
+    dispatch_stream(a.clone(), address("artifact"), StreamPacket::Close {
+        id: "same-id".into(), message: None,
+    }, &mut streams, &events, &context, None).unwrap();
+    assert_eq!(streams.len(), 3);
+    dispatch_stream(b, local, StreamPacket::Cancel {
+        id: "same-id".into(), error: None,
+    }, &mut streams, &events, &context, None).unwrap();
+    assert_eq!(streams.len(), 2);
+    assert!(streams.contains_key(&key_a));
 }
 
 #[test]
@@ -767,9 +827,11 @@ fn late_open_completion_cannot_replace_a_new_stream_with_the_same_id() {
     let old_generation = Arc::new(());
     let new_generation = Arc::new(());
     let (input, input_rx) = mpsc::channel();
+    let key = StreamKey::new("reused", address("network"), address("network"));
     let mut streams = HashMap::from([(
-        "reused".to_string(),
+        key.clone(),
         ActiveStream {
+            generation: Arc::clone(&new_generation),
             service: ByteService::Opening(Arc::clone(&new_generation)),
             input,
             output_budget: Arc::new(OutputBudget::default()),
@@ -781,8 +843,7 @@ fn late_open_completion_cannot_replace_a_new_stream_with_the_same_id() {
         },
     )]);
     complete_stream_open(
-        "reused",
-        &old_generation,
+        &StreamToken { key: key.clone(), generation: old_generation },
         Err(EndpointError::from("old timeout")),
         input_rx,
         &mut streams,
@@ -790,9 +851,17 @@ fn late_open_completion_cannot_replace_a_new_stream_with_the_same_id() {
     )
     .unwrap();
     assert!(
-        matches!(&streams["reused"].service, ByteService::Opening(generation) if Arc::ptr_eq(generation, &new_generation))
+        matches!(&streams[&key].service, ByteService::Opening(generation) if Arc::ptr_eq(generation, &new_generation))
     );
     assert!(receiver.try_recv().is_err());
+    let stale = StreamToken::new(key.clone());
+    let mut pending = VecDeque::new();
+    fail_stream(stale.clone(), EndpointError::from("stale failure"), &mut streams, &mut pending).unwrap();
+    assert!(pending.is_empty());
+    assert!(message_stream_envelope(&mut streams, &stale, StreamPacket::Close {
+        id: key.id.clone(), message: None,
+    }).is_none());
+    assert!(Arc::ptr_eq(&streams[&key].generation, &new_generation));
 }
 
 #[cfg(unix)]

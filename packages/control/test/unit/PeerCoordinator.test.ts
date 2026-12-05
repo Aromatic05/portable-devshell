@@ -993,8 +993,36 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             12,
         );
 
-        // peer.terminalScope RPC returns updated authoritative seqOffset and rejects unregistered callers.
+        // A Gateway fallback attach does not need a direct grant, but its
+        // terminal coordinates must still come from the Control resolver.
         currentOffset = 25;
+        assert.deepEqual(
+            coordinator.prepareGatewayTerminalAttach("alpha-worker", {
+                terminalId: "term-1",
+                generation: 3,
+                takeover: false,
+                seqOffset: 999,
+                fromSeq: 42,
+            }),
+            {
+                terminalId: "term-1",
+                generation: 3,
+                takeover: false,
+                seqOffset: 25,
+                fromSeq: 42,
+            },
+        );
+        assert.throws(() => coordinator.prepareGatewayTerminalAttach("alpha-worker", {
+            terminalId: "term-1",
+            generation: 2,
+            seqOffset: 999,
+        }), /generation changed/i);
+        assert.throws(() => coordinator.prepareGatewayTerminalAttach("alpha-worker", {
+            terminalId: "unknown",
+            generation: 3,
+        }), /unknown terminal/i);
+
+        // peer.terminalScope RPC returns updated authoritative seqOffset and rejects unregistered callers.
         const peerMod = createPeerRouteModule(coordinator);
         const scopeOp = peerMod.operations.find((op) => op.name === "terminalScope")!.handle;
         const fresh = await scopeOp(

@@ -521,6 +521,38 @@ export class PeerCoordinator {
     }
 
     /**
+     * Terminal attach through the authenticated Gateway must use the same
+     * authoritative sequence coordinates as direct attach. Gateway access
+     * does not require a Direct Grant, so resolve the scope per stream open.
+     */
+    prepareGatewayTerminalAttach(targetHost: Host, payload: unknown): Record<string, unknown> {
+        if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+            throw new Error("Terminal attach payload must be an object.");
+        }
+        const input = payload as Record<string, unknown>;
+        if (typeof input.terminalId !== "string" || input.terminalId.length === 0 ||
+            typeof input.generation !== "number" || !Number.isSafeInteger(input.generation) ||
+            input.generation < 0 ||
+            (input.takeover !== undefined && typeof input.takeover !== "boolean")) {
+            throw new Error("Invalid terminal attach scope.");
+        }
+        const scope = this.resolveTerminalScope(targetHost, {
+            terminalId: input.terminalId,
+            generation: input.generation,
+            ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
+        });
+        if (input.takeover === true && !scope.allowTakeover) {
+            throw new Error("Terminal takeover is not authorized.");
+        }
+        return {
+            ...input,
+            terminalId: scope.terminalId,
+            generation: scope.generation,
+            seqOffset: scope.seqOffset,
+        };
+    }
+
+    /**
      * Orchestrates an active Worker-to-Worker (or peer-to-peer) direct link
      * end-to-end: initiator `peer.dial` -> Control policy/glare arbitration &
      * target `peer.acceptOffer` -> initiator `peer.completeDial`.

@@ -5,7 +5,7 @@ use crate::transport::wire::generated as wire;
 
 pub const ENVELOPE_MAX_SIZE: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
     pub host: String,
     pub port: String,

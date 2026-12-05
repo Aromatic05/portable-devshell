@@ -604,6 +604,7 @@ impl EndpointRouter {
     fn route_outbound_with_link(
         &self,
         envelope: Envelope,
+        mut send: impl FnMut(u64, &mpsc::Sender<Envelope>, &Envelope) -> bool,
     ) -> Result<(RouteTarget, Option<(u64, mpsc::Sender<Envelope>)>), String> {
         if envelope.dest.host == self.local_host {
             return Ok((RouteTarget::Local, None));
@@ -642,13 +643,13 @@ impl EndpointRouter {
             self.fail_link_dependents(expired.link.id, "Direct peer grant expired.");
         }
         if let Some((link_id, grant_id, tx)) = peer_candidate {
-            if tx.send(envelope.clone()).is_ok() {
+            if send(link_id, &tx, &envelope) {
                 return Ok((RouteTarget::Peer { grant_id }, Some((link_id, tx))));
             }
             self.unregister_peer(&envelope.dest.host, link_id);
         }
         if let Some((link_id, tx)) = gw_candidate {
-            if tx.send(envelope.clone()).is_ok() {
+            if send(link_id, &tx, &envelope) {
                 return Ok((RouteTarget::Gateway, Some((link_id, tx))));
             }
         }
@@ -662,7 +663,7 @@ impl EndpointRouter {
     /// Routes an outbound envelope according to `local > active scoped peer > gateway`.
     #[allow(dead_code)]
     pub fn route_outbound(&self, envelope: Envelope) -> Result<RouteTarget, String> {
-        self.route_outbound_with_link(envelope)
+        self.route_outbound_with_link(envelope, |_, tx, envelope| tx.send(envelope.clone()).is_ok())
             .map(|(target, _)| target)
     }
 
@@ -705,6 +706,16 @@ impl EndpointRouter {
                 method: method.to_string(),
                 message,
             }),
+        }, |link_id, tx, envelope| {
+            let mut pending = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = pending.get_mut(&id) else { return false; };
+            entry.link_id = Some(link_id);
+            if tx.send(envelope.clone()).is_ok() {
+                true
+            } else {
+                entry.link_id = None;
+                false
+            }
         }) {
             Ok(pair) => pair,
             Err(err) => {
@@ -714,14 +725,8 @@ impl EndpointRouter {
             }
         };
         if let Some((link_id, _)) = sent_link {
-            {
-                let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(entry) = guard.get_mut(&id) {
-                    entry.link_id = Some(link_id);
-                }
-            }
-            // Dekker double-check: if the link tore down between send and recording
-            // `link_id`, immediately fail pending dependents so call_rpc never hangs.
+            // A link can retire between route selection and registration.
+            // Recheck after enqueue so teardown cannot strand a pending call.
             if !self.is_link_active(link_id) {
                 self.fail_link_dependents(link_id, "Transport link closed.");
             }
@@ -743,7 +748,7 @@ impl EndpointRouter {
         result.map(|val| (target, val))
     }
 
-    pub fn resolve_rpc_reply(&self, source: &Address, packet: &RpcPacket) -> bool {
+    pub fn resolve_rpc_reply(&self, link_id: u64, source: &Address, packet: &RpcPacket) -> bool {
         let (id, outcome) = match packet {
             RpcPacket::Reply { id, message } => {
                 (id.as_str(), Ok(message.clone().unwrap_or(Value::Null)))
@@ -755,6 +760,7 @@ impl EndpointRouter {
             let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
             let matches_source = guard.get(id).is_some_and(|entry| {
                 entry.expected_host == source.host && entry.expected_port == source.port
+                    && entry.link_id == Some(link_id)
             });
             if !matches_source {
                 return false;
@@ -809,6 +815,16 @@ impl EndpointRouter {
                 name: name.to_string(),
                 message,
             }),
+        }, |link_id, tx, envelope| {
+            let mut pending = self.pending_streams.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = pending.get_mut(&id) else { return false; };
+            entry.link_id = link_id;
+            if tx.send(envelope.clone()).is_ok() {
+                true
+            } else {
+                entry.link_id = 0;
+                false
+            }
         }) {
             Ok((target, Some(link))) => (target, link),
             Ok((RouteTarget::Local, None)) => {
@@ -839,17 +855,7 @@ impl EndpointRouter {
             }
         };
         let (link_id, outbound) = link;
-        {
-            let mut guard = self
-                .pending_streams
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(entry) = guard.get_mut(&id) {
-                entry.link_id = link_id;
-            }
-        }
-        // Dekker double-check: if the link closed before `link_id` was recorded,
-        // immediately cancel the stream so recv() never hangs until timeout.
+        // Recheck after enqueue to cover retirement before registration.
         if !self.is_link_active(link_id) {
             self.fail_link_dependents(link_id, "Transport link closed.");
         }
@@ -871,7 +877,7 @@ impl EndpointRouter {
     }
 
     /// Delivers an inbound `StreamPacket` to a matching outbound `PeerStreamHandle`.
-    pub fn resolve_stream_packet(&self, source: &Address, packet: &StreamPacket) -> bool {
+    pub fn resolve_stream_packet(&self, link_id: u64, source: &Address, packet: &StreamPacket) -> bool {
         let (id, terminal) = match packet {
             StreamPacket::Open { .. } => return false,
             StreamPacket::Data { id, .. } | StreamPacket::Fin { id } => (id.as_str(), false),
@@ -884,6 +890,7 @@ impl EndpointRouter {
                 .unwrap_or_else(|e| e.into_inner());
             let matches_source = guard.get(id).is_some_and(|entry| {
                 entry.expected_host == source.host && entry.expected_port == source.port
+                    && entry.link_id == link_id
             });
             if !matches_source {
                 return false;

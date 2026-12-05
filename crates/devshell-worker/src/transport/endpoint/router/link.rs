@@ -17,8 +17,8 @@ use super::super::peer::{
 };
 use super::super::rpc::dispatch_rpc;
 use super::super::stream::{
-    ActiveStream, complete_stream_open, dispatch_stream, fail_stream, finish_stream_if_ready,
-    stream_envelope,
+    ActiveStreams, complete_stream_open, current_stream, dispatch_stream, fail_stream,
+    finish_stream_if_ready, message_stream_envelope, stream_envelope,
 };
 use super::super::{EndpointContext, EndpointEvent};
 
@@ -151,7 +151,7 @@ pub fn serve_direct_peer_channel(
 
     // 4. Pump inbound/outbound envelopes until close or revoke.
     let (events_tx, events_rx) = mpsc::channel::<EndpointEvent>();
-    let mut streams: HashMap<String, ActiveStream> = HashMap::new();
+    let mut streams: ActiveStreams = HashMap::new();
     let run_result = (|| -> Result<(), String> {
         for envelope in trailing_envelopes {
             handle_inbound_peer_envelope(
@@ -161,6 +161,7 @@ pub fn serve_direct_peer_channel(
                 &mut link,
                 &mut streams,
                 &events_tx,
+                link_id,
                 envelope,
             )?;
         }
@@ -185,6 +186,7 @@ pub fn serve_direct_peer_channel(
                             &mut link,
                             &mut streams,
                             &events_tx,
+                            link_id,
                             envelope,
                         )?;
                     }
@@ -209,7 +211,7 @@ pub fn serve_direct_peer_channel(
 
 fn handle_local_event(
     link: &mut DirectFrameLink,
-    streams: &mut HashMap<String, ActiveStream>,
+    streams: &mut ActiveStreams,
     events_tx: &mpsc::Sender<EndpointEvent>,
     event: EndpointEvent,
 ) -> Result<(), String> {
@@ -217,17 +219,16 @@ fn handle_local_event(
         EndpointEvent::Outbound(envelope) => link.queue_envelope(&envelope),
         EndpointEvent::StreamOpened {
             id,
-            generation,
             result,
             input,
-        } => complete_stream_open(&id, &generation, result, input, streams, events_tx),
+        } => complete_stream_open(&id, result, input, streams, events_tx),
         EndpointEvent::StreamData { id, data, .. } => {
-            if let Some(active) = streams.get_mut(&id) {
+            if let Some(active) = current_stream(streams, &id) {
                 active.send_seq += 1;
                 let env = stream_envelope(
                     active,
                     crate::transport::packet::StreamPacket::Data {
-                        id,
+                        id: id.key.id,
                         seq: active.send_seq,
                         message: None,
                         bytes: Some(data),
@@ -238,22 +239,26 @@ fn handle_local_event(
             Ok(())
         }
         EndpointEvent::StreamInputFinished { id } => {
-            if let Some(active) = streams.get_mut(&id) {
+            if let Some(active) = current_stream(streams, &id) {
                 active.service.input_finished();
+            } else {
+                return Ok(());
             }
             let mut pending = VecDeque::new();
-            finish_stream_if_ready(&id, streams, &mut pending)?;
+            finish_stream_if_ready(&id.key, streams, &mut pending)?;
             for item in pending {
                 link.pending_out.push_back((item.data, item.offset));
             }
             link.flush_outbound()
         }
         EndpointEvent::StreamOutputFinished { id } => {
-            if let Some(active) = streams.get_mut(&id) {
+            if let Some(active) = current_stream(streams, &id) {
                 active.output_eof = true;
+            } else {
+                return Ok(());
             }
             let mut pending = VecDeque::new();
-            finish_stream_if_ready(&id, streams, &mut pending)?;
+            finish_stream_if_ready(&id.key, streams, &mut pending)?;
             for item in pending {
                 link.pending_out.push_back((item.data, item.offset));
             }
@@ -267,8 +272,10 @@ fn handle_local_event(
             }
             link.flush_outbound()
         }
-        EndpointEvent::MessageStreamEnded { id } => {
-            streams.remove(&id);
+        EndpointEvent::MessageStreamPacket { id, packet } => {
+            if let Some(envelope) = message_stream_envelope(streams, &id, packet) {
+                link.queue_envelope(&envelope)?;
+            }
             Ok(())
         }
         _ => Ok(()),
@@ -276,7 +283,7 @@ fn handle_local_event(
 }
 
 fn poll_ready_streams(
-    streams: &mut HashMap<String, ActiveStream>,
+    streams: &mut ActiveStreams,
     link: &mut DirectFrameLink,
 ) -> Result<(), String> {
     let ready_ids = streams
@@ -301,8 +308,9 @@ fn handle_inbound_peer_envelope(
     context: &EndpointContext,
     scope: &PeerScope,
     link: &mut DirectFrameLink,
-    streams: &mut HashMap<String, ActiveStream>,
+    streams: &mut ActiveStreams,
     events_tx: &mpsc::Sender<EndpointEvent>,
+    link_id: u64,
     envelope: Envelope,
 ) -> Result<(), String> {
     // Hard-isolate the Control-only peer management plane from direct peer data channels.
@@ -342,7 +350,7 @@ fn handle_inbound_peer_envelope(
         Packet::Rpc(ref rpc)
             if matches!(rpc, RpcPacket::Reply { .. } | RpcPacket::Error { .. }) =>
         {
-            router.resolve_rpc_reply(&envelope.source, rpc);
+            router.resolve_rpc_reply(link_id, &envelope.source, rpc);
             Ok(())
         }
         Packet::Rpc(RpcPacket::Request {
@@ -360,11 +368,11 @@ fn handle_inbound_peer_envelope(
             })
         }
         Packet::Rpc(packet) => {
-            dispatch_rpc(envelope.source, envelope.dest, packet, events_tx, context)
+            dispatch_rpc(envelope.source, envelope.dest, packet, events_tx, context, link_id)
         }
         Packet::Event(_) => Ok(()),
         Packet::Stream(packet) => {
-            if router.resolve_stream_packet(&envelope.source, &packet) {
+            if router.resolve_stream_packet(link_id, &envelope.source, &packet) {
                 return Ok(());
             }
             dispatch_stream(

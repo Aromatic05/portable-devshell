@@ -6,6 +6,7 @@ import test from "node:test";
 import {
     Endpoint,
     Stream,
+    type PeerLinkManager,
     type TerminalSessionDescriptor,
     type TerminalStreamMessage,
 } from "@portable-devshell/shared";
@@ -16,7 +17,7 @@ import {
     type TuiDirectLinkMode,
 } from "../../src/terminal/control/Direct.ts";
 import { TuiControlTerminalPtyFactory } from "../../src/terminal/control/Pty.ts";
-import { createTuiWebRtcDialer } from "../../src/terminal/control/WebRtcDialer.ts";
+import { createPeerRoutedTerminalDialer, createTuiWebRtcDialer } from "../../src/terminal/control/WebRtcDialer.ts";
 
 const WORKTREE_ROOT = resolve(import.meta.dirname, "../../../..");
 const BINARY_NAME = process.platform === "win32" ? "devshell-worker.exe" : "devshell-worker";
@@ -51,6 +52,63 @@ const sampleSession: TerminalSessionDescriptor = {
     terminalId: "term-rtc-1",
     version: 1,
 };
+
+test("unified terminal dialer preserves another terminal's existing direct route", async () => {
+    const scope = {
+        terminalId: "term-a",
+        generation: 1,
+        allowTakeover: true,
+        seqOffset: 0,
+    };
+    let upgrades = 0;
+    const endpoint = {
+        peerScopeFor: () => ({ metadata: { terminalScope: scope } }),
+        hasPeer: () => true,
+    } as unknown as Endpoint;
+    const peerManager = {
+        ensurePeer: async () => {
+            upgrades++;
+            return { state: "active" };
+        },
+    } as unknown as PeerLinkManager;
+    const dial = createPeerRoutedTerminalDialer({
+        endpoint,
+        instance: "worker-a",
+        peerManager,
+    });
+    await assert.rejects(dial({
+        terminalId: "term-b",
+        generation: 1,
+        fromSeq: 0,
+        signal: new AbortController().signal,
+    }), /scoped to another terminal/);
+    assert.equal(upgrades, 0, "must not replace another terminal's active route");
+});
+
+test("unified terminal dialer rejects a mismatched result from a shared negotiation", async () => {
+    let scope: object | undefined;
+    const endpoint = {
+        peerScopeFor: () => scope === undefined ? undefined : ({ metadata: { terminalScope: scope } }),
+        hasPeer: () => true,
+    } as unknown as Endpoint;
+    const peerManager = {
+        ensurePeer: async () => {
+            scope = { terminalId: "term-a", generation: 1, allowTakeover: true, seqOffset: 0 };
+            return { state: "active" };
+        },
+    } as unknown as PeerLinkManager;
+    const dial = createPeerRoutedTerminalDialer({
+        endpoint,
+        instance: "worker-a",
+        peerManager,
+    });
+    await assert.rejects(dial({
+        terminalId: "term-b",
+        generation: 1,
+        fromSeq: 0,
+        signal: new AbortController().signal,
+    }), /does not match the requested terminal scope/);
+});
 
 test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/input end-to-end over local UDP DTLS", { timeout: 20_000 }, async (t) => {
     const workerBin = await resolveTestWorkerBinary();

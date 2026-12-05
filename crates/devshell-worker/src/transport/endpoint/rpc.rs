@@ -23,6 +23,7 @@ pub(super) fn dispatch_rpc(
     packet: RpcPacket,
     events: &Sender<EndpointEvent>,
     context: &EndpointContext,
+    link_id: u64,
 ) -> Result<(), String> {
     match packet {
         RpcPacket::Request {
@@ -70,7 +71,7 @@ pub(super) fn dispatch_rpc(
             .map(|_| ())
             .map_err(|error| error.message),
         RpcPacket::Reply { .. } | RpcPacket::Error { .. } => {
-            context.peer_router.resolve_rpc_reply(&source, &packet);
+            context.peer_router.resolve_rpc_reply(link_id, &source, &packet);
             Ok(())
         }
     }

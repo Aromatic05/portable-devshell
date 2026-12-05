@@ -692,8 +692,33 @@ export class ControlServer {
             );
             if (!decision.allowed) return "denied";
         }
+        // Terminal attach is a business-level operation. Before forwarding
+        // a raw Gateway stream open to a Worker, bind its sequence mapping
+        // to Control rather than accepting a caller-supplied seqOffset.
+        let forwardedEnvelope = envelope;
+        if (destWorker !== undefined && envelope.dest.port === "terminal") {
+            const packet = envelope.packet as
+                | { protocol?: unknown; type?: unknown; name?: unknown; message?: unknown }
+                | null;
+            if (packet?.protocol === "stream" && packet.type === "open" && packet.name === "attach") {
+                try {
+                    forwardedEnvelope = {
+                        ...envelope,
+                        packet: {
+                            ...packet,
+                            message: this.#peer.prepareGatewayTerminalAttach(
+                                envelope.dest.host,
+                                packet.message,
+                            ),
+                        },
+                    };
+                } catch {
+                    return "denied";
+                }
+            }
+        }
         try {
-            await target.forwardEnvelope(envelope);
+            await target.forwardEnvelope(forwardedEnvelope);
             return "forwarded";
         } catch {
             return "unroutable";

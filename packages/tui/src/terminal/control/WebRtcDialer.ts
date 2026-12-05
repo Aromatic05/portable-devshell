@@ -476,10 +476,16 @@ export function createPeerRoutedTerminalDialer(
         const existingGrantScope = readGrantTerminalScope(
             options.endpoint.peerScopeFor(targetHost)?.metadata,
         );
+        // A Peer route is keyed by Worker host, but a terminal grant is scoped
+        // to one terminal. Do not evict a different terminal's live route:
+        // the caller can use its independent legacy direct/relay attachment.
+        if (existingGrantScope !== undefined &&
+            existingGrantScope.terminalId !== input.terminalId) {
+            throw new Error("Worker already has a direct route scoped to another terminal.");
+        }
         const needsScopeRefresh =
             existingGrantScope !== undefined &&
-            (existingGrantScope.terminalId !== input.terminalId ||
-                existingGrantScope.generation !== input.generation ||
+            (existingGrantScope.generation !== input.generation ||
                 (input.takeover === true && !existingGrantScope.allowTakeover) ||
                 (resolvedScope !== undefined &&
                     existingGrantScope.seqOffset !== resolvedScope.seqOffset));
@@ -503,6 +509,16 @@ export function createPeerRoutedTerminalDialer(
         const activeGrantScope = readGrantTerminalScope(
             options.endpoint.peerScopeFor(targetHost)?.metadata,
         );
+        // Concurrent attaches may share an in-flight negotiation. Verify the
+        // resulting grant before opening a stream, without replacing it.
+        if (activeGrantScope !== undefined &&
+            (activeGrantScope.terminalId !== input.terminalId ||
+                activeGrantScope.generation !== input.generation ||
+                (input.takeover === true && !activeGrantScope.allowTakeover) ||
+                (resolvedScope !== undefined &&
+                    activeGrantScope.seqOffset !== resolvedScope.seqOffset))) {
+            throw new Error("Direct peer grant does not match the requested terminal scope.");
+        }
         const seqOffset =
             activeGrantScope?.seqOffset ?? resolvedScope?.seqOffset;
         const transport = createTerminalTransport(options.endpoint, targetHost);

@@ -114,7 +114,7 @@ fn route_outbound_prefers_peer_over_gateway_and_falls_back_on_revoke() {
 fn gateway_rpc_reply_resolves_endpoint_router_pending_call() {
     let (_dir, ctx) = test_context("alpha-box");
     let (gw_tx, gw_rx) = mpsc::channel::<Envelope>();
-    ctx.peer_router.set_gateway(gw_tx, Arc::new(|| {}));
+    let gateway_link_id = ctx.peer_router.set_gateway(gw_tx, Arc::new(|| {}));
 
     let ctx_for_reply = ctx.clone();
     let responder = thread::spawn(move || {
@@ -133,6 +133,7 @@ fn gateway_rpc_reply_resolves_endpoint_router_pending_call() {
             },
             &events_tx,
             &ctx_for_reply,
+            gateway_link_id,
         )
         .expect("dispatch gateway reply");
     });
@@ -518,7 +519,7 @@ fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
 fn rpc_reply_enforces_source_host_and_port_binding() {
     let router = Arc::new(EndpointRouter::new("alpha-worker"));
     let (gw_tx, gw_rx) = mpsc::channel();
-    router.set_gateway(gw_tx, Arc::new(|| {}));
+    let link_id = router.set_gateway(gw_tx, Arc::new(|| {}));
 
     let r_call = Arc::clone(&router);
     let call_thread = std::thread::spawn(move || {
@@ -541,6 +542,7 @@ fn rpc_reply_enforces_source_host_and_port_binding() {
 
     // Wrong host must be rejected.
     assert!(!router.resolve_rpc_reply(
+        link_id,
         &Address {
             host: "evil-worker".to_string(),
             port: "artifact".to_string(),
@@ -552,6 +554,7 @@ fn rpc_reply_enforces_source_host_and_port_binding() {
     ));
     // Wrong port must be rejected.
     assert!(!router.resolve_rpc_reply(
+        link_id,
         &Address {
             host: "beta-worker".to_string(),
             port: "terminal".to_string(),
@@ -561,8 +564,15 @@ fn rpc_reply_enforces_source_host_and_port_binding() {
             message: Some(json!({ "spoofed": true })),
         },
     ));
+    // Same logical address on a different link cannot complete the call.
+    assert!(!router.resolve_rpc_reply(
+        link_id + 1,
+        &Address { host: "beta-worker".into(), port: "artifact".into() },
+        &RpcPacket::Reply { id: req_id.clone(), message: Some(json!({"wrongLink": true})) },
+    ));
     // Exact (host, port) succeeds.
     assert!(router.resolve_rpc_reply(
+        link_id,
         &Address {
             host: "beta-worker".to_string(),
             port: "artifact".to_string(),
@@ -585,7 +595,7 @@ fn rpc_reply_enforces_source_host_and_port_binding() {
 fn peer_stream_handle_pins_to_link_and_cancels_on_teardown_without_gateway_leak() {
     let router = Arc::new(EndpointRouter::new("alpha-worker"));
     let (gw_tx, gw_rx) = mpsc::channel();
-    router.set_gateway(gw_tx, Arc::new(|| {}));
+    let gateway_id = router.set_gateway(gw_tx, Arc::new(|| {}));
 
     let (peer_tx, peer_rx) = mpsc::channel();
     let scope = PeerScope {
@@ -595,7 +605,7 @@ fn peer_stream_handle_pins_to_link_and_cancels_on_teardown_without_gateway_leak(
         expires_at: now_epoch_ms() + 60_000,
         metadata: None,
     };
-    let _link_id = router
+    let link_id = router
         .register_peer(scope, peer_tx, Arc::new(|| {}))
         .expect("register peer");
 
@@ -609,6 +619,15 @@ fn peer_stream_handle_pins_to_link_and_cancels_on_teardown_without_gateway_leak(
         }
     );
     let _open_env = peer_rx.recv_timeout(Duration::from_secs(1)).expect("open env");
+    let source = Address { host: "beta-worker".into(), port: "artifact".into() };
+    let data = crate::transport::packet::StreamPacket::Data {
+        id: stream.id().to_string(), seq: 1, message: Some(json!({"chunk": 1})), bytes: None,
+    };
+    assert!(!router.resolve_stream_packet(gateway_id, &source, &data));
+    assert!(router.resolve_stream_packet(link_id, &source, &data));
+    assert!(matches!(stream.recv(Duration::from_millis(500)).unwrap(),
+        crate::transport::packet::StreamPacket::Data { seq: 1, .. }));
+
 
     // Revoke peer while peer_rx is STILL alive: send_message must fail IMMEDIATELY
     // via is_link_active(link_id), and waiting receiver must receive Cancel.
@@ -693,6 +712,7 @@ fn peer_accept_offer_synchronously_rejects_expired_wrong_host_and_revoked_grants
             },
             &events_tx,
             &ctx,
+            0,
         )
         .expect("dispatch_rpc");
         match events_rx

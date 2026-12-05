@@ -32,8 +32,9 @@ use channel::LocalIpcStream;
 use output_budget::OutputCredit;
 use rpc::dispatch_rpc;
 use stream::{
-    ActiveStream, ByteService, StreamInputCommand, complete_stream_open, dispatch_stream,
-    fail_stream, finish_stream_if_ready, stream_envelope,
+    ActiveStreams, ByteService, StreamInputCommand, StreamToken, complete_stream_open,
+    current_stream, dispatch_stream, fail_stream, finish_stream_if_ready, message_stream_envelope,
+    stream_envelope,
 };
 
 pub use stream::{
@@ -147,28 +148,28 @@ enum EndpointEvent {
     WakeNotifications,
     Outbound(Envelope),
     StreamOpened {
-        id: String,
-        generation: Arc<()>,
+        id: StreamToken,
         result: Result<ByteService, EndpointError>,
         input: Receiver<StreamInputCommand>,
     },
     StreamData {
-        id: String,
+        id: StreamToken,
         data: Vec<u8>,
         credit: OutputCredit,
     },
     StreamInputFinished {
-        id: String,
+        id: StreamToken,
     },
     StreamOutputFinished {
-        id: String,
+        id: StreamToken,
     },
     StreamFailed {
-        id: String,
+        id: StreamToken,
         error: EndpointError,
     },
-    MessageStreamEnded {
-        id: String,
+    MessageStreamPacket {
+        id: StreamToken,
+        packet: StreamPacket,
     },
 }
 
@@ -180,19 +181,21 @@ struct PendingOutput {
 }
 
 struct EndpointState {
+    link_id: u64,
     frame: FrameProtocol,
     envelope_decoder: EnvelopeDecoder,
     envelope_stream: Option<u32>,
     peer_host: Option<String>,
-    streams: HashMap<String, ActiveStream>,
+    streams: ActiveStreams,
     pending: VecDeque<PendingOutput>,
     events_tx: Sender<EndpointEvent>,
     context: EndpointContext,
 }
 
 impl EndpointState {
-    fn new(events_tx: Sender<EndpointEvent>, context: EndpointContext) -> Self {
+    fn new(events_tx: Sender<EndpointEvent>, context: EndpointContext, link_id: u64) -> Self {
         Self {
+            link_id,
             frame: FrameProtocol::new(FrameRole::Acceptor),
             envelope_decoder: EnvelopeDecoder::default(),
             envelope_stream: None,
@@ -270,14 +273,14 @@ impl EndpointState {
         } = envelope;
         match packet {
             Packet::Rpc(packet) => {
-                dispatch_rpc(source, dest, packet, &self.events_tx, &self.context)
+                dispatch_rpc(source, dest, packet, &self.events_tx, &self.context, self.link_id)
             }
             Packet::Event(_) => Ok(()),
             Packet::Stream(packet) => {
                 if self
                     .context
                     .peer_router
-                    .resolve_stream_packet(&source, &packet)
+                    .resolve_stream_packet(self.link_id, &source, &packet)
                 {
                     return Ok(());
                 }
@@ -386,7 +389,7 @@ where
         router: Arc::clone(&context.peer_router),
         link_id: gw_link_id,
     };
-    let mut state = EndpointState::new(events_tx, context);
+    let mut state = EndpointState::new(events_tx, context, gw_link_id);
 
     loop {
         let event = if state.needs_completion_poll() {
@@ -417,13 +420,11 @@ where
                 }
                 EndpointEvent::StreamOpened {
                     id,
-                    generation,
                     result,
                     input,
                 } => {
                     complete_stream_open(
                         &id,
-                        &generation,
                         result,
                         input,
                         &mut state.streams,
@@ -431,14 +432,14 @@ where
                     )?;
                 }
                 EndpointEvent::StreamData { id, data, credit } => {
-                    if let Some(active) = state.streams.get_mut(&id) {
+                    if let Some(active) = current_stream(&mut state.streams, &id) {
                         active.send_seq += 1;
                         queue_envelope(
                             &mut state.pending,
                             stream_envelope(
                                 active,
                                 StreamPacket::Data {
-                                    id,
+                                    id: id.key.id,
                                     seq: active.send_seq,
                                     message: None,
                                     bytes: Some(data),
@@ -449,22 +450,24 @@ where
                     }
                 }
                 EndpointEvent::StreamInputFinished { id } => {
-                    if let Some(active) = state.streams.get_mut(&id) {
+                    if let Some(active) = current_stream(&mut state.streams, &id) {
                         active.service.input_finished();
+                        finish_stream_if_ready(&id.key, &mut state.streams, &mut state.pending)?;
                     }
-                    finish_stream_if_ready(&id, &mut state.streams, &mut state.pending)?;
                 }
                 EndpointEvent::StreamOutputFinished { id } => {
-                    if let Some(active) = state.streams.get_mut(&id) {
+                    if let Some(active) = current_stream(&mut state.streams, &id) {
                         active.output_eof = true;
+                        finish_stream_if_ready(&id.key, &mut state.streams, &mut state.pending)?;
                     }
-                    finish_stream_if_ready(&id, &mut state.streams, &mut state.pending)?;
                 }
                 EndpointEvent::StreamFailed { id, error } => {
                     fail_stream(id, error, &mut state.streams, &mut state.pending)?;
                 }
-                EndpointEvent::MessageStreamEnded { id } => {
-                    state.streams.remove(&id);
+                EndpointEvent::MessageStreamPacket { id, packet } => {
+                    if let Some(envelope) = message_stream_envelope(&mut state.streams, &id, packet) {
+                        queue_envelope(&mut state.pending, envelope)?;
+                    }
                 }
             }
         }

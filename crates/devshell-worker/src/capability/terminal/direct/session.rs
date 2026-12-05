@@ -280,7 +280,7 @@ fn resolve_authorized_attach_scope(
     instance: &str,
     terminal_id: &str,
     generation: u64,
-    req_takeover: bool,
+    req_takeover: Option<bool>,
     client_seq_offset: i64,
     session_pty: bool,
     peer_scope: Option<&PeerScope>,
@@ -319,7 +319,7 @@ fn resolve_authorized_attach_scope(
             .get("allowTakeover")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if req_takeover && !auth_allow_takeover {
+        if req_takeover == Some(true) && !auth_allow_takeover {
             return Err(EndpointError::from(RpcError::new(
                 "permission_denied",
                 "Direct peer grant does not permit terminal takeover.",
@@ -340,7 +340,7 @@ fn resolve_authorized_attach_scope(
     Ok(AuthorizedDirectScope {
         terminal_id: terminal_id.to_string(),
         generation,
-        allow_takeover: session_pty,
+        allow_takeover: session_pty && req_takeover != Some(false),
         instance: instance.to_string(),
         seq_offset: client_seq_offset,
     })
@@ -370,7 +370,7 @@ impl TerminalStreamFactory {
             ))
         })?;
         let req_from_seq = msg["fromSeq"].as_u64().unwrap_or(0);
-        let req_takeover = msg["takeover"].as_bool().unwrap_or(false);
+        let req_takeover = msg["takeover"].as_bool();
         let client_seq_offset = msg["seqOffset"].as_i64().unwrap_or(0);
 
         let client = self.manager.require_client().map_err(EndpointError::from)?;
@@ -391,7 +391,7 @@ impl TerminalStreamFactory {
                 "Terminal generation changed.",
             )));
         }
-        if !session.pty && req_takeover {
+        if !session.pty && req_takeover == Some(true) {
             return Err(EndpointError::from(RpcError::new(
                 "target.invalid",
                 "Pipe tasks are read-only and do not support takeover.",
@@ -1379,7 +1379,7 @@ mod tests {
             "alpha",
             "t-1",
             2,
-            false,
+            Some(false),
             999,
             true,
             Some(&peer_scope),
@@ -1392,27 +1392,33 @@ mod tests {
 
         // Wrong terminalId rejected.
         assert!(
-            resolve_authorized_attach_scope("alpha", "t-2", 2, false, 0, true, Some(&peer_scope))
+            resolve_authorized_attach_scope("alpha", "t-2", 2, Some(false), 0, true, Some(&peer_scope))
                 .is_err()
         );
         // Wrong generation rejected.
         assert!(
-            resolve_authorized_attach_scope("alpha", "t-1", 3, false, 0, true, Some(&peer_scope))
+            resolve_authorized_attach_scope("alpha", "t-1", 3, Some(false), 0, true, Some(&peer_scope))
                 .is_err()
         );
         // Takeover denied when allowTakeover is false.
         assert!(
-            resolve_authorized_attach_scope("alpha", "t-1", 2, true, 0, true, Some(&peer_scope))
+            resolve_authorized_attach_scope("alpha", "t-1", 2, Some(true), 0, true, Some(&peer_scope))
                 .is_err()
         );
     }
 
     #[test]
     fn resolve_authorized_attach_scope_falls_back_when_no_terminal_scope_metadata() {
-        let resolved = resolve_authorized_attach_scope("alpha", "t-1", 1, true, 5, true, None)
+        let resolved = resolve_authorized_attach_scope("alpha", "t-1", 1, Some(true), 5, true, None)
             .expect("unscoped attach should succeed");
         assert_eq!(resolved.seq_offset, 5);
         assert!(resolved.allow_takeover);
+        let read_only = resolve_authorized_attach_scope("alpha", "t-1", 1, Some(false), 5, true, None)
+            .expect("read-only gateway attach should succeed");
+        assert!(!read_only.allow_takeover);
+        let default_scope = resolve_authorized_attach_scope("alpha", "t-1", 1, None, 5, true, None)
+            .expect("omitted takeover retains the existing default");
+        assert!(default_scope.allow_takeover);
     }
 }
 
