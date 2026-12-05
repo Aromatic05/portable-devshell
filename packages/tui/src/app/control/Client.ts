@@ -95,6 +95,7 @@ export class TuiDomainSession {
     readonly #unsubscribeInstances: () => void;
     #knownInstances?: Map<string, string | undefined>;
     #generation = 0;
+    #trustedConnection?: object;
     #closed = false;
 
     constructor(options: TuiClientOptions = {}) {
@@ -214,23 +215,58 @@ export class TuiDomainSession {
         },
         signal?: AbortSignal,
     ): Promise<PeerRoutedTerminalScope> {
-        const issued = await this.#peerControlPort.request(
-            "authorize",
-            {
-                targetHost: input.targetHost,
-                allowedPorts: ["terminal"],
-                publicKey: await this.#endpoint.securePublicKey(),
-                metadata: {
-                    terminalId: input.terminalId,
-                    generation: input.generation,
-                    ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
+        // Capture the actual authenticated management connection. A new
+        // Control process is a new trust epoch; a routed packet cannot change it.
+        await this.#endpoint.connect("@control", PEER_CONTROL_PORT, signal);
+        const connection = this.#endpoint.connectionIdentity;
+        const checkConnection = () => {
+            if (!connection || connection !== this.#endpoint.connectionIdentity)
+                throw new Error("Control connection changed during peer authorization.");
+        };
+        const issued = await this.#peerControlPort.request<SignedPeerCredential & {
+            grantId: string; expiresAt: number; terminalScope: PeerRoutedTerminalScope;
+        }>("authorize", {
+            targetHost: input.targetHost, allowedPorts: ["terminal"],
+            publicKey: await this.#endpoint.securePublicKey(),
+            metadata: {
+                terminalId: input.terminalId, generation: input.generation,
+                ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
+            },
+        }, signal);
+        checkConnection();
+        if (!issued.terminalScope || !issued.grantId || !Number.isSafeInteger(issued.expiresAt))
+            throw new Error("Terminal credential is missing its scope or lease.");
+        await this.#endpoint.installPeerCredential(issued,
+            this.#trustedConnection !== undefined && this.#trustedConnection !== connection);
+        checkConnection();
+        this.#trustedConnection = connection;
+        let released = false;
+        return {
+            ...issued.terminalScope,
+            lease: {
+                expiresAt: issued.expiresAt,
+                refresh: async signal => {
+                    checkConnection();
+                    const renewed = await this.#peerControlPort.request<SignedPeerCredential & {
+                        grantId: string; expiresAt: number;
+                    }>("renew", { grantId: issued.grantId }, signal);
+                    checkConnection();
+                    if (released || renewed.grantId !== issued.grantId ||
+                        !Number.isSafeInteger(renewed.expiresAt) || renewed.expiresAt <= Date.now())
+                        throw new Error("Invalid terminal credential renewal.");
+                    await this.#endpoint.installPeerCredential(renewed);
+                    return renewed.expiresAt;
+                },
+                release: () => {
+                    if (released) return;
+                    released = true;
+                    this.#endpoint.revokePeerCredential(issued.grantId);
+                    if (connection === this.#endpoint.connectionIdentity)
+                        void this.#peerControlPort.request("revoke", { grantId: issued.grantId },
+                            AbortSignal.timeout(5000)).catch(() => undefined);
                 },
             },
-            signal,
-        ) as unknown as SignedPeerCredential & { terminalScope: PeerRoutedTerminalScope };
-        if (!issued.terminalScope) throw new Error("Terminal credential is missing its scope.");
-        await this.#endpoint.installPeerCredential(issued);
-        return issued.terminalScope;
+        };
     }
 
     taskTransport(instance: string): TaskTransport {

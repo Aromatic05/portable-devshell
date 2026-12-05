@@ -71,6 +71,11 @@ export function createPeerRouteModule(
                 signal: context.signal,
             }) as unknown as JsonValue;
         },
+        renew: async (request, context) => {
+            const payload = readRecord(request.payload);
+            return await coordinator.renewCredential(context.sourceHost,
+                readRequiredString(payload.grantId, "grantId")) as unknown as JsonValue;
+        },
         offer: async (request, context) => {
             const payload = readRecord(request.payload);
             const targetHost = readRequiredString(payload.targetHost, "targetHost");

@@ -20,11 +20,13 @@ test("secure peer authorizes logical terminal streams independently of the link"
         allowedPorts: ["terminal"], expiresAt: Date.now() + 60_000,
         metadata: { terminalScope: { terminalId: "t", generation: 1, seqOffset: 4, allowTakeover: false } },
     };
-    const signed = CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
-    const token = signed + "." + sign("sha256", Buffer.from(signed), {
-        key: key.privateKey, dsaEncoding: "ieee-p1363",
-    }).toString("base64url");
-    const credential = { authorityKey, credential: token };
+    const issue = (claims: PeerCredential) => {
+        const signed = CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        return { authorityKey, credential: signed + "." + sign("sha256", Buffer.from(signed), {
+            key: key.privateKey, dsaEncoding: "ieee-p1363",
+        }).toString("base64url") };
+    };
+    const credential = issue(claims);
     await a.install(credential);
     await b.install(credential);
     await assert.rejects(router.install(credential));
@@ -34,7 +36,8 @@ test("secure peer authorizes logical terminal streams independently of the link"
             message: { terminalId, generation: 1, seqOffset: 4 } },
     });
     await assert.rejects(a.seal(request("bad", "other")));
-    const encrypted = await a.seal(request("s"));
+    const failures: Envelope[] = [];
+    const encrypted = await a.seal(request("s"), failure => failures.push(failure));
     assert.equal(encrypted.dest.port, SECURE_PORT);
     assert.ok(isSecurePacket(encrypted.packet));
     await assert.rejects(router.open({ ...encrypted, dest: { host: "router", port: SECURE_PORT } }));
@@ -46,7 +49,13 @@ test("secure peer authorizes logical terminal streams independently of the link"
     const relayed = { ...encrypted, packet: { ...encrypted.packet, hops: encrypted.packet.hops - 1 } };
     const decoded = decodeWireEnvelope(encodeWireEnvelope(relayed));
     assert.deepEqual(await b.open(decoded!.envelope), request("s"));
-    await assert.rejects(b.open(encrypted));
+    // Renew an existing conversation without resetting sequence or replay state.
+    const renewed = issue({ ...claims, expiresAt: claims.expiresAt + 60_000 });
+    await a.install(renewed);
+    await b.install(renewed);
+    await assert.rejects(b.open(encrypted), /Replayed/);
+    await assert.rejects(a.install(issue({ ...claims, allowedPorts: ["core"],
+        expiresAt: claims.expiresAt + 120_000 })), /scope changed/);
     const data: Envelope = {
         source: { host: "b", port: "terminal" }, dest: { host: "a", port: "terminal" },
         packet: { protocol: "stream", type: "data", id: "s", seq: 1, bytes: Uint8Array.of(0, 1, 255) },
@@ -54,6 +63,12 @@ test("secure peer authorizes logical terminal streams independently of the link"
     assert.deepEqual(await a.open(await b.seal(data)), data);
     b.revoke("g");
     await assert.rejects(b.open(await a.seal(request("next"))));
+    a.revoke("g");
+    assert.equal(failures.length, 1);
+    assert.deepEqual(failures[0].packet, { protocol: "stream", type: "cancel", id: "s",
+        error: { code: "transport.credentialInvalidated", message: "Peer authorization expired or was revoked.", retryable: false } });
+    await assert.rejects(a.install(renewed));
+    a.reset(); b.reset(); router.reset();
 });
 
 test("TypeScript opens the Rust-produced secure Envelope interoperability vector", async () => {

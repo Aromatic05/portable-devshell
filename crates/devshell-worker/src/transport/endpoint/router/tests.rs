@@ -55,7 +55,7 @@ fn test_context(instance: &str) -> (tempfile::TempDir, EndpointContext) {
 
 // Public synthetic test identities, issued through the same management API
 // used by Control. Never disable endpoint authentication in a test.
-fn authorize(a: &EndpointRouter, b: &EndpointRouter, ports: &[&str]) {
+fn authorize(a: &EndpointRouter, b: &EndpointRouter, ports: &[&str]) -> String {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
     use ring::{rand::SystemRandom, signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING, KeyPair}};
     let rng = SystemRandom::new();
@@ -73,6 +73,7 @@ fn authorize(a: &EndpointRouter, b: &EndpointRouter, ports: &[&str]) {
     let signed = format!("{header}.{}", URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap()));
     let signature = signer.sign(&rng, signed.as_bytes()).unwrap();
     a.install_credential(&format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()))).unwrap();
+    claims["grantId"].as_str().unwrap().to_string()
 }
 
 #[test]
@@ -145,6 +146,23 @@ fn foreign_business_packets_never_downgrade_to_plaintext() {
 }
 
 #[test]
+fn revoked_credential_cancels_pending_stream_without_closing_gateway() {
+    let (_dir, ctx) = test_context("alpha-box");
+    let remote = EndpointRouter::new("beta-worker");
+    let id = authorize(&ctx.peer_router, &remote, &["artifact"]);
+    let (tx, rx) = mpsc::channel();
+    ctx.peer_router.set_gateway(tx, Arc::new(|| {}));
+    let (_, stream) = ctx.peer_router.open_stream("beta-worker", "artifact", "pull", None).unwrap();
+    remote.open_secure(rx.recv_timeout(Duration::from_secs(1)).unwrap()).unwrap();
+    ctx.peer_router.revoke_credential(&id, None).unwrap();
+    ctx.peer_router.reap_secure(&ctx.router);
+    assert!(matches!(stream.recv(Duration::from_secs(1)).unwrap(),
+        crate::transport::packet::StreamPacket::Cancel { error: Some(error), .. }
+        if error.code.as_deref() == Some("transport.credentialInvalidated")));
+    assert!(ctx.peer_router.has_gateway());
+}
+
+#[test]
 fn gateway_rpc_reply_resolves_endpoint_router_pending_call() {
     let (_dir, ctx) = test_context("alpha-box");
     let remote = EndpointRouter::new("beta-box-worker");
@@ -167,7 +185,7 @@ fn gateway_rpc_reply_resolves_endpoint_router_pending_call() {
         }).unwrap();
         let (reply, _) = ctx_for_reply.peer_router.open_secure(reply).unwrap();
         let Packet::Rpc(packet) = reply.packet else { panic!("expected RPC reply"); };
-        dispatch_rpc(reply.source, reply.dest, packet, &events_tx, &ctx_for_reply, gateway_link_id)
+        dispatch_rpc(reply.source, reply.dest, packet, &events_tx, &ctx_for_reply, gateway_link_id, None)
             .expect("dispatch gateway reply");
     });
 
@@ -749,6 +767,7 @@ fn peer_accept_offer_synchronously_rejects_expired_wrong_host_and_revoked_grants
             &events_tx,
             &ctx,
             0,
+            None,
         )
         .expect("dispatch_rpc");
         match events_rx

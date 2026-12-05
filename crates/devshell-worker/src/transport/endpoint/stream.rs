@@ -348,6 +348,7 @@ impl ByteService {
 }
 
 pub(super) struct ActiveStream {
+    pub(super) credential_id: Option<String>,
     pub(super) generation: Arc<()>,
     pub(super) service: ByteService,
     pub(super) output_budget: Arc<OutputBudget>,
@@ -389,6 +390,7 @@ impl ActiveStream {
             });
         });
         Self {
+            credential_id: None,
             generation: Arc::clone(&generation),
             service: ByteService::Opening(generation),
             output_budget: Arc::new(OutputBudget::default()),
@@ -416,6 +418,7 @@ impl ActiveStream {
         let output_budget = Arc::new(OutputBudget::default());
         spawn_stream_output(token.clone(), output, events, Arc::clone(&output_budget));
         Ok(Self {
+            credential_id: None,
             generation: token.generation,
             service,
             output_budget,
@@ -434,6 +437,7 @@ impl ActiveStream {
     ) -> Self {
         let (input_tx, _input_rx) = mpsc::channel();
         Self {
+            credential_id: None,
             generation: Arc::clone(&token.generation),
             service: ByteService::Message(session),
             output_budget: Arc::new(OutputBudget::default()),

@@ -15,6 +15,7 @@ import {
     type PeerDirectDialer,
     type PeerLinkManager,
     type TerminalAttachInput,
+    type TerminalAttachment,
 } from "@portable-devshell/shared";
 
 import type { TuiDirectDialer } from "./Direct.js";
@@ -50,6 +51,11 @@ export interface PeerRoutedTerminalScope {
     readonly generation: number;
     readonly allowTakeover: boolean;
     readonly seqOffset: number;
+    readonly lease?: {
+        readonly expiresAt: number;
+        refresh(signal: AbortSignal): Promise<number>;
+        release(): void;
+    };
 }
 
 export interface PeerRoutedTerminalDialerOptions {
@@ -418,6 +424,62 @@ export function createWorkerBridgePeerDialer(
     };
 }
 
+/** Keep an attachment's authorization alive only while it is being used. */
+function attachLease(
+    attachment: TerminalAttachment,
+    lease: NonNullable<PeerRoutedTerminalScope["lease"]>,
+): TerminalAttachment {
+    const lifetime = new AbortController();
+    let expiresAt = lease.expiresAt;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let rejectFailure!: (error: unknown) => void;
+    const failure = new Promise<never>((_, reject) => { rejectFailure = reject; });
+    void failure.catch(() => undefined);
+    const close = () => {
+        if (lifetime.signal.aborted) return;
+        lifetime.abort();
+        clearTimeout(timer);
+        try { attachment.close(); } finally { lease.release(); }
+    };
+    const schedule = () => {
+        const delay = Math.max(1, Math.min(30_000, Math.floor((expiresAt - Date.now()) / 3)));
+        timer = setTimeout(async () => {
+            if (lifetime.signal.aborted) return;
+            try {
+                expiresAt = await lease.refresh(AbortSignal.any([lifetime.signal,
+                    AbortSignal.timeout(Math.max(1, Math.min(5000, expiresAt - Date.now())))]));
+                if (!lifetime.signal.aborted) schedule();
+            } catch (error) {
+                if (!lifetime.signal.aborted) {
+                    rejectFailure(new Error("Terminal authorization expired or was revoked.", { cause: error }));
+                    close();
+                }
+            }
+        }, delay);
+        timer.unref?.();
+    };
+    schedule();
+    return {
+        ack: (...args) => attachment.ack(...args),
+        sendInput: (...args) => attachment.sendInput(...args),
+        sendResize: (...args) => attachment.sendResize(...args),
+        ...(attachment.sendControl === undefined ? {} : {
+            sendControl: (...args: Parameters<NonNullable<TerminalAttachment["sendControl"]>>) => attachment.sendControl!(...args),
+        }),
+        close,
+        async next() {
+            try {
+                const next = await Promise.race([failure, attachment.next()]);
+                if (next.kind === "closed") close();
+                return next;
+            } catch (error) {
+                close();
+                throw error;
+            }
+        },
+    };
+}
+
 export function createPeerRoutedTerminalDialer(
     options: PeerRoutedTerminalDialerOptions,
 ): TuiDirectDialer {
@@ -430,31 +492,32 @@ export function createPeerRoutedTerminalDialer(
             generation: input.generation,
             ...(input.takeover === undefined ? {} : { takeover: input.takeover }),
         }, input.signal);
-        // A credential authorizes the operation, not the link. Reuse any direct
-        // link; an unavailable direct route leaves the secure gateway available.
         try {
-            await options.peerManager.ensurePeer(targetHost, {
-                allowedPorts: ["terminal"],
-                stunServers: options.stunServers,
-                signal: input.signal,
-            });
+            // A credential authorizes the operation, not the link. Reuse any
+            // direct link, with the secure gateway as the ordinary fallback.
+            try {
+                await options.peerManager.ensurePeer(targetHost, {
+                    allowedPorts: ["terminal"],
+                    stunServers: options.stunServers,
+                    signal: input.signal,
+                });
+            } catch (error) {
+                if (input.signal.aborted) throw error;
+            }
+            input.signal.throwIfAborted();
+            const attachment = await attachWithAbort(
+                createTerminalTransport(options.endpoint, targetHost).attach({
+                    fromSeq: input.fromSeq,
+                    generation: input.generation,
+                    seqOffset: scope.seqOffset,
+                    takeover: input.takeover,
+                    terminalId: input.terminalId,
+                }), input.signal, "Peer-routed terminal attach aborted.");
+            return scope.lease ? attachLease(attachment, scope.lease) : attachment;
         } catch (error) {
-            if (input.signal.aborted) throw error;
+            scope.lease?.release();
+            throw error;
         }
-        input.signal.throwIfAborted();
-        const seqOffset = scope.seqOffset;
-        const transport = createTerminalTransport(options.endpoint, targetHost);
-        return await attachWithAbort(
-            transport.attach({
-                fromSeq: input.fromSeq,
-                generation: input.generation,
-                seqOffset,
-                takeover: input.takeover,
-                terminalId: input.terminalId,
-            }),
-            input.signal,
-            "Peer-routed terminal attach aborted.",
-        );
     };
 }
 

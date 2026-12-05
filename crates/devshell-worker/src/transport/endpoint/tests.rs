@@ -93,6 +93,7 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
         let stream_input = service.take_input().unwrap();
         let token = StreamToken::new(StreamKey::new("failed", address("artifact"), address("artifact")));
         let active = ActiveStream {
+            credential_id: None,
             generation: Arc::clone(&token.generation),
             service,
             input,
@@ -144,6 +145,7 @@ fn failed_artifact_writer_tolerates_in_flight_data_before_and_after_failure_disp
             &events,
             &context,
         0,
+        None,
         )
         .unwrap();
         if failure_first {
@@ -723,6 +725,7 @@ fn pending_tcp_open_keeps_dispatch_responsive_and_preserves_input_until_cancel()
         &events_tx,
         &context,
         0,
+        None,
     )
     .unwrap();
     let reply = events_rx.recv_timeout(Duration::from_millis(500)).unwrap();
@@ -782,6 +785,7 @@ fn inbound_streams_are_isolated_by_both_addresses_and_wire_id() {
         let (input, receiver) = mpsc::channel();
         let generation = Arc::new(());
         streams.insert(key, ActiveStream {
+            credential_id: None,
             generation: Arc::clone(&generation),
             service: ByteService::Opening(generation),
             input,
@@ -831,6 +835,7 @@ fn late_open_completion_cannot_replace_a_new_stream_with_the_same_id() {
     let mut streams = HashMap::from([(
         key.clone(),
         ActiveStream {
+            credential_id: None,
             generation: Arc::clone(&new_generation),
             service: ByteService::Opening(Arc::clone(&new_generation)),
             input,

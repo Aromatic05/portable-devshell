@@ -35,7 +35,7 @@ enum ToolCallClass {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ActiveToolCallKey {
-    owner: Option<(String, String, String)>,
+    owner: Option<(String, String, String, String)>,
     rpc_request_id: String,
     ctx_id: String,
 }
@@ -185,7 +185,7 @@ impl ActiveToolCallRegistry {
         Ok(true)
     }
 
-    pub fn cancel_request(&self, rpc_request_id: &str, owner: Option<&(String, String, String)>) -> Result<bool, RpcError> {
+    pub fn cancel_request(&self, rpc_request_id: &str, owner: Option<&(String, String, String, String)>) -> Result<bool, RpcError> {
         let state = self.state.lock().map_err(|_| {
             RpcError::new(
                 "worker.toolSchedulerFailed",
@@ -526,7 +526,7 @@ mod tests {
         let registry = Arc::new(ActiveToolCallRegistry::new());
         let mut request = RpcRequest::request("same", "artifact.payload.open", serde_json::json!({}));
         let management = registry.acquire_control(&request).unwrap();
-        let owner = ("peer-a".to_string(), "artifact".to_string(), "artifact".to_string());
+        let owner = ("peer-a".to_string(), "artifact".to_string(), "artifact".to_string(), "grant-a".to_string());
         request.owner = Some(owner.clone());
         let peer = registry.acquire_control(&request).unwrap();
         assert!(registry.cancel_request("same", Some(&owner)).unwrap());

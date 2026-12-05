@@ -207,6 +207,57 @@ describe("Peer Routing & PeerLinkManager", () => {
         worker.close();
     });
 
+    it("ends idle operations on credential revocation or expiry without closing the direct link", { timeout: 5000 }, async () => {
+        for (const expires of [false, true]) {
+            const tui = new Endpoint({ host: "tui-a" });
+            const worker = new Endpoint({ host: "worker-b" });
+            const grant = makeGrant();
+            const claims = await authorizeEndpoints(tui, worker, ["terminal"], expires ? 500 : 60_000);
+            const [directTui, directWorker] = memoryChannelPair();
+            const tuiMgr = new PeerLinkManager({ endpoint: tui, pingIntervalMs: 0 });
+            const workerMgr = new PeerLinkManager({ endpoint: worker, pingIntervalMs: 0 });
+            const serverRpc = new Rpc(worker.bind("terminal"));
+            const serverStream = new Stream(worker.bind("terminal"));
+            let rpcStarted!: () => void;
+            const started = new Promise<void>(resolve => { rpcStarted = resolve; });
+            let aborted!: () => void;
+            const cancelled = new Promise<void>(resolve => { aborted = resolve; });
+            serverRpc.handle("wait", (_payload, context) => new Promise(resolve => {
+                context.signal.addEventListener("abort", () => { aborted(); resolve(null); }, { once: true });
+                rpcStarted();
+            }));
+            let opened!: () => void;
+            const open = new Promise<void>(resolve => { opened = resolve; });
+            serverStream.onOpen(() => { opened(); });
+            try {
+                await Promise.all([
+                    tuiMgr.attachVerifiedChannel(grant, directTui, "opener"),
+                    workerMgr.attachVerifiedChannel(grant, directWorker, "acceptor"),
+                ]);
+                const rpc = new Rpc(await tui.connect("worker-b", "terminal"));
+                const streams = new Stream(await tui.connect("worker-b", "terminal"));
+                try {
+                    const stream = await streams.open("idle", {});
+                    const read = assert.rejects(stream.read(), /authorization expired or was revoked/i);
+                    const call = assert.rejects(rpc.request("wait", {}), /authorization expired or was revoked/i);
+                    await Promise.all([started, open]);
+                    if (!expires) {
+                        tui.revokePeerCredential(claims.grantId);
+                        worker.revokePeerCredential(claims.grantId);
+                    }
+                    await Promise.all([read, call, cancelled]);
+                    assert.equal(tui.hasPeer(worker.host), true);
+                    assert.equal(worker.hasPeer(tui.host), true);
+                } finally {
+                    rpc.close(); streams.close();
+                }
+            } finally {
+                serverRpc.close(); serverStream.close();
+                tuiMgr.close(); workerMgr.close(); tui.close(); worker.close();
+            }
+        }
+    });
+
     it("rejects mismatched sessionSecret during mutual HMAC peer authentication", async () => {
         const tui = new Endpoint({ host: "tui-a" });
         const worker = new Endpoint({ host: "worker-b" });

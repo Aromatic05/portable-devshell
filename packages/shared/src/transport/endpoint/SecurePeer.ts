@@ -87,8 +87,9 @@ function endpoints(c: PeerCredential, local: Host): { localKey: string; peerKey:
 }
 
 interface Conversation {
-    readonly token: string;
+    readonly grantId: string;
     readonly origin: Host;
+    readonly invalidate?: () => void;
 }
 
 function packetInfo(envelope: Envelope): {
@@ -133,7 +134,8 @@ function permitsInitial(c: PeerCredential, e: Envelope, packet: Record<string, u
 }
 
 interface CredentialState {
-    readonly claims: PeerCredential;
+    claims: PeerCredential;
+    token: string;
     readonly peerKey: CryptoKey;
     sequence: number;
     highest: number;
@@ -147,8 +149,11 @@ export class SecurePeer {
     #tail = Promise.resolve();
     #authority?: string;
     readonly #credentials = new Map<string, CredentialState>();
+    readonly #tokens = new Map<string, CredentialState>();
     readonly #conversations = new Map<string, Conversation>();
-    readonly #revoked = new Set<string>();
+    readonly #revoked = new Map<string, number>();
+    #expiryTimer?: ReturnType<typeof setTimeout>;
+    #deadline = Infinity;
 
     constructor(host: Host) { this.#host = host; }
 
@@ -162,57 +167,114 @@ export class SecurePeer {
         return result;
     }
 
-    install(input: SignedPeerCredential): Promise<PeerCredential> {
-        return this.#run(() => this.#install(input));
+    install(input: SignedPeerCredential, replaceAuthority = false): Promise<PeerCredential> {
+        return this.#run(async () => {
+            const c = await verifyCredential(input.credential, input.authorityKey);
+            if (endpoints(c, this.#host).localKey !== await this.publicKey())
+                throw new Error("Credential belongs to a different local key.");
+            if (this.#authority !== undefined && this.#authority !== input.authorityKey) {
+                if (!replaceAuthority) throw new Error("Peer trust authority changed.");
+                // This switch is only authorized by the caller's authenticated
+                // management session, never by a forwarded secure packet.
+                this.reset();
+            }
+            this.#authority = input.authorityKey;
+            await this.#state(input.credential, c);
+            return c;
+        });
     }
 
-    async #install(input: SignedPeerCredential): Promise<PeerCredential> {
-        decodeKey(input.authorityKey, 65);
-        if (this.#authority !== undefined && this.#authority !== input.authorityKey)
-            throw new Error("Peer trust authority changed.");
-        // Pin the authority only after checking the credential and local key.
-        const c = await verifyCredential(input.credential, input.authorityKey);
-        if (endpoints(c, this.#host).localKey !== await this.publicKey())
-            throw new Error("Credential belongs to a different local key.");
-        if (this.#authority !== undefined && this.#authority !== input.authorityKey)
-            throw new Error("Peer trust authority changed.");
-        this.#authority = input.authorityKey;
-        await this.#state(input.credential);
-        return c;
-    }
-
-    revoke(grantId: string): void {
-        this.#revoked.add(grantId);
+    revoke(grantId: string, expiresAt?: number): void {
+        // The issuer supplies the maximum signed lease lifetime even when a
+        // revocation races the initial credential installation.
+        const deadline = Math.max(this.#revoked.get(grantId) ?? 0,
+            this.#credentials.get(grantId)?.claims.expiresAt ?? 0,
+            expiresAt ?? (this.#credentials.has(grantId) ? 0 : Infinity));
+        this.#revoked.set(grantId, deadline);
         this.#prune();
+    }
+
+    reset(): void {
+        clearTimeout(this.#expiryTimer);
+        this.#deadline = Infinity;
+        for (const conversation of this.#conversations.values()) conversation.invalidate?.();
+        this.#conversations.clear();
+        this.#credentials.clear();
+        this.#tokens.clear();
+        this.#revoked.clear();
+        this.#authority = undefined;
+    }
+
+    #scheduleExpiry(): void {
+        let deadline = Infinity;
+        for (const state of this.#credentials.values())
+            deadline = Math.min(deadline, state.claims.expiresAt);
+        for (const expiry of this.#revoked.values())
+            deadline = Math.min(deadline, expiry);
+        if (deadline === this.#deadline) return;
+        clearTimeout(this.#expiryTimer);
+        this.#deadline = deadline;
+        if (deadline !== Infinity) {
+            this.#expiryTimer = setTimeout(() => {
+                this.#deadline = Infinity;
+                this.#prune();
+            }, Math.max(1, Math.min(0x7fffffff, deadline - Date.now())));
+            this.#expiryTimer.unref?.();
+        }
     }
 
     #prune(): void {
-        for (const [token, state] of this.#credentials) {
-            if (state.claims.expiresAt <= Date.now() || this.#revoked.has(state.claims.grantId))
-                this.#credentials.delete(token);
+        const now = Date.now();
+        for (const [id, expiry] of this.#revoked)
+            if (expiry <= now) this.#revoked.delete(id);
+        for (const [id, state] of this.#credentials) {
+            if (state.claims.expiresAt <= now || this.#revoked.has(id)) {
+                this.#tokens.delete(state.token);
+                this.#credentials.delete(id);
+            }
         }
-        for (const [key, conversation] of this.#conversations)
-            if (!this.#credentials.has(conversation.token)) this.#conversations.delete(key);
+        for (const [key, conversation] of this.#conversations) {
+            if (!this.#credentials.has(conversation.grantId)) {
+                this.#conversations.delete(key);
+                conversation.invalidate?.();
+            }
+        }
+        this.#scheduleExpiry();
     }
 
-    async #state(token: string): Promise<CredentialState> {
+    async #state(token: string, verified?: PeerCredential): Promise<CredentialState> {
         this.#prune();
-        const cached = this.#credentials.get(token);
+        const cached = this.#tokens.get(token);
         if (cached) return cached;
         if (!this.#authority) throw new Error("No trusted peer authority.");
-        const c = await verifyCredential(token, this.#authority);
+        const c = verified ?? await verifyCredential(token, this.#authority);
         const { localKey, peerKey } = endpoints(c, this.#host);
         if (localKey !== await this.publicKey() || this.#revoked.has(c.grantId))
             throw new Error("Peer credential is not valid for this identity.");
+        const existing = this.#credentials.get(c.grantId);
+        if (existing) {
+            // A lease renewal may only extend the same immutable capability.
+            if (JSON.stringify({ ...c, expiresAt: 0 }) !==
+                JSON.stringify({ ...existing.claims, expiresAt: 0 }))
+                throw new Error("Peer credential scope changed during renewal.");
+            if (c.expiresAt > existing.claims.expiresAt) {
+                this.#tokens.delete(existing.token);
+                existing.claims = c;
+                existing.token = token;
+                this.#tokens.set(token, existing);
+                this.#scheduleExpiry();
+            }
+            return existing;
+        }
         const key = await suite.kem.deserializePublicKey(decodeKey(peerKey, 32));
-        const existing = this.#credentials.get(token);
-        if (existing) return existing;
-        const state = { claims: c, peerKey: key, sequence: 0, highest: 0, received: new Set<number>() };
-        this.#credentials.set(token, state);
+        const state = { claims: c, token, peerKey: key, sequence: 0, highest: 0, received: new Set<number>() };
+        this.#credentials.set(c.grantId, state);
+        this.#tokens.set(token, state);
+        this.#scheduleExpiry();
         return state;
     }
 
-    #check(envelope: Envelope, token: string, state: CredentialState): void {
+    #check(envelope: Envelope, state: CredentialState, invalidate?: (envelope: Envelope) => void): void {
         const c = state.claims;
         const info = packetInfo(envelope);
         if (c.expiresAt <= Date.now() || this.#revoked.has(c.grantId))
@@ -224,11 +286,27 @@ export class SecurePeer {
         if (info.initial) {
             if (!permitsInitial(c, envelope, info.packet) || (info.key && this.#conversations.has(info.key)))
                 throw new Error("Peer operation is not authorized.");
-            if (info.key) this.#conversations.set(info.key, { token, origin: envelope.source.host });
+            if (info.key) {
+                const outgoing = envelope.source.host === this.#host;
+                const id = info.packet.id as string;
+                const error = { code: "transport.credentialInvalidated", message: "Peer authorization expired or was revoked.", retryable: false };
+                const packet = info.packet.protocol === "stream"
+                    ? { protocol: "stream", type: "cancel", id, error }
+                    : outgoing ? { protocol: "rpc", type: "error", id, error }
+                    : { protocol: "rpc", type: "cancel", id };
+                this.#conversations.set(info.key, {
+                    grantId: c.grantId, origin: envelope.source.host,
+                    invalidate: invalidate && (() => invalidate({
+                        source: outgoing ? envelope.dest : envelope.source,
+                        dest: outgoing ? envelope.source : envelope.dest,
+                        packet,
+                    })),
+                });
+            }
             return;
         }
         const existing = info.key && this.#conversations.get(info.key);
-        if (!existing || existing.token !== token)
+        if (!existing || existing.grantId !== c.grantId)
             throw new Error("Peer packet has no matching authorized operation.");
         if (info.packet.protocol === "rpc") {
             const cancel = info.packet.type === "cancel";
@@ -238,25 +316,25 @@ export class SecurePeer {
         if (info.final && info.key) this.#conversations.delete(info.key);
     }
 
-    seal(envelope: Envelope): Promise<Envelope> {
-        return this.#run(() => this.#seal(envelope));
+    seal(envelope: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope> {
+        return this.#run(() => this.#seal(envelope, invalidate));
     }
 
-    async #seal(envelope: Envelope): Promise<Envelope> {
+    async #seal(envelope: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope> {
         if (envelope.source.host !== this.#host) throw new Error("Invalid local sender.");
         this.#prune();
         const info = packetInfo(envelope);
-        const token = info.initial
-            ? [...this.#credentials].find(([, state]) => permitsInitial(state.claims, envelope, info.packet))?.[0]
-            : info.key ? this.#conversations.get(info.key)?.token : undefined;
-        if (!token) throw new Error("No authorized peer credential.");
-        const state = await this.#state(token);
+        const state = info.initial
+            ? [...this.#credentials.values()].find(state => permitsInitial(state.claims, envelope, info.packet))
+            : info.key ? this.#credentials.get(this.#conversations.get(info.key)?.grantId ?? "") : undefined;
+        if (!state) throw new Error("No authorized peer credential.");
+        const token = state.token;
         if (state.sequence >= Number.MAX_SAFE_INTEGER) throw new Error("Peer sequence exhausted.");
         const sequence = ++state.sequence;
         const result = await suite.seal({
             recipientPublicKey: state.peerKey, senderKey: await this.#identity, info: INFO,
         }, encodeSecurePayload(token, sequence, envelope), aad(envelope.source.host, envelope.dest.host));
-        this.#check(envelope, token, state);
+        this.#check(envelope, state, invalidate);
         return {
             source: { host: envelope.source.host, port: SECURE_PORT },
             dest: { host: envelope.dest.host, port: SECURE_PORT },
@@ -267,11 +345,11 @@ export class SecurePeer {
         };
     }
 
-    open(outer: Envelope): Promise<Envelope> {
-        return this.#run(() => this.#open(outer));
+    open(outer: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope> {
+        return this.#run(() => this.#open(outer, invalidate));
     }
 
-    async #open(outer: Envelope): Promise<Envelope> {
+    async #open(outer: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope> {
         if (outer.dest.host !== this.#host || outer.source.port !== SECURE_PORT ||
             outer.dest.port !== SECURE_PORT || !isSecurePacket(outer.packet))
             throw new Error("Secure packet is not addressed here.");
@@ -289,7 +367,7 @@ export class SecurePeer {
             throw new Error("Secure sender identity mismatch.");
         if (sequence <= 0 || sequence <= state.highest - REPLAY_WINDOW || state.received.has(sequence))
             throw new Error("Replayed secure packet.");
-        this.#check(envelope, token, state);
+        this.#check(envelope, state, invalidate);
         state.highest = Math.max(state.highest, sequence);
         state.received.add(sequence);
         for (const seen of state.received)

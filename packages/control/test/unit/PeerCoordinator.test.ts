@@ -925,6 +925,50 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         } as never), /unavailable/i);
     });
 
+    it("renews the same data lease, rechecks scope and rejects revoked renewals", async () => {
+        let now = Date.now();
+        let generation = 1;
+        const coordinator = new PeerCoordinator({ now: () => now, defaultTtlMs: 1000 });
+        const client = new Endpoint({ host: "tui-lease" });
+        const worker = new Endpoint({ host: "worker-lease" });
+        let authorityKey = "";
+        const installed: string[] = [];
+        const revoked: string[] = [];
+        coordinator.registerNode({ host: client.host, kind: "tui", capabilities: ["peer_direct"] });
+        coordinator.registerNode({
+            host: worker.host, kind: "worker", capabilities: ["peer_direct"],
+            configureTrust: async key => { authorityKey = key; return worker.securePublicKey(); },
+            installCredential: async credential => {
+                installed.push(credential);
+                await worker.installPeerCredential({ authorityKey, credential });
+            },
+            revokeCredential: async id => { revoked.push(id); worker.revokePeerCredential(id); },
+            resolveTerminalScope: ({ terminalId }) => ({
+                terminalId, generation, seqOffset: 0, allowTakeover: false,
+            }),
+        });
+        try {
+            const issued = await coordinator.authorizeCredential({
+                initiatorHost: client.host, targetHost: worker.host, allowedPorts: ["terminal"],
+                publicKey: await client.securePublicKey(), metadata: { terminalId: "t", generation: 1, takeover: false },
+            });
+            await client.installPeerCredential(issued);
+            await assert.rejects(coordinator.renewCredential("other", issued.grantId), /not owned/);
+            now += 600;
+            const renewal = await coordinator.renewCredential(client.host, issued.grantId);
+            assert.equal(renewal.grantId, issued.grantId);
+            assert.equal(renewal.expiresAt, issued.expiresAt + 600);
+            await client.installPeerCredential(renewal);
+            assert.equal(installed.length, 2);
+            generation = 2;
+            await assert.rejects(coordinator.renewCredential(client.host, issued.grantId), /authorization changed/);
+            assert.deepEqual(revoked, [issued.grantId]);
+            await assert.rejects(coordinator.renewCredential(client.host, issued.grantId), /revoked/);
+        } finally {
+            coordinator.close(); client.close(); worker.close();
+        }
+    });
+
     it("supports local-admin CLI peer.grants(host) and peer.revoke({ host | grantId }) while restricting remote callers", async () => {
         const coordinator = new PeerCoordinator();
         coordinator.registerNode({

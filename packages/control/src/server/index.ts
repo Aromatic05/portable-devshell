@@ -495,10 +495,11 @@ export class ControlServer {
                 `Worker ${workerHost} transport disconnected.`,
             );
         });
-        const trustRequest = async (method: string, payload: Record<string, string>) => {
-            const rpc = new Rpc(await endpoint.connect(workerHost, PEER_CONTROL_PORT));
+        const trustRequest = async (method: string, payload: Record<string, string | number>) => {
+            const signal = AbortSignal.timeout(5000);
+            const rpc = new Rpc(await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal));
             try {
-                return await rpc.request(method, payload);
+                return await rpc.request(method, payload, signal);
             } finally {
                 rpc.close();
             }
@@ -516,7 +517,7 @@ export class ControlServer {
                 return reply.publicKey;
             },
             installCredential: async (credential) => { await trustRequest("peer.installCredential", { credential }); },
-            revokeCredential: async (grantId) => { await trustRequest("peer.revokeCredential", { grantId }); },
+            revokeCredential: async (grantId, expiresAt) => { await trustRequest("peer.revokeCredential", { grantId, expiresAt }); },
             resolveTerminalScope: ({ terminalId, generation, takeover }) => {
                 const scope = instance.terminalDirectScope(terminalId);
                 if (scope.generation === undefined) {
@@ -634,7 +635,18 @@ export class ControlServer {
                 }
             },
         });
+        // Initialize a fresh Control authority immediately after a verified
+        // management connection opens, including reverse Worker reconnects.
+        const initializeTrust = () => {
+            void this.#peer.initializeTrust(workerHost).catch(error => {
+                if (endpoint.connected && this.#workerEndpoints.get(workerHost) === endpoint)
+                    console.warn(`Worker ${workerHost} trust initialization failed:`, error);
+            });
+        };
+        const offTransportOpen = endpoint.onTransportOpen(initializeTrust);
+        if (endpoint.connected) initializeTrust();
         const cleanup = () => {
+            offTransportOpen();
             offTransportClose();
             endpoint.setExternalForwarder(undefined);
             if (this.#workerEndpoints.get(workerHost) === endpoint) {
@@ -686,6 +698,7 @@ export class ControlServer {
         }
         this.#peerWorkerCleanups.clear();
         this.#clientPeerHosts.clear();
+        this.#peer.close();
         for (const unregister of this.#unregisterPeerWorkers.splice(0)) {
             unregister();
         }

@@ -171,7 +171,7 @@ impl RpcRouter {
         self.notifications.push_json(&value).unwrap();
     }
 
-    pub fn cancel_request(&self, request_id: &str, owner: Option<&(String, String, String)>) -> Result<bool, RpcError> {
+    pub fn cancel_request(&self, request_id: &str, owner: Option<&(String, String, String, String)>) -> Result<bool, RpcError> {
         self.active_tool_calls.cancel_request(request_id, owner)
     }
 

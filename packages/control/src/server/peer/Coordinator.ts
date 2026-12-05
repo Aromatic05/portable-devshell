@@ -13,6 +13,11 @@ export interface PeerTerminalScope {
     readonly seqOffset: number;
 }
 
+export interface CredentialLease extends SignedPeerCredential {
+    readonly grantId: string;
+    readonly expiresAt: number;
+}
+
 export interface PeerNodeEntry {
     readonly host: Host;
     readonly kind: PeerNodeKind;
@@ -31,7 +36,7 @@ export interface PeerNodeEntry {
     }): PeerTerminalScope;
     configureTrust?(authorityKey: string): Promise<string>;
     installCredential?(credential: string): Promise<void>;
-    revokeCredential?(grantId: string): Promise<void>;
+    revokeCredential?(grantId: string, expiresAt: number): Promise<void>;
     dialOffer?(
         stunServers?: readonly string[],
         signal?: AbortSignal,
@@ -162,7 +167,12 @@ type GrantRecord =
 export class PeerCoordinator {
     readonly #trust = new PeerTrustAuthority();
     readonly #credentials = new Map<string, PeerCredential>();
+    readonly #renewals = new Map<string, Promise<CredentialLease>>();
+    readonly #leaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    readonly #revocationTimers = new Set<ReturnType<typeof setTimeout>>();
+    #closed = false;
     readonly #clientKeys = new WeakMap<PeerNodeEntry, string>();
+    readonly #workerKeys = new WeakMap<PeerNodeEntry, string>();
     readonly #nodes = new Map<Host, PeerNodeEntry>();
     readonly #grants = new Map<string, GrantRecord>();
     readonly #revokedGrants = new Set<string>();
@@ -201,6 +211,7 @@ export class PeerCoordinator {
             ...entry,
             connectedAt: entry.connectedAt ?? this.#now(),
         };
+        if (existing !== undefined) this.revokeByHost(record.host, "Peer registration replaced.");
         this.#nodes.set(record.host, record);
         return () => {
             if (this.#nodes.get(record.host) === record) {
@@ -273,13 +284,31 @@ export class PeerCoordinator {
     activeCredentials(host?: Host): readonly PeerCredential[] {
         const now = this.#now();
         for (const [id, credential] of this.#credentials)
-            if (credential.expiresAt <= now) this.#credentials.delete(id);
+            if (credential.expiresAt <= now) this.#revokeCredential(id);
         return [...this.#credentials.values()].filter(c =>
             host === undefined || c.initiatorHost === host || c.targetHost === host);
     }
 
     auditLog(): readonly PeerAuditEvent[] {
         return [...this.#audit];
+    }
+
+    /** Bootstrap the trust epoch on the authenticated Worker management path. */
+    async initializeTrust(host: Host): Promise<string> {
+        const node = this.#nodes.get(host);
+        if (this.#closed || !node?.configureTrust || node.kind !== "worker")
+            throw new Error("Worker trust endpoint is unavailable.");
+        const key = await node.configureTrust(this.#trust.publicKey);
+        if (!key || Buffer.from(key, "base64url").length !== 32 ||
+            Buffer.from(key, "base64url").toString("base64url") !== key)
+            throw new Error("Invalid secure peer public key.");
+        if (this.#closed || this.#nodes.get(host) !== node || node.isOnline?.() === false)
+            throw new Error("Worker identity changed while initializing trust.");
+        const previous = this.#workerKeys.get(node);
+        if (previous !== undefined && previous !== key)
+            this.revokeByHost(host, "Worker cryptographic identity changed.");
+        this.#workerKeys.set(node, key);
+        return key;
     }
 
     async exchangeOffer(request: PeerOfferRequest): Promise<PeerOfferResponse> {
@@ -370,11 +399,6 @@ export class PeerCoordinator {
                     "Peer node disconnected or was replaced during policy evaluation.",
                 );
             }
-            if (target.configureTrust) await target.configureTrust(this.#trust.publicKey);
-            if (initiator.configureTrust) await initiator.configureTrust(this.#trust.publicKey);
-            if (this.#nodes.get(initiator.host) !== initiator ||
-                this.#nodes.get(target.host) !== target)
-                throw new Error("Peer identity changed while establishing link.");
             const grant: PeerGrant = {
                 grantId,
                 initiatorHost: request.initiatorHost,
@@ -442,10 +466,10 @@ export class PeerCoordinator {
         readonly publicKey?: string;
         readonly metadata?: Readonly<Record<string, unknown>>;
         readonly signal?: AbortSignal;
-    }): Promise<SignedPeerCredential & { terminalScope?: PeerTerminalScope }> {
+    }): Promise<CredentialLease & { terminalScope?: PeerTerminalScope }> {
         const initiator = this.#nodes.get(input.initiatorHost);
         const target = this.#nodes.get(input.targetHost);
-        if (!initiator || !target || initiator === target || initiator.host === target.instance ||
+        if (this.#closed || !initiator || !target || initiator === target || initiator.host === target.instance ||
             initiator.isOnline?.() === false || target.isOnline?.() === false ||
             !target.configureTrust)
             throw new Error("Secure peer is unavailable.");
@@ -476,9 +500,9 @@ export class PeerCoordinator {
             return key;
         };
         const initiatorKey = validateKey(initiator.kind === "worker"
-            ? await initiator.configureTrust?.(this.#trust.publicKey)
+            ? await this.initializeTrust(initiator.host)
             : input.publicKey);
-        const targetKey = validateKey(await target.configureTrust(this.#trust.publicKey));
+        const targetKey = await this.initializeTrust(target.host);
         input.signal?.throwIfAborted();
         if (this.#nodes.get(initiator.host) !== initiator ||
             this.#nodes.get(target.host) !== target ||
@@ -497,9 +521,10 @@ export class PeerCoordinator {
             initiatorKey, targetKey, allowedPorts: [...new Set(decision.allowedPorts)],
             expiresAt: now + (decision.ttlMs ?? this.#defaultTtlMs), metadata,
         };
-        const issued = this.#trust.issue(claims);
+        const issued = this.#issueLease(claims);
         this.#credentials.set(claims.grantId, claims);
         try {
+            await target.installCredential?.(issued.credential);
             if (initiator.kind === "worker") {
                 if (!initiator.installCredential) throw new Error("Worker cannot install credentials.");
                 await initiator.installCredential(issued.credential);
@@ -514,7 +539,107 @@ export class PeerCoordinator {
             this.revokeGrant(claims.grantId);
             throw error;
         }
+        this.#scheduleWorkerRenewal(claims);
         return { ...issued, ...(terminalScope === undefined ? {} : { terminalScope }) };
+    }
+
+    #issueLease(claims: PeerCredential): CredentialLease {
+        return { ...this.#trust.issue(claims), grantId: claims.grantId, expiresAt: claims.expiresAt };
+    }
+
+    renewCredential(host: Host, id: string): Promise<CredentialLease> {
+        const claims = this.#credentials.get(id);
+        if (this.#closed || !claims || claims.initiatorHost !== host || claims.expiresAt <= this.#now())
+            return Promise.reject(new Error("Peer credential expired, revoked, or not owned by caller."));
+        const existing = this.#renewals.get(id);
+        if (existing) return existing;
+        const renewal = this.#renew(claims).finally(() => {
+            if (this.#renewals.get(id) === renewal) this.#renewals.delete(id);
+        });
+        this.#renewals.set(id, renewal);
+        return renewal;
+    }
+
+    async #renew(claims: PeerCredential): Promise<CredentialLease> {
+        const id = claims.grantId;
+        const initiator = this.#nodes.get(claims.initiatorHost);
+        const target = this.#nodes.get(claims.targetHost);
+        const current = () => !this.#closed && this.#credentials.get(id) === claims &&
+            initiator !== undefined && target !== undefined &&
+            this.#nodes.get(initiator.host) === initiator && this.#nodes.get(target.host) === target &&
+            initiator.isOnline?.() !== false && target.isOnline?.() !== false &&
+            claims.expiresAt > this.#now();
+        try {
+            if (!initiator || !target || !current()) throw new Error("Peer identity is unavailable.");
+            const decision = await this.#policy({
+                initiator, target, requestedPorts: claims.allowedPorts, metadata: claims.metadata,
+            });
+            if (!decision.allowed || !claims.allowedPorts.every(port => decision.allowedPorts.includes(port)))
+                throw new Error("Peer credential is no longer authorized.");
+            const scope = claims.metadata?.terminalScope as PeerTerminalScope | undefined;
+            if (scope) {
+                const live = this.resolveTerminalScope(target.host, {
+                    terminalId: scope.terminalId, generation: scope.generation, takeover: scope.allowTakeover,
+                });
+                if (live.terminalId !== scope.terminalId || live.generation !== scope.generation ||
+                    (scope.allowTakeover && !live.allowTakeover))
+                    throw new Error("Terminal authorization changed.");
+            }
+            const metadata = { ...decision.metadata };
+            delete metadata.seqOffset;
+            delete metadata.terminalScope;
+            if (scope) metadata.terminalScope = scope;
+            if (JSON.stringify(metadata) !== JSON.stringify(claims.metadata ?? {}))
+                throw new Error("Peer credential scope changed.");
+            if (!current()) throw new Error("Peer credential is no longer active.");
+            const ttl = decision.ttlMs ?? this.#defaultTtlMs;
+            if (claims.expiresAt - this.#now() > ttl)
+                throw new Error("Peer credential lifetime policy changed.");
+            // A heartbeat may confirm authorization without creating a new lease.
+            if (claims.expiresAt - this.#now() > ttl / 2) return this.#issueLease(claims);
+            const renewed = { ...claims, expiresAt: this.#now() + ttl };
+            const issued = this.#issueLease(renewed);
+            // Record the maximum signed lifetime before distribution so a
+            // racing revocation retries until the actual token has expired.
+            this.#credentials.set(id, renewed);
+            await target.installCredential?.(issued.credential);
+            if (initiator.kind === "worker") await initiator.installCredential?.(issued.credential);
+            if (this.#closed || this.#credentials.get(id) !== renewed ||
+                this.#nodes.get(initiator.host) !== initiator || this.#nodes.get(target.host) !== target ||
+                initiator.isOnline?.() === false || target.isOnline?.() === false ||
+                renewed.expiresAt <= this.#now())
+                throw new Error("Peer credential revoked during renewal.");
+            this.#scheduleWorkerRenewal(renewed);
+            return issued;
+        } catch (error) {
+            this.#revokeCredential(id);
+            throw error;
+        }
+    }
+
+    #scheduleWorkerRenewal(claims: PeerCredential): void {
+        const id = claims.grantId;
+        clearTimeout(this.#leaseTimers.get(id));
+        if (this.#closed || this.#nodes.get(claims.initiatorHost)?.kind !== "worker") return;
+        const delay = Math.max(1, Math.ceil((claims.expiresAt - this.#now()) / 2));
+        const timer = setTimeout(() => {
+            this.#leaseTimers.delete(id);
+            void this.renewCredential(claims.initiatorHost, id).then(() => {
+                // A clock adjustment may have turned this renewal into a heartbeat.
+                const live = this.#credentials.get(id);
+                if (live && !this.#leaseTimers.has(id)) this.#scheduleWorkerRenewal(live);
+            }, () => this.#revokeCredential(id));
+        }, delay);
+        timer.unref?.();
+        this.#leaseTimers.set(id, timer);
+    }
+
+    close(): void {
+        this.#closed = true;
+        for (const timer of this.#leaseTimers.values()) clearTimeout(timer);
+        for (const timer of this.#revocationTimers) clearTimeout(timer);
+        this.#leaseTimers.clear();
+        this.#revocationTimers.clear();
     }
 
     ownsCredential(host: Host, id: string): boolean {
@@ -525,9 +650,31 @@ export class PeerCoordinator {
         const c = this.#credentials.get(id);
         if (!c) return false;
         this.#credentials.delete(id);
+        clearTimeout(this.#leaseTimers.get(id));
+        this.#leaseTimers.delete(id);
         for (const host of [c.initiatorHost, c.targetHost]) {
-            const revoke = this.#nodes.get(host)?.revokeCredential;
-            if (revoke) void revoke(id).catch(() => undefined);
+            const node = this.#nodes.get(host);
+            if (!node?.revokeCredential) continue;
+            const deliver = async () => {
+                try { await node.revokeCredential!(id, c.expiresAt); }
+                catch (error) {
+                    // The signed lease is the fail-closed upper bound even
+                    // if the management link is temporarily unavailable.
+                    if (this.#closed || c.expiresAt <= this.#now()) return;
+                    this.#recordAudit({
+                        event: "peer.grant.revoked", grantId: id,
+                        initiatorHost: c.initiatorHost, targetHost: c.targetHost,
+                        reason: `Revocation delivery to ${host} pending: ${String(error)}`,
+                    });
+                    const timer = setTimeout(() => {
+                        this.#revocationTimers.delete(timer);
+                        void deliver();
+                    }, Math.min(1000, Math.max(1, c.expiresAt - this.#now())));
+                    timer.unref?.();
+                    this.#revocationTimers.add(timer);
+                }
+            };
+            void deliver();
         }
         return true;
     }

@@ -67,8 +67,12 @@ export class Endpoint {
         return this.#route.securePublicKey();
     }
 
-    installPeerCredential(input: SignedPeerCredential): Promise<void> {
-        return this.#route.installCredential(input);
+    installPeerCredential(input: SignedPeerCredential, replaceAuthority = false): Promise<void> {
+        return this.#route.installCredential(input, replaceAuthority);
+    }
+
+    revokePeerCredential(grantId: string): void {
+        this.#route.revokeCredential(grantId);
     }
 
     get connected(): boolean {
@@ -314,6 +318,7 @@ export class Endpoint {
     }
 
     close(): void {
+        this.#route.resetCredentials();
         const lifecycle = this.#lifecycle;
         this.#lifecycle = new AbortController();
         this.#connecting = undefined;

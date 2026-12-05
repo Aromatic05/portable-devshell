@@ -259,20 +259,39 @@ export class Route {
         return this.#identity().publicKey();
     }
 
-    async installCredential(input: SignedPeerCredential): Promise<void> {
-        const c = await this.#identity().install(input);
+    async installCredential(input: SignedPeerCredential, replaceAuthority = false): Promise<void> {
+        const c = await this.#identity().install(input, replaceAuthority);
         this.#secureHosts.add(c.initiatorHost === this.#localHost ? c.targetHost : c.initiatorHost);
     }
 
-    #protect(envelope: Envelope): Promise<Envelope> {
+    resetCredentials(): void {
+        this.#secure?.reset();
+        this.#secure = undefined;
+        this.#secureHosts.clear();
+    }
+
+    revokeCredential(grantId: string): void {
+        this.#secure?.revoke(grantId);
+    }
+
+    #invalidate(envelope: Envelope, channel?: Channel): void {
+        // Local notification only: never send an unauthenticated error to a peer.
+        queueMicrotask(() => {
+            void this.#ports.get(envelope.dest.host)?.get(envelope.dest.port)
+                ?.receive(envelope.packet, envelope.source, envelope.dest, channel)
+                .catch(() => undefined);
+        });
+    }
+
+    #protect(envelope: Envelope, channel?: Channel): Promise<Envelope> {
         if (this.#secureHosts.has(envelope.dest.host) && !isSecurePacket(envelope.packet) &&
             !isPeerLivenessPing(envelope))
-            return this.#identity().seal(envelope);
+            return this.#identity().seal(envelope, failed => this.#invalidate(failed, channel));
         return Promise.resolve(envelope);
     }
 
     async sendVia(codec: EnvelopeCodec, envelope: Envelope): Promise<void> {
-        const protectedEnvelope = await this.#protect(envelope);
+        const protectedEnvelope = await this.#protect(envelope, this.#acceptedChannels.get(codec));
         if (this.#peerScopes.has(codec) && !isSecurePacket(protectedEnvelope.packet) &&
             !isPeerLivenessPing(protectedEnvelope))
             throw new Error("Verified peer links require a secure Envelope.");
@@ -689,7 +708,7 @@ export class Route {
     async #receiveSecure(envelope: Envelope, channel?: Channel): Promise<void> {
         if (!this.#secure) return;
         let inner: Envelope;
-        try { inner = await this.#secure.open(envelope); }
+        try { inner = await this.#secure.open(envelope, failed => this.#invalidate(failed, channel)); }
         catch { return; }
         this.#secureHosts.add(inner.source.host);
         await this.#ports.get(inner.dest.host)?.get(inner.dest.port)

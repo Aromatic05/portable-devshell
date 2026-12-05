@@ -20,7 +20,7 @@ use crate::transport::packet::{Packet, RpcPacket, StreamError, StreamPacket};
 use crate::transport::webrtc_bridge::DirectChannelHandle;
 
 use super::peer::{PeerScope, is_peer_liveness_ping, now_epoch_ms};
-use super::secure::SecurePeer;
+use super::secure::{SecurePeer, VerifiedCredential};
 
 pub use link::serve_direct_peer_channel;
 
@@ -297,8 +297,8 @@ impl EndpointRouter {
         self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.install(token)
     }
 
-    pub(super) fn revoke_credential(&self, grant_id: &str) -> Result<(), String> {
-        self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.revoke(grant_id);
+    pub(super) fn revoke_credential(&self, grant_id: &str, expires_at: Option<u64>) -> Result<(), String> {
+        self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.revoke(grant_id, expires_at);
         Ok(())
     }
 
@@ -311,11 +311,60 @@ impl EndpointRouter {
         self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.seal(envelope)
     }
 
-    pub(super) fn open_secure(&self, envelope: Envelope) -> Result<(Envelope, Option<Value>), String> {
+    pub(super) fn open_secure(&self, envelope: Envelope) -> Result<(Envelope, VerifiedCredential), String> {
         if envelope.source.host == self.management_host || envelope.source.host == self.local_host {
             return Err("Reserved management identity cannot be a secure peer.".into());
         }
         self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.open(envelope)
+    }
+
+    pub(super) fn next_secure_poll(&self) -> Option<Duration> {
+        self.secure.lock().ok()?.next_expiry()
+            .map(|deadline| Duration::from_millis(deadline.saturating_sub(now_epoch_ms()).max(1)))
+    }
+
+    pub(super) fn credential_active(&self, id: &str) -> bool {
+        self.secure.lock().is_ok_and(|secure| secure.is_active(id))
+    }
+
+    /// Only operations bound to an invalidated signed lease are ended. Never
+    /// close a physical route or fail unrelated requests on that route.
+    pub(super) fn reap_secure(&self, rpc: &crate::capability::rpc::router::RpcRouter) {
+        let invalidated = match self.secure.lock() {
+            Ok(mut secure) => secure.take_invalidated(),
+            Err(_) => return,
+        };
+        for (key, conversation) in invalidated {
+            let (local, peer) = if key.first.host == self.local_host {
+                (&key.first, &key.second)
+            } else {
+                (&key.second, &key.first)
+            };
+            if conversation.origin != self.local_host {
+                if key.protocol == "rpc" {
+                    let owner = (peer.host.clone(), peer.port.clone(), local.port.clone(), conversation.grant_id);
+                    let _ = rpc.cancel_request(&key.id, Some(&owner));
+                }
+                // Inbound streams are reaped by their owning event loop.
+                continue;
+            }
+            let reason = "Peer authorization expired or was revoked.";
+            if key.protocol == "rpc" {
+                let mut pending = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
+                if pending.get(&key.id).is_some_and(|e| e.expected_host == peer.host && e.expected_port == peer.port) {
+                    if let Some(entry) = pending.remove(&key.id) { let _ = entry.tx.send(Err(reason.into())); }
+                }
+            } else {
+                let mut pending = self.pending_streams.lock().unwrap_or_else(|e| e.into_inner());
+                if pending.get(&key.id).is_some_and(|e| e.expected_host == peer.host && e.expected_port == peer.port) {
+                    if let Some(entry) = pending.remove(&key.id) {
+                        let _ = entry.tx.send(StreamPacket::Cancel { id: key.id,
+                            error: Some(StreamError { message: reason.into(),
+                                code: Some("transport.credentialInvalidated".into()), details: None, retryable: Some(false) }) });
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn forward_secure(&self, mut envelope: Envelope, incoming: u64) -> Result<(), String> {
