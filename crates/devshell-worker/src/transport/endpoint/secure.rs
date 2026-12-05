@@ -488,3 +488,6 @@ mod tests {
         assert!(b.install(&renewed).is_err());
     }
 }
+
+#[cfg(test)]
+mod benchmark;
