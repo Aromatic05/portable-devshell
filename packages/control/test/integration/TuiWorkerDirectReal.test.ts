@@ -22,6 +22,7 @@ import {
     routeModule,
     type ControlHostDefinition,
     type PeerOfferExchangeResult,
+    type SignedPeerCredential,
 } from "@portable-devshell/shared";
 
 import { TuiControlTerminalPtyFactory } from "../../../tui/src/terminal/control/Pty.ts";
@@ -302,12 +303,30 @@ test(
         //    Rust Worker `peer.acceptOffer` -> real str0m UDP/DTLS -> `TerminalStreamFactory`
         //    `terminal:attach`) with legacy `directOffer` explicitly omitted so fallback is impossible.
         const { endpoint: workerEndpoint, workerHost } = instance.workerTransport;
+        const trustRequest = async (method: string, payload: Record<string, unknown>) => {
+            const rpc = new Rpc(await workerEndpoint.connect(workerHost, PEER_CONTROL_PORT));
+            try { return await rpc.request(method, payload); }
+            finally { rpc.close(); }
+        };
         peerCoordinator.registerNode({
             host: workerHost,
             kind: "worker",
             instance: instanceName,
             capabilities: ["peer_direct"],
             isOnline: () => workerEndpoint.connected,
+            configureTrust: async authorityKey => {
+                const result = await trustRequest("peer.trust", { authorityKey }) as { publicKey: string };
+                return result.publicKey;
+            },
+            installCredential: async credential => { await trustRequest("peer.installCredential", { credential }); },
+            revokeCredential: async grantId => { await trustRequest("peer.revokeCredential", { grantId }); },
+            resolveTerminalScope: ({ terminalId, generation, takeover }) => {
+                const scope = instance.terminalDirectScope(terminalId);
+                if (scope.generation === undefined || scope.generation !== generation)
+                    throw new Error("Terminal generation changed.");
+                return { terminalId, generation: scope.generation,
+                    allowTakeover: scope.pty !== false && takeover !== false, seqOffset: scope.seqOffset };
+            },
             acceptOffer: async (grant, offerSdp, signal) => {
                 const conn = await workerEndpoint.connect(
                     workerHost,
@@ -378,6 +397,18 @@ test(
                 endpoint: tuiEndpoint,
                 peerManager: tuiPeerManager,
                 targetHostForInstance: () => workerHost,
+                resolveTerminalScope: async (input, signal) => {
+                    const issued = await peerControlPort.request<SignedPeerCredential & {
+                        terminalScope: { terminalId: string; generation: number; allowTakeover: boolean; seqOffset: number };
+                    }>("authorize", {
+                        targetHost: input.targetHost, allowedPorts: ["terminal"],
+                        publicKey: await tuiEndpoint.securePublicKey(),
+                        metadata: { terminalId: input.terminalId, generation: input.generation,
+                            ...(input.takeover === undefined ? {} : { takeover: input.takeover }) },
+                    }, signal);
+                    await tuiEndpoint.installPeerCredential(issued);
+                    return issued.terminalScope;
+                },
                 workerExecutable: WORKER_BIN,
             },
             workspaceForInstance: () => workspace,
