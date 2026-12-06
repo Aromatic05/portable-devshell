@@ -69,7 +69,7 @@ pub(crate) fn encode_envelope(instance: &str, port: &str, packet: &Value) -> io:
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(wire::Envelope {
         source: Some(wire::Address {
-            host: "test".into(),
+            host: instance.into(),
             port: port.into(),
         }),
         dest: Some(wire::Address {
