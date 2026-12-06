@@ -30,6 +30,10 @@ import type {
 } from "@portable-devshell/extension/instance";
 import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 import type {
+    ExtensionServiceCallInput,
+    ExtensionServiceCapability,
+} from "@portable-devshell/extension/service";
+import type {
     ToolCallHistoryCapability,
     ToolCallHistoryQuery,
 } from "@portable-devshell/extension/toolcall";
@@ -96,6 +100,7 @@ export function createSandboxWorkerCapabilityClients(options: {
             instanceObserve: () => createInstanceObserveCapability(request),
             processes: () => options.processRuntime.createCapability(request),
             secrets: () => createSecretCapability(request),
+            services: () => createServiceCapability(request),
             toolCallHistory: () => createToolCallHistoryCapability(request),
             workerDelegate: () =>
                 createWorkerCapability(
@@ -233,6 +238,61 @@ function createSecretCapability(
         has: async (key: string) =>
             await requestCapability("secrets.has", { key }),
         list: async () => await requestCapability("secrets.list"),
+    });
+}
+
+function createServiceCapability(
+    requestCapability: SandboxCapabilityRequester,
+): ExtensionServiceCapability {
+    return Object.freeze({
+        call: async (input: ExtensionServiceCallInput) => {
+            const context =
+                input.context === undefined
+                    ? undefined
+                    : {
+                          ...(input.context.allowedExtensions === undefined
+                              ? {}
+                              : {
+                                    allowedExtensions: [
+                                        ...input.context.allowedExtensions,
+                                    ],
+                                }),
+                          ...(input.context.ctxId === undefined
+                              ? {}
+                              : { ctxId: input.context.ctxId }),
+                          ...(input.context.instance === undefined
+                              ? {}
+                              : { instance: input.context.instance }),
+                          ...(input.context.localOwner === undefined
+                              ? {}
+                              : { localOwner: input.context.localOwner }),
+                          ...(input.context.requestId === undefined
+                              ? {}
+                              : { requestId: input.context.requestId }),
+                          ...(input.context.workspace === undefined
+                              ? {}
+                              : { workspace: input.context.workspace }),
+                      };
+            return await requestCapability(
+                "services.call",
+                {
+                    ...(context === undefined ? {} : { context }),
+                    ...(input.input === undefined ? {} : { input: input.input }),
+                    operation: input.operation,
+                    serviceId: input.serviceId,
+                },
+                input.context?.signal === undefined
+                    ? undefined
+                    : { signal: input.context.signal },
+            );
+        },
+        has: async (serviceId: string) =>
+            await requestCapability("services.has", { serviceId }),
+        list: async (extensionId?: string) =>
+            await requestCapability(
+                "services.list",
+                extensionId === undefined ? undefined : { extensionId },
+            ),
     });
 }
 

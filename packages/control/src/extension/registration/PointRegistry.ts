@@ -47,6 +47,7 @@ export interface ExtensionPointDefinition {
     readonly id: string;
     parseDeclaration(
         declaration: ExtensionPointDeclaration,
+        extensionId: string,
     ): ExtensionPointDeclaration;
     validateBinding(
         binding: unknown,
@@ -91,6 +92,7 @@ export class ExtensionPointRegistry {
     ): ExtensionPointDeclaration {
         return this.#require(pointId, extensionId).parseDeclaration(
             declaration,
+            extensionId,
         );
     }
 

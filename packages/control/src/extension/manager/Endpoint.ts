@@ -46,9 +46,15 @@ export function createExtensionRouteModule(
         },
         disable: async (request, context) => {
             requireLocalManagement(context);
-            const id = readExtensionId(request.payload);
-            await port.disable(id);
-            return (await requireRecord(port, id)) as unknown as JsonValue;
+            const input = readDisable(request.payload);
+            await port.disable(
+                input.extensionId,
+                input.cascade ? { cascade: true } : undefined,
+            );
+            return (await requireRecord(
+                port,
+                input.extensionId,
+            )) as unknown as JsonValue;
         },
         install: async (request, context) => {
             requireLocalManagement(context);
@@ -169,6 +175,21 @@ function readInstallSource(payload: JsonValue | undefined): string {
     if (typeof value.sourcePath === "string" && value.sourcePath.length > 0)
         return value.sourcePath;
     throw invalid("extension.install sourcePath must be a non-empty string.");
+}
+
+function readDisable(payload: JsonValue | undefined): {
+    cascade: boolean;
+    extensionId: string;
+} {
+    const value = readRecord(payload, "extension.disable");
+    assertOnlyKeys(value, ["cascade", "extensionId"], "extension.disable");
+    if (value.cascade !== undefined && typeof value.cascade !== "boolean") {
+        throw invalid("extension.disable cascade must be boolean.");
+    }
+    return {
+        cascade: value.cascade === true,
+        extensionId: readExtensionIdValue(value.extensionId),
+    };
 }
 
 function readRemove(payload: JsonValue | undefined): {

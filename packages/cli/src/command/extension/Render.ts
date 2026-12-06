@@ -12,7 +12,7 @@ export function renderExtensionUsage(): string {
         "  devshell extension list [--json]",
         "  devshell extension inspect <extensionId>",
         "  devshell extension enable <extensionId>",
-        "  devshell extension disable <extensionId>",
+        "  devshell extension disable <extensionId> [--cascade]",
         "  devshell extension reload <extensionId>",
         "",
         "Installed Extension commands use `devshell <extension-id> [args...]`.",

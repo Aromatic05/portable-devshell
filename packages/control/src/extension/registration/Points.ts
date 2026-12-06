@@ -15,6 +15,8 @@ import { executionEnvironmentExtensionPointDefinition, executionSandboxExtension
 import { executionEnvironmentSandboxCodec, executionSandboxSandboxCodec } from "../api/point/execution/Sandbox.js";
 import { mcpToolsExtensionPointDefinition } from "../api/point/mcp/Declaration.js";
 import { mcpToolsSandboxCodec } from "../api/point/mcp/Sandbox.js";
+import { servicesProvidesExtensionPointDefinition } from "../api/point/service/Declaration.js";
+import { servicesProvidesSandboxCodec } from "../api/point/service/Sandbox.js";
 import { skillEntriesExtensionPointDefinition } from "../api/point/skill/Declaration.js";
 import { skillEntriesSandboxCodec } from "../api/point/skill/Sandbox.js";
 import {
@@ -48,6 +50,7 @@ export function createControlExtensionPointRegistry(): ExtensionPointRegistry {
         executionEnvironmentExtensionPointDefinition,
         executionSandboxExtensionPointDefinition,
         mcpToolsExtensionPointDefinition,
+        servicesProvidesExtensionPointDefinition,
         skillEntriesExtensionPointDefinition,
         tuiPagesExtensionPointDefinition,
         toolCallReviewExtensionPointDefinition,
@@ -72,6 +75,7 @@ export function createControlExtensionSandboxPointRegistry(): ExtensionSandboxPo
         executionEnvironmentSandboxCodec,
         executionSandboxSandboxCodec,
         mcpToolsSandboxCodec,
+        servicesProvidesSandboxCodec,
         skillEntriesSandboxCodec,
         tuiPagesSandboxCodec,
         toolCallReviewSandboxCodec,

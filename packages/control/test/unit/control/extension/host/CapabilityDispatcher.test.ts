@@ -11,6 +11,7 @@ import type {
     ExtensionInstanceManageCapability,
     ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
+import type { ExtensionServiceCapability } from "@portable-devshell/extension/service";
 import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
 
 import type { ExtensionDatabaseCapabilityControl } from "../../../../../src/extension/api/cap/database/index.ts";
@@ -252,6 +253,20 @@ function createHarness() {
         instanceManage,
         instanceObserve,
         processes,
+        services: {
+            call: async (input) => {
+                record("services.call", input);
+                return { echoed: true };
+            },
+            has: async (serviceId) => {
+                record("services.has", serviceId);
+                return true;
+            },
+            list: async (extensionId) => {
+                record("services.list", extensionId);
+                return [];
+            },
+        } satisfies ExtensionServiceCapability,
         send: () => undefined,
         sessions,
         toolCallHistory,
@@ -367,6 +382,9 @@ test("SandboxCapabilityDispatcher rejects unknown operations and malformed bound
             { commit: "true", id: "db-1", transaction: "tx-1" },
         ],
         ["toolCallHistory.read", { instance: "local", query: [] }],
+        ["services.has", { serviceId: "" }],
+        ["services.call", { operation: "run", serviceId: "" }],
+        ["services.call", { operation: "", serviceId: "provider.echo@1" }],
     ];
 
     for (const [op, input] of invalidCases) {
@@ -428,6 +446,30 @@ test("SandboxCapabilityDispatcher validates and forwards well-formed capability 
         { processId: "proc-1" },
     );
 
+    assert.equal(
+        await dispatcher.dispatch(
+            "r7",
+            "services.has",
+            { serviceId: "provider.echo@1" },
+            signal,
+        ),
+        true,
+    );
+    assert.deepEqual(
+        await dispatcher.dispatch(
+            "r8",
+            "services.call",
+            {
+                context: { instance: "local" },
+                input: { text: "hi" },
+                operation: "echo",
+                serviceId: "provider.echo@1",
+            },
+            signal,
+        ),
+        { echoed: true },
+    );
+
     assert.deepEqual(
         calls.map((entry) => entry.op),
         [
@@ -437,6 +479,8 @@ test("SandboxCapabilityDispatcher validates and forwards well-formed capability 
             "workerProcesses.write",
             "contextObserve.list",
             "processes.start",
+            "services.has",
+            "services.call",
         ],
     );
 });

@@ -21,7 +21,7 @@ export interface ExtensionRegistrationLease {
 }
 
 export interface ExtensionControlPort {
-    disable(id: string): Promise<void>;
+    disable(id: string, options?: { cascade?: boolean }): Promise<void>;
     enable(id: string): Promise<void>;
     install(sourcePath: string): Promise<ExtensionRuntimeRecord>;
     list(): Promise<ExtensionRuntimeRecord[]>;

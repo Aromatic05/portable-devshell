@@ -51,6 +51,7 @@ test("Extension manifest accepts only the resource capability taxonomy and stati
                 "instance.observe",
                 "processes",
                 "secrets",
+                "services",
                 "toolcall.history",
                 "worker.delegate",
                 "worker.execute",
@@ -369,7 +370,7 @@ test("Extension manifest rejects unknown fields and unsupported schema versions"
         () =>
             parseExtensionManifest({
                 ...base,
-                schemaVersion: "1.4.0",
+                schemaVersion: "1.5.0",
             }),
         /schemaVersion/u,
     );
@@ -425,6 +426,70 @@ test("Extension manifest validates static secrets.slots declarations", () => {
                 },
             }),
         /duplicate key/u,
+    );
+});
+
+test("Extension manifest validates extensionDependencies and optionalExtensionDependencies", () => {
+    const manifest = parseExtensionManifest({
+        ...base,
+        capabilities: ["services"],
+        extensionDependencies: {
+            core: "^1.0.0",
+        },
+        optionalExtensionDependencies: {
+            browser: "^0.1.0",
+        },
+        schemaVersion: "1.4.0",
+    });
+    assert.deepEqual(manifest.extensionDependencies, { core: "^1.0.0" });
+    assert.deepEqual(manifest.optionalExtensionDependencies, {
+        browser: "^0.1.0",
+    });
+    assert.throws(
+        () =>
+            parseExtensionManifest({
+                ...base,
+                extensionDependencies: { core: "^1.0.0" },
+                schemaVersion: "1.3.0",
+            }),
+        /schemaVersion 1\.4\.0/u,
+    );
+    assert.throws(
+        () =>
+            parseExtensionManifest({
+                ...base,
+                optionalExtensionDependencies: { browser: "^0.1.0" },
+                schemaVersion: "1.3.0",
+            }),
+        /schemaVersion 1\.4\.0/u,
+    );
+    assert.throws(
+        () =>
+            parseExtensionManifest({
+                ...base,
+                extensionDependencies: { [base.id]: "^1.0.0" },
+                schemaVersion: "1.4.0",
+            }),
+        /self-dependency/u,
+    );
+    assert.throws(
+        () =>
+            parseExtensionManifest({
+                ...base,
+                extensionDependencies: { browser: "^0.1.0" },
+                optionalExtensionDependencies: { browser: "^0.1.0" },
+                schemaVersion: "1.4.0",
+            }),
+        /both extensionDependencies and optionalExtensionDependencies/u,
+    );
+    assert.throws(
+        () =>
+            parseExtensionManifest({
+                ...base,
+                extensionDependencies: { browser: ">=0.1.0" },
+                schemaVersion: "1.4.0",
+            }),
+        /version range/u,
     );
 });
 

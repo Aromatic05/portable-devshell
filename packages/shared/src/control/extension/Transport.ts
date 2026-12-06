@@ -19,7 +19,10 @@ import type {
 export interface ExtensionRuntimeTransport {
     snapshot(): Promise<ExtensionSnapshot>;
     subscribe(fromRevision: number): Promise<EventStreamPort<ExtensionChangeEvent>>;
-    disable(extensionId: string): Promise<ExtensionRuntimeRecord>;
+    disable(
+        extensionId: string,
+        options?: { cascade?: boolean },
+    ): Promise<ExtensionRuntimeRecord>;
     enable(extensionId: string): Promise<ExtensionRuntimeRecord>;
     get(extensionId: string): Promise<ExtensionRuntimeRecord>;
     install(sourcePath: string): Promise<ExtensionRuntimeRecord>;
@@ -81,8 +84,11 @@ export function createExtensionRuntimeTransport(
                 readGap: readStreamGapPayload,
             },
         ),
-        disable: (extensionId) =>
-            port.request<ExtensionRuntimeRecord>("disable", { extensionId }),
+        disable: (extensionId, options) =>
+            port.request<ExtensionRuntimeRecord>("disable", {
+                extensionId,
+                ...(options?.cascade === true ? { cascade: true } : {}),
+            }),
         enable: (extensionId) =>
             port.request<ExtensionRuntimeRecord>("enable", { extensionId }),
         get: (extensionId) =>

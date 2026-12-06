@@ -28,6 +28,10 @@ import type {
 } from "@portable-devshell/extension/instance";
 import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 import type {
+    ExtensionServiceCallContext,
+    ExtensionServiceCapability,
+} from "@portable-devshell/extension/service";
+import type {
     ToolCallHistoryCapability,
     ToolCallHistoryQuery,
 } from "@portable-devshell/extension/toolcall";
@@ -53,6 +57,7 @@ import type {
     SandboxProcessSendInput,
     SandboxProcessStartInput,
     SandboxProcessTerminateInput,
+    SandboxServiceCallInput,
     SandboxToolCallHistoryReadInput,
     SandboxWorkerCallInput,
     SandboxWorkerOpenInput,
@@ -73,6 +78,7 @@ export interface SandboxCapabilityDispatcherOptions {
     processes: ExtensionSandboxProcessBridge;
     secrets?: ExtensionSecretCapability;
     send: (message: ExtensionHostToSandboxMessage) => void;
+    services?: ExtensionServiceCapability;
     sessions: ExtensionSandboxWorkerSessions;
     toolCallHistory: ToolCallHistoryCapability;
     workerProcesses: ExtensionSandboxWorkerProcessBridge;
@@ -116,6 +122,12 @@ export class SandboxCapabilityDispatcher {
             if (options.secrets !== undefined) return options.secrets;
             throw new Error(
                 "Extension sandbox secrets capability is unavailable.",
+            );
+        };
+        const requireServices = (): ExtensionServiceCapability => {
+            if (options.services !== undefined) return options.services;
+            throw new Error(
+                "Extension sandbox services capability is unavailable.",
             );
         };
 
@@ -379,6 +391,24 @@ export class SandboxCapabilityDispatcher {
             "secrets.has": async (_ctx, input) =>
                 await requireSecrets().has(readStringField(input, "key")),
             "secrets.list": async () => await requireSecrets().list(),
+
+            "services.call": async ({ signal }, input) => {
+                const value = parseServiceCallInput(input);
+                const callContext: ExtensionServiceCallContext = {
+                    ...(value.context ?? {}),
+                    signal,
+                };
+                return await requireServices().call({
+                    context: callContext,
+                    ...(value.input === undefined ? {} : { input: value.input }),
+                    operation: value.operation,
+                    serviceId: value.serviceId,
+                });
+            },
+            "services.has": async (_ctx, input) =>
+                await requireServices().has(readStringField(input, "serviceId")),
+            "services.list": async (_ctx, input) =>
+                await requireServices().list(parseServiceListExtensionId(input)),
 
             "toolCallHistory.listInstances": async () =>
                 await options.toolCallHistory.listInstances(),
@@ -1010,5 +1040,69 @@ function parseArtifactDirectoryCommitInput(
         ...(removeStaging === undefined ? {} : { removeStaging }),
         ...(stagingPath === undefined ? {} : { stagingPath }),
         ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
+    };
+}
+
+function parseServiceListExtensionId(input: unknown): string | undefined {
+    if (input === undefined) return undefined;
+    const record = requireRecord(input, "services.list");
+    if (record.extensionId === undefined) return undefined;
+    return readNonEmptyString(record, "extensionId");
+}
+
+function parseServiceCallInput(input: unknown): SandboxServiceCallInput {
+    const record = requireRecord(input, "services.call");
+    const serviceId = readNonEmptyString(record, "serviceId");
+    const operation = readNonEmptyString(record, "operation");
+    let context: SandboxServiceCallInput["context"];
+    if (record.context !== undefined) {
+        const ctx = requireRecord(record.context, "services.call.context");
+        let allowedExtensions: string[] | undefined;
+        if (ctx.allowedExtensions !== undefined) {
+            if (
+                !Array.isArray(ctx.allowedExtensions) ||
+                !ctx.allowedExtensions.every((entry) => typeof entry === "string")
+            ) {
+                throw new TypeError(
+                    "services.call.context.allowedExtensions must be an array of strings.",
+                );
+            }
+            allowedExtensions = [...ctx.allowedExtensions];
+        }
+        const optString = (key: string): string | undefined => {
+            const val = ctx[key];
+            if (val === undefined) return undefined;
+            if (typeof val === "string") return val;
+            throw new TypeError(`services.call.context.${key} must be a string.`);
+        };
+        let localOwner: boolean | undefined;
+        if (ctx.localOwner !== undefined) {
+            if (typeof ctx.localOwner !== "boolean") {
+                throw new TypeError(
+                    "services.call.context.localOwner must be a boolean.",
+                );
+            }
+            localOwner = ctx.localOwner;
+        }
+        const ctxId = optString("ctxId");
+        const instance = optString("instance");
+        const requestId = optString("requestId");
+        const workspace = optString("workspace");
+        context = {
+            ...(allowedExtensions === undefined ? {} : { allowedExtensions }),
+            ...(ctxId === undefined ? {} : { ctxId }),
+            ...(instance === undefined ? {} : { instance }),
+            ...(localOwner === undefined ? {} : { localOwner }),
+            ...(requestId === undefined ? {} : { requestId }),
+            ...(workspace === undefined ? {} : { workspace }),
+        };
+    }
+    return {
+        ...(context === undefined ? {} : { context }),
+        ...(record.input === undefined
+            ? {}
+            : { input: record.input as ExtensionJsonValue }),
+        operation,
+        serviceId,
     };
 }

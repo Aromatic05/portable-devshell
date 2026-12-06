@@ -7,6 +7,7 @@ import type {
 } from "./Api.js";
 import type { ConfigRegistry } from "../config/Api.js";
 import type { ExtensionCatalogSnapshot } from "@portable-devshell/shared";
+import { ExtensionServiceCapabilityControl } from "./api/cap/service/index.js";
 import {
     ExtensionLoader,
     type ExtensionLoaderOptions,
@@ -40,12 +41,22 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
     readonly #installer: ExtensionInstallService;
     readonly #paths: ExtensionPathLayout;
 
-    constructor(options: ExtensionRuntimeOptions) {
+    constructor(
+        options: ExtensionRuntimeOptions,
+        hostBox: { current?: ExtensionHost },
+    ) {
         const { configRegistry, onPurgeExtension, pathOptions, ...loaderOptions } =
             options;
         const paths = new ExtensionPathLayout(pathOptions);
         const changes = new ExtensionChangeHub();
         const loader = new ExtensionLoader({
+            servicesFactory: ({ allowed, extensionId, manifest }) =>
+                new ExtensionServiceCapabilityControl({
+                    allowed,
+                    callerExtensionId: extensionId,
+                    host: () => hostBox.current,
+                    manifest,
+                }),
             ...loaderOptions,
             paths,
             points: createControlExtensionPointRegistry(),
@@ -91,7 +102,10 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
 export function createExtensionRuntime(
     options: ExtensionRuntimeOptions,
 ): ExtensionRuntime {
-    return new ExtensionRuntimeState(options);
+    const hostBox: { current?: ExtensionHost } = {};
+    const runtime = new ExtensionRuntimeState(options, hostBox);
+    hostBox.current = runtime;
+    return runtime;
 }
 
 /**

@@ -143,6 +143,18 @@ test("CliParser treats unknown top-level namespaces as cli.commands local ids", 
         extensionId: "agent",
         kind: "extension.disable",
     });
+    assert.deepEqual(
+        parser.parse(["extension", "disable", "agent", "--cascade"]),
+        {
+            cascade: true,
+            extensionId: "agent",
+            kind: "extension.disable",
+        },
+    );
+    assert.throws(
+        () => parser.parse(["extension", "disable", "agent", "--unknown"]),
+        /Unknown extension disable option/u,
+    );
     assert.deepEqual(parser.parse(["extension", "reload", "agent"]), {
         extensionId: "agent",
         kind: "extension.reload",

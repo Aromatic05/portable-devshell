@@ -17,14 +17,14 @@ import {
 export class ExtensionControlService implements ExtensionControlPort {
     readonly #host: Pick<
         ExtensionHost,
-        "disable" | "enable" | "list" | "reload"
+        "disable" | "enable" | "list" | "reload" | "resolveDisableTargets"
     >;
     readonly #installer: ExtensionInstallService;
 
     constructor(options: {
         host: Pick<
             ExtensionHost,
-            "disable" | "enable" | "list" | "reload"
+            "disable" | "enable" | "list" | "reload" | "resolveDisableTargets"
         >;
         installer: ExtensionInstallService;
     }) {
@@ -32,10 +32,17 @@ export class ExtensionControlService implements ExtensionControlPort {
         this.#installer = options.installer;
     }
 
-    async disable(id: string): Promise<void> {
+    async disable(id: string, options?: { cascade?: boolean }): Promise<void> {
         if (REQUIRED_BUILTIN_EXTENSION_IDS.has(id))
             throw requiredBuiltinDisableError(id);
-        await this.#host.disable(id);
+        if (options?.cascade === true) {
+            for (const targetId of this.#host.resolveDisableTargets(id, options)) {
+                if (REQUIRED_BUILTIN_EXTENSION_IDS.has(targetId)) {
+                    throw requiredBuiltinDisableError(targetId);
+                }
+            }
+        }
+        await this.#host.disable(id, options);
     }
 
     async enable(id: string): Promise<void> {

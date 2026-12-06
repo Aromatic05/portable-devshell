@@ -2,7 +2,7 @@
 
 portable-devshell 的 Extension 运行在 **Control**。Worker 不加载 Extension，也不存在 native Worker plugin ABI。
 
-当前 public Extension API version 为 `5.1.0`，manifest schema version 为 `1.3.0`。Builtin Extension 与独立安装的 Extension 使用同一套 ABI；builtin 身份不绕过 capability、registration、sandbox 或 generation ownership。
+当前 public Extension API version 为 `5.2.0`，manifest schema version 为 `1.4.0`。Builtin Extension 与独立安装的 Extension 使用同一套 ABI；builtin 身份不绕过 capability、registration、sandbox 或 generation ownership。
 
 ## 核心模型
 
@@ -65,6 +65,7 @@ instance.manage
 instance.observe
 processes
 secrets
+services
 toolcall.history
 worker.delegate
 worker.execute
@@ -72,6 +73,10 @@ worker.process
 ```
 
 `secrets` 是按 Extension 自身命名空间 `extension:<id>` 隔离的持久化只读凭据 capability：由 Control 独立加密 Vault（`<controlHome>/secrets/`）托管，区分临时（`context:<ctxId>`）与持久化（`extension / instance / control`）以及可见性（`model-hidden / model-blind / user-only`）。Extension 运行时只能读取自身命名空间下非 `user-only` 的凭据；Manifest 1.3.0 可通过静态 `secrets.slots` 声明凭据槽位，供 `devshell secret slots` 在不激活 lazy 扩展的情况下发现，`remove --purge` 自动删除该扩展命名空间凭据。
+
+`services` 与 Manifest 1.4.0 的 `extensionDependencies` / `optionalExtensionDependencies` 组成类型化跨扩展协作契约：
+- **依赖图（DAG）与生命周期门禁**：`extensionDependencies`（强依赖）与 `optionalExtensionDependencies`（可选依赖）复用与 `hostDependencies` 相同的 semver range 校验，禁止自依赖、强/弱重复声明以及环依赖。Control 启动时先解析依赖 DAG，将存在环或强依赖缺失的扩展隔离为失败状态而不影响其余健康扩展；健康的 `eager` 扩展按拓扑序（依赖先于依赖方）激活，同时保留 `lazy` 扩展的按需激活语义。禁用或移除被强依赖的扩展默认拒绝，需先禁用依赖方或显式使用 `devshell extension disable <id> --cascade`（按逆拓扑序级联禁用）；升级 provider 若破坏已启用强依赖方的 semver 约束也会被拒绝。
+- **Typed Service Contracts（`services.provides` + `services` capability）**：提供方通过 `services.provides` Extension Point 注册归属自身命名空间的版本化服务契约（`<extensionId>.<service-name>@<major>`、`version`、每个 operation 的 JSON Schema `inputSchema` / `outputSchema`）。消费方声明 `capabilities: ["services"]` 后，仅可发现和调用已在自身 `extensionDependencies` / `optionalExtensionDependencies` 中声明且满足版本范围的扩展服务。每次 `services.call` 独立做输入/输出 Schema 校验、透传 `instance / workspace / ctxId / signal / allowedExtensions`（不越权）、按需获取并释放目标扩展 generation lease；目标未安装、已禁用或故障时返回结构化 `extension.dependencyUnavailable` 错误，可选依赖可据此平滑降级。
 
 `artifacts` 除 `retainText` / share / transfer 外，还提供 `commitDirectory` / `inspectDirectory` / `listDirectories`，支持在目标 Worker 上原子提交不可变只读真实目录型 Artifact（`<artifacts_dir>/bundles/<artifact-id>/`），并受 `WorkspaceSecurityPolicy` 与 OS 沙箱显式只读放行。
 
@@ -315,6 +320,7 @@ control.streams
 execution.environment
 execution.sandbox
 mcp.tools
+services.provides
 toolcall.review
 toolcall.rewrite
 web.applications
@@ -376,6 +382,7 @@ Public SDK 按 domain subpath 发布 leaf contract：
 @portable-devshell/extension/control
 @portable-devshell/extension/execution
 @portable-devshell/extension/mcp
+@portable-devshell/extension/service
 @portable-devshell/extension/toolcall
 ```
 
