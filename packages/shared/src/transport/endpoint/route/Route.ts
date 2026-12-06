@@ -270,8 +270,8 @@ export class Route {
         this.#secureHosts.clear();
     }
 
-    revokeCredential(grantId: string): void {
-        this.#secure?.revoke(grantId);
+    revokeCredential(grantId: string, expiresAt?: number): void {
+        this.#secure?.revoke(grantId, expiresAt);
     }
 
     #invalidate(envelope: Envelope, channel?: Channel): void {
@@ -731,17 +731,20 @@ export class Route {
     }
 
     async #receiveSecure(envelope: Envelope, channel?: Channel): Promise<void> {
-        if (!this.#secure) return;
+        const secure = this.#secure;
+        if (!secure) return;
         let inner: Envelope | undefined;
-        try { inner = await this.#secure.open(envelope, failed => this.#invalidate(failed, channel)); }
+        try { inner = await secure.open(envelope, failed => this.#invalidate(failed, channel)); }
         catch { return; }
+        if (this.#secure !== secure) return;
         if (isSecurePacket(envelope.packet) && envelope.packet.kind === "init") {
-            const ack = await this.#secure.sealAck(envelope.packet.sessionId).catch(() => undefined);
+            const ack = await secure.sealAck(envelope.packet.sessionId).catch(() => undefined);
+            if (this.#secure !== secure) return;
             if (ack !== undefined) {
                 void this.#dispatch(ack).catch(() => undefined);
             }
         }
-        if (inner === undefined) return;
+        if (inner === undefined || this.#secure !== secure) return;
         this.#secureHosts.add(inner.source.host);
         await this.#ports.get(inner.dest.host)?.get(inner.dest.port)
             ?.receive(inner.packet, inner.source, inner.dest, channel);

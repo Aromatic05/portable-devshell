@@ -71,8 +71,8 @@ export class Endpoint {
         return this.#route.installCredential(input, replaceAuthority);
     }
 
-    revokePeerCredential(grantId: string): void {
-        this.#route.revokeCredential(grantId);
+    revokePeerCredential(grantId: string, expiresAt?: number): void {
+        this.#route.revokeCredential(grantId, expiresAt);
     }
 
     get connected(): boolean {

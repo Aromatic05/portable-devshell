@@ -23,7 +23,7 @@ const SESSION_ID_BYTES = 16;
 const MAX_CREDENTIAL_BYTES = 16 * 1024;
 const REPLAY_WINDOW = 1024;
 const MAX_SESSION_PACKETS = 1 << 24;
-const MAX_SESSIONS_PER_GRANT = 4;
+const MAX_SESSIONS_PER_GRANT = 32;
 const MAX_PENDING_SESSIONS = 32;
 const MAX_SEEN_SESSIONS = 4096;
 const MAX_INITS_PER_GRANT = 256;
@@ -249,6 +249,7 @@ interface SessionState {
     readonly idKey: string;
     readonly grantId: string;
     readonly peerHost: Host;
+    readonly createdSeq: number;
     readonly sendKey: CryptoKey;
     readonly sendIv: Uint8Array;
     readonly recvKey: CryptoKey;
@@ -324,6 +325,11 @@ export class SecurePeer {
     #publicKeyBytesPromise?: Promise<Uint8Array>;
     #publicKeyBase64Promise?: Promise<string>;
     #tail = Promise.resolve();
+    #epoch = 0;
+    #inFlight = false;
+    #needsReset = false;
+    #needsPrune = false;
+    #nextSessionSeq = 0;
     #authority?: string;
     readonly #credentials = new Map<string, CredentialState>();
     readonly #tokens = new Map<string, CredentialState>();
@@ -364,27 +370,62 @@ export class SecurePeer {
         return this.#publicKeyBase64Promise ??= this.#publicKeyBytes().then(toBase64Url);
     }
 
-    #run<T>(operation: () => Promise<T>): Promise<T> {
-        const result = this.#tail.then(operation);
+    #flushDeferredLifecycle(): void {
+        if (this.#needsReset) {
+            this.#needsReset = false;
+            this.#needsPrune = false;
+            this.#resetSync();
+        } else if (this.#needsPrune) {
+            this.#needsPrune = false;
+            this.#prune();
+        }
+    }
+
+    #run<T>(operation: () => Promise<T>, callEpoch: number): Promise<T> {
+        const result = this.#tail.then(async () => {
+            this.#flushDeferredLifecycle();
+            if (callEpoch !== this.#epoch) throw new Error("SecurePeer was reset.");
+            this.#inFlight = true;
+            try {
+                return await operation();
+            } finally {
+                this.#inFlight = false;
+                this.#flushDeferredLifecycle();
+            }
+        });
         this.#tail = result.then(() => undefined, () => undefined);
         return result;
     }
 
+    #assertLive(epoch: number, state?: CredentialState): void {
+        if (this.#epoch !== epoch || this.#needsReset)
+            throw new Error("SecurePeer was reset.");
+        if (state !== undefined &&
+            (this.#revoked.has(state.claims.grantId) ||
+                state.claims.expiresAt <= Date.now() ||
+                this.#credentials.get(state.claims.grantId) !== state)) {
+            throw new Error("Peer credential expired or revoked.");
+        }
+    }
+
     install(input: SignedPeerCredential, replaceAuthority = false): Promise<PeerCredential> {
+        const epoch = this.#epoch;
         return this.#run(async () => {
             const c = await verifyCredential(input.credential, input.authorityKey);
-            if (endpoints(c, this.#host).localKey !== await this.publicKey())
+            const localPubKey = await this.publicKey();
+            this.#assertLive(epoch);
+            if (endpoints(c, this.#host).localKey !== localPubKey)
                 throw new Error("Credential belongs to a different local key.");
             if (this.#authority !== undefined && this.#authority !== input.authorityKey) {
                 if (!replaceAuthority) throw new Error("Peer trust authority changed.");
                 // This switch is only authorized by the caller's authenticated
                 // management session, never by a forwarded secure packet.
-                this.reset();
+                this.#resetSync();
             }
             this.#authority = input.authorityKey;
-            await this.#state(input.credential, c);
+            await this.#state(input.credential, epoch, c);
             return c;
-        });
+        }, epoch);
     }
 
     revoke(grantId: string, expiresAt?: number): void {
@@ -394,10 +435,27 @@ export class SecurePeer {
             this.#credentials.get(grantId)?.claims.expiresAt ?? 0,
             expiresAt ?? (this.#credentials.has(grantId) ? 0 : Infinity));
         this.#revoked.set(grantId, deadline);
-        this.#prune();
+        if (this.#inFlight) {
+            this.#needsPrune = true;
+        } else {
+            this.#prune();
+        }
     }
 
     reset(): void {
+        this.#epoch++;
+        clearTimeout(this.#expiryTimer);
+        this.#deadline = Infinity;
+        if (this.#inFlight) {
+            this.#needsReset = true;
+        } else {
+            this.#needsReset = false;
+            this.#needsPrune = false;
+            this.#resetSync();
+        }
+    }
+
+    #resetSync(): void {
         clearTimeout(this.#expiryTimer);
         this.#deadline = Infinity;
         for (const conversation of this.#conversations.values()) conversation.invalidate?.();
@@ -417,15 +475,22 @@ export class SecurePeer {
             deadline = Math.min(deadline, state.claims.expiresAt);
         for (const expiry of this.#revoked.values())
             deadline = Math.min(deadline, expiry);
-        for (const entry of this.#seenSessions.values())
-            deadline = Math.min(deadline, entry.expiresAt);
+        // Active sessions remain bounded by their owning credential's expiresAt.
+        // Scheduling a renewed session's stale initial seenSessions timestamp
+        // would pin the timer to 1ms until the session ends.
+        for (const [idKey, entry] of this.#seenSessions)
+            if (!this.#sessions.has(idKey)) deadline = Math.min(deadline, entry.expiresAt);
         if (deadline === this.#deadline) return;
         clearTimeout(this.#expiryTimer);
         this.#deadline = deadline;
         if (deadline !== Infinity) {
             this.#expiryTimer = setTimeout(() => {
                 this.#deadline = Infinity;
-                this.#prune();
+                if (this.#inFlight) {
+                    this.#needsPrune = true;
+                } else {
+                    this.#prune();
+                }
             }, Math.max(1, Math.min(0x7fffffff, deadline - Date.now())));
             this.#expiryTimer.unref?.();
         }
@@ -437,6 +502,8 @@ export class SecurePeer {
             zeroizeSession(session);
             this.#sessions.delete(idKey);
         }
+        const seen = this.#seenSessions.get(idKey);
+        if (seen && seen.expiresAt <= Date.now()) this.#seenSessions.delete(idKey);
     }
 
     #grantSeenCount(grantId: string): number {
@@ -500,18 +567,34 @@ export class SecurePeer {
                 if (state.activeSession === evicted) state.activeSession = undefined;
             }
         }
-        state.activeSession = session.idKey;
+        const currentActive = state.activeSession ? this.#sessions.get(state.activeSession) : undefined;
+        if (!currentActive || session.createdSeq >= currentActive.createdSeq) {
+            state.activeSession = session.idKey;
+        }
         this.#scheduleExpiry();
     }
 
-    async #state(token: string, verified?: PeerCredential): Promise<{ state: CredentialState; tokenExpiresAt: number }> {
-        this.#prune();
+    async #state(
+        token: string,
+        epoch: number,
+        verified?: PeerCredential,
+        options?: { readonly skipPrune?: boolean; readonly expectedGrantId?: string },
+    ): Promise<{ state: CredentialState; tokenExpiresAt: number }> {
+        if (!options?.skipPrune) this.#prune();
         const cached = this.#tokens.get(token);
-        if (cached) return { state: cached, tokenExpiresAt: cached.claims.expiresAt };
+        if (cached) {
+            if (options?.expectedGrantId !== undefined && cached.claims.grantId !== options.expectedGrantId)
+                throw new Error("Secure session credential mismatch.");
+            return { state: cached, tokenExpiresAt: cached.claims.expiresAt };
+        }
         if (!this.#authority) throw new Error("No trusted peer authority.");
         const c = verified ?? await verifyCredential(token, this.#authority);
+        const localPubKey = await this.publicKey();
+        this.#assertLive(epoch);
+        if (options?.expectedGrantId !== undefined && c.grantId !== options.expectedGrantId)
+            throw new Error("Secure session credential mismatch.");
         const { localKey, peerKey } = endpoints(c, this.#host);
-        if (localKey !== await this.publicKey() || this.#revoked.has(c.grantId))
+        if (localKey !== localPubKey || this.#revoked.has(c.grantId) || c.expiresAt <= Date.now())
             throw new Error("Peer credential is not valid for this identity.");
         const existing = this.#credentials.get(c.grantId);
         if (existing) {
@@ -530,6 +613,9 @@ export class SecurePeer {
             return { state: existing, tokenExpiresAt: c.expiresAt };
         }
         const key = await suite.kem.deserializePublicKey(decodeKey(peerKey, 32));
+        this.#assertLive(epoch);
+        if (this.#revoked.has(c.grantId) || c.expiresAt <= Date.now())
+            throw new Error("Peer credential is not valid for this identity.");
         const state: CredentialState = {
             claims: c,
             previousExpiresAt: 0,
@@ -593,10 +679,11 @@ export class SecurePeer {
     }
 
     seal(envelope: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope> {
-        return this.#run(() => this.#seal(envelope, invalidate));
+        const epoch = this.#epoch;
+        return this.#run(() => this.#seal(envelope, epoch, invalidate), epoch);
     }
 
-    async #seal(envelope: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope> {
+    async #seal(envelope: Envelope, epoch: number, invalidate?: (envelope: Envelope) => void): Promise<Envelope> {
         if (envelope.source.host !== this.#host) throw new Error("Invalid local sender.");
         this.#prune();
         const info = packetInfo(envelope);
@@ -623,6 +710,7 @@ export class SecurePeer {
                 active.sendKey,
                 plaintext,
             ));
+            this.#assertLive(epoch, state);
             active.sendSeq = sequence;
             if (renewedToken !== undefined) {
                 active.sentToken = renewedToken;
@@ -655,12 +743,15 @@ export class SecurePeer {
             taggedContext(INIT_AAD_DOMAIN, envelope.source.host, envelope.dest.host, sessionId),
         ));
         const keys = await deriveSessionKeys(ctx, true);
+        const senderKey = Uint8Array.from(await this.#publicKeyBytes());
+        this.#assertLive(epoch, state);
         const idKey = toBase64Url(sessionId);
         const session: SessionState = {
             id: sessionId,
             idKey,
             grantId: state.claims.grantId,
             peerHost: envelope.dest.host,
+            createdSeq: ++this.#nextSessionSeq,
             ...keys,
             sendAadPrefix: taggedContext(RECORD_AAD_DOMAIN, envelope.source.host, envelope.dest.host, sessionId),
             recvAadPrefix: taggedContext(RECORD_AAD_DOMAIN, envelope.dest.host, envelope.source.host, sessionId),
@@ -679,7 +770,7 @@ export class SecurePeer {
                 protocol: "secure",
                 kind: "init",
                 sessionId: Uint8Array.from(sessionId),
-                senderKey: Uint8Array.from(await this.#publicKeyBytes()),
+                senderKey,
                 encapsulatedKey: new Uint8Array(ctx.enc),
                 ciphertext,
                 hops: 8,
@@ -693,6 +784,7 @@ export class SecurePeer {
      * to transition into symmetric `Record` mode within 1 RTT.
      */
     sealAck(sessionId: Uint8Array): Promise<Envelope | undefined> {
+        const epoch = this.#epoch;
         return this.#run(async () => {
             if (sessionId.byteLength !== SESSION_ID_BYTES) return undefined;
             this.#prune();
@@ -713,6 +805,11 @@ export class SecurePeer {
                 session.sendKey,
                 plaintext,
             ));
+            if (this.#epoch !== epoch || this.#needsReset ||
+                this.#revoked.has(session.grantId) || state.claims.expiresAt <= Date.now() ||
+                this.#credentials.get(session.grantId) !== state) {
+                return undefined;
+            }
             session.sendSeq = sequence;
             return {
                 source: { host: this.#host, port: SECURE_PORT },
@@ -726,7 +823,7 @@ export class SecurePeer {
                     hops: 8,
                 } satisfies SecurePacket,
             };
-        });
+        }, epoch);
     }
 
     /**
@@ -734,6 +831,7 @@ export class SecurePeer {
      * when transport transmission fails after `seal()`.
      */
     rollbackSend(outer: Envelope, inner?: Envelope): Promise<void> {
+        const epoch = this.#epoch;
         return this.#run(async () => {
             if (!isSecurePacket(outer.packet) || outer.packet.sessionId.byteLength !== SESSION_ID_BYTES)
                 return;
@@ -747,6 +845,7 @@ export class SecurePeer {
                         if (idx >= 0) state.pendingSessions.splice(idx, 1);
                     }
                     this.#removeSession(idKey);
+                    this.#scheduleExpiry();
                 } else if (outer.packet.kind === "record" && session.tokenRetryAt > 0) {
                     session.tokenRetryAt = 1;
                 }
@@ -759,14 +858,15 @@ export class SecurePeer {
                     // Ignore malformed inner envelope on rollback.
                 }
             }
-        });
+        }, epoch).catch(() => undefined);
     }
 
     open(outer: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope | undefined> {
-        return this.#run(() => this.#open(outer, invalidate));
+        const epoch = this.#epoch;
+        return this.#run(() => this.#open(outer, epoch, invalidate), epoch);
     }
 
-    async #open(outer: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope | undefined> {
+    async #open(outer: Envelope, epoch: number, invalidate?: (envelope: Envelope) => void): Promise<Envelope | undefined> {
         if (outer.dest.host !== this.#host || outer.source.port !== SECURE_PORT ||
             outer.dest.port !== SECURE_PORT || !isSecurePacket(outer.packet))
             throw new Error("Secure packet is not addressed here.");
@@ -795,9 +895,15 @@ export class SecurePeer {
                 session.recvKey,
                 asBufferSource(packet.ciphertext),
             ));
+            this.#assertLive(epoch);
+            if (this.#revoked.has(session.grantId) || this.#credentials.get(session.grantId) !== state)
+                throw new Error("Peer credential expired or revoked.");
             const { envelope, credential: renewedToken } = decodeSecureRecordPayload(plaintext);
             if (renewedToken !== undefined) {
-                const { state: updated } = await this.#state(renewedToken);
+                const { state: updated } = await this.#state(renewedToken, epoch, undefined, {
+                    skipPrune: true,
+                    expectedGrantId: session.grantId,
+                });
                 if (updated.claims.grantId !== session.grantId)
                     throw new Error("Secure session credential mismatch.");
                 if (renewedToken === state.token) {
@@ -808,6 +914,7 @@ export class SecurePeer {
                 // Peer accepted our traffic after the prior lease expired, proving it holds the renewed lease.
                 session.tokenRetryAt = 0;
             }
+            this.#assertLive(epoch, state);
             if (envelope === undefined) {
                 // Authenticated empty-envelope Session Ack: confirms receipt of
                 // our SecureInit without delivering an application packet.
@@ -842,8 +949,9 @@ export class SecurePeer {
             Uint8Array.from(packet.ciphertext),
             taggedContext(INIT_AAD_DOMAIN, outer.source.host, outer.dest.host, packet.sessionId),
         );
+        this.#assertLive(epoch);
         const { credential: token, envelope } = decodeSecureInitPayload(new Uint8Array(plaintext));
-        const { state, tokenExpiresAt } = await this.#state(token);
+        const { state, tokenExpiresAt } = await this.#state(token, epoch);
         if (this.#grantSeenCount(state.claims.grantId) >= this.#maxInitsPerGrant)
             throw new Error("Too many secure sessions for grant.");
         const { peerHost, peerKey } = endpoints(state.claims, this.#host);
@@ -853,11 +961,13 @@ export class SecurePeer {
         const info = packetInfo(envelope);
         this.#validate(envelope, state, info);
         const keys = await deriveSessionKeys(ctx, false);
+        this.#assertLive(epoch, state);
         const session: SessionState = {
             id: Uint8Array.from(packet.sessionId),
             idKey,
             grantId: state.claims.grantId,
             peerHost: outer.source.host,
+            createdSeq: ++this.#nextSessionSeq,
             ...keys,
             sendAadPrefix: taggedContext(RECORD_AAD_DOMAIN, this.#host, outer.source.host, packet.sessionId),
             recvAadPrefix: taggedContext(RECORD_AAD_DOMAIN, outer.source.host, this.#host, packet.sessionId),

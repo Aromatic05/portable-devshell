@@ -334,3 +334,123 @@ test("secure peer avoids Init blackholes, handles pre-confirmation pipelining, c
     assert.deepEqual(await b.open(r4), req("r-4"));
     a.reset(); b.reset();
 });
+
+test("secure peer avoids 1ms expiry spin after renewal, serializes mid-await revoke/reset, and handles >4 pipelined Inits with out-of-order Acks", async () => {
+    const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwk = key.publicKey.export({ format: "jwk" });
+    const authorityKey = Buffer.concat([Buffer.of(4), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]).toString("base64url");
+    const issue = (claims: PeerCredential) => {
+        const signed = CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        return { authorityKey, credential: signed + "." + sign("sha256", Buffer.from(signed), {
+            key: key.privateKey, dsaEncoding: "ieee-p1363",
+        }).toString("base64url") };
+    };
+    const req = (id: string): Envelope => ({
+        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        packet: { protocol: "rpc", type: "request", id, method: "artifact.stat" },
+    });
+
+    // 1. Synchronous and mid-await revoke()/reset() never commit state or return revoked packets.
+    const aRace = new SecurePeer("a");
+    const bRace = new SecurePeer("b");
+    const raceClaims: PeerCredential = {
+        grantId: "g-race", initiatorHost: "a", targetHost: "b",
+        initiatorKey: await aRace.publicKey(), targetKey: await bRace.publicKey(),
+        allowedPorts: ["artifact"], expiresAt: Date.now() + 60_000,
+    };
+    const raceCred = issue(raceClaims);
+    await aRace.install(raceCred);
+    await bRace.install(raceCred);
+    const raceFailures: Envelope[] = [];
+    const inflightSeal = aRace.seal(req("r-revoked"), f => raceFailures.push(f));
+    // Yield one microtask so #seal() enters #run() and suspends mid-HPKE await.
+    await Promise.resolve();
+    aRace.revoke("g-race", raceClaims.expiresAt);
+    await assert.rejects(inflightSeal, /expired or revoked|No authorized peer credential/);
+    assert.equal(raceFailures.length, 0);
+
+    // Pre-seal a valid Init from another fresh sender, then race b.open() with b.revoke() mid-await.
+    const aRace2 = new SecurePeer("a");
+    const raceClaims2: PeerCredential = {
+        grantId: "g-race-open", initiatorHost: "a", targetHost: "b",
+        initiatorKey: await aRace2.publicKey(), targetKey: await bRace.publicKey(),
+        allowedPorts: ["artifact"], expiresAt: Date.now() + 60_000,
+    };
+    const raceCred2 = issue(raceClaims2);
+    await aRace2.install(raceCred2);
+    await bRace.install(raceCred2);
+    const initForRace = await aRace2.seal(req("r-open-race"));
+    const inflightOpen = bRace.open(initForRace);
+    await Promise.resolve();
+    bRace.revoke("g-race-open", raceClaims2.expiresAt);
+    await assert.rejects(inflightOpen, /expired or revoked|not valid/);
+
+    // Race seal() with reset() mid-await, then verify a fresh install after reset succeeds.
+    const inflightResetSeal = aRace2.seal(req("r-reset-race"));
+    await Promise.resolve();
+    aRace2.reset();
+    await assert.rejects(inflightResetSeal, /reset/);
+    await aRace2.install(raceCred2);
+    aRace.reset(); aRace2.reset(); bRace.reset();
+
+    // 2. >4 pipelined Inits before 1 RTT + out-of-order Ack must not evict or downgrade activeSession.
+    const aPipe = new SecurePeer("a");
+    const bPipe = new SecurePeer("b");
+    const pipeClaims: PeerCredential = {
+        grantId: "g-pipe", initiatorHost: "a", targetHost: "b",
+        initiatorKey: await aPipe.publicKey(), targetKey: await bPipe.publicKey(),
+        allowedPorts: ["artifact"], expiresAt: Date.now() + 60_000,
+    };
+    const pipeCred = issue(pipeClaims);
+    await aPipe.install(pipeCred);
+    await bPipe.install(pipeCred);
+    const inits: Envelope[] = [];
+    for (let i = 1; i <= 6; i++) inits.push(await aPipe.seal(req(`p-${i}`)));
+    const acks: Envelope[] = [];
+    for (const init of inits) {
+        assert.ok(isSecurePacket(init.packet) && init.packet.kind === "init");
+        await bPipe.open(init);
+        const ack = await bPipe.sealAck(init.packet.sessionId);
+        assert.ok(ack !== undefined);
+        acks.push(ack);
+    }
+    // Deliver newest Ack (sid6) BEFORE oldest Ack (sid1).
+    await aPipe.open(acks[5]!);
+    await aPipe.open(acks[0]!);
+    const nextRecord = await aPipe.seal(req("p-after"));
+    assert.ok(isSecurePacket(nextRecord.packet) && nextRecord.packet.kind === "record");
+    assert.ok(isSecurePacket(inits[5]!.packet));
+    assert.deepEqual(nextRecord.packet.sessionId, inits[5]!.packet.sessionId);
+    assert.deepEqual(await bPipe.open(nextRecord), req("p-after"));
+    aPipe.reset(); bPipe.reset();
+
+    // 3. Renewing a credential past initial expiresAt must not cause 1ms expiry timer spin.
+    const aSpin = new SecurePeer("a");
+    const bSpin = new SecurePeer("b");
+    const shortExpiry = Date.now() + 25;
+    const spinClaims: PeerCredential = {
+        grantId: "g-spin", initiatorHost: "a", targetHost: "b",
+        initiatorKey: await aSpin.publicKey(), targetKey: await bSpin.publicKey(),
+        allowedPorts: ["artifact"], expiresAt: shortExpiry,
+    };
+    await aSpin.install(issue(spinClaims));
+    await bSpin.install(issue(spinClaims));
+    const spinInit = await aSpin.seal(req("spin-1"));
+    await bSpin.open(spinInit);
+    const longExpiry = Date.now() + 60_000;
+    await aSpin.install(issue({ ...spinClaims, expiresAt: longExpiry }));
+    await bSpin.install(issue({ ...spinClaims, expiresAt: longExpiry }));
+    const origSetTimeout = globalThis.setTimeout;
+    let shortTimers = 0;
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+        if (typeof delay === "number" && delay <= 5) shortTimers++;
+        return origSetTimeout(fn, delay, ...args);
+    }) as typeof setTimeout;
+    try {
+        await new Promise((r) => origSetTimeout(r, 60));
+    } finally {
+        globalThis.setTimeout = origSetTimeout;
+    }
+    assert.equal(shortTimers, 0, `Expected no 1ms expiry timer spin after renewal, saw ${shortTimers}`);
+    aSpin.reset(); bSpin.reset();
+});

@@ -36,7 +36,7 @@ const SESSION_ID_BYTES: usize = 16;
 const REPLAY_WINDOW: u64 = 1024;
 const MAX_SEQUENCE: u64 = (1u64 << 53) - 1;
 const MAX_SESSION_PACKETS: u64 = 1u64 << 24;
-const MAX_SESSIONS_PER_GRANT: usize = 4;
+const MAX_SESSIONS_PER_GRANT: usize = 32;
 const MAX_PENDING_SESSIONS: usize = 32;
 const MAX_SEEN_SESSIONS: usize = 4096;
 const MAX_INITS_PER_GRANT: usize = 256;
@@ -81,7 +81,7 @@ impl Credential {
         };
         if scope.get("terminalId").and_then(Value::as_str).is_none()
             || scope.get("generation").and_then(Value::as_u64).is_none()
-            || scope.get("seqOffset").and_then(Value::as_u64).is_none()
+            || scope.get("seqOffset").and_then(Value::as_i64).is_none()
             || scope.get("allowTakeover").and_then(Value::as_bool).is_none()
         {
             return false;
@@ -290,6 +290,7 @@ fn packet_info(e: &Envelope) -> Result<PacketInfo, String> {
 struct SessionState {
     grant_id: String,
     peer_host: String,
+    created_seq: u64,
     send_key: LessSafeKey,
     send_iv: [u8; 12],
     recv_key: LessSafeKey,
@@ -331,6 +332,7 @@ pub struct SecurePeer {
     max_seen_sessions: usize,
     max_inits_per_grant: usize,
     renewal_retry_ms: u64,
+    next_session_seq: u64,
     rng: SystemRandom,
     identity: (PrivateKey, PublicKey),
     authority: Option<Vec<u8>>,
@@ -351,6 +353,7 @@ impl SecurePeer {
             max_seen_sessions: MAX_SEEN_SESSIONS,
             max_inits_per_grant: MAX_INITS_PER_GRANT,
             renewal_retry_ms: DEFAULT_RENEWAL_RETRY_MS,
+            next_session_seq: 0,
             rng: SystemRandom::new(),
             identity: DhKem::gen_keypair(),
             authority: None,
@@ -406,12 +409,29 @@ impl SecurePeer {
     }
 
     fn state_id(&mut self, token: &str) -> Result<(String, u64), String> {
-        self.prune();
+        self.state_id_with_options(token, false, None)
+    }
+
+    fn state_id_with_options(
+        &mut self,
+        token: &str,
+        skip_prune: bool,
+        expected_grant_id: Option<&str>,
+    ) -> Result<(String, u64), String> {
+        if !skip_prune {
+            self.prune();
+        }
         if let Some(id) = self.tokens.get(token) {
+            if expected_grant_id.is_some_and(|expected| expected != id) {
+                return Err("Secure session credential mismatch.".into());
+            }
             let expires_at = self.credentials[id].claims.expires_at;
             return Ok((id.clone(), expires_at));
         }
         let c = verify(token, self.authority.as_deref().ok_or("No trusted peer authority.")?)?;
+        if expected_grant_id.is_some_and(|expected| expected != c.grant_id) {
+            return Err("Secure session credential mismatch.".into());
+        }
         let token_expires_at = c.expires_at;
         let (local_key, peer_key, _) = c.endpoints(&self.host)?;
         if local_key != self.public_key() || self.revoked.contains_key(&c.grant_id) {
@@ -486,17 +506,32 @@ impl SecurePeer {
         }
     }
 
+    fn remove_session(&mut self, sid: &SessionId) {
+        self.sessions.remove(sid);
+        let now = now_epoch_ms();
+        if self.seen_sessions.get(sid).is_some_and(|entry| entry.expires_at <= now) {
+            self.seen_sessions.remove(sid);
+        }
+    }
+
     fn register_pending_session(&mut self, grant_id: &str, sid: SessionId, session: SessionState) {
         self.sessions.insert(sid, session);
-        let Some(state) = self.credentials.get_mut(grant_id) else {
-            self.sessions.remove(&sid);
-            return;
-        };
-        state.pending_sessions.push_back(sid);
-        while state.pending_sessions.len() > MAX_PENDING_SESSIONS {
-            if let Some(evicted) = state.pending_sessions.pop_front() {
-                self.sessions.remove(&evicted);
+        let evicted = {
+            let Some(state) = self.credentials.get_mut(grant_id) else {
+                self.sessions.remove(&sid);
+                return;
+            };
+            state.pending_sessions.push_back(sid);
+            let mut evicted = Vec::new();
+            while state.pending_sessions.len() > MAX_PENDING_SESSIONS {
+                if let Some(old) = state.pending_sessions.pop_front() {
+                    evicted.push(old);
+                }
             }
+            evicted
+        };
+        for old in evicted {
+            self.remove_session(&old);
         }
     }
 
@@ -515,30 +550,45 @@ impl SecurePeer {
         } else {
             return;
         }
-        let Some(state) = self.credentials.get_mut(grant_id) else {
-            self.sessions.remove(&sid);
+        let Some(new_seq) = self.sessions.get(&sid).map(|s| s.created_seq) else {
             return;
         };
-        if let Some(expires_at) = seen_expires_at {
-            let entry = self.seen_sessions.entry(sid).or_insert_with(|| SeenSessionEntry {
-                grant_id: grant_id.to_string(),
-                expires_at,
-            });
-            entry.expires_at = entry.expires_at.max(expires_at);
-        }
-        state.pending_sessions.retain(|id| *id != sid);
-        if !state.confirmed_sessions.contains(&sid) {
-            state.confirmed_sessions.push_back(sid);
-            while state.confirmed_sessions.len() > MAX_SESSIONS_PER_GRANT {
-                if let Some(evicted) = state.confirmed_sessions.pop_front() {
-                    self.sessions.remove(&evicted);
-                    if state.active_session == Some(evicted) {
-                        state.active_session = None;
+        let mut evicted = Vec::new();
+        let current_active_sid = {
+            let Some(state) = self.credentials.get_mut(grant_id) else {
+                self.sessions.remove(&sid);
+                return;
+            };
+            if let Some(expires_at) = seen_expires_at {
+                let entry = self.seen_sessions.entry(sid).or_insert_with(|| SeenSessionEntry {
+                    grant_id: grant_id.to_string(),
+                    expires_at,
+                });
+                entry.expires_at = entry.expires_at.max(expires_at);
+            }
+            state.pending_sessions.retain(|id| *id != sid);
+            if !state.confirmed_sessions.contains(&sid) {
+                state.confirmed_sessions.push_back(sid);
+                while state.confirmed_sessions.len() > MAX_SESSIONS_PER_GRANT {
+                    if let Some(old) = state.confirmed_sessions.pop_front() {
+                        evicted.push(old);
+                        if state.active_session == Some(old) {
+                            state.active_session = None;
+                        }
                     }
                 }
             }
+            state.active_session
+        };
+        for old in evicted {
+            self.remove_session(&old);
         }
-        state.active_session = Some(sid);
+        let current_seq = current_active_sid.and_then(|active| self.sessions.get(&active).map(|s| s.created_seq));
+        if current_seq.is_none_or(|seq| new_seq >= seq) {
+            if let Some(state) = self.credentials.get_mut(grant_id) {
+                state.active_session = Some(sid);
+            }
+        }
     }
 
     pub(super) fn take_invalidated(&mut self) -> Vec<(ConversationKey, Conversation)> {
@@ -547,10 +597,22 @@ impl SecurePeer {
     }
 
     pub(super) fn next_expiry(&self) -> Option<u64> {
+        // Active sessions remain bounded by their owning credential's expires_at.
+        // Scheduling a renewed session's stale initial seen_sessions timestamp
+        // would pin the poll timeout to 1ms until the session ends.
         self.credentials.values().map(|s| s.claims.expires_at)
             .chain(self.revoked.values().copied().filter(|v| *v != u64::MAX))
-            .chain(self.seen_sessions.values().map(|e| e.expires_at))
+            .chain(self.seen_sessions.iter()
+                .filter(|(sid, _)| !self.sessions.contains_key(*sid))
+                .map(|(_, e)| e.expires_at))
             .min()
+    }
+
+    pub(super) fn forget_rpc(&mut self, id: &str, peer_host: &str, port: &str) {
+        let local = Address { host: self.host.clone(), port: port.to_string() };
+        let remote = Address { host: peer_host.to_string(), port: port.to_string() };
+        let (first, second) = if local.host < remote.host { (local, remote) } else { (remote, local) };
+        self.conversations.remove(&ConversationKey { first, second, protocol: "rpc", id: id.to_string() });
     }
 
     pub(super) fn is_active(&self, id: &str) -> bool {
@@ -673,9 +735,11 @@ impl SecurePeer {
         let (send_key, send_iv, recv_key, recv_iv) = derive_session_keys(|label, out| ctx.export(label, out), true)?;
         let send_aad_prefix = tagged_context(RECORD_AAD_DOMAIN, &e.source.host, &e.dest.host, &sid)?;
         let recv_aad_prefix = tagged_context(RECORD_AAD_DOMAIN, &e.dest.host, &e.source.host, &sid)?;
+        self.next_session_seq += 1;
         let session = SessionState {
             grant_id: grant_id.clone(),
             peer_host: e.dest.host.clone(),
+            created_seq: self.next_session_seq,
             send_key,
             send_iv,
             recv_key,
@@ -821,7 +885,7 @@ impl SecurePeer {
                     (session.grant_id.clone(), payload)
                 };
                 if !payload.credential.is_empty() {
-                    let (updated_id, _) = self.state_id(&payload.credential)?;
+                    let (updated_id, _) = self.state_id_with_options(&payload.credential, true, Some(&grant_id))?;
                     if updated_id != grant_id {
                         return Err("Secure session credential mismatch.".into());
                     }
@@ -919,9 +983,11 @@ impl SecurePeer {
                 let (send_key, send_iv, recv_key, recv_iv) = derive_session_keys(|label, out| ctx.export(label, out), false)?;
                 let send_aad_prefix = tagged_context(RECORD_AAD_DOMAIN, &self.host, &outer.source.host, &sid)?;
                 let recv_aad_prefix = tagged_context(RECORD_AAD_DOMAIN, &outer.source.host, &self.host, &sid)?;
+                self.next_session_seq += 1;
                 let session = SessionState {
                     grant_id: grant_id.clone(),
                     peer_host: outer.source.host.clone(),
+                    created_seq: self.next_session_seq,
                     send_key,
                     send_iv,
                     recv_key,
@@ -1238,6 +1304,93 @@ mod tests {
         let r4 = a.seal(req("r-4")).unwrap();
         assert!(matches!(&r4.packet, Packet::Secure(SecurePacket { body: SecureBody::Record { session_id, .. }, .. }) if *session_id == r2_sid));
         assert!(b.open(r4).unwrap().0.is_some());
+    }
+
+    #[test]
+    fn secure_peer_no_renewal_spin_accepts_negative_seq_offset_and_pipelines_six_inits() {
+        let rng = SystemRandom::new();
+        let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let signer = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, doc.as_ref(), &rng).unwrap();
+        let authority = URL_SAFE_NO_PAD.encode(signer.public_key().as_ref());
+        let issue = |claims: &Value| {
+            let signed = format!("{}.{}", URL_SAFE_NO_PAD.encode(HEADER),
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap()));
+            let signature = signer.sign(&rng, signed.as_bytes()).unwrap();
+            format!("{}.{}", signed, URL_SAFE_NO_PAD.encode(signature.as_ref()))
+        };
+
+        // 1. Negative terminalScope.seqOffset is permitted (matches TS SecurePeer & session.rs).
+        let mut a = SecurePeer::new("a".into());
+        let mut b = SecurePeer::new("b".into());
+        a.set_authority(&authority).unwrap();
+        b.set_authority(&authority).unwrap();
+        let initial_exp = now_epoch_ms() + 30;
+        let mut term_claims = json!({
+            "grantId": "g-neg", "initiatorHost": "a", "targetHost": "b",
+            "initiatorKey": a.public_key(), "targetKey": b.public_key(),
+            "allowedPorts": ["terminal"], "expiresAt": initial_exp,
+            "metadata": {"terminalScope": {"terminalId": "t1", "generation": 1,
+                "seqOffset": -42, "allowTakeover": true}}
+        });
+        let tok = issue(&term_claims);
+        a.install(&tok).unwrap();
+        b.install(&tok).unwrap();
+        let attach = Envelope {
+            source: Address { host: "a".into(), port: "terminal".into() },
+            dest: Address { host: "b".into(), port: "terminal".into() },
+            packet: Packet::Stream(StreamPacket::Open {
+                id: "s-neg".into(), name: "attach".into(),
+                message: Some(json!({"terminalId": "t1", "generation": 1, "seqOffset": -42, "takeover": true})),
+            }),
+        };
+        let sealed = a.seal(attach).unwrap();
+        assert!(b.open(sealed).unwrap().0.is_some());
+
+        // 2. After renewing past initial_exp, next_expiry() uses renewed expiry (not stale seen_sessions).
+        let renewed_exp = now_epoch_ms() + 120_000;
+        term_claims["expiresAt"] = json!(renewed_exp);
+        let renewed_tok = issue(&term_claims);
+        a.install(&renewed_tok).unwrap();
+        b.install(&renewed_tok).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        assert_eq!(b.next_expiry(), Some(renewed_exp));
+
+        // 3. >4 pipelined Inits + out-of-order Ack keeps newest confirmed active_session.
+        let mut c = SecurePeer::new("a".into());
+        let mut d = SecurePeer::new("b".into());
+        c.set_authority(&authority).unwrap();
+        d.set_authority(&authority).unwrap();
+        let pipe_claims = json!({
+            "grantId": "g-pipe", "initiatorHost": "a", "targetHost": "b",
+            "initiatorKey": c.public_key(), "targetKey": d.public_key(),
+            "allowedPorts": ["artifact"], "expiresAt": now_epoch_ms() + 60_000
+        });
+        let pipe_tok = issue(&pipe_claims);
+        c.install(&pipe_tok).unwrap();
+        d.install(&pipe_tok).unwrap();
+        let req = |id: &str| Envelope {
+            source: Address { host: "a".into(), port: "artifact".into() },
+            dest: Address { host: "b".into(), port: "artifact".into() },
+            packet: Packet::Rpc(RpcPacket::Request { id: id.into(), method: "artifact.stat".into(), message: None }),
+        };
+        let mut sids = Vec::new();
+        let mut acks = Vec::new();
+        for i in 1..=6 {
+            let init = c.seal(req(&format!("p-{i}"))).unwrap();
+            let sid = match &init.packet {
+                Packet::Secure(SecurePacket { body: SecureBody::Init { session_id, .. }, .. }) => session_id.clone(),
+                _ => panic!("expected init"),
+            };
+            assert!(d.open(init).unwrap().0.is_some());
+            acks.push(d.seal_ack(&sid).unwrap().expect("ack"));
+            sids.push(sid);
+        }
+        // Deliver newest Ack (6th) before oldest Ack (1st).
+        assert!(c.open(acks[5].clone()).unwrap().0.is_none());
+        assert!(c.open(acks[0].clone()).unwrap().0.is_none());
+        let next = c.seal(req("p-after")).unwrap();
+        assert!(matches!(&next.packet, Packet::Secure(SecurePacket { body: SecureBody::Record { session_id, .. }, .. }) if *session_id == sids[5]));
+        assert!(d.open(next).unwrap().0.is_some());
     }
 }
 
