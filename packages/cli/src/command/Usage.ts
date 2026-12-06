@@ -7,6 +7,7 @@ export type CliHelpTopic =
     | "context"
     | "debug"
     | "doctor"
+    | "init"
     | "oauth"
     | "terminal"
     | "tool";
@@ -22,7 +23,7 @@ export function renderCliUsage(
         "  devshell --version",
         "",
         "Commands:",
-        "  init                           Initialize a local DevShell",
+        "  init [options]                 Initialize a local DevShell (presets, client snippets, self-check)",
         "  doctor [options]               Run layered diagnostics for host, config, sandbox, and runtime",
         "  migrate                        Migrate persistent DevShell state",
         "  update [version]               Update DevShell through the release installer",
@@ -135,6 +136,18 @@ export function renderCliTopicUsage(
                     "  devshell debug unload <patchId>",
                     "",
                     "Debug patch operations are accepted only through the local owner Control socket.",
+                ].join("\n");
+            case "init":
+                return [
+                    "Usage:",
+                    "  devshell init [--preset <local-coding|remote-mcp|minimal>] [--sandbox <auto|off>] [--client <claude|cursor|codex|gemini|openai>] [--yes] [--no-doctor]",
+                    "",
+                    "Options:",
+                    "  --preset <name>    Setup preset: local-coding, remote-mcp, or minimal (keeps sandbox off by default)",
+                    "  --sandbox <mode>   Opt-in OS process sandbox on newly created local-pc: auto or off (default: off)",
+                    "  --client <name>    Print ready-to-paste MCP setup snippet for claude, cursor, codex, gemini, or openai",
+                    "  --yes, -y          Skip interactive prompts",
+                    "  --no-doctor        Skip the post-init quick self-check",
                 ].join("\n");
             case "doctor":
                 return [

@@ -6,6 +6,8 @@ import type { ConfigMcpPatch, ConfigView } from "@portable-devshell/shared";
 
 import type { CliDispatchContext } from "../../src/command/Dispatch.js";
 import { executeInit } from "../../src/command/Init.js";
+import { buildClientSnippet } from "../../src/command/init/ClientSnippet.js";
+import { parseInitCommand } from "../../src/command/init/Parse.js";
 
 test("init starts stopped Control before reconciling first-run state through RPC", async () => {
     const calls: string[] = [];
@@ -481,6 +483,128 @@ test("init does not advertise MCP endpoints for a disabled instance", async () =
     assert.equal(await executeInit({ kind: "init" }, context), true);
     assert.equal((result as { mcpEnabled: boolean }).mcpEnabled, false);
     assert.doesNotMatch(output, /\/local-pc\/mcp/u);
+});
+
+test("parseInitCommand parses preset, sandbox, client, --yes, --no-doctor and rejects invalid options", () => {
+    assert.deepEqual(parseInitCommand([]), { kind: "init" });
+    assert.deepEqual(
+        parseInitCommand([
+            "--preset",
+            "local-coding",
+            "--sandbox=auto",
+            "--client",
+            "claude",
+            "-y",
+            "--no-doctor",
+        ]),
+        {
+            client: "claude",
+            kind: "init",
+            noDoctor: true,
+            preset: "local-coding",
+            sandbox: "auto",
+            yes: true,
+        },
+    );
+    assert.throws(
+        () => parseInitCommand(["--preset", "unknown"]),
+        /Unknown init preset/u,
+    );
+    assert.throws(
+        () => parseInitCommand(["--client", "vscode"]),
+        /Unknown init client/u,
+    );
+    assert.throws(
+        () => parseInitCommand(["--sandbox", "strict"]),
+        /Unknown init sandbox option/u,
+    );
+});
+
+test("init renders copy-paste client setup snippets for claude, cursor, codex, gemini, and openai", async () => {
+    const snippet = buildClientSnippet(
+        "cursor",
+        "http://127.0.0.1:17890/local-pc/mcp",
+        "local-pc",
+    );
+    assert.equal(snippet.endpoint, "http://127.0.0.1:17890/local-pc/mcp/explicit");
+    assert.match(snippet.snippet, /"mcpServers"/u);
+
+    const view = configView({ token: "********" });
+    let output = "";
+    let result: unknown;
+    const context = {
+        clients: {
+            config: { async get() { return view; } },
+            runtime(instance: string) {
+                return { async start() { return readySnapshot(instance); } };
+            },
+        },
+        controlNegotiated: true,
+        writeValue(value: unknown, text: string) {
+            result = value;
+            output = text;
+        },
+    } as unknown as CliDispatchContext;
+
+    assert.equal(
+        await executeInit(
+            { client: "claude", kind: "init", noDoctor: true, preset: "minimal", yes: true },
+            context,
+        ),
+        true,
+    );
+    assert.equal(
+        (result as { clientSnippet?: { client: string } }).clientSnippet?.client,
+        "claude",
+    );
+    assert.match(
+        output,
+        /claude mcp add --transport http devshell-local-pc http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp\/explicit/u,
+    );
+});
+
+test("init --preset local-coding keeps OS sandbox disabled by default unless --sandbox auto is passed", async () => {
+    let view = configView({ enabled: false, instances: [], token: undefined });
+    let createdDraft: Record<string, unknown> | undefined;
+    const context = {
+        clients: {
+            config: {
+                async get() {
+                    return view;
+                },
+                async update() {
+                    view = configView({ enabled: true, instances: view.instances, token: "********" });
+                    return {};
+                },
+            },
+            instance: {
+                async createInstance(draft: Record<string, unknown>) {
+                    createdDraft = draft;
+                    view = configView({ token: "********" });
+                    return { enabled: true, name: "local-pc" };
+                },
+            },
+            runtime(instance: string) {
+                return {
+                    async start() {
+                        return readySnapshot(instance);
+                    },
+                };
+            },
+        },
+        controlNegotiated: true,
+        stderr: { write() {} },
+        writeValue() {},
+    } as unknown as CliDispatchContext;
+
+    assert.equal(
+        await executeInit(
+            { kind: "init", noDoctor: true, preset: "local-coding" },
+            context,
+        ),
+        true,
+    );
+    assert.equal(createdDraft?.execution, undefined);
 });
 
 function configView(input?: {

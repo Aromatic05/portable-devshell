@@ -7,6 +7,8 @@
 ## 主要能力
 
 - `local`、`ssh`、`docker`、`podman`、`reverse` 五种 provider。
+- 内置 OS 进程沙箱（Linux Landlock、macOS Seatbelt、`auto`、`bubblewrap`，原生 Windows 默认 `failClosed` 并引导 WSL2）。
+- 统一 `[network]` 单端口 TLS 复用与 Reverse 局域网/内网无感直连升级、中心协调的 Endpoint/Route 点对点路由（支持 Z3 形式化验证）。
 - 每个 instance 独立 worker、生命周期、日志、审批策略和 MCP endpoint。
 - workspace 不持久化到 instance；CLI 操作显式给出路径，MCP 通过 Context 为每个 instance 绑定 workspace。
 - `bash_run`、`file_*`、`task_*`、Artifact、Workspace、Agent Memory 和可选跨实例连接。
@@ -14,11 +16,11 @@
 - Code Mode：基于 QuickJS-NG 的 `devshell code` / `code_eval`，通过原生对象组合工具调用。
 - 可选 Agent Extension：Pi 原生接入、精简模型工具投影、task handle、Freeform / Lark grammar 及 MCP Shim。
 - 可选 Browser Extension：真实 Chrome/Edge 接入、独立 Headless Chromium profile、`devshell.browser` Code Mode、Screencast 和 WebUI 人机协作（独立产品目录分发）。
-- 可选 Computer Use Extension：面向 Linux X11 / Wayland（含 niri）的图形桌面操作，遵循 Accessibility First（AT-SPI2）+ Screenshot Fallback，提供 `devshell.computer`、QuickJS CLI 与 WebUI 人机接管。
+- 可选 Computer Use Extension：跨平台图形桌面操作（Linux X11 / Wayland 含 niri、macOS ScreenCaptureKit、Windows），遵循 Accessibility First + Screenshot Fallback，提供 `devshell.computer`、QuickJS CLI 与 WebUI 人机接管。
 - MCP TypeScript SDK v2；支持 2026-07-28 语义，拒绝 legacy 协议请求。
 - request-scoped SSE keepalive，使长时间 `tools/call` 不因 HTTP idle timeout 被提前切断。
-- 多来源 OAuth、Artifact 分享与跨实例传输、分层 Agent Skills（支持内置同步与按标签批量推送）、Secret 扫描、运行时 Debug Patch。
-- 全屏 TUI、WebUI（含 xterm.js WebGL2 终端接管）与完整 Control CLI。
+- 多来源 OAuth、加密 Secret Vault、文件/目录级只读 Artifact 分享与跨实例传输、Extension 依赖 DAG 与类型化服务（`services.provides`）、分层 Agent Skills、Secret 扫描、运行时 Debug Patch。
+- 全屏 TUI、WebUI（含 xterm.js WebGL2 终端接管）、完整 Control CLI 以及离线/在线分层诊断命令 `devshell doctor`。
 
 ## 安装
 
