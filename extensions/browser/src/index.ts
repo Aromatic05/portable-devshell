@@ -3,6 +3,7 @@ import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/ex
 import { nativeCommands, modelCommands, type CliCommandResult } from "@portable-devshell/extension/cli";
 import { objects as codeObjects } from "@portable-devshell/extension/code";
 import { routes, streams } from "@portable-devshell/extension/control";
+import { provides as serviceProvides } from "@portable-devshell/extension/service";
 import { entries as skillEntries } from "@portable-devshell/extension/skill";
 import { applications } from "@portable-devshell/extension/web";
 import { BrowserRuntime, identity } from "./Browser.js";
@@ -146,6 +147,30 @@ export async function activate(context: ExtensionContext): Promise<void> {
     context.register(codeObjects, "browser", createBrowserCodeObject(browser));
     context.register(applications, "browser", { source: { kind: "files", directory: "web" } });
     context.register(skillEntries, "devshell-browser", { directory: "skills/devshell-browser" });
+    context.register(serviceProvides, "browser.render-extract@1", {
+        async invoke(operation, input, invocation) {
+            if (operation !== "renderExtract") {
+                throw new Error(`Unsupported browser.render-extract@1 operation: ${operation}`);
+            }
+            if (!invocation.instance) {
+                throw new Error("browser.render-extract@1 requires an instance in invocation context.");
+            }
+            const body = payload(input);
+            const url = string(body.url);
+            const profile = typeof body.profile === "string" && body.profile.length > 0 ? body.profile : "default";
+            const waitMs = typeof body.waitMs === "number" ? body.waitMs : undefined;
+            const timeoutMs = typeof body.timeoutMs === "number" ? body.timeoutMs : undefined;
+            return await browser.renderExtract(
+                { instance: invocation.instance, profile },
+                {
+                    url,
+                    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+                    ...(waitMs === undefined ? {} : { waitMs }),
+                },
+                invocation.signal,
+            );
+        },
+    });
     context.register(routes, "browser-request", async (request, invocation) => {
         if (invocation.peer !== "web") throw new Error("Browser Viewer requests require WebUI.");
         const body = payload(request.payload);

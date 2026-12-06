@@ -135,6 +135,36 @@ export class Browser {
         return { tabs: await Promise.all(pages.map(async (page, index) => ({ index, url: page.url(), title: await page.title() }))), active: pages.indexOf(this.#page) };
     }
 
+    async renderExtract(args) {
+        if (!this.#context) throw new Error("Open the browser first.");
+        const url = typeof args?.url === "string" ? args.url : "";
+        if (!/^https?:\/\//i.test(url)) throw new Error("renderExtract requires an http(s) URL.");
+        const timeoutMs = Number.isSafeInteger(args?.timeoutMs)
+            ? Math.max(1000, Math.min(60000, args.timeoutMs))
+            : 20000;
+        const waitMs = Number.isSafeInteger(args?.waitMs)
+            ? Math.max(0, Math.min(30000, args.waitMs))
+            : 1200;
+        const page = await this.#context.newPage();
+        try {
+            const response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: timeoutMs });
+            await page.waitForLoadState("networkidle", { timeout: Math.min(waitMs + 1500, timeoutMs) }).catch(() => {});
+            if (waitMs > 0) {
+                await new Promise(resolve => setTimeout(resolve, Math.min(waitMs, 5000)));
+            }
+            const [finalUrl, title, html, text] = await Promise.all([
+                Promise.resolve(page.url()),
+                page.title().catch(() => ""),
+                page.content(),
+                page.evaluate(() => document.body?.innerText ?? "").catch(() => ""),
+            ]);
+            const status = response?.status() ?? 200;
+            return { finalUrl, title, html, text, status };
+        } finally {
+            await page.close().catch(() => {});
+        }
+    }
+
     #changeView(operation) {
         const next = this.#view.then(operation);
         this.#view = next.catch(() => undefined);

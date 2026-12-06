@@ -1,6 +1,6 @@
 {
-    "schemaVersion": "1.1.0",
-    "apiVersion": "5.0.0",
+    "schemaVersion": "1.4.0",
+    "apiVersion": "5.2.0",
     "activation": "lazy",
     "id": "browser",
     "name": "portable-devshell Browser",
@@ -361,6 +361,42 @@
         ],
         "skill.entries": [
             { "id": "devshell-browser", "directory": "skills/devshell-browser" }
+        ],
+        "services.provides": [
+            {
+                "id": "browser.render-extract@1",
+                "version": "1.0.0",
+                "summary": "Render a JS-heavy HTTP(S) page in the Worker browser and extract final HTML, title, and URL.",
+                "operations": [
+                    {
+                        "name": "renderExtract",
+                        "summary": "Navigate an isolated temporary tab to a URL and return rendered HTML and metadata.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "url": { "type": "string", "minLength": 1 },
+                                "profile": { "type": "string", "minLength": 1 },
+                                "waitMs": { "type": "integer", "minimum": 0, "maximum": 30000 },
+                                "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000 }
+                            },
+                            "required": ["url"],
+                            "additionalProperties": false
+                        },
+                        "outputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "finalUrl": { "type": "string" },
+                                "title": { "type": "string" },
+                                "html": { "type": "string" },
+                                "text": { "type": "string" },
+                                "status": { "type": "integer" }
+                            },
+                            "required": ["finalUrl", "title", "html"],
+                            "additionalProperties": false
+                        }
+                    }
+                ]
+            }
         ]
     }
 }

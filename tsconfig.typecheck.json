@@ -46,6 +46,9 @@
             "@portable-devshell/extension/secret": [
                 "./packages/extension/src/domain/secret.ts"
             ],
+            "@portable-devshell/extension/service": [
+                "./packages/extension/src/domain/service.ts"
+            ],
             "@portable-devshell/shared": ["./packages/shared/src/index.ts"],
             "@portable-devshell/shared/browser": [
                 "./packages/shared/src/browser.ts"

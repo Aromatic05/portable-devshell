@@ -203,6 +203,28 @@ export class BrowserRuntime {
         }
     }
 
+    async renderExtract(
+        target: BrowserTarget,
+        input: { timeoutMs?: number; url: string; waitMs?: number },
+        signal?: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
+        identity(target);
+        signal?.throwIfAborted();
+        if (!/^https?:\/\//i.test(input.url)) {
+            throw new Error("renderExtract requires an http(s) URL.");
+        }
+        const session = await this.session(target, signal);
+        const reqOptions = signal === undefined ? undefined : { signal };
+        try {
+            const result = await session.request("render-extract", input, reqOptions);
+            await this.store.action(target, "service:render-extract", true);
+            return result;
+        } catch (error) {
+            await this.store.action(target, "service:render-extract", false);
+            throw error;
+        }
+    }
+
     async input(target: BrowserTarget, args: ExtensionJsonValue | undefined): Promise<ExtensionJsonValue> {
         const session = await this.existing(target);
         if (!session) throw new Error("Open the browser first.");
