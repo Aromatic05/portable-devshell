@@ -30,7 +30,15 @@ fn secure_envelope_benchmark() {
     let dest = Address { host:"bench-b".into(), port:"artifact".into() };
     let open = Envelope { source:source.clone(), dest:dest.clone(),
         packet:Packet::Stream(StreamPacket::Open { id:"bench".into(), name:"pull".into(), message:None }) };
-    b.open(a.seal(open).unwrap()).unwrap();
+    let init = a.seal(open).unwrap();
+    let sid = match &init.packet {
+        Packet::Secure(SecurePacket { body: SecureBody::Init { session_id, .. }, .. }) => session_id.clone(),
+        _ => panic!("expected init"),
+    };
+    b.open(init).unwrap();
+    if let Some(ack) = b.seal_ack(&sid).unwrap() {
+        a.open(ack).unwrap();
+    }
     let mut seq = 0;
     for size in [64usize, 4096, 65536] {
         for secure in [false, true] {
@@ -46,7 +54,7 @@ fn secure_envelope_benchmark() {
                     let wire = encode(&if secure { a.seal(e).unwrap() } else { e }).unwrap();
                     wire_bytes += wire.len();
                     let decoded = EnvelopeDecoder::default().push(&wire).unwrap().pop().unwrap();
-                    let received = if secure { b.open(decoded).unwrap().0 } else { decoded };
+                    let received = if secure { b.open(decoded).unwrap().0.unwrap() } else { decoded };
                     assert!(matches!(received.packet, Packet::Stream(StreamPacket::Data { bytes:Some(bytes), .. }) if bytes.len()==size));
                 }
                 (start.elapsed().as_secs_f64(), wire_bytes as f64 / n as f64)

@@ -37,6 +37,7 @@ const REPLAY_WINDOW: u64 = 1024;
 const MAX_SEQUENCE: u64 = (1u64 << 53) - 1;
 const MAX_SESSION_PACKETS: u64 = 1u64 << 24;
 const MAX_SESSIONS_PER_GRANT: usize = 4;
+const MAX_PENDING_SESSIONS: usize = 32;
 const MAX_SEEN_SESSIONS: usize = 4096;
 const MAX_INITS_PER_GRANT: usize = 256;
 const DEFAULT_RENEWAL_RETRY_MS: u64 = 2_000;
@@ -295,6 +296,7 @@ struct SessionState {
     recv_iv: [u8; 12],
     send_aad_prefix: Vec<u8>,
     recv_aad_prefix: Vec<u8>,
+    confirmed: bool,
     sent_token: String,
     token_retry_at: u64,
     send_seq: u64,
@@ -319,7 +321,8 @@ struct CredentialState {
     token: String,
     peer_key: PublicKey,
     active_session: Option<SessionId>,
-    session_ids: VecDeque<SessionId>,
+    confirmed_sessions: VecDeque<SessionId>,
+    pending_sessions: VecDeque<SessionId>,
 }
 
 pub struct SecurePeer {
@@ -437,7 +440,8 @@ impl SecurePeer {
             token: token.into(),
             peer_key,
             active_session: None,
-            session_ids: VecDeque::new(),
+            confirmed_sessions: VecDeque::new(),
+            pending_sessions: VecDeque::new(),
         });
         self.tokens.insert(token.into(), id.clone());
         Ok((id, token_expires_at))
@@ -462,7 +466,8 @@ impl SecurePeer {
         self.credentials.retain(|_, s| {
             let keep = s.claims.expires_at > now && !self.revoked.contains_key(&s.claims.grant_id);
             if !keep {
-                dropped_sessions.extend(s.session_ids.iter().copied());
+                dropped_sessions.extend(s.confirmed_sessions.iter().copied());
+                dropped_sessions.extend(s.pending_sessions.iter().copied());
             }
             keep
         });
@@ -481,8 +486,35 @@ impl SecurePeer {
         }
     }
 
-    fn register_session(&mut self, grant_id: &str, sid: SessionId, session: SessionState, seen_expires_at: Option<u64>) {
+    fn register_pending_session(&mut self, grant_id: &str, sid: SessionId, session: SessionState) {
         self.sessions.insert(sid, session);
+        let Some(state) = self.credentials.get_mut(grant_id) else {
+            self.sessions.remove(&sid);
+            return;
+        };
+        state.pending_sessions.push_back(sid);
+        while state.pending_sessions.len() > MAX_PENDING_SESSIONS {
+            if let Some(evicted) = state.pending_sessions.pop_front() {
+                self.sessions.remove(&evicted);
+            }
+        }
+    }
+
+    fn confirm_session(
+        &mut self,
+        grant_id: &str,
+        sid: SessionId,
+        new_session: Option<SessionState>,
+        seen_expires_at: Option<u64>,
+    ) {
+        if let Some(mut session) = new_session {
+            session.confirmed = true;
+            self.sessions.insert(sid, session);
+        } else if let Some(session) = self.sessions.get_mut(&sid) {
+            session.confirmed = true;
+        } else {
+            return;
+        }
         let Some(state) = self.credentials.get_mut(grant_id) else {
             self.sessions.remove(&sid);
             return;
@@ -494,12 +526,15 @@ impl SecurePeer {
             });
             entry.expires_at = entry.expires_at.max(expires_at);
         }
-        state.session_ids.push_back(sid);
-        while state.session_ids.len() > MAX_SESSIONS_PER_GRANT {
-            if let Some(evicted) = state.session_ids.pop_front() {
-                self.sessions.remove(&evicted);
-                if state.active_session == Some(evicted) {
-                    state.active_session = None;
+        state.pending_sessions.retain(|id| *id != sid);
+        if !state.confirmed_sessions.contains(&sid) {
+            state.confirmed_sessions.push_back(sid);
+            while state.confirmed_sessions.len() > MAX_SESSIONS_PER_GRANT {
+                if let Some(evicted) = state.confirmed_sessions.pop_front() {
+                    self.sessions.remove(&evicted);
+                    if state.active_session == Some(evicted) {
+                        state.active_session = None;
+                    }
                 }
             }
         }
@@ -579,7 +614,7 @@ impl SecurePeer {
 
         let active_sid = self.credentials.get(&grant_id)
             .and_then(|s| s.active_session)
-            .filter(|sid| self.sessions.get(sid).is_some_and(|s| s.send_seq < self.max_session_packets));
+            .filter(|sid| self.sessions.get(sid).is_some_and(|s| s.confirmed && s.send_seq < self.max_session_packets));
 
         if let Some(sid) = active_sid {
             let now = now_epoch_ms();
@@ -647,12 +682,13 @@ impl SecurePeer {
             recv_iv,
             send_aad_prefix,
             recv_aad_prefix,
+            confirmed: false,
             sent_token: token,
             token_retry_at: 0,
             send_seq: 0,
             replay: ReplayWindow::default(),
         };
-        self.register_session(&grant_id, sid, session, None);
+        self.register_pending_session(&grant_id, sid, session);
         self.commit(&e, &grant_id, info);
         Ok(Envelope {
             source: Address { host: e.source.host, port: SECURE_PORT.into() },
@@ -669,7 +705,92 @@ impl SecurePeer {
         })
     }
 
-    pub fn open(&mut self, outer: Envelope) -> Result<(Envelope, VerifiedCredential), String> {
+    /// Emits an authenticated empty-envelope `SecureRecord` confirming a newly
+    /// opened `SecureInit` session so unidirectional streams enter `Record` mode
+    /// within 1 RTT.
+    pub fn seal_ack(&mut self, session_id: &[u8]) -> Result<Option<Envelope>, String> {
+        let Ok(sid): Result<SessionId, _> = session_id.try_into() else {
+            return Ok(None);
+        };
+        self.prune();
+        let (peer_host, grant_id) = {
+            let Some(session) = self.sessions.get(&sid) else { return Ok(None); };
+            if !session.confirmed || session.send_seq >= self.max_session_packets {
+                return Ok(None);
+            }
+            (session.peer_host.clone(), session.grant_id.clone())
+        };
+        let now = now_epoch_ms();
+        let Some(state) = self.credentials.get(&grant_id) else { return Ok(None); };
+        if state.claims.expires_at <= now || self.revoked.contains_key(&grant_id) {
+            return Ok(None);
+        }
+        let session = self.sessions.get_mut(&sid).ok_or("Missing active session.")?;
+        let sequence = session.send_seq + 1;
+        let mut ciphertext = SecureRecordPayload {
+            envelope: Vec::new(),
+            credential: String::new(),
+        }.encode_to_vec();
+        let aad = record_aad(&session.send_aad_prefix, sequence);
+        session.send_key
+            .seal_in_place_append_tag(compute_nonce(&session.send_iv, sequence), Aad::from(&aad), &mut ciphertext)
+            .map_err(|_| "Secure ack encryption failed.")?;
+        session.send_seq = sequence;
+        Ok(Some(Envelope {
+            source: Address { host: self.host.clone(), port: SECURE_PORT.into() },
+            dest: Address { host: peer_host, port: SECURE_PORT.into() },
+            packet: Packet::Secure(SecurePacket {
+                hops: 8,
+                body: SecureBody::Record {
+                    session_id: sid.to_vec(),
+                    sequence,
+                    ciphertext,
+                },
+            }),
+        }))
+    }
+
+    /// Cleans up an unconfirmed `Init` session or resets renewal retry state
+    /// when transport transmission fails after `seal()`.
+    pub fn rollback_send(&mut self, outer: &Envelope, inner: Option<&Envelope>) {
+        if let Packet::Secure(packet) = &outer.packet {
+            match &packet.body {
+                SecureBody::Init { session_id, .. } => {
+                    if let Ok(sid) = SessionId::try_from(session_id.as_slice()) {
+                        let remove = self.sessions.get(&sid)
+                            .is_some_and(|s| !s.confirmed && s.send_seq == 0);
+                        if remove {
+                            if let Some(session) = self.sessions.remove(&sid) {
+                                if let Some(state) = self.credentials.get_mut(&session.grant_id) {
+                                    state.pending_sessions.retain(|id| *id != sid);
+                                }
+                            }
+                        }
+                    }
+                }
+                SecureBody::Record { session_id, .. } => {
+                    if let Ok(sid) = SessionId::try_from(session_id.as_slice()) {
+                        if let Some(session) = self.sessions.get_mut(&sid) {
+                            if session.token_retry_at > 0 {
+                                session.token_retry_at = 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(inner) = inner {
+            if let Ok(info) = packet_info(inner) {
+                if info.initial {
+                    if let Some(key) = info.key {
+                        self.conversations.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn open(&mut self, outer: Envelope) -> Result<(Option<Envelope>, VerifiedCredential), String> {
         if outer.dest.host != self.host || outer.source.port != SECURE_PORT || outer.dest.port != SECURE_PORT {
             return Err("Secure packet is not addressed here.".into());
         }
@@ -718,6 +839,16 @@ impl SecurePeer {
                         }
                     }
                 }
+                if payload.envelope.is_empty() {
+                    let was_confirmed = self.sessions.get(&sid).is_some_and(|s| s.confirmed);
+                    if let Some(session) = self.sessions.get_mut(&sid) {
+                        session.replay.accept(sequence);
+                    }
+                    if !was_confirmed {
+                        self.confirm_session(&grant_id, sid, None, None);
+                    }
+                    return Ok((None, VerifiedCredential { id: grant_id, metadata: None }));
+                }
                 let mut decoder = EnvelopeDecoder::default();
                 let mut envelopes = decoder.push(&payload.envelope)?;
                 if envelopes.len() != 1 || !decoder.is_empty() {
@@ -729,15 +860,19 @@ impl SecurePeer {
                 }
                 let info = packet_info(&e)?;
                 self.validate(&e, &grant_id, &info)?;
+                let was_confirmed = self.sessions.get(&sid).is_some_and(|s| s.confirmed);
                 if let Some(session) = self.sessions.get_mut(&sid) {
                     session.replay.accept(sequence);
+                }
+                if !was_confirmed {
+                    self.confirm_session(&grant_id, sid, None, None);
                 }
                 self.commit(&e, &grant_id, info);
                 let metadata = match &e.packet {
                     Packet::Stream(StreamPacket::Open { .. }) => self.credentials[&grant_id].claims.metadata.clone(),
                     _ => None,
                 };
-                Ok((e, VerifiedCredential { id: grant_id, metadata }))
+                Ok((Some(e), VerifiedCredential { id: grant_id, metadata }))
             }
             SecureBody::Init { session_id, sender_key, encapsulated_key, ciphertext } => {
                 let sid: SessionId = session_id.try_into().map_err(|_| "Invalid secure session id.")?;
@@ -793,18 +928,19 @@ impl SecurePeer {
                     recv_iv,
                     send_aad_prefix,
                     recv_aad_prefix,
+                    confirmed: true,
                     sent_token: payload.credential,
                     token_retry_at: 0,
                     send_seq: 0,
                     replay: ReplayWindow::default(),
                 };
-                self.register_session(&grant_id, sid, session, Some(token_expires_at));
+                self.confirm_session(&grant_id, sid, Some(session), Some(token_expires_at));
                 self.commit(&e, &grant_id, info);
                 let metadata = match &e.packet {
                     Packet::Stream(StreamPacket::Open { .. }) => self.credentials[&grant_id].claims.metadata.clone(),
                     _ => None,
                 };
-                Ok((e, VerifiedCredential { id: grant_id, metadata }))
+                Ok((Some(e), VerifiedCredential { id: grant_id, metadata }))
             }
         }
     }
@@ -827,7 +963,7 @@ mod tests {
         let init_bytes = URL_SAFE_NO_PAD.decode(fixture["typescriptInitEnvelope"].as_str().unwrap()).unwrap();
         let mut decoded = EnvelopeDecoder::default().push(&init_bytes).unwrap();
         let (opened, _) = peer.open(decoded.remove(0)).unwrap();
-        assert!(matches!(opened.packet, Packet::Stream(StreamPacket::Open { id, name, message: Some(message) }) if
+        assert!(matches!(opened.unwrap().packet, Packet::Stream(StreamPacket::Open { id, name, message: Some(message) }) if
             id == "interop" && name == "pull" && message["artifactId"] == "fixture"));
 
         let reply = Envelope {
@@ -842,7 +978,7 @@ mod tests {
         let record_bytes = URL_SAFE_NO_PAD.decode(fixture["typescriptRecordEnvelope"].as_str().unwrap()).unwrap();
         let mut decoded_record = EnvelopeDecoder::default().push(&record_bytes).unwrap();
         let (opened_record, _) = peer.open(decoded_record.remove(0)).unwrap();
-        assert!(matches!(opened_record.packet, Packet::Stream(StreamPacket::Data { id, seq: 1, bytes: Some(bytes), .. }) if
+        assert!(matches!(opened_record.unwrap().packet, Packet::Stream(StreamPacket::Data { id, seq: 1, bytes: Some(bytes), .. }) if
             id == "interop" && bytes == vec![9, 8, 7]));
     }
 
@@ -884,7 +1020,7 @@ mod tests {
         let encoded = encode(&outer).unwrap();
         let decoded = EnvelopeDecoder::default().push(&encoded).unwrap().pop().unwrap();
         let (opened, credential) = b.open(decoded).unwrap();
-        assert_eq!(opened.source, addr("a"));
+        assert_eq!(opened.unwrap().source, addr("a"));
         assert_eq!(credential.metadata.unwrap()["terminalScope"], claims["metadata"]["terminalScope"]);
 
         // Renew on sender only: next symmetric record propagates the renewed lease seamlessly.
@@ -909,9 +1045,9 @@ mod tests {
                 id: "s".into(), seq: 2, message: None, bytes: Some(vec![4, 5, 6]),
             }) }).unwrap();
         let (opened_r2, _) = a.open(r2.clone()).unwrap();
-        assert!(matches!(opened_r2.packet, Packet::Stream(StreamPacket::Data { bytes: Some(bytes), .. }) if bytes == vec![4, 5, 6]));
+        assert!(matches!(opened_r2.unwrap().packet, Packet::Stream(StreamPacket::Data { bytes: Some(bytes), .. }) if bytes == vec![4, 5, 6]));
         let (opened_r1, _) = a.open(r1.clone()).unwrap();
-        assert!(matches!(opened_r1.packet, Packet::Stream(StreamPacket::Data { bytes: Some(bytes), .. }) if bytes == vec![0, 1, 255]));
+        assert!(matches!(opened_r1.unwrap().packet, Packet::Stream(StreamPacket::Data { bytes: Some(bytes), .. }) if bytes == vec![0, 1, 255]));
         assert!(a.open(r1).is_err());
         assert!(a.open(r2).is_err());
 
@@ -1040,6 +1176,68 @@ mod tests {
         }).unwrap();
         assert!(matches!(init3.packet, Packet::Secure(SecurePacket { body: SecureBody::Init { .. }, .. })));
         assert!(d.open(init3).unwrap_err().contains("Too many"));
+    }
+
+    #[test]
+    fn secure_peer_avoids_init_blackhole_confirms_via_ack_and_rolls_back() {
+        let rng = SystemRandom::new();
+        let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let signer = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, doc.as_ref(), &rng).unwrap();
+        let authority = URL_SAFE_NO_PAD.encode(signer.public_key().as_ref());
+        let issue = |claims: &Value| {
+            let signed = format!("{}.{}", URL_SAFE_NO_PAD.encode(HEADER),
+                URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims).unwrap()));
+            let signature = signer.sign(&rng, signed.as_bytes()).unwrap();
+            format!("{}.{}", signed, URL_SAFE_NO_PAD.encode(signature.as_ref()))
+        };
+
+        let mut a = SecurePeer::new("a".into());
+        let mut b = SecurePeer::new("b".into());
+        a.set_authority(&authority).unwrap();
+        b.set_authority(&authority).unwrap();
+        let claims = json!({
+            "grantId": "g-rel", "initiatorHost": "a", "targetHost": "b",
+            "initiatorKey": a.public_key(), "targetKey": b.public_key(),
+            "allowedPorts": ["artifact"], "expiresAt": now_epoch_ms() + 60_000
+        });
+        let tok = issue(&claims);
+        a.install(&tok).unwrap();
+        b.install(&tok).unwrap();
+        let req = |id: &str| Envelope {
+            source: Address { host: "a".into(), port: "artifact".into() },
+            dest: Address { host: "b".into(), port: "artifact".into() },
+            packet: Packet::Rpc(RpcPacket::Request { id: id.into(), method: "artifact.stat".into(), message: None }),
+        };
+
+        // 1. Rollback cleans up failed Init and initial conversation key.
+        let r_fail = req("r-fail");
+        let failed = a.seal(r_fail.clone()).unwrap();
+        a.rollback_send(&failed, Some(&r_fail));
+        let lost = a.seal(r_fail).unwrap();
+        assert!(matches!(lost.packet, Packet::Secure(SecurePacket { body: SecureBody::Init { .. }, .. })));
+
+        // 2. Even if `lost` is dropped on the wire, subsequent pipelined packets
+        // emit self-contained Inits (never doomed Records).
+        let r2 = a.seal(req("r-2")).unwrap();
+        let r3 = a.seal(req("r-3")).unwrap();
+        let r2_sid = match &r2.packet {
+            Packet::Secure(SecurePacket { body: SecureBody::Init { session_id, .. }, .. }) => session_id.clone(),
+            _ => panic!("expected init"),
+        };
+        assert!(matches!(r3.packet, Packet::Secure(SecurePacket { body: SecureBody::Init { .. }, .. })));
+
+        // 3. Out-of-order delivery before confirmation opens cleanly.
+        assert!(b.open(r3).unwrap().0.is_some());
+        assert!(b.open(r2).unwrap().0.is_some());
+
+        // 4. Empty-envelope Ack confirms session into Record mode without app reply.
+        let ack = b.seal_ack(&r2_sid).unwrap().expect("ack");
+        assert!(a.open(ack.clone()).unwrap().0.is_none());
+        assert!(a.open(ack).is_err());
+
+        let r4 = a.seal(req("r-4")).unwrap();
+        assert!(matches!(&r4.packet, Packet::Secure(SecurePacket { body: SecureBody::Record { session_id, .. }, .. }) if *session_id == r2_sid));
+        assert!(b.open(r4).unwrap().0.is_some());
     }
 }
 

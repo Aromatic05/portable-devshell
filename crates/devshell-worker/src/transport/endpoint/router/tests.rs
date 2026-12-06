@@ -173,7 +173,8 @@ fn gateway_rpc_reply_resolves_endpoint_router_pending_call() {
     let ctx_for_reply = ctx.clone();
     let responder = thread::spawn(move || {
         let req = gw_rx.recv_timeout(Duration::from_secs(5)).expect("gateway req");
-        let (req, _) = remote.open_secure(req).unwrap();
+        let (req, _, _) = remote.open_secure(req).unwrap();
+        let req = req.expect("inner rpc request");
         let req_id = match req.packet {
             Packet::Rpc(RpcPacket::Request { id, .. }) => id,
             other => panic!("expected RPC request, got {other:?}"),
@@ -183,7 +184,8 @@ fn gateway_rpc_reply_resolves_endpoint_router_pending_call() {
             source: req.dest, dest: req.source,
             packet: Packet::Rpc(RpcPacket::Reply { id: req_id, message: Some(json!({ "via": "gateway-ok" })) }),
         }).unwrap();
-        let (reply, _) = ctx_for_reply.peer_router.open_secure(reply).unwrap();
+        let (reply, _, _) = ctx_for_reply.peer_router.open_secure(reply).unwrap();
+        let reply = reply.expect("inner rpc reply");
         let Packet::Rpc(packet) = reply.packet else { panic!("expected RPC reply"); };
         dispatch_rpc(reply.source, reply.dest, packet, &events_tx, &ctx_for_reply, gateway_link_id, None)
             .expect("dispatch gateway reply");
@@ -586,7 +588,8 @@ fn rpc_reply_enforces_source_host_and_port_binding() {
     let outbound = gw_rx
         .recv_timeout(Duration::from_secs(2))
         .expect("outbound rpc request");
-    let (outbound, _) = remote.open_secure(outbound).unwrap();
+    let (outbound, _, _) = remote.open_secure(outbound).unwrap();
+    let outbound = outbound.expect("inner rpc request");
     let req_id = match outbound.packet {
         Packet::Rpc(RpcPacket::Request { id, .. }) => id,
         other => panic!("expected Rpc Request, got {other:?}"),

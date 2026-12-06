@@ -151,20 +151,23 @@ impl PeerStreamHandle {
                 self.dest_port
             ));
         }
+        let plain = Envelope {
+            source: Address {
+                host: self.router.local_host.clone(),
+                port: self.dest_port.clone(),
+            },
+            dest: Address {
+                host: self.dest_host.clone(),
+                port: self.dest_port.clone(),
+            },
+            packet: Packet::Stream(packet),
+        };
+        let protected = self.router.protect(plain.clone())?;
         self.outbound
-            .send(self.router.protect(Envelope {
-                source: Address {
-                    host: self.router.local_host.clone(),
-                    port: self.dest_port.clone(),
-                },
-                dest: Address {
-                    host: self.dest_host.clone(),
-                    port: self.dest_port.clone(),
-                },
-                packet: Packet::Stream(packet),
-            })?)
+            .send(protected.clone())
             .map(|()| self.route_target.clone())
             .map_err(|_| {
+                self.router.rollback_send(&protected, Some(&plain));
                 format!(
                     "Pinned {} link for stream {} to {}:{} closed.",
                     self.route_target.as_label(),
@@ -311,11 +314,30 @@ impl EndpointRouter {
         self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.seal(envelope)
     }
 
-    pub(super) fn open_secure(&self, envelope: Envelope) -> Result<(Envelope, VerifiedCredential), String> {
+    pub(super) fn rollback_send(&self, outer: &Envelope, inner: Option<&Envelope>) {
+        if let Ok(mut secure) = self.secure.lock() {
+            secure.rollback_send(outer, inner);
+        }
+    }
+
+    pub(super) fn open_secure(&self, envelope: Envelope) -> Result<(Option<Envelope>, Option<Envelope>, VerifiedCredential), String> {
         if envelope.source.host == self.management_host || envelope.source.host == self.local_host {
             return Err("Reserved management identity cannot be a secure peer.".into());
         }
-        self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.open(envelope)
+        let init_sid = match &envelope.packet {
+            Packet::Secure(packet) => match &packet.body {
+                crate::transport::packet::SecureBody::Init { session_id, .. } => Some(session_id.clone()),
+                crate::transport::packet::SecureBody::Record { .. } => None,
+            },
+            _ => None,
+        };
+        let mut secure = self.secure.lock().map_err(|_| "Secure peer state poisoned.")?;
+        let (inner, credential) = secure.open(envelope)?;
+        let ack = match init_sid {
+            Some(sid) => secure.seal_ack(&sid).ok().flatten(),
+            None => None,
+        };
+        Ok((inner, ack, credential))
     }
 
     pub(super) fn next_secure_poll(&self) -> Option<Duration> {
@@ -709,19 +731,22 @@ impl EndpointRouter {
             return Ok((RouteTarget::Local, None));
         }
 
-        let envelope = self.protect(envelope)?;
+        let plain = envelope;
+        let already_secure = matches!(plain.packet, Packet::Secure(_));
         let now = now_epoch_ms();
         let (expired, peer_candidate, gw_candidate) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let mut expired = None;
-            let peer_candidate = match state.peers.get(&envelope.dest.host) {
+            let will_be_secure = already_secure
+                || (plain.dest.host != self.management_host && plain.dest.host != self.local_host
+                    && !is_peer_liveness_ping(&plain));
+            let peer_candidate = match state.peers.get(&plain.dest.host) {
                 Some(slot) if slot.scope.is_expired(now) => {
-                    expired = state.peers.remove(&envelope.dest.host);
+                    expired = state.peers.remove(&plain.dest.host);
                     None
                 }
                 Some(slot)
-                    if Some(slot.link.id) != incoming && (matches!(envelope.packet, Packet::Secure(_))
-                        || is_peer_liveness_ping(&envelope)) =>
+                    if Some(slot.link.id) != incoming && (will_be_secure || is_peer_liveness_ping(&plain)) =>
                 {
                     Some((
                         slot.link.id,
@@ -743,6 +768,13 @@ impl EndpointRouter {
             (expired.link.close)();
             self.fail_link_dependents(expired.link.id, "Direct peer grant expired.");
         }
+        if peer_candidate.is_none() && gw_candidate.is_none() {
+            return Err(format!(
+                "No route for {}:{}.",
+                plain.dest.host, plain.dest.port
+            ));
+        }
+        let envelope = self.protect(plain.clone())?;
         if let Some((link_id, grant_id, tx)) = peer_candidate {
             if send(link_id, &tx, &envelope) {
                 return Ok((RouteTarget::Peer { grant_id }, Some((link_id, tx))));
@@ -754,10 +786,13 @@ impl EndpointRouter {
                 return Ok((RouteTarget::Gateway, Some((link_id, tx))));
             }
         }
+        if !already_secure && matches!(envelope.packet, Packet::Secure(_)) {
+            self.rollback_send(&envelope, Some(&plain));
+        }
 
         Err(format!(
             "No route for {}:{}.",
-            envelope.dest.host, envelope.dest.port
+            plain.dest.host, plain.dest.port
         ))
     }
 

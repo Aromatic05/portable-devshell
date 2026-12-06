@@ -10,10 +10,17 @@ business envelopes. Each grant establishes a bidirectional symmetric session
 once (and on rekey after $2^{24}$ packets per direction) using RFC 9180 HPKE
 Auth (`DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `AES-256-GCM`) and exports
 directional `AES-256-GCM` traffic keys and base IVs via `Context.Export`
-(RFC 9180 §5.3). Steady-state envelopes use compact `SecureRecord` frames with
-explicit per-direction sequence numbers, `base_iv XOR seq` nonces, and a
-1024-packet sliding replay window. Renewed leases propagate in-band on the next
-encrypted record without dropping active streams.
+(RFC 9180 §5.3) with canonical big-endian length-prefixed binary AAD/info
+contexts. A newly initiated session remains pending until the peer proves
+receipt via an authenticated `SecureRecord` (either an application reply or an
+immediate empty-envelope Session Ack emitted on opening `SecureInit`), preventing
+`SecureInit` loss blackholes and `Record`-before-`Init` drops; failed transport
+sends roll back unconfirmed `Init` state. Steady-state envelopes use compact
+`SecureRecord` frames with explicit per-direction sequence numbers,
+`base_iv XOR seq` nonces, a 1024-packet sliding replay window, and bounded
+per-grant/global `Init` replay caches. Renewed leases propagate in-band on the
+next encrypted record (with bounded retry until confirmed) without dropping
+active streams.
 
 Revocation, expiry and trust-epoch changes invalidate the affected logical
 operations and tear down their session keys without indiscriminately closing

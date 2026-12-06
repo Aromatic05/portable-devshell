@@ -24,6 +24,7 @@ const MAX_CREDENTIAL_BYTES = 16 * 1024;
 const REPLAY_WINDOW = 1024;
 const MAX_SESSION_PACKETS = 1 << 24;
 const MAX_SESSIONS_PER_GRANT = 4;
+const MAX_PENDING_SESSIONS = 32;
 const MAX_SEEN_SESSIONS = 4096;
 const MAX_INITS_PER_GRANT = 256;
 const DEFAULT_RENEWAL_RETRY_MS = 2_000;
@@ -254,6 +255,7 @@ interface SessionState {
     readonly recvIv: Uint8Array;
     readonly sendAadPrefix: Uint8Array;
     readonly recvAadPrefix: Uint8Array;
+    confirmed: boolean;
     sentToken: string;
     tokenRetryAt: number;
     sendSeq: number;
@@ -271,7 +273,8 @@ interface CredentialState {
     token: string;
     readonly peerKey: CryptoKey;
     activeSession?: string;
-    readonly sessionIds: string[];
+    readonly confirmedSessions: string[];
+    readonly pendingSessions: string[];
 }
 
 async function deriveSessionKeys(
@@ -451,7 +454,8 @@ export class SecurePeer {
         for (const [id, state] of this.#credentials) {
             if (state.claims.expiresAt <= now || this.#revoked.has(id)) {
                 this.#tokens.delete(state.token);
-                for (const idKey of state.sessionIds) this.#removeSession(idKey);
+                for (const idKey of state.confirmedSessions) this.#removeSession(idKey);
+                for (const idKey of state.pendingSessions) this.#removeSession(idKey);
                 this.#credentials.delete(id);
             }
         }
@@ -466,7 +470,18 @@ export class SecurePeer {
         this.#scheduleExpiry();
     }
 
-    #registerSession(state: CredentialState, session: SessionState, seenExpiresAt?: number): void {
+    #registerPendingSession(state: CredentialState, session: SessionState): void {
+        this.#sessions.set(session.idKey, session);
+        state.pendingSessions.push(session.idKey);
+        while (state.pendingSessions.length > MAX_PENDING_SESSIONS) {
+            const evicted = state.pendingSessions.shift()!;
+            this.#removeSession(evicted);
+        }
+        this.#scheduleExpiry();
+    }
+
+    #confirmSession(state: CredentialState, session: SessionState, seenExpiresAt?: number): void {
+        session.confirmed = true;
         this.#sessions.set(session.idKey, session);
         if (seenExpiresAt !== undefined) {
             const prior = this.#seenSessions.get(session.idKey);
@@ -475,11 +490,15 @@ export class SecurePeer {
                 expiresAt: Math.max(prior?.expiresAt ?? 0, seenExpiresAt),
             });
         }
-        state.sessionIds.push(session.idKey);
-        while (state.sessionIds.length > MAX_SESSIONS_PER_GRANT) {
-            const evicted = state.sessionIds.shift()!;
-            this.#removeSession(evicted);
-            if (state.activeSession === evicted) state.activeSession = undefined;
+        const pendingIndex = state.pendingSessions.indexOf(session.idKey);
+        if (pendingIndex >= 0) state.pendingSessions.splice(pendingIndex, 1);
+        if (!state.confirmedSessions.includes(session.idKey)) {
+            state.confirmedSessions.push(session.idKey);
+            while (state.confirmedSessions.length > MAX_SESSIONS_PER_GRANT) {
+                const evicted = state.confirmedSessions.shift()!;
+                this.#removeSession(evicted);
+                if (state.activeSession === evicted) state.activeSession = undefined;
+            }
         }
         state.activeSession = session.idKey;
         this.#scheduleExpiry();
@@ -516,7 +535,8 @@ export class SecurePeer {
             previousExpiresAt: 0,
             token,
             peerKey: key,
-            sessionIds: [],
+            confirmedSessions: [],
+            pendingSessions: [],
         };
         this.#credentials.set(c.grantId, state);
         this.#tokens.set(token, state);
@@ -587,7 +607,7 @@ export class SecurePeer {
         this.#validate(envelope, state, info);
 
         const active = state.activeSession ? this.#sessions.get(state.activeSession) : undefined;
-        if (active && active.sendSeq < this.#maxSessionPackets) {
+        if (active && active.confirmed && active.sendSeq < this.#maxSessionPackets) {
             const now = Date.now();
             const sequence = active.sendSeq + 1;
             const shouldAttachToken = active.sentToken !== state.token ||
@@ -644,12 +664,13 @@ export class SecurePeer {
             ...keys,
             sendAadPrefix: taggedContext(RECORD_AAD_DOMAIN, envelope.source.host, envelope.dest.host, sessionId),
             recvAadPrefix: taggedContext(RECORD_AAD_DOMAIN, envelope.dest.host, envelope.source.host, sessionId),
+            confirmed: false,
             sentToken: state.token,
             tokenRetryAt: 0,
             sendSeq: 0,
             replay: new ReplayWindow(),
         };
-        this.#registerSession(state, session);
+        this.#registerPendingSession(state, session);
         this.#commit(envelope, state, info, invalidate);
         return {
             source: { host: envelope.source.host, port: SECURE_PORT },
@@ -666,11 +687,86 @@ export class SecurePeer {
         };
     }
 
-    open(outer: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope> {
+    /**
+     * Emits an authenticated empty-envelope `SecureRecord` to confirm a newly
+     * opened `SecureInit` session immediately, allowing unidirectional streams
+     * to transition into symmetric `Record` mode within 1 RTT.
+     */
+    sealAck(sessionId: Uint8Array): Promise<Envelope | undefined> {
+        return this.#run(async () => {
+            if (sessionId.byteLength !== SESSION_ID_BYTES) return undefined;
+            this.#prune();
+            const session = this.#sessions.get(toBase64Url(sessionId));
+            if (!session || !session.confirmed || session.sendSeq >= this.#maxSessionPackets)
+                return undefined;
+            const state = this.#credentials.get(session.grantId);
+            if (!state || state.claims.expiresAt <= Date.now() || this.#revoked.has(session.grantId))
+                return undefined;
+            const sequence = session.sendSeq + 1;
+            const plaintext = asBufferSource(encodeSecureRecordPayload(undefined));
+            const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
+                {
+                    name: "AES-GCM",
+                    iv: computeNonce(session.sendIv, sequence),
+                    additionalData: recordAad(session.sendAadPrefix, sequence),
+                },
+                session.sendKey,
+                plaintext,
+            ));
+            session.sendSeq = sequence;
+            return {
+                source: { host: this.#host, port: SECURE_PORT },
+                dest: { host: session.peerHost, port: SECURE_PORT },
+                packet: {
+                    protocol: "secure",
+                    kind: "record",
+                    sessionId: session.id.slice(),
+                    sequence,
+                    ciphertext,
+                    hops: 8,
+                } satisfies SecurePacket,
+            };
+        });
+    }
+
+    /**
+     * Cleans up an unconfirmed `Init` session or resets renewal retry state
+     * when transport transmission fails after `seal()`.
+     */
+    rollbackSend(outer: Envelope, inner?: Envelope): Promise<void> {
+        return this.#run(async () => {
+            if (!isSecurePacket(outer.packet) || outer.packet.sessionId.byteLength !== SESSION_ID_BYTES)
+                return;
+            const idKey = toBase64Url(outer.packet.sessionId);
+            const session = this.#sessions.get(idKey);
+            if (session) {
+                if (outer.packet.kind === "init" && !session.confirmed && session.sendSeq === 0) {
+                    const state = this.#credentials.get(session.grantId);
+                    if (state) {
+                        const idx = state.pendingSessions.indexOf(idKey);
+                        if (idx >= 0) state.pendingSessions.splice(idx, 1);
+                    }
+                    this.#removeSession(idKey);
+                } else if (outer.packet.kind === "record" && session.tokenRetryAt > 0) {
+                    session.tokenRetryAt = 1;
+                }
+            }
+            if (inner !== undefined) {
+                try {
+                    const info = packetInfo(inner);
+                    if (info.initial && info.key) this.#conversations.delete(info.key);
+                } catch {
+                    // Ignore malformed inner envelope on rollback.
+                }
+            }
+        });
+    }
+
+    open(outer: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope | undefined> {
         return this.#run(() => this.#open(outer, invalidate));
     }
 
-    async #open(outer: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope> {
+    async #open(outer: Envelope, invalidate?: (envelope: Envelope) => void): Promise<Envelope | undefined> {
         if (outer.dest.host !== this.#host || outer.source.port !== SECURE_PORT ||
             outer.dest.port !== SECURE_PORT || !isSecurePacket(outer.packet))
             throw new Error("Secure packet is not addressed here.");
@@ -712,11 +808,19 @@ export class SecurePeer {
                 // Peer accepted our traffic after the prior lease expired, proving it holds the renewed lease.
                 session.tokenRetryAt = 0;
             }
+            if (envelope === undefined) {
+                // Authenticated empty-envelope Session Ack: confirms receipt of
+                // our SecureInit without delivering an application packet.
+                session.replay.accept(packet.sequence);
+                if (!session.confirmed) this.#confirmSession(state, session);
+                return undefined;
+            }
             if (envelope.source.host !== outer.source.host || envelope.dest.host !== this.#host)
                 throw new Error("Secure envelope address mismatch.");
             const info = packetInfo(envelope);
             this.#validate(envelope, state, info);
             session.replay.accept(packet.sequence);
+            if (!session.confirmed) this.#confirmSession(state, session);
             this.#commit(envelope, state, info, invalidate);
             return envelope;
         }
@@ -757,12 +861,13 @@ export class SecurePeer {
             ...keys,
             sendAadPrefix: taggedContext(RECORD_AAD_DOMAIN, this.#host, outer.source.host, packet.sessionId),
             recvAadPrefix: taggedContext(RECORD_AAD_DOMAIN, outer.source.host, this.#host, packet.sessionId),
+            confirmed: true,
             sentToken: token,
             tokenRetryAt: 0,
             sendSeq: 0,
             replay: new ReplayWindow(),
         };
-        this.#registerSession(state, session, tokenExpiresAt);
+        this.#confirmSession(state, session, tokenExpiresAt);
         this.#commit(envelope, state, info, invalidate);
         return envelope;
     }

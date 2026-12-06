@@ -291,11 +291,24 @@ export class Route {
     }
 
     async sendVia(codec: EnvelopeCodec, envelope: Envelope): Promise<void> {
-        const protectedEnvelope = await this.#protect(envelope, this.#acceptedChannels.get(codec));
+        const channel = this.#acceptedChannels.get(codec);
+        if (channel?.closed) throw new Error("Channel is closed.");
+        const protectedEnvelope = await this.#protect(envelope, channel);
         if (this.#peerScopes.has(codec) && !isSecurePacket(protectedEnvelope.packet) &&
-            !isPeerLivenessPing(protectedEnvelope))
+            !isPeerLivenessPing(protectedEnvelope)) {
+            if (protectedEnvelope !== envelope) {
+                void this.#secure?.rollbackSend(protectedEnvelope, envelope);
+            }
             throw new Error("Verified peer links require a secure Envelope.");
-        await codec.send(protectedEnvelope);
+        }
+        try {
+            await codec.send(protectedEnvelope);
+        } catch (error) {
+            if (protectedEnvelope !== envelope) {
+                await this.#secure?.rollbackSend(protectedEnvelope, envelope);
+            }
+            throw error;
+        }
     }
 
     directFor(dest: Address): { codec: EnvelopeCodec; channel: Channel } | undefined {
@@ -702,14 +715,33 @@ export class Route {
     }
 
     async send(source: Address, dest: Address, packet: Packet): Promise<void> {
-        return this.#dispatch(await this.#protect({ source, dest, packet }));
+        if (dest.host !== "*" && !this.canReach(dest)) {
+            throw new Error(`No route for ${dest.host}:${dest.port}.`);
+        }
+        const plain: Envelope = { source, dest, packet };
+        const protectedEnvelope = await this.#protect(plain);
+        try {
+            await this.#dispatch(protectedEnvelope);
+        } catch (error) {
+            if (protectedEnvelope !== plain) {
+                await this.#secure?.rollbackSend(protectedEnvelope, plain);
+            }
+            throw error;
+        }
     }
 
     async #receiveSecure(envelope: Envelope, channel?: Channel): Promise<void> {
         if (!this.#secure) return;
-        let inner: Envelope;
+        let inner: Envelope | undefined;
         try { inner = await this.#secure.open(envelope, failed => this.#invalidate(failed, channel)); }
         catch { return; }
+        if (isSecurePacket(envelope.packet) && envelope.packet.kind === "init") {
+            const ack = await this.#secure.sealAck(envelope.packet.sessionId).catch(() => undefined);
+            if (ack !== undefined) {
+                void this.#dispatch(ack).catch(() => undefined);
+            }
+        }
+        if (inner === undefined) return;
         this.#secureHosts.add(inner.source.host);
         await this.#ports.get(inner.dest.host)?.get(inner.dest.port)
             ?.receive(inner.packet, inner.source, inner.dest, channel);

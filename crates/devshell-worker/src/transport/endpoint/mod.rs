@@ -407,7 +407,15 @@ fn dispatch_inbound(
             return Ok(());
         }
         match context.peer_router.open_secure(envelope) {
-            Ok((envelope, credential)) => (envelope, Some(credential)),
+            Ok((inner, ack, credential)) => {
+                if let Some(ack) = ack {
+                    let _ = events.send(EndpointEvent::Outbound(ack));
+                }
+                match inner {
+                    Some(envelope) => (envelope, Some(credential)),
+                    None => return Ok(()),
+                }
+            }
             Err(_) => return Ok(()), // Unauthenticated traffic cannot tear down a transit link.
         }
     } else {

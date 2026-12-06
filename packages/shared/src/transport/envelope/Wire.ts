@@ -69,14 +69,16 @@ export function decodeSecureInitPayload(bytes: Uint8Array): { credential: string
     return { credential: requiredString(credential, "Credential"), envelope: decoded.envelope };
 }
 
-export function encodeSecureRecordPayload(envelope: Envelope, credential?: string): Uint8Array {
-    const writer = protobuf.Writer.create().uint32(10).bytes(encodeWireEnvelope(envelope));
+export function encodeSecureRecordPayload(envelope?: Envelope, credential?: string): Uint8Array {
+    const writer = protobuf.Writer.create();
+    if (envelope !== undefined)
+        writer.uint32(10).bytes(encodeWireEnvelope(envelope));
     if (credential !== undefined && credential.length > 0)
         writer.uint32(18).string(credential);
     return writer.finish();
 }
 
-export function decodeSecureRecordPayload(bytes: Uint8Array): { envelope: Envelope; credential?: string } {
+export function decodeSecureRecordPayload(bytes: Uint8Array): { envelope?: Envelope; credential?: string } {
     const reader = protobuf.Reader.create(bytes);
     let envelopeBytes: Uint8Array | undefined, credential: string | undefined;
     while (reader.pos < reader.len) {
@@ -87,12 +89,17 @@ export function decodeSecureRecordPayload(bytes: Uint8Array): { envelope: Envelo
             default: reader.skipType(tag & 7);
         }
     }
-    const decoded = envelopeBytes && decodeWireEnvelope(envelopeBytes);
-    if (!decoded || decoded.bytesRead !== envelopeBytes!.length)
-        throw new Error("Invalid secure record payload envelope.");
-    return credential !== undefined && credential.length > 0
-        ? { envelope: decoded.envelope, credential }
-        : { envelope: decoded.envelope };
+    let envelope: Envelope | undefined;
+    if (envelopeBytes !== undefined && envelopeBytes.length > 0) {
+        const decoded = decodeWireEnvelope(envelopeBytes);
+        if (!decoded || decoded.bytesRead !== envelopeBytes.length)
+            throw new Error("Invalid secure record payload envelope.");
+        envelope = decoded.envelope;
+    }
+    return {
+        ...(envelope === undefined ? {} : { envelope }),
+        ...(credential !== undefined && credential.length > 0 ? { credential } : {}),
+    };
 }
 
 const decoder = new TextDecoder("utf-8", { fatal: true });

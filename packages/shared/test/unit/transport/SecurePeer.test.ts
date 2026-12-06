@@ -272,3 +272,65 @@ test("secure peer bounds accepted Init count and retries dropped renewedToken re
     await assert.rejects(b.open(init3), /Too many/);
     a.reset(); b.reset(); a2.reset(); b2.reset();
 });
+
+test("secure peer avoids Init blackholes, handles pre-confirmation pipelining, confirms via Ack, and rolls back failed sends", async () => {
+    const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwk = key.publicKey.export({ format: "jwk" });
+    const authorityKey = Buffer.concat([Buffer.of(4), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]).toString("base64url");
+    const issue = (claims: PeerCredential) => {
+        const signed = CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        return { authorityKey, credential: signed + "." + sign("sha256", Buffer.from(signed), {
+            key: key.privateKey, dsaEncoding: "ieee-p1363",
+        }).toString("base64url") };
+    };
+
+    const a = new SecurePeer("a");
+    const b = new SecurePeer("b");
+    const claims: PeerCredential = {
+        grantId: "g-reliable", initiatorHost: "a", targetHost: "b",
+        initiatorKey: await a.publicKey(), targetKey: await b.publicKey(),
+        allowedPorts: ["artifact"], expiresAt: Date.now() + 60_000,
+    };
+    const cred = issue(claims);
+    await a.install(cred);
+    await b.install(cred);
+
+    const req = (id: string): Envelope => ({
+        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        packet: { protocol: "rpc", type: "request", id, method: "artifact.stat" },
+    });
+
+    // 1. Send failure rolls back unconfirmed Init and initial conversation key.
+    const failed = await a.seal(req("r-fail"));
+    assert.ok(isSecurePacket(failed.packet) && failed.packet.kind === "init");
+    await a.rollbackSend(failed, req("r-fail"));
+    // Re-sealing the same request id succeeds after rollback.
+    const lost = await a.seal(req("r-fail"));
+    assert.ok(isSecurePacket(lost.packet) && lost.packet.kind === "init");
+
+    // 2. Simulate `lost` SecureInit dropped on the wire: next pipelined request
+    // MUST still emit a self-contained SecureInit (never a doomed Record).
+    const r2 = await a.seal(req("r-2"));
+    const r3 = await a.seal(req("r-3"));
+    assert.ok(isSecurePacket(r2.packet) && r2.packet.kind === "init");
+    assert.ok(isSecurePacket(r3.packet) && r3.packet.kind === "init");
+
+    // 3. Deliver r3 BEFORE r2 (out-of-order across paths): both open cleanly!
+    assert.deepEqual(await b.open(r3), req("r-3"));
+    assert.deepEqual(await b.open(r2), req("r-2"));
+
+    // 4. Unidirectional confirmation via authenticated empty-envelope Ack:
+    // without any application reply, Ack promotes the session to Record mode.
+    const ack = await b.sealAck(r2.packet.sessionId);
+    assert.ok(ack !== undefined && isSecurePacket(ack.packet) && ack.packet.kind === "record");
+    assert.equal(await a.open(ack), undefined);
+    // Replaying the Ack is rejected.
+    await assert.rejects(a.open(ack), /Replayed/);
+
+    // Subsequent requests now use symmetric AES-256-GCM Records!
+    const r4 = await a.seal(req("r-4"));
+    assert.ok(isSecurePacket(r4.packet) && r4.packet.kind === "record");
+    assert.deepEqual(r4.packet.sessionId, r2.packet.sessionId);
+    assert.deepEqual(await b.open(r4), req("r-4"));
+    a.reset(); b.reset();
+});
