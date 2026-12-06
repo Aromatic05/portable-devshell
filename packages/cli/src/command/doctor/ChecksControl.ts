@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { accessSync, constants as fsConstants, statSync } from "node:fs";
+import { delimiter, join } from "node:path";
 
 import type {
     AuthStatus,
@@ -434,12 +435,33 @@ function buildExtensionChecks(
 }
 
 function isCommandAvailable(command: string): boolean {
-    const probe = spawnSync(
-        process.platform === "win32" ? "where" : "which",
-        [command],
-        { encoding: "utf8", timeout: 2000 },
-    );
-    return probe.error === undefined && probe.status === 0;
+    const pathVar = process.env.PATH ?? "";
+    const extensions =
+        process.platform === "win32"
+            ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM")
+                  .split(";")
+                  .filter((ext) => ext.length > 0)
+            : [""];
+    for (const dir of pathVar.split(delimiter)) {
+        if (dir.length === 0) continue;
+        for (const ext of extensions) {
+            const candidate = join(dir, `${command}${ext}`);
+            try {
+                const info = statSync(candidate);
+                if (!info.isFile()) continue;
+                accessSync(
+                    candidate,
+                    process.platform === "win32"
+                        ? fsConstants.F_OK
+                        : fsConstants.X_OK,
+                );
+                return true;
+            } catch {
+                // Try next PATH entry.
+            }
+        }
+    }
+    return false;
 }
 
 function isLoopbackUrl(raw: string): boolean {

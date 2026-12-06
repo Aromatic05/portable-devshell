@@ -17,6 +17,7 @@ import {
 const MIN_NODE_VERSION = [24, 12, 0] as const;
 const MAX_UNIX_SOCKET_PATH_BYTES = 100;
 const ORPHAN_WORKER_DIR_PATTERN = /^devshell-worker-[0-9a-f]{16}$/u;
+const DEFAULT_ORPHAN_MIN_AGE_MS = 60_000;
 
 export interface HostCheckOptions {
     appVersion: string;
@@ -122,8 +123,13 @@ export async function resolveWorkerBinaryPath(
     }
     const exeName =
         process.platform === "win32" ? "devshell-worker.exe" : "devshell-worker";
-    const home = homeDirectory ?? homedir();
-    candidates.push(join(home, ".devshell", "bin", exeName));
+    const configuredDevshellHome =
+        homeDirectory === undefined &&
+        process.env.PORTABLE_DEVSHELL_HOME !== undefined &&
+        process.env.PORTABLE_DEVSHELL_HOME.length > 0
+            ? process.env.PORTABLE_DEVSHELL_HOME
+            : join(homeDirectory ?? homedir(), ".devshell");
+    candidates.push(join(configuredDevshellHome, "bin", exeName));
 
     const pathVar = process.env.PATH ?? "";
     for (const dir of pathVar.split(delimiter)) {
@@ -262,6 +268,7 @@ function checkRuntimeDir(
 export async function checkOrphanWorkerTmpDirs(
     tmpRoot: string,
     fix: boolean,
+    minAgeMs = DEFAULT_ORPHAN_MIN_AGE_MS,
 ): Promise<DoctorCheck> {
     let entries: string[];
     try {
@@ -276,12 +283,17 @@ export async function checkOrphanWorkerTmpDirs(
     }
 
     const orphans: string[] = [];
+    const now = Date.now();
+    const currentUid =
+        typeof process.getuid === "function" ? process.getuid() : undefined;
     for (const name of entries) {
         if (!ORPHAN_WORKER_DIR_PATTERN.test(name)) continue;
         const fullPath = join(tmpRoot, name);
         try {
             const info = await stat(fullPath);
             if (!info.isDirectory()) continue;
+            if (currentUid !== undefined && info.uid !== currentUid) continue;
+            if (minAgeMs > 0 && now - info.mtimeMs < minAgeMs) continue;
             const children = await readdir(fullPath);
             const hasSocket = children.some((child) => child.endsWith(".sock"));
             if (!hasSocket) orphans.push(fullPath);

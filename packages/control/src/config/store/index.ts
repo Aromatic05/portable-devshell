@@ -148,6 +148,7 @@ export class ControlConfigStore {
         config?: ControlConfig;
         configFile: string;
         exists: boolean;
+        instanceErrors: Array<{ file: string; message: string }>;
         instancesDir: string;
     }> {
         const paths = new ControlPathHome(homeDirectory);
@@ -159,6 +160,7 @@ export class ControlConfigStore {
                 return {
                     configFile: paths.configFile,
                     exists: false,
+                    instanceErrors: [],
                     instancesDir: paths.instancesDir,
                 };
             }
@@ -174,7 +176,25 @@ export class ControlConfigStore {
             throw attachConfigFile(error, paths.configFile);
         }
 
-        const instances = await this.#readInstances(paths, globalConfig, undefined);
+        const instanceErrors: Array<{ file: string; message: string }> = [];
+        const instances = await this.#readInstances(
+            paths,
+            globalConfig,
+            undefined,
+            false,
+            {
+                onError: (filePath, error) => {
+                    instanceErrors.push({
+                        file: filePath,
+                        message:
+                            error instanceof Error
+                                ? error.message
+                                : String(error),
+                    });
+                },
+                readOnly: true,
+            },
+        );
         const validated = this.#validator.validate({
             ...globalConfig,
             instances,
@@ -183,6 +203,7 @@ export class ControlConfigStore {
             config: validated,
             configFile: paths.configFile,
             exists: true,
+            instanceErrors,
             instancesDir: paths.instancesDir,
         };
     }
@@ -322,14 +343,19 @@ export class ControlConfigStore {
         globalConfig: ControlGlobalConfig,
         database: DatabaseSync | undefined,
         restoringGlobal = false,
+        options?: {
+            onError?: (filePath: string, error: unknown) => void;
+            readOnly?: boolean;
+        },
     ): Promise<ControlInstanceConfig[]> {
+        const readOnly = options?.readOnly === true;
         let entries: Array<{ isFile(): boolean; name: string }>;
         try {
             entries = await readdir(paths.instancesDir, {
                 encoding: "utf8",
                 withFileTypes: true,
             });
-            if (process.platform !== "win32") {
+            if (!readOnly && process.platform !== "win32") {
                 await chmod(paths.instancesDir, 0o700);
             }
         } catch (error) {
@@ -352,7 +378,7 @@ export class ControlConfigStore {
             const filePath = join(paths.instancesDir, fileName);
             try {
                 const source = await readFile(filePath, "utf8");
-                await secureFile(filePath);
+                if (!readOnly) await secureFile(filePath);
                 const draft = this.#instanceDocument.decode(
                     this.#tomlCodec.decode(source),
                 );
@@ -366,6 +392,10 @@ export class ControlConfigStore {
                 instances.push(instance);
                 database?.prepare("DELETE FROM protected_instances WHERE file = ?").run(fileName);
             } catch (error) {
+                if (options?.onError !== undefined) {
+                    options.onError(filePath, error);
+                    continue;
+                }
                 database?.prepare("INSERT OR IGNORE INTO protected_instances (file) VALUES (?)").run(fileName);
                 // A broken instance file cannot disable unrelated Instances.
                 // Preserve it on subsequent config writes for manual recovery.

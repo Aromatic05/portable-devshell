@@ -11,7 +11,10 @@ import { cliExitCodes } from "../../app/Failure.js";
 import type { CliDispatchContext } from "../Dispatch.js";
 import type { CliParsedCommand } from "../Parse.js";
 import { runControlChecks } from "./ChecksControl.js";
-import { runHostAndConfigChecks } from "./ChecksHost.js";
+import {
+    resolveWorkerBinaryPath,
+    runHostAndConfigChecks,
+} from "./ChecksHost.js";
 import { runSandboxChecks } from "./ChecksSandbox.js";
 import { renderDoctorReport } from "./Render.js";
 
@@ -37,10 +40,10 @@ export async function executeDoctorCommand(
 
     const hostResult = await runHostAndConfigChecks({
         appVersion: context.version(),
-        fix: command.fix,
+        fix: command.fix && want.has("host"),
         homeDirectory: context.homeDirectory,
-        includeConfig: want.has("config"),
-        includeHost: want.has("host") || want.has("sandbox"),
+        includeConfig: want.has("config") || want.has("sandbox"),
+        includeHost: want.has("host"),
         xdgRuntimeDir: context.xdgRuntimeDir,
     });
     if (want.has("host")) {
@@ -49,6 +52,11 @@ export async function executeDoctorCommand(
     if (want.has("config")) {
         checks.push(...hostResult.checks.filter((c) => c.section === "config"));
     }
+    const workerBinaryPath =
+        hostResult.workerBinaryPath ??
+        (want.has("sandbox")
+            ? await resolveWorkerBinaryPath(context.homeDirectory)
+            : undefined);
 
     let controlOnline = context.controlNegotiated;
     const needsControl =
@@ -81,7 +89,7 @@ export async function executeDoctorCommand(
                 config:
                     controlResult.onlineConfig ?? hostResult.diskConfig?.config,
                 instanceFilter: command.instance,
-                workerBinaryPath: hostResult.workerBinaryPath,
+                workerBinaryPath,
             }),
         );
     }

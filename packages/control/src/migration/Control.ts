@@ -101,6 +101,10 @@ export interface ControlDiskConfigInspection {
         readonly message: string;
     };
     readonly exists: boolean;
+    readonly instanceErrors: readonly {
+        readonly file: string;
+        readonly message: string;
+    }[];
     readonly instancesDir: string;
     readonly valid: boolean;
 }
@@ -111,14 +115,23 @@ export async function inspectControlConfigOnDisk(
     const store = new ControlConfigStore();
     try {
         const result = await store.inspectReadOnly(options.homeDirectory);
+        const hasInstanceErrors = result.instanceErrors.length > 0;
         return {
             ...(result.config === undefined
                 ? {}
                 : { config: toConfigView(result.config) }),
             configFile: result.configFile,
+            ...(hasInstanceErrors
+                ? {
+                      error: {
+                          message: `${result.instanceErrors.length} instance config file(s) failed validation: ${result.instanceErrors[0]!.file}: ${result.instanceErrors[0]!.message}`,
+                      },
+                  }
+                : {}),
             exists: result.exists,
+            instanceErrors: result.instanceErrors,
             instancesDir: result.instancesDir,
-            valid: true,
+            valid: !hasInstanceErrors,
         };
     } catch (error) {
         const code =
@@ -137,6 +150,7 @@ export async function inspectControlConfigOnDisk(
                 message,
             },
             exists: true,
+            instanceErrors: [],
             instancesDir: paths.instancesDir,
             valid: false,
         };

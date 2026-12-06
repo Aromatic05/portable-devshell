@@ -127,12 +127,17 @@ test("checkOrphanWorkerTmpDirs detects orphans and --fix removes only dirs witho
         await mkdir(unrelatedDir, { recursive: true });
         await writeFile(join(activeDir, "worker.sock"), "");
 
-        const dry = await checkOrphanWorkerTmpDirs(root, false);
+        // Freshly created dirs (< 60s) should be ignored to avoid racing a starting worker.
+        const tooFresh = await checkOrphanWorkerTmpDirs(root, false, 60_000);
+        assert.equal(tooFresh.severity, "pass");
+        assert.equal(tooFresh.detail?.orphanCount, 0);
+
+        const dry = await checkOrphanWorkerTmpDirs(root, false, 0);
         assert.equal(dry.severity, "warn");
         assert.equal(dry.fixable, true);
         assert.equal(dry.detail?.orphanCount, 1);
 
-        const fixed = await checkOrphanWorkerTmpDirs(root, true);
+        const fixed = await checkOrphanWorkerTmpDirs(root, true, 0);
         assert.equal(fixed.severity, "pass");
         assert.equal(fixed.fixed, true);
         assert.equal(fixed.detail?.removed, 1);
@@ -270,6 +275,93 @@ test("devshell doctor works offline when Control is stopped and flags broken con
                 ?.severity,
             "fail",
         );
+
+        // 3. Valid global config.toml + broken instances/bad-inst.toml -> fails cleanly
+        await writeFile(
+            join(tempHome, ".devshell", "control", "config.toml"),
+            "version = 2\n",
+            "utf8",
+        );
+        await mkdir(join(tempHome, ".devshell", "control", "instances"), {
+            recursive: true,
+        });
+        await writeFile(
+            join(tempHome, ".devshell", "control", "instances", "bad-inst.toml"),
+            "version = 4\nname = \"bad-inst\"\nprovider = \"local\"\n[execution.sandbox]\nname = \"landlock\"\n[execution.sandbox.content]\nunknownField = true\n",
+            "utf8",
+        );
+        const stdout3 = createOutputBuffer();
+        const stderr3 = createOutputBuffer();
+        const cli3 = new CliMain({
+            createCliClients: createOfflineClients,
+            homeDirectory: tempHome,
+            stdin: Readable.from([]),
+            stderr: stderr3,
+            stdout: stdout3,
+            xdgRuntimeDir: tempHome,
+        });
+        const code3 = await cli3.run([
+            "--output",
+            "json",
+            "doctor",
+            "--section",
+            "config",
+        ]);
+        assert.equal(code3, cliExitCodes.failure);
+        assert.equal(stderr3.text, "");
+        const report3 = JSON.parse(stdout3.text) as DoctorReport;
+        const cfgCheck3 = report3.checks.find(
+            (c) => c.id === "config.disk_validation",
+        );
+        assert.equal(cfgCheck3?.severity, "fail");
+        assert.match(cfgCheck3?.summary ?? "", /bad-inst\.toml/u);
+    } finally {
+        await rm(tempHome, { force: true, recursive: true });
+    }
+});
+
+test("devshell doctor --strict turns warning-only reports into exit code 1", async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), "devshell-doctor-strict-"));
+    try {
+        const stdoutNormal = createOutputBuffer();
+        const cliNormal = new CliMain({
+            createCliClients: createOfflineClients,
+            homeDirectory: tempHome,
+            stdin: Readable.from([]),
+            stderr: createOutputBuffer(),
+            stdout: stdoutNormal,
+            xdgRuntimeDir: tempHome,
+        });
+        const normalCode = await cliNormal.run([
+            "--output",
+            "json",
+            "doctor",
+            "--section",
+            "config",
+        ]);
+        assert.equal(normalCode, cliExitCodes.success);
+        const reportNormal = JSON.parse(stdoutNormal.text) as DoctorReport;
+        assert.equal(reportNormal.summary.fail, 0);
+        assert.equal(reportNormal.summary.warn, 1);
+
+        const stdoutStrict = createOutputBuffer();
+        const cliStrict = new CliMain({
+            createCliClients: createOfflineClients,
+            homeDirectory: tempHome,
+            stdin: Readable.from([]),
+            stderr: createOutputBuffer(),
+            stdout: stdoutStrict,
+            xdgRuntimeDir: tempHome,
+        });
+        const strictCode = await cliStrict.run([
+            "--output",
+            "json",
+            "doctor",
+            "--section",
+            "config",
+            "--strict",
+        ]);
+        assert.equal(strictCode, cliExitCodes.failure);
     } finally {
         await rm(tempHome, { force: true, recursive: true });
     }
