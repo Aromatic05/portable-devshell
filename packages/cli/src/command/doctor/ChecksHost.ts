@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access, readdir, rm, stat } from "node:fs/promises";
+import { access, opendir, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -270,9 +270,25 @@ export async function checkOrphanWorkerTmpDirs(
     fix: boolean,
     minAgeMs = DEFAULT_ORPHAN_MIN_AGE_MS,
 ): Promise<DoctorCheck> {
-    let entries: string[];
+    const orphans: string[] = [];
+    const now = Date.now();
+    const currentUid =
+        typeof process.getuid === "function" ? process.getuid() : undefined;
     try {
-        entries = await readdir(tmpRoot);
+        const root = await opendir(tmpRoot, { bufferSize: 128 });
+        for await (const { name } of root) {
+            if (!ORPHAN_WORKER_DIR_PATTERN.test(name)) continue;
+            const fullPath = join(tmpRoot, name);
+            try {
+                const info = await stat(fullPath);
+                if (!info.isDirectory()) continue;
+                if (currentUid !== undefined && info.uid !== currentUid) continue;
+                if (minAgeMs > 0 && now - info.mtimeMs < minAgeMs) continue;
+                if (!(await hasWorkerSocket(fullPath))) orphans.push(fullPath);
+            } catch {
+                // Ignore transient entries deleted concurrently.
+            }
+        }
     } catch {
         return {
             id: "host.orphan_tmp",
@@ -280,26 +296,6 @@ export async function checkOrphanWorkerTmpDirs(
             severity: "skip",
             summary: `Could not inspect temporary directory ${tmpRoot}`,
         };
-    }
-
-    const orphans: string[] = [];
-    const now = Date.now();
-    const currentUid =
-        typeof process.getuid === "function" ? process.getuid() : undefined;
-    for (const name of entries) {
-        if (!ORPHAN_WORKER_DIR_PATTERN.test(name)) continue;
-        const fullPath = join(tmpRoot, name);
-        try {
-            const info = await stat(fullPath);
-            if (!info.isDirectory()) continue;
-            if (currentUid !== undefined && info.uid !== currentUid) continue;
-            if (minAgeMs > 0 && now - info.mtimeMs < minAgeMs) continue;
-            const children = await readdir(fullPath);
-            const hasSocket = children.some((child) => child.endsWith(".sock"));
-            if (!hasSocket) orphans.push(fullPath);
-        } catch {
-            // Ignore transient entries deleted concurrently.
-        }
     }
 
     if (orphans.length === 0) {
@@ -342,6 +338,15 @@ export async function checkOrphanWorkerTmpDirs(
         severity: "warn",
         summary: `Found ${orphans.length} orphaned devshell-worker temporary director${orphans.length === 1 ? "y" : "ies"} in ${tmpRoot}`,
     };
+}
+
+async function hasWorkerSocket(path: string): Promise<boolean> {
+    const dir = await opendir(path);
+    // The async iterator closes the handle even when we stop on the first socket name.
+    for await (const { name } of dir) {
+        if (name.endsWith(".sock")) return true;
+    }
+    return false;
 }
 
 function buildDiskConfigCheck(
