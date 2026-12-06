@@ -23,6 +23,7 @@ export async function authenticatePeerChannel(options: {
     readonly role: "opener" | "acceptor";
     readonly now?: () => number;
     readonly signal?: AbortSignal;
+    readonly onOpenerVerified?: (frame: FrameProtocol, codec: EnvelopeCodec) => void;
     readonly onTargetVerified?: (frame: FrameProtocol, codec: EnvelopeCodec) => void;
 }): Promise<{
     readonly frame: FrameProtocol;
@@ -61,17 +62,30 @@ export async function authenticatePeerChannel(options: {
             );
         }
 
+        const queue = createEnvelopeQueue(codec);
         const startedAt = now();
-        if (role === "opener") {
-            await runInitiatorAuthHandshake(localHost, grant, codec, signal);
-        } else {
-            await runTargetAuthHandshake(
-                localHost,
-                grant,
-                codec,
-                signal,
-                () => options.onTargetVerified?.(frame, codec),
-            );
+        try {
+            if (role === "opener") {
+                await runInitiatorAuthHandshake(
+                    localHost,
+                    grant,
+                    codec,
+                    queue,
+                    signal,
+                    () => options.onOpenerVerified?.(frame, codec),
+                );
+            } else {
+                await runTargetAuthHandshake(
+                    localHost,
+                    grant,
+                    codec,
+                    queue,
+                    signal,
+                    () => options.onTargetVerified?.(frame, codec),
+                );
+            }
+        } finally {
+            queue.detach();
         }
         const rttMs = Math.max(0, now() - startedAt);
         signal?.removeEventListener("abort", onAbort);
@@ -88,7 +102,9 @@ async function runInitiatorAuthHandshake(
     localHost: Host,
     grant: PeerGrant,
     codec: EnvelopeCodec,
+    queue: EnvelopeQueue,
     signal?: AbortSignal,
+    onVerified?: () => void,
 ): Promise<void> {
     if (localHost !== grant.initiatorHost) {
         throw new Error(
@@ -99,6 +115,7 @@ async function runInitiatorAuthHandshake(
     const challengeId = createTransportId();
     const challengeReply = await sendAuthRpc(
         codec,
+        queue,
         {
             source: { host: grant.initiatorHost, port: PEER_AUTH_PORT },
             dest: { host: grant.targetHost, port: PEER_AUTH_PORT },
@@ -146,38 +163,44 @@ async function runInitiatorAuthHandshake(
         targetNonce,
     });
     const confirmId = createTransportId();
-    const confirmReply = await sendAuthRpc(
-        codec,
-        {
-            source: { host: grant.initiatorHost, port: PEER_AUTH_PORT },
-            dest: { host: grant.targetHost, port: PEER_AUTH_PORT },
-            packet: {
-                protocol: "rpc",
-                type: "request",
-                id: confirmId,
-                method: PEER_AUTH_METHOD,
-                message: {
-                    phase: "confirm",
-                    grantId: grant.grantId,
-                    initiatorNonce,
-                    targetNonce,
-                    initiatorProof,
-                },
+    const confirmPromise = queue.nextSync(signal, (replyEnv) => {
+        const confirmReply = parseAuthReply(replyEnv, confirmId, grant);
+        if (confirmReply.authenticated !== true) {
+            throw new Error("Peer target rejected initiator authentication.");
+        }
+        // Detach the handshake listener and promote Route.peers synchronously
+        // so any trailing envelopes decoded in the same chunk or next microtask
+        // are delivered directly to Route without being dropped.
+        queue.detach();
+        onVerified?.();
+        return confirmReply;
+    });
+    confirmPromise.catch(() => undefined);
+    await codec.send({
+        source: { host: grant.initiatorHost, port: PEER_AUTH_PORT },
+        dest: { host: grant.targetHost, port: PEER_AUTH_PORT },
+        packet: {
+            protocol: "rpc",
+            type: "request",
+            id: confirmId,
+            method: PEER_AUTH_METHOD,
+            message: {
+                phase: "confirm",
+                grantId: grant.grantId,
+                initiatorNonce,
+                targetNonce,
+                initiatorProof,
             },
         },
-        confirmId,
-        grant,
-        signal,
-    );
-    if (confirmReply.authenticated !== true) {
-        throw new Error("Peer target rejected initiator authentication.");
-    }
+    });
+    await confirmPromise;
 }
 
 async function runTargetAuthHandshake(
     localHost: Host,
     grant: PeerGrant,
     codec: EnvelopeCodec,
+    queue: EnvelopeQueue,
     signal?: AbortSignal,
     onVerified?: () => void,
 ): Promise<void> {
@@ -186,7 +209,7 @@ async function runTargetAuthHandshake(
             `Target host ${localHost} does not match grant target ${grant.targetHost}.`,
         );
     }
-    const challengeEnv = await nextEnvelope(codec, signal);
+    const challengeEnv = await queue.next(signal);
     const challengeReq = expectAuthRequest(challengeEnv, "challenge", grant);
     const initiatorNonce = readRequiredString(
         challengeReq.message.initiatorNonce,
@@ -202,6 +225,8 @@ async function runTargetAuthHandshake(
         initiatorNonce,
         targetNonce,
     });
+    const confirmPromise = queue.next(signal);
+    confirmPromise.catch(() => undefined);
     await codec.send({
         source: { host: grant.targetHost, port: PEER_AUTH_PORT },
         dest: challengeEnv.source,
@@ -213,7 +238,7 @@ async function runTargetAuthHandshake(
         },
     });
 
-    const confirmEnv = await nextEnvelope(codec, signal);
+    const confirmEnv = await confirmPromise;
     const confirmReq = expectAuthRequest(confirmEnv, "confirm", grant);
     const confirmInitiatorNonce = readRequiredString(
         confirmReq.message.initiatorNonce,
@@ -253,6 +278,7 @@ async function runTargetAuthHandshake(
         throw new Error("Peer initiator authentication proof is invalid.");
     }
     // Promote Route.peers strictly before sending `{ authenticated: true }`.
+    queue.detach();
     onVerified?.();
     await codec.send({
         source: { host: grant.targetHost, port: PEER_AUTH_PORT },
@@ -268,14 +294,24 @@ async function runTargetAuthHandshake(
 
 async function sendAuthRpc(
     codec: EnvelopeCodec,
+    queue: EnvelopeQueue,
     envelope: Envelope,
     requestId: string,
     grant: PeerGrant,
     signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-    const replyPromise = nextEnvelope(codec, signal);
+    const replyPromise = queue.next(signal);
+    replyPromise.catch(() => undefined);
     await codec.send(envelope);
     const replyEnv = await replyPromise;
+    return parseAuthReply(replyEnv, requestId, grant);
+}
+
+function parseAuthReply(
+    replyEnv: Envelope,
+    requestId: string,
+    grant: PeerGrant,
+): Record<string, unknown> {
     if (
         replyEnv.source.host !== grant.targetHost ||
         replyEnv.dest.host !== grant.initiatorHost ||
@@ -363,41 +399,129 @@ async function sendAuthError(
     });
 }
 
-function nextEnvelope(
-    codec: EnvelopeCodec,
-    signal?: AbortSignal,
-): Promise<Envelope> {
-    if (signal?.aborted) {
-        return Promise.reject(
-            signal.reason instanceof Error
-                ? signal.reason
-                : new Error("Peer authentication aborted."),
-        );
-    }
-    return new Promise((resolve, reject) => {
-        const cleanup = () => {
-            offEnv();
-            offClose();
-            signal?.removeEventListener("abort", onAbort);
-        };
-        const onAbort = () => {
-            cleanup();
-            reject(
-                signal?.reason instanceof Error
+interface EnvelopeQueue {
+    next(signal?: AbortSignal): Promise<Envelope>;
+    nextSync<T>(
+        signal: AbortSignal | undefined,
+        handle: (envelope: Envelope) => T,
+    ): Promise<T>;
+    detach(): void;
+}
+
+function createEnvelopeQueue(codec: EnvelopeCodec): EnvelopeQueue {
+    const buffered: Envelope[] = [];
+    let closed = false;
+    let closeError: Error | undefined;
+    let detached = false;
+    let waiter:
+        | {
+              readonly resolve: (envelope: Envelope) => void;
+              readonly reject: (error: Error) => void;
+              readonly cleanup: () => void;
+          }
+        | undefined;
+
+    const offEnv = codec.onEnvelope((envelope) => {
+        if (detached) return;
+        if (waiter !== undefined) {
+            const active = waiter;
+            waiter = undefined;
+            active.cleanup();
+            active.resolve(envelope);
+            return;
+        }
+        buffered.push(envelope);
+    });
+    const offClose = codec.onClose((error) => {
+        closed = true;
+        closeError = error;
+        if (waiter !== undefined) {
+            const active = waiter;
+            waiter = undefined;
+            active.cleanup();
+            active.reject(
+                error ?? new Error("Peer channel closed during authentication."),
+            );
+        }
+    });
+
+    const detach = () => {
+        if (detached) return;
+        detached = true;
+        offEnv();
+        offClose();
+        if (waiter !== undefined) {
+            const active = waiter;
+            waiter = undefined;
+            active.cleanup();
+            active.reject(new Error("Peer authentication queue detached."));
+        }
+    };
+
+    const nextSync = <T>(
+        signal: AbortSignal | undefined,
+        handle: (envelope: Envelope) => T,
+    ): Promise<T> => {
+        if (signal?.aborted) {
+            return Promise.reject(
+                signal.reason instanceof Error
                     ? signal.reason
                     : new Error("Peer authentication aborted."),
             );
-        };
-        const offEnv = codec.onEnvelope((envelope) => {
-            cleanup();
-            resolve(envelope);
+        }
+        if (buffered.length > 0) {
+            const envelope = buffered.shift()!;
+            try {
+                return Promise.resolve(handle(envelope));
+            } catch (error) {
+                return Promise.reject(
+                    error instanceof Error ? error : new Error(String(error)),
+                );
+            }
+        }
+        if (closed) {
+            return Promise.reject(
+                closeError ?? new Error("Peer channel closed during authentication."),
+            );
+        }
+        return new Promise<T>((resolve, reject) => {
+            const onAbort = () => {
+                if (waiter !== undefined) {
+                    const active = waiter;
+                    waiter = undefined;
+                    active.cleanup();
+                }
+                reject(
+                    signal?.reason instanceof Error
+                        ? signal.reason
+                        : new Error("Peer authentication aborted."),
+                );
+            };
+            const cleanup = () => {
+                signal?.removeEventListener("abort", onAbort);
+            };
+            waiter = {
+                cleanup,
+                resolve: (envelope) => {
+                    try {
+                        resolve(handle(envelope));
+                    } catch (error) {
+                        reject(
+                            error instanceof Error ? error : new Error(String(error)),
+                        );
+                    }
+                },
+                reject,
+            };
+            signal?.addEventListener("abort", onAbort, { once: true });
         });
-        const offClose = codec.onClose((error) => {
-            cleanup();
-            reject(error ?? new Error("Peer channel closed during authentication."));
-        });
-        signal?.addEventListener("abort", onAbort, { once: true });
-    });
+    };
+
+    return {
+        next: (signal) => nextSync(signal, (envelope) => envelope),
+        nextSync,
+        detach,
+    };
 }
 
 function readRequiredString(value: unknown, field: string): string {

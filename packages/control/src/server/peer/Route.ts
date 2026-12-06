@@ -140,6 +140,9 @@ export function createPeerRouteModule(
             return {
                 state: result.state,
                 grantId: result.grant.grantId,
+                ...(result.credentialGrantId === undefined
+                    ? {}
+                    : { credentialGrantId: result.credentialGrantId }),
                 initiatorHost: result.grant.initiatorHost,
                 targetHost: result.grant.targetHost,
                 expiresAt: result.grant.expiresAt,

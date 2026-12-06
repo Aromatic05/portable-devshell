@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
+import { access, chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -18,7 +19,11 @@ import {
     type TuiDirectLinkMode,
 } from "../../src/terminal/control/Direct.ts";
 import { TuiControlTerminalPtyFactory } from "../../src/terminal/control/Pty.ts";
-import { createPeerRoutedTerminalDialer, createTuiWebRtcDialer } from "../../src/terminal/control/WebRtcDialer.ts";
+import {
+    createPeerRoutedTerminalDialer,
+    createTuiWebRtcDialer,
+    createWorkerBridgePeerDialer,
+} from "../../src/terminal/control/WebRtcDialer.ts";
 
 const WORKTREE_ROOT = resolve(import.meta.dirname, "../../../..");
 const BINARY_NAME = process.platform === "win32" ? "devshell-worker.exe" : "devshell-worker";
@@ -487,4 +492,31 @@ test("TuiControlTerminalPtyFactory auto-upgrades via directOffer and updates lin
         { instance: "worker-local", mode: "relay" },
         { instance: "worker-local", mode: "direct" },
     ]);
+});
+
+test("createWorkerBridgePeerDialer does not deadlock on large stderr output or crash on broken stdin", { timeout: 10_000 }, async (t) => {
+    if (process.platform === "win32") {
+        t.skip("POSIX executable script test");
+        return;
+    }
+    const dir = await mkdtemp(join(tmpdir(), "webrtc-bridge-stderr-"));
+    const scriptPath = join(dir, "fake-worker");
+    // Writes 256 KB to stderr (exceeding typical 64 KB pipe buffer) and exits
+    // immediately without reading stdin so stdin writes encounter EPIPE.
+    const script = [
+        `#!${process.execPath}`,
+        `process.stderr.write("x".repeat(256 * 1024));`,
+        `process.exit(1);`,
+    ].join("\n");
+    await writeFile(scriptPath, script, "utf8");
+    await chmod(scriptPath, 0o755);
+    t.after(async () => {
+        await rm(dir, { recursive: true, force: true });
+    });
+
+    const dialer = createWorkerBridgePeerDialer({ workerExecutable: scriptPath });
+    await assert.rejects(
+        () => dialer.createOffer(),
+        /WebRTC bridge|EPIPE|not writable/i,
+    );
 });

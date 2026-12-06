@@ -479,3 +479,157 @@ test("TuiDirectTerminalClient aborts direct upgrade and re-attaches relay when c
     assert.deepEqual(modes, ["relay", "relay"]);
     attachment.close();
 });
+
+test("TuiDirectTerminalClient clears pending relay ops on send failure and releases direct control if relay released takeover mid-dial", async () => {
+    // 1. A failed relay send must clear #pendingRelayOps so direct promotion does not stall on drain.
+    const relayFailStream = new MockAttachment();
+    const directFastStream = new MockAttachment();
+    let releaseFastDirect!: () => void;
+    const fastDirectGate = new Promise<void>((r) => {
+        releaseFastDirect = r;
+    });
+    const failingRelay: TerminalAttachment = {
+        ack: () => relayFailStream.ack(),
+        close: () => relayFailStream.close(),
+        next: () => relayFailStream.next(),
+        sendInput: async () => {
+            throw new Error("relay write failed");
+        },
+        sendResize: async () => {
+            throw new Error("relay resize failed");
+        },
+        sendControl: async () => {
+            throw new Error("relay control failed");
+        },
+    };
+    const fastClient = new TuiDirectTerminalClient({
+        dialDirect: async () => {
+            await fastDirectGate;
+            return directFastStream;
+        },
+        relay: {
+            attach: async () => failingRelay,
+            kill: async () => sampleSession,
+            open: async () => sampleSession,
+        },
+    });
+    const fastAttach = await fastClient.attach({
+        fromSeq: 0,
+        generation: 1,
+        takeover: false,
+        terminalId: "term-1",
+    });
+    await assert.rejects(
+        () =>
+            fastAttach.sendInput("x", {
+                clientSeq: 11,
+                generation: 1,
+                terminalId: "term-1",
+                version: 1,
+            }),
+        /relay write failed/,
+    );
+    await assert.rejects(
+        () =>
+            fastAttach.sendResize(100, 30, {
+                clientSeq: 12,
+                generation: 1,
+                terminalId: "term-1",
+                version: 1,
+            }),
+        /relay resize failed/,
+    );
+    await assert.rejects(
+        () =>
+            fastAttach.sendControl!(true, {
+                clientSeq: 13,
+                generation: 1,
+                terminalId: "term-1",
+                version: 1,
+            }),
+        /relay control failed/,
+    );
+    const promotedStart = Date.now();
+    releaseFastDirect();
+    directFastStream.push({ frame: { data: "promoted-fast", seq: 1 }, kind: "output" });
+    const fastMsg = await fastAttach.next();
+    assert.equal(fastMsg.kind, "output");
+    assert.equal(fastMsg.frame.data, "promoted-fast");
+    assert.ok(
+        Date.now() - promotedStart < 2_000,
+        "promotion must not wait for 5s relay drain after failed sends",
+    );
+    fastAttach.close();
+
+    // 2. If Direct was dialed with takeover=true and user released control on Relay before promotion,
+    //    promotion explicitly calls direct.sendControl(false, ...).
+    const relayReleaseStream = new MockAttachment();
+    const directReleaseStream = new MockAttachment();
+    const directControlCalls: boolean[] = [];
+    let releaseDirect2!: () => void;
+    const directGate2 = new Promise<void>((r) => {
+        releaseDirect2 = r;
+    });
+    const relayWithControl: TerminalAttachment = {
+        ack: () => relayReleaseStream.ack(),
+        close: () => relayReleaseStream.close(),
+        next: () => relayReleaseStream.next(),
+        sendControl: async (takeover, command) => {
+            relayReleaseStream.push({
+                clientSeq: command.clientSeq,
+                humanControl: takeover,
+                kind: "controlChanged",
+                session: { ...sampleSession, version: 2 },
+            });
+        },
+        sendInput: (d) => relayReleaseStream.sendInput(d),
+        sendResize: (c, r) => relayReleaseStream.sendResize(c, r),
+    };
+    const directWithControl: TerminalAttachment = {
+        ack: () => directReleaseStream.ack(),
+        close: () => directReleaseStream.close(),
+        next: () => directReleaseStream.next(),
+        sendControl: async (takeover) => {
+            directControlCalls.push(takeover);
+        },
+        sendInput: (d) => directReleaseStream.sendInput(d),
+        sendResize: (c, r) => directReleaseStream.sendResize(c, r),
+    };
+    const releaseClient = new TuiDirectTerminalClient({
+        dialDirect: async (input) => {
+            assert.equal(input.takeover, true);
+            await directGate2;
+            return directWithControl;
+        },
+        relay: {
+            attach: async () => relayWithControl,
+            kill: async () => sampleSession,
+            open: async () => sampleSession,
+        },
+    });
+    const releaseAttach = await releaseClient.attach({
+        fromSeq: 0,
+        generation: 1,
+        takeover: true,
+        terminalId: "term-1",
+    });
+    // User releases control on Relay while Direct is still dialing.
+    await releaseAttach.sendControl!(false, {
+        clientSeq: 21,
+        generation: 1,
+        terminalId: "term-1",
+        version: 1,
+    });
+    const ctrlMsg = await releaseAttach.next();
+    assert.equal(ctrlMsg.kind, "controlChanged");
+    assert.equal(ctrlMsg.humanControl, false);
+
+    // Direct finishes dialing -> promotion must release control on Direct.
+    releaseDirect2();
+    directReleaseStream.push({ frame: { data: "observer-mode", seq: 1 }, kind: "output" });
+    const outMsg = await releaseAttach.next();
+    assert.equal(outMsg.kind, "output");
+    assert.equal(outMsg.frame.data, "observer-mode");
+    assert.deepEqual(directControlCalls, [false]);
+    releaseAttach.close();
+});

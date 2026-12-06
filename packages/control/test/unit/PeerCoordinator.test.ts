@@ -593,7 +593,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
 
     it("prevents cross-endpoint forwarding loops, enforces target online checks, and propagates forwardEnvelope errors", async () => {
         const coordinator = new PeerCoordinator();
-        let workerOnline = false;
+        const workerOnline = false;
         coordinator.registerNode({
             host: "tui-1",
             kind: "tui",
@@ -823,13 +823,20 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         dupServerRpc.close();
         duplicate.close();
 
-        // 3. Spoofing a registered Worker host fails server.hello and cannot hijack worker routing.
+        // 3. Spoofing any `*-worker` host (registered or future) is reserved by Control at server.hello.
         const workerSpoofer = connectClient("alpha-worker");
         await assert.rejects(
             () => createServerTransport(workerSpoofer, { clientKind: "cli" }).hello(),
-            /already owned by another active session/i,
+            /reserved by Control/i,
         );
         workerSpoofer.close();
+
+        const futureWorkerSpoofer = connectClient("future-worker");
+        await assert.rejects(
+            () => createServerTransport(futureWorkerSpoofer, { clientKind: "cli" }).hello(),
+            /reserved by Control/i,
+        );
+        futureWorkerSpoofer.close();
 
         // 4. An authenticated sibling client cannot forward a SecurePacket with a spoofed source.host.
         const otherClient = connectClient("tui-other");
@@ -1384,5 +1391,228 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         workerAlpha.close();
         workerBeta.close();
         workerGamma.close();
+    });
+
+    it("revokes active physical grants and credentials on revalidatePolicies when remote ACL tightens", async () => {
+        const acls = new Map<string, string[]>([
+            ["alpha", ["beta"]],
+            ["gamma", ["beta"]],
+            ["beta", []],
+        ]);
+        const instances = {
+            get: (name: string) => {
+                const remoteAcl = acls.get(name);
+                return remoteAcl === undefined ? undefined : { config: { remoteAcl } };
+            },
+        } as unknown as Parameters<typeof isEntryInstanceAllowedTarget>[0];
+
+        const workerAlpha = new Endpoint({ host: "alpha-worker" });
+        const workerBeta = new Endpoint({ host: "beta-worker" });
+        const workerGamma = new Endpoint({ host: "gamma-worker" });
+        const revokedGrants: string[] = [];
+        const revokedCredentials: string[] = [];
+
+        const checkAcl = (
+            initiator: { readonly kind: string; readonly instance?: string; readonly host: string },
+            target: { readonly instance?: string; readonly host: string },
+        ) => {
+            if (initiator.kind !== "worker") return undefined;
+            if (
+                initiator.instance === undefined ||
+                target.instance === undefined ||
+                !isEntryInstanceAllowedTarget(instances, initiator.instance, target.instance)
+            ) {
+                return `Instance ${target.instance ?? target.host} is not accessible from ${initiator.instance ?? initiator.host}.`;
+            }
+            return undefined;
+        };
+
+        const coordinator = new PeerCoordinator({
+            linkPolicy: (input) => {
+                const base = defaultPeerLinkPolicy(input);
+                if (!base.allowed) return base;
+                const denial = checkAcl(input.initiator, input.target);
+                return denial === undefined ? base : { allowed: false, reason: denial };
+            },
+            policy: (input) => {
+                const base = defaultPeerPolicy(input);
+                if (!base.allowed) return base;
+                const denial = checkAcl(input.initiator, input.target);
+                return denial === undefined ? base : { allowed: false, reason: denial };
+            },
+        });
+        for (const [host, instance, ep] of [
+            ["alpha-worker", "alpha", workerAlpha],
+            ["beta-worker", "beta", workerBeta],
+            ["gamma-worker", "gamma", workerGamma],
+        ] as const) {
+            let authKey = "";
+            coordinator.registerNode({
+                host,
+                kind: "worker",
+                instance,
+                capabilities: ["peer_direct"],
+                configureTrust: async (key) => { authKey = key; return ep.securePublicKey(); },
+                installCredential: async (credential) => ep.installPeerCredential({ authorityKey: authKey, credential }),
+                revokeCredential: async (grantId) => { revokedCredentials.push(`${host}:${grantId}`); },
+                acceptOffer: async () => ({ answerSdp: "v=0\r\nanswer" }),
+                revokeGrant: (grantId) => { revokedGrants.push(`${host}:${grantId}`); },
+            });
+        }
+
+        const alphaGrant = await coordinator.exchangeOffer({
+            initiatorHost: "alpha-worker",
+            targetHost: "beta-worker",
+            offerSdp: "offer-alpha-beta",
+        });
+        const alphaCred = await coordinator.authorizeCredential({
+            initiatorHost: "alpha-worker",
+            targetHost: "beta-worker",
+            allowedPorts: ["artifact"],
+        });
+        const gammaGrant = await coordinator.exchangeOffer({
+            initiatorHost: "gamma-worker",
+            targetHost: "beta-worker",
+            offerSdp: "offer-gamma-beta",
+        });
+        const gammaCred = await coordinator.authorizeCredential({
+            initiatorHost: "gamma-worker",
+            targetHost: "beta-worker",
+            allowedPorts: ["artifact"],
+        });
+
+        // Tighten alpha's ACL to deny beta while leaving gamma -> beta allowed.
+        acls.set("alpha", []);
+        const revokedCount = await coordinator.revalidatePolicies("ACL tightened");
+        assert.equal(revokedCount, 2);
+        assert.deepEqual(
+            coordinator.activeGrants().map((g) => g.grantId),
+            [gammaGrant.grant.grantId],
+        );
+        assert.deepEqual(
+            coordinator.activeCredentials().map((c) => c.grantId),
+            [gammaCred.grantId],
+        );
+        assert.ok(revokedGrants.includes(`beta-worker:${alphaGrant.grant.grantId}`));
+        assert.ok(revokedCredentials.includes(`beta-worker:${alphaCred.grantId}`));
+        assert.ok(revokedCredentials.includes(`alpha-worker:${alphaCred.grantId}`));
+
+        coordinator.close();
+        workerAlpha.close();
+        workerBeta.close();
+        workerGamma.close();
+    });
+
+    it("defers credential revocation while worker is offline, stops retries on unregister, and cleans up orphaned credentials in connectPeers", async () => {
+        const coordinator = new PeerCoordinator({ defaultTtlMs: 60_000 });
+        const workerA = new Endpoint({ host: "worker-a" });
+        const workerB = new Endpoint({ host: "worker-b" });
+        let workerBOnline = true;
+        const revokeCallsA: string[] = [];
+        const revokeCallsB: string[] = [];
+
+        let authA = "";
+        let authB = "";
+        coordinator.registerNode({
+            host: "worker-a",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            configureTrust: async (k) => { authA = k; return workerA.securePublicKey(); },
+            installCredential: async (c) => workerA.installPeerCredential({ authorityKey: authA, credential: c }),
+            revokeCredential: async (id) => { revokeCallsA.push(id); },
+            dialOffer: async () => ({ dialId: "dial-1", offerSdp: "v=0-offer" }),
+            completeDial: async () => { throw new Error("ICE failed"); },
+        });
+        coordinator.registerNode({
+            host: "worker-b",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            isOnline: () => workerBOnline,
+            configureTrust: async (k) => { authB = k; return workerB.securePublicKey(); },
+            installCredential: async (c) => workerB.installPeerCredential({ authorityKey: authB, credential: c }),
+            revokeCredential: async (id) => { revokeCallsB.push(id); },
+            acceptOffer: async () => ({ answerSdp: "v=0-ans" }),
+        });
+
+        // 1. connectPeers cleans up orphaned credential when completeDial fails.
+        await assert.rejects(
+            () =>
+                coordinator.connectPeers({
+                    initiatorHost: "worker-a",
+                    targetHost: "worker-b",
+                    allowedPorts: ["artifact"],
+                }),
+            /ICE failed/,
+        );
+        assert.equal(coordinator.activeCredentials().length, 0);
+        assert.equal(coordinator.activeGrants().length, 0);
+        assert.equal(revokeCallsA.length, 1);
+        assert.equal(revokeCallsB.length, 1);
+
+        // 2. Successful connectPeers returns credentialGrantId (including through peer.connect route).
+        coordinator.registerNode({
+            host: "worker-a",
+            kind: "worker",
+            capabilities: ["peer_direct"],
+            configureTrust: async (k) => { authA = k; return workerA.securePublicKey(); },
+            installCredential: async (c) => workerA.installPeerCredential({ authorityKey: authA, credential: c }),
+            revokeCredential: async (id) => { revokeCallsA.push(id); },
+            dialOffer: async () => ({ dialId: "dial-2", offerSdp: "v=0-offer-2" }),
+            completeDial: async () => undefined,
+        });
+        const peerMod = createPeerRouteModule(coordinator);
+        const connectOp = peerMod.operations.find((o) => o.name === "connect")!.handle;
+        const connected = (await connectOp(
+            {
+                id: "c-cred",
+                name: "connect",
+                payload: {
+                    initiatorHost: "worker-a",
+                    targetHost: "worker-b",
+                    allowedPorts: ["artifact"],
+                },
+            },
+            {
+                connectionId: "conn-local",
+                sourceHost: "cli-admin",
+                peer: "cli",
+                subject: { id: "local", kind: "local-owner" },
+                signal: new AbortController().signal,
+                afterReply: () => undefined,
+            } as never,
+        )) as { state: string; grantId: string; credentialGrantId?: string };
+        assert.equal(connected.state, "active");
+        assert.ok(typeof connected.credentialGrantId === "string" && connected.credentialGrantId.length > 0);
+
+        // 3. Offline worker defers revocation without calling revokeCredential and without spamming audit log;
+        //    unregistering the offline node cancels pending retries permanently.
+        const credBeforeOffline = connected.credentialGrantId!;
+        const revokeCallsBBefore = revokeCallsB.length;
+        workerBOnline = false;
+        assert.equal(coordinator.revokeGrant(credBeforeOffline, "offline revoke"), true);
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(
+            revokeCallsB.length,
+            revokeCallsBBefore,
+            "revokeCredential must not be called while worker-b is offline",
+        );
+        const deferredAudits = coordinator
+            .auditLog()
+            .filter((e) => e.grantId === credBeforeOffline && e.reason?.includes("deferred while offline"));
+        assert.equal(deferredAudits.length, 1);
+
+        // Unregister worker-b before retry fires: retries must stop cleanly.
+        coordinator.unregisterNode("worker-b", "worker-b unregistered");
+        workerBOnline = true;
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(
+            revokeCallsB.length,
+            revokeCallsBBefore,
+            "unregistered worker must not receive stale revocation retries",
+        );
+
+        coordinator.close();
+        workerA.close();
+        workerB.close();
     });
 });

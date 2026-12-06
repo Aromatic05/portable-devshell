@@ -181,13 +181,22 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         if (this.#active.sendControl === undefined) {
             throw new Error("Terminal control toggle is unavailable.");
         }
-        if (this.#mode === "relay") {
+        const trackedRelayOp = this.#mode === "relay";
+        if (trackedRelayOp) {
             this.#pendingRelayOps.add(command.clientSeq);
         }
-        await this.#active.sendControl(takeover, {
-            ...command,
-            version: Math.max(command.version, this.#latestVersion),
-        });
+        try {
+            await this.#active.sendControl(takeover, {
+                ...command,
+                version: Math.max(command.version, this.#latestVersion),
+            });
+        } catch (error) {
+            if (trackedRelayOp) {
+                this.#pendingRelayOps.delete(command.clientSeq);
+                this.#notifyRelayDrainWaiters();
+            }
+            throw error;
+        }
         this.#takeover = takeover;
     }
 
@@ -199,13 +208,22 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             await this.#transitionPromise;
         }
         if (this.#closed) throw new Error("Terminal attachment is closed.");
-        if (this.#mode === "relay") {
+        const trackedRelayOp = this.#mode === "relay";
+        if (trackedRelayOp) {
             this.#pendingRelayOps.add(command.clientSeq);
         }
-        await this.#active.sendInput(data, {
-            ...command,
-            version: Math.max(command.version, this.#latestVersion),
-        });
+        try {
+            await this.#active.sendInput(data, {
+                ...command,
+                version: Math.max(command.version, this.#latestVersion),
+            });
+        } catch (error) {
+            if (trackedRelayOp) {
+                this.#pendingRelayOps.delete(command.clientSeq);
+                this.#notifyRelayDrainWaiters();
+            }
+            throw error;
+        }
     }
 
     async sendResize(
@@ -219,13 +237,22 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         if (this.#closed) throw new Error("Terminal attachment is closed.");
         this.#desiredCols = cols;
         this.#desiredRows = rows;
-        if (this.#mode === "relay") {
+        const trackedRelayOp = this.#mode === "relay";
+        if (trackedRelayOp) {
             this.#pendingRelayOps.add(command.clientSeq);
         }
-        await this.#active.sendResize(cols, rows, {
-            ...command,
-            version: Math.max(command.version, this.#latestVersion),
-        });
+        try {
+            await this.#active.sendResize(cols, rows, {
+                ...command,
+                version: Math.max(command.version, this.#latestVersion),
+            });
+        } catch (error) {
+            if (trackedRelayOp) {
+                this.#pendingRelayOps.delete(command.clientSeq);
+                this.#notifyRelayDrainWaiters();
+            }
+            throw error;
+        }
     }
 
     async #waitForRelayDrain(): Promise<void> {
@@ -257,12 +284,13 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
 
         let direct: TerminalAttachment | undefined;
         try {
+            const dialedTakeover = this.#takeover;
             const dialed = normalizeDialResult(
                 await this.#dialDirect({
                     ...this.#attachInput,
                     fromSeq: this.#highestSeq,
                     signal: this.#dialAbort.signal,
-                    takeover: this.#takeover,
+                    takeover: dialedTakeover,
                 }),
             );
             direct = dialed.attachment;
@@ -318,13 +346,37 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
 
                 // Gate 3: If takeover=true and Direct supports explicit control handoff,
                 // deterministically acquire the Process Host control lease and reconcile
-                // terminal size & version before promoting Direct.
+                // terminal size & version before promoting Direct. Conversely, if Direct
+                // was dialed with takeover=true while Relay later released human control,
+                // explicitly release control on Direct before promoting it.
                 if (this.#takeover && direct.sendControl !== undefined) {
                     const handoffOk = await this.#completeDirectControlHandoff(
                         direct,
                         bufferedDirectMessages,
                     );
                     if (!handoffOk) {
+                        direct.close();
+                        if (!this.#closed && !this.#exited) {
+                            await this.#reattachRelayAfterAbortedUpgrade();
+                        }
+                        return;
+                    }
+                } else if (
+                    dialedTakeover &&
+                    !this.#takeover &&
+                    direct.sendControl !== undefined
+                ) {
+                    try {
+                        await direct.sendControl(false, {
+                            clientSeq: HANDOFF_CONTROL_CLIENT_SEQ,
+                            generation: this.#attachInput.generation,
+                            terminalId: this.#attachInput.terminalId,
+                            version: this.#latestVersion,
+                        });
+                    } catch (error) {
+                        this.#onDirectError?.(
+                            error instanceof Error ? error : new Error(String(error)),
+                        );
                         direct.close();
                         if (!this.#closed && !this.#exited) {
                             await this.#reattachRelayAfterAbortedUpgrade();

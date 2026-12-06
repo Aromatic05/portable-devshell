@@ -714,28 +714,135 @@ export class PeerCoordinator {
         for (const host of [c.initiatorHost, c.targetHost]) {
             const node = this.#nodes.get(host);
             if (!node?.revokeCredential) continue;
+            let loggedPending = false;
+            let retryDelayMs = 1000;
+            const scheduleRetry = () => {
+                const remaining = c.expiresAt - this.#now();
+                if (this.#closed || remaining <= 0 || this.#nodes.get(host) !== node) {
+                    return;
+                }
+                const delay = Math.min(retryDelayMs, Math.max(1, remaining));
+                retryDelayMs = Math.min(5000, retryDelayMs * 2);
+                const timer = setTimeout(() => {
+                    this.#revocationTimers.delete(timer);
+                    void deliver();
+                }, delay);
+                timer.unref?.();
+                this.#revocationTimers.add(timer);
+            };
             const deliver = async () => {
-                try { await node.revokeCredential!(id, c.expiresAt); }
-                catch (error) {
+                if (this.#closed || c.expiresAt <= this.#now() || this.#nodes.get(host) !== node) {
+                    return;
+                }
+                if (node.isOnline?.() === false) {
+                    if (!loggedPending) {
+                        loggedPending = true;
+                        this.#recordAudit({
+                            event: "peer.grant.revoked",
+                            grantId: id,
+                            initiatorHost: c.initiatorHost,
+                            targetHost: c.targetHost,
+                            reason: `Revocation delivery to ${host} deferred while offline.`,
+                        });
+                    }
+                    scheduleRetry();
+                    return;
+                }
+                try {
+                    await node.revokeCredential!(id, c.expiresAt);
+                } catch (error) {
                     // The signed lease is the fail-closed upper bound even
                     // if the management link is temporarily unavailable.
-                    if (this.#closed || c.expiresAt <= this.#now()) return;
-                    this.#recordAudit({
-                        event: "peer.grant.revoked", grantId: id,
-                        initiatorHost: c.initiatorHost, targetHost: c.targetHost,
-                        reason: `Revocation delivery to ${host} pending: ${String(error)}`,
-                    });
-                    const timer = setTimeout(() => {
-                        this.#revocationTimers.delete(timer);
-                        void deliver();
-                    }, Math.min(1000, Math.max(1, c.expiresAt - this.#now())));
-                    timer.unref?.();
-                    this.#revocationTimers.add(timer);
+                    if (this.#closed || c.expiresAt <= this.#now() || this.#nodes.get(host) !== node) {
+                        return;
+                    }
+                    if (!loggedPending) {
+                        loggedPending = true;
+                        this.#recordAudit({
+                            event: "peer.grant.revoked",
+                            grantId: id,
+                            initiatorHost: c.initiatorHost,
+                            targetHost: c.targetHost,
+                            reason: `Revocation delivery to ${host} pending: ${String(error)}`,
+                        });
+                    }
+                    scheduleRetry();
                 }
             };
             void deliver();
         }
         return true;
+    }
+
+    async revalidatePolicies(reason = "Peer policy changed."): Promise<number> {
+        if (this.#closed) return 0;
+        this.#pruneExpired();
+        this.activeCredentials();
+        let revokedCount = 0;
+
+        for (const [id, claims] of [...this.#credentials]) {
+            if (this.#closed) return revokedCount;
+            if (this.#credentials.get(id) !== claims) continue;
+            const initiator = this.#nodes.get(claims.initiatorHost);
+            const target = this.#nodes.get(claims.targetHost);
+            if (initiator === undefined || target === undefined) {
+                this.#markRevoked(id);
+                if (this.#revokeCredential(id)) revokedCount++;
+                continue;
+            }
+            let decision: PeerPolicyDecision;
+            try {
+                decision = await this.#policy({
+                    initiator,
+                    target,
+                    requestedPorts: claims.allowedPorts,
+                    metadata: claims.metadata,
+                });
+            } catch (error) {
+                decision = {
+                    allowed: false,
+                    reason: error instanceof Error ? error.message : String(error),
+                };
+            }
+            if (this.#closed) return revokedCount;
+            if (this.#credentials.get(id) !== claims) continue;
+            if (
+                !decision.allowed ||
+                !claims.allowedPorts.every((port) => decision.allowedPorts.includes(port))
+            ) {
+                this.#markRevoked(id);
+                if (this.#revokeCredential(id)) revokedCount++;
+            }
+        }
+
+        for (const [grantId, record] of [...this.#grants]) {
+            if (this.#closed) return revokedCount;
+            if (this.#grants.get(grantId) !== record) continue;
+            const initiator = this.#nodes.get(record.grant.initiatorHost);
+            const target = this.#nodes.get(record.grant.targetHost);
+            if (initiator === undefined || target === undefined) {
+                if (this.revokeGrant(grantId, reason)) revokedCount++;
+                continue;
+            }
+            let decision: PeerLinkPolicyDecision;
+            try {
+                decision = await this.#linkPolicy({ initiator, target });
+            } catch (error) {
+                decision = {
+                    allowed: false,
+                    reason: error instanceof Error ? error.message : String(error),
+                };
+            }
+            if (this.#closed) return revokedCount;
+            if (this.#grants.get(grantId) !== record) continue;
+            if (!decision.allowed) {
+                if (this.revokeGrant(grantId, decision.reason || reason)) {
+                    revokedCount++;
+                }
+            }
+        }
+
+        return revokedCount;
     }
 
     revokeGrant(grantId: string, reason = "Revoked by Control."): boolean {
@@ -817,7 +924,12 @@ export class PeerCoordinator {
         readonly stunServers?: readonly string[];
         readonly metadata?: Readonly<Record<string, unknown>>;
         readonly signal?: AbortSignal;
-    }): Promise<PeerOfferResponse & { readonly state: "active" }> {
+    }): Promise<
+        PeerOfferResponse & {
+            readonly state: "active";
+            readonly credentialGrantId?: string;
+        }
+    > {
         const initiator = this.#nodes.get(input.initiatorHost);
         if (
             initiator === undefined ||
@@ -829,8 +941,11 @@ export class PeerCoordinator {
                 `Initiator host ${input.initiatorHost} does not support active peer dialing.`,
             );
         }
+        let credential:
+            | (CredentialLease & { terminalScope?: PeerTerminalScope })
+            | undefined;
         if (initiator.configureTrust && input.allowedPorts !== undefined && input.allowedPorts.length > 0) {
-            await this.authorizeCredential({
+            credential = await this.authorizeCredential({
                 initiatorHost: input.initiatorHost,
                 targetHost: input.targetHost,
                 allowedPorts: input.allowedPorts,
@@ -838,10 +953,22 @@ export class PeerCoordinator {
                 signal: input.signal,
             });
         }
-        const { dialId, offerSdp } = await initiator.dialOffer(
-            input.stunServers,
-            input.signal,
-        );
+        const revokeOrphanedCredential = (reason: string) => {
+            if (credential !== undefined) {
+                this.revokeGrant(credential.grantId, reason);
+            }
+        };
+        let dialId: string;
+        let offerSdp: string;
+        try {
+            ({ dialId, offerSdp } = await initiator.dialOffer(
+                input.stunServers,
+                input.signal,
+            ));
+        } catch (error) {
+            revokeOrphanedCredential("Initiator failed to create peer dial offer.");
+            throw error;
+        }
         let exchanged: PeerOfferResponse;
         try {
             exchanged = await this.exchangeOffer({
@@ -851,6 +978,7 @@ export class PeerCoordinator {
                 signal: input.signal,
             });
         } catch (error) {
+            revokeOrphanedCredential("Peer offer exchange failed during connectPeers.");
             try {
                 const cancelled = initiator.cancelDial?.(dialId);
                 if (cancelled instanceof Promise) void cancelled.catch(() => undefined);
@@ -866,8 +994,15 @@ export class PeerCoordinator {
                 exchanged.answerSdp,
                 input.signal,
             );
-            return { ...exchanged, state: "active" };
+            return {
+                ...exchanged,
+                state: "active",
+                ...(credential === undefined
+                    ? {}
+                    : { credentialGrantId: credential.grantId }),
+            };
         } catch (error) {
+            revokeOrphanedCredential("Initiator failed to complete active peer dial.");
             this.revokeGrant(
                 exchanged.grant.grantId,
                 "Initiator failed to complete active peer dial.",
@@ -886,7 +1021,7 @@ export class PeerCoordinator {
         });
         for (const host of [grant.initiatorHost, grant.targetHost]) {
             const node = this.#nodes.get(host);
-            if (node?.revokeGrant !== undefined) {
+            if (node?.revokeGrant !== undefined && node.isOnline?.() !== false) {
                 try {
                     const result = node.revokeGrant(grant.grantId, reason);
                     if (result instanceof Promise) {

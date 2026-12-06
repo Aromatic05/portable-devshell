@@ -191,6 +191,13 @@ export class ControlServer {
                 this.#peerWorkerCleanups.delete(workerHost);
             }),
         );
+        this.#unregisterPeerWorkers.push(
+            options.instanceChanges.onChange(() => {
+                void this.#peer
+                    .revalidatePolicies("Instance configuration changed.")
+                    .catch(() => undefined);
+            }),
+        );
 
         this.#extensionRoutes = new ControlExtensionRouteService(options.extensions);
         const tuiPages = new TuiExtensionPageService(options.extensions);
@@ -530,31 +537,11 @@ export class ControlServer {
     #registerPeerWorker(instance: Instance): () => void {
         const { endpoint, workerHost } = instance.workerTransport;
         this.#peerWorkerCleanups.get(workerHost)?.();
-        this.#workerEndpoints.set(workerHost, endpoint);
-        // Star-topology switch: hook this Worker Endpoint once into the central
-        // Control Envelope forwarder (O(N) wiring instead of O(N^2) pairwise routes).
-        endpoint.setExternalForwarder({
-            canReach: (host) => {
-                if (host === workerHost) return false;
-                const destWorker = this.#workerEndpoints.get(host);
-                if (destWorker !== undefined) return destWorker.connected;
-                const node = this.#peer.node(host);
-                return (
-                    node !== undefined &&
-                    node.kind !== "worker" &&
-                    node.isOnline?.() !== false
-                );
-            },
-            forward: (envelope) =>
-                this.#forwardAcrossEndpoints(envelope, endpoint),
-        });
-        const offTransportClose = endpoint.onTransportClose(() => {
-            this.#peer.revokeByHost(
-                workerHost,
-                `Worker ${workerHost} transport disconnected.`,
-            );
-        });
+        this.#peerWorkerCleanups.delete(workerHost);
         const trustRequest = async (method: string, payload: Record<string, string | number>) => {
+            if (!endpoint.connected) {
+                throw new Error(`Worker ${workerHost} transport is disconnected.`);
+            }
             const signal = AbortSignal.timeout(5000);
             const rpc = new Rpc(await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal));
             try {
@@ -655,10 +642,14 @@ export class ControlServer {
                 }
             },
             cancelDial: async (dialId) => {
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT);
+                if (!endpoint.connected) {
+                    throw new Error(`Worker ${workerHost} transport is disconnected.`);
+                }
+                const signal = AbortSignal.timeout(5000);
+                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
                 const rpc = new Rpc(conn);
                 try {
-                    await rpc.request("peer.cancelDial", { dialId });
+                    await rpc.request("peer.cancelDial", { dialId }, signal);
                 } finally {
                     rpc.close();
                 }
@@ -685,28 +676,69 @@ export class ControlServer {
                 }
             },
             revokeGrant: async (grantId, reason) => {
-                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT);
+                if (!endpoint.connected) {
+                    throw new Error(`Worker ${workerHost} transport is disconnected.`);
+                }
+                const signal = AbortSignal.timeout(5000);
+                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
                 const rpc = new Rpc(conn);
                 try {
-                    await rpc.request("peer.revoke", { grantId, reason });
+                    await rpc.request("peer.revoke", { grantId, reason }, signal);
                 } finally {
                     rpc.close();
                 }
             },
         });
-        // Initialize a fresh Control authority immediately after a verified
-        // management connection opens, including reverse Worker reconnects.
-        const initializeTrust = () => {
-            void this.#peer.initializeTrust(workerHost).catch(error => {
-                if (endpoint.connected && this.#workerEndpoints.get(workerHost) === endpoint)
-                    console.warn(`Worker ${workerHost} trust initialization failed:`, error);
+        let offTransportClose: (() => void) | undefined;
+        let offTransportOpen: (() => void) | undefined;
+        try {
+            this.#workerEndpoints.set(workerHost, endpoint);
+            // Star-topology switch: hook this Worker Endpoint once into the central
+            // Control Envelope forwarder (O(N) wiring instead of O(N^2) pairwise routes).
+            endpoint.setExternalForwarder({
+                canReach: (host) => {
+                    if (host === workerHost) return false;
+                    const destWorker = this.#workerEndpoints.get(host);
+                    if (destWorker !== undefined) return destWorker.connected;
+                    const node = this.#peer.node(host);
+                    return (
+                        node !== undefined &&
+                        node.kind !== "worker" &&
+                        node.isOnline?.() !== false
+                    );
+                },
+                forward: (envelope) =>
+                    this.#forwardAcrossEndpoints(envelope, endpoint),
             });
-        };
-        const offTransportOpen = endpoint.onTransportOpen(initializeTrust);
-        if (endpoint.connected) initializeTrust();
+            offTransportClose = endpoint.onTransportClose(() => {
+                this.#peer.revokeByHost(
+                    workerHost,
+                    `Worker ${workerHost} transport disconnected.`,
+                );
+            });
+            // Initialize a fresh Control authority immediately after a verified
+            // management connection opens, including reverse Worker reconnects.
+            const initializeTrust = () => {
+                void this.#peer.initializeTrust(workerHost).catch(error => {
+                    if (endpoint.connected && this.#workerEndpoints.get(workerHost) === endpoint)
+                        console.warn(`Worker ${workerHost} trust initialization failed:`, error);
+                });
+            };
+            offTransportOpen = endpoint.onTransportOpen(initializeTrust);
+            if (endpoint.connected) initializeTrust();
+        } catch (error) {
+            offTransportOpen?.();
+            offTransportClose?.();
+            endpoint.setExternalForwarder(undefined);
+            if (this.#workerEndpoints.get(workerHost) === endpoint) {
+                this.#workerEndpoints.delete(workerHost);
+            }
+            unregisterNode();
+            throw error;
+        }
         const cleanup = () => {
-            offTransportOpen();
-            offTransportClose();
+            offTransportOpen?.();
+            offTransportClose?.();
             endpoint.setExternalForwarder(undefined);
             if (this.#workerEndpoints.get(workerHost) === endpoint) {
                 this.#workerEndpoints.delete(workerHost);

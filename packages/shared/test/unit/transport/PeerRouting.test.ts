@@ -423,4 +423,247 @@ describe("Peer Routing & PeerLinkManager", () => {
         mgr.close();
         hostA.close();
     });
+
+    it("completes PeerAuth over synchronous channels and preserves trailing envelopes on opener promotion", async () => {
+        class SyncMemoryChannel extends ChannelBase {
+            #peer?: SyncMemoryChannel;
+            connect(peer: SyncMemoryChannel): void {
+                this.#peer = peer;
+            }
+            async write(data: Uint8Array): Promise<void> {
+                if (this.closed) throw new Error("Channel closed.");
+                const copy = Uint8Array.from(data);
+                if (!this.#peer?.closed) this.#peer?.emitData(copy);
+            }
+            close(error?: Error): void {
+                if (this.closed) return;
+                this.finish(error);
+                const peer = this.#peer;
+                this.#peer = undefined;
+                if (peer !== undefined && !peer.closed) peer.close(error);
+            }
+        }
+
+        const chA = new SyncMemoryChannel();
+        const chB = new SyncMemoryChannel();
+        chA.connect(chB);
+        chB.connect(chA);
+
+        const tui = new Endpoint({ host: "tui-a" });
+        const worker = new Endpoint({ host: "worker-b" });
+        await authorizeEndpoints(worker, tui, ["terminal"]);
+        const tuiTermRpc = new Rpc(tui.bind("terminal"));
+        tuiTermRpc.handle("notify", (payload) => ({ received: payload }));
+
+        const tuiMgr = new PeerLinkManager({ endpoint: tui, pingIntervalMs: 0 });
+        const workerMgr = new PeerLinkManager({ endpoint: worker, pingIntervalMs: 0 });
+        const grant = makeGrant({ grantId: "grant-sync-auth" });
+
+        // Target starts sending an application RPC immediately as soon as
+        // attachVerifiedChannel finishes (potentially before opener's await resumes).
+        let workerPushPromise!: Promise<unknown>;
+        const workerAttach = workerMgr
+            .attachVerifiedChannel(grant, chB, "acceptor")
+            .then((status) => {
+                const rpc = new Rpc(worker.bind("terminal").connect("tui-a", "terminal"));
+                workerPushPromise = rpc.request("notify", { seq: 1 }).finally(() => rpc.close());
+                return status;
+            });
+        const openerAttach = tuiMgr.attachVerifiedChannel(grant, chA, "opener");
+
+        const [openerStatus, workerStatus] = await Promise.all([openerAttach, workerAttach]);
+        assert.equal(openerStatus.state, "active");
+        assert.equal(workerStatus.state, "active");
+        assert.deepEqual(await workerPushPromise, { received: { seq: 1 } });
+
+        tuiTermRpc.close();
+        tuiMgr.close();
+        workerMgr.close();
+        tui.close();
+        worker.close();
+    });
+
+    it("transitions handleIncomingOffer to fallback on error and aborts accepted session if revoked mid-flight", async () => {
+        const host = new Endpoint({ host: "worker-b" });
+        const failingDialer: PeerDirectDialer = {
+            async createOffer() {
+                throw new Error("unused");
+            },
+            async acceptOffer() {
+                throw new Error("SDP rejected");
+            },
+        };
+        const mgrFail = new PeerLinkManager({
+            endpoint: host,
+            dialer: failingDialer,
+            pingIntervalMs: 0,
+        });
+        await assert.rejects(
+            () =>
+                mgrFail.handleIncomingOffer(
+                    makeGrant({ grantId: "g-accept-fail" }),
+                    "v=0-bad",
+                ),
+            /SDP rejected/,
+        );
+        assert.equal(mgrFail.status("tui-a").state, "fallback");
+        mgrFail.close();
+
+        // Mid-flight revoke while acceptOffer is pending: signal is aborted and
+        // any resolved session is immediately aborted without promoting.
+        let acceptSignalAborted = false;
+        let sessionAborted = false;
+        let releaseAccept!: () => void;
+        const acceptGate = new Promise<void>((r) => {
+            releaseAccept = r;
+        });
+        const revocableDialer: PeerDirectDialer = {
+            async createOffer() {
+                throw new Error("unused");
+            },
+            async acceptOffer(_sdp, options) {
+                options?.signal?.addEventListener("abort", () => {
+                    acceptSignalAborted = true;
+                });
+                await acceptGate;
+                return {
+                    answerSdp: "v=0-late-answer",
+                    async waitOpen() {
+                        throw new Error("should never waitOpen");
+                    },
+                    abort() {
+                        sessionAborted = true;
+                    },
+                };
+            },
+        };
+        const mgrRevoke = new PeerLinkManager({
+            endpoint: host,
+            dialer: revocableDialer,
+            pingIntervalMs: 0,
+        });
+        const incoming = mgrRevoke.handleIncomingOffer(
+            makeGrant({ grantId: "g-revoke-midflight" }),
+            "v=0-offer",
+        );
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(mgrRevoke.revokeByGrantId("g-revoke-midflight", "revoked mid-flight"), true);
+        assert.equal(acceptSignalAborted, true);
+        releaseAccept();
+        await assert.rejects(() => incoming, /revoked/i);
+        assert.equal(sessionAborted, true);
+        assert.equal(mgrRevoke.status("tui-a").state, "revoked");
+        mgrRevoke.close();
+        host.close();
+    });
+
+    it("does not apply spurious cooldown or emit fallback on clean revokePeer, and decouples caller aborts in ensurePeer", async () => {
+        // 1. Clean revokePeer on a newly established short-lived active peer.
+        const tui = new Endpoint({ host: "tui-a" });
+        const worker = new Endpoint({ host: "worker-b" });
+        const [directTui, directWorker] = memoryChannelPair();
+        const tuiMgr = new PeerLinkManager({
+            endpoint: tui,
+            pingIntervalMs: 0,
+            shortLivedThresholdMs: 60_000,
+        });
+        const workerMgr = new PeerLinkManager({ endpoint: worker, pingIntervalMs: 0 });
+        const grant = makeGrant({ grantId: "g-clean-revoke" });
+        await Promise.all([
+            tuiMgr.attachVerifiedChannel(grant, directTui, "opener"),
+            workerMgr.attachVerifiedChannel(grant, directWorker, "acceptor"),
+        ]);
+        const observedStates: string[] = [];
+        tuiMgr.onStatusChange("worker-b", (s) => observedStates.push(s.state));
+        assert.equal(tuiMgr.revokePeer("worker-b", grant.grantId, "clean revoke"), true);
+        assert.equal(tuiMgr.inCooldown("worker-b"), false);
+        assert.deepEqual(observedStates, ["revoked"]);
+        tuiMgr.close();
+        workerMgr.close();
+        tui.close();
+        worker.close();
+
+        // 2. Shared ensurePeer: aborting caller A must not fail caller B;
+        //    aborting the sole caller must not trigger cooldown.
+        const hostA = new Endpoint({ host: "tui-a" });
+        const hostB = new Endpoint({ host: "worker-b" });
+        const workerMgrB = new PeerLinkManager({ endpoint: hostB, pingIntervalMs: 0 });
+        const sharedGrant = makeGrant({ grantId: "g-shared-ensure" });
+        let releaseOffer!: () => void;
+        let offerGate = new Promise<void>((r) => {
+            releaseOffer = r;
+        });
+        let dialAborts = 0;
+        const dialer: PeerDirectDialer = {
+            async createOffer(options) {
+                options?.signal?.addEventListener("abort", () => {
+                    dialAborts += 1;
+                });
+                await offerGate;
+                if (options?.signal?.aborted) throw new Error("aborted");
+                return {
+                    offerSdp: "v=0-offer",
+                    async completeAnswer() {
+                        const [chA, chB] = memoryChannelPair();
+                        void workerMgrB
+                            .attachVerifiedChannel(sharedGrant, chB, "acceptor")
+                            .catch(() => undefined);
+                        return chA;
+                    },
+                    abort() {
+                        dialAborts += 1;
+                    },
+                };
+            },
+        };
+        const signaler: PeerSignaler = {
+            async exchangeOffer() {
+                return {
+                    grant: sharedGrant,
+                    answerSdp: "v=0-answer",
+                };
+            },
+        };
+        const sharedMgr = new PeerLinkManager({
+            endpoint: hostA,
+            dialer,
+            signaler,
+            pingIntervalMs: 0,
+        });
+
+        const abortA = new AbortController();
+        const abortB = new AbortController();
+        const callA = sharedMgr.ensurePeer("worker-b", { signal: abortA.signal });
+        const callB = sharedMgr.ensurePeer("worker-b", { signal: abortB.signal });
+        abortA.abort(new Error("caller A cancelled"));
+        await assert.rejects(() => callA, /caller A cancelled/);
+        assert.equal(dialAborts, 0, "shared dial must continue while caller B is still waiting");
+        releaseOffer();
+        const statusB = await callB;
+        assert.equal(statusB.state, "active");
+        sharedMgr.revokePeer("worker-b");
+
+        // Sole caller abort cancels dialer cleanly without recording cooldown failure.
+        offerGate = new Promise<void>((r) => {
+            releaseOffer = r;
+        });
+        const abortSolo = new AbortController();
+        const callSolo = sharedMgr.ensurePeer("worker-b", { signal: abortSolo.signal });
+        await new Promise((r) => setTimeout(r, 10));
+        abortSolo.abort(new Error("solo cancelled"));
+        await assert.rejects(() => callSolo, /solo cancelled/);
+        releaseOffer();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.ok(dialAborts >= 1, "sole caller abort should cancel underlying dialer");
+        assert.equal(
+            sharedMgr.inCooldown("worker-b"),
+            false,
+            "caller-only abort must not trigger cooldown",
+        );
+
+        sharedMgr.close();
+        workerMgrB.close();
+        hostA.close();
+        hostB.close();
+    });
 });

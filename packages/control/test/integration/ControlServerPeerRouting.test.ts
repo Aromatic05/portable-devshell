@@ -126,9 +126,20 @@ test(
                 createServerTransport(spoofWorkerClient, {
                     clientKind: "cli",
                 }).hello(),
-            /already owned by another active session/i,
+            /reserved by Control/i,
         );
         spoofWorkerClient.close();
+
+        const futureWorkerClient = openClient("unregistered-worker");
+        t.after(() => futureWorkerClient.close());
+        await assert.rejects(
+            () =>
+                createServerTransport(futureWorkerClient, {
+                    clientKind: "cli",
+                }).hello(),
+            /reserved by Control/i,
+        );
+        futureWorkerClient.close();
 
         // A raw cross-node request is not a valid Gateway operation.
         const rawRpc = new Rpc(await ownerClient.connect(workerHost, "terminal"));

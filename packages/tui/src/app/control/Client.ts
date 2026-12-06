@@ -256,7 +256,7 @@ export class TuiDomainSession {
                 release: () => {
                     if (released) return;
                     released = true;
-                    this.#endpoint.revokePeerCredential(issued.grantId);
+                    this.#endpoint.revokePeerCredential(issued.grantId, issued.expiresAt);
                     if (connection === this.#endpoint.connectionIdentity)
                         void this.#peerControlPort.request("revoke", { grantId: issued.grantId },
                             AbortSignal.timeout(5000)).catch(() => undefined);
@@ -278,6 +278,9 @@ export class TuiDomainSession {
     }
 
     releaseInstance(instance: string): void {
+        const workerHost = `${instance}-worker`;
+        this.peerManager.revokePeer(workerHost, undefined, "Instance released.");
+        this.peerManager.resetCooldown(workerHost);
         this.#runtimes.get(instance)?.close();
         this.#runtimes.delete(instance);
         this.#approvals.get(instance)?.close();
@@ -314,6 +317,7 @@ export class TuiDomainSession {
         const generation = ++this.#generation;
         await this.server.reconnect();
         if (this.#closed || generation !== this.#generation) return;
+        this.peerManager.reset("Control session reconnected.");
         await Promise.all([
             this.config.refresh(),
             this.instances.refresh(),

@@ -541,6 +541,7 @@ export class ControlTransportServer {
                     retryable: false,
                 });
             if (rpc.peer.host === "*" || rpc.peer.host === this.#endpoint.host ||
+                rpc.peer.host.endsWith("-worker") ||
                 this.#routes.hosts().some(route => route.host === rpc.peer.host))
                 throw createRemoteError({
                     code: controlErrorCodes.clientIdentityInvalid,

@@ -75,7 +75,7 @@ export interface PeerRoutedTerminalDialerOptions {
     readonly targetHost?: string;
 }
 
-type BridgeChild = ChildProcessByStdio<Writable, Readable, Readable>;
+type BridgeChild = ChildProcessByStdio<Writable, Readable, null>;
 
 class BridgeDataChannel extends ChannelBase {
     readonly #sendData: (data: Uint8Array) => Promise<void>;
@@ -152,7 +152,7 @@ function spawnBridgeSession(
 ): SpawnedBridgeSession {
     const sessionId = randomUUID();
     const child = spawn(executable, ["_webrtc-bridge"], {
-        stdio: ["pipe", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "ignore"],
     }) as BridgeChild;
 
     let closed = false;
@@ -195,10 +195,11 @@ function spawnBridgeSession(
             // Ignore close send failure.
         }
         try {
-            child.stdin.end();
+            if (!child.stdin.destroyed && child.stdin.writable) {
+                child.stdin.end();
+            }
             child.stdin.destroy();
             child.stdout.destroy();
-            child.stderr.destroy();
             child.kill("SIGTERM");
             child.unref();
         } catch {
@@ -212,6 +213,12 @@ function spawnBridgeSession(
         rejectOpen(error);
         cleanup();
     };
+
+    child.stdin.on("error", (err) => {
+        if (!closed) {
+            failAll(err instanceof Error ? err : new Error(String(err)));
+        }
+    });
 
     const onAbort = () => {
         failAll(new Error("WebRTC bridge dial aborted."));
@@ -653,6 +660,9 @@ async function attachWithAbort<T extends { close(): void }>(
 }
 
 function writeBridgeFrame(child: BridgeChild, kind: number, payload: Buffer): void {
+    if (child.stdin.destroyed || !child.stdin.writable) {
+        throw new Error("WebRTC bridge stdin is not writable.");
+    }
     const header = Buffer.alloc(5);
     header.writeUInt32BE(1 + payload.length, 0);
     header[4] = kind;
