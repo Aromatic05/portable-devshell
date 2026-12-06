@@ -125,6 +125,7 @@ message Packet {
   oneof value {
     bytes json = 1;
     StreamData stream_data = 2;
+    SecurePacket secure = 3;
   }
 }
 message StreamData {
@@ -132,9 +133,16 @@ message StreamData {
   uint64 seq = 2;
   bytes data = 3;
 }
+message SecurePacket {
+  uint32 hops = 1;
+  oneof body {
+    SecureInit init = 2;
+    SecureRecord record = 3;
+  }
+}
 ```
 
-普通 Rpc/Event/Stream 控制包及 message DATA 编码为 Packet 的 JSON bytes；二进制 Stream DATA 使用专用 `stream_data`，无需 base64，解码后恢复 `protocol: "stream", type: "data"`。DATA 不能同时包含 `bytes` 和 `message`。TS seq 要求非负 safe integer；应用接收时还会检查连续递增。
+普通 Rpc/Event/Stream 控制包及 message DATA 编码为 Packet 的 JSON bytes；二进制 Stream DATA 使用专用 `stream_data`，无需 base64，解码后恢复 `protocol: "stream", type: "data"`；端到端加密业务包封装为 `secure`（`port = "secure"`），外层仅暴露源/目的 host 与 `hops`，中继节点（含 Control Gateway）仅转发密文而不解密。DATA 不能同时包含 `bytes` 和 `message`。TS seq 要求非负 safe integer；应用接收时还会检查连续递增。
 
 `host` 与 `port` 均为非空字符串。这里的 port 是逻辑名称，不是 TCP 端口号：
 
@@ -234,6 +242,14 @@ Reverse connector 将同一 Frame/Envelope 字节连接桥接到 daemon transpor
 安全契约是：候选链路通过应用握手及 peer promotion 后才替换活动链路；候选失败应保留前驱可用性。**历史 beta.1 缺陷**：ReverseIngress 曾在候选验证期间提前更新 descriptor 级 WSS reliable watermark，导致失败候选污染前驱 RPC。当前回归要求失败候选不能触发 peer promotion，原连接保持可用；这与正常断线时未知的 RPC 执行结果是两种不同情形。
 
 当前回归为 [ReverseCandidateFailurePoisonsPreviousRound6.test.ts](../../packages/control/test/integration/ReverseCandidateFailurePoisonsPreviousRound6.test.ts)，使用 `ReverseNetworkRound6Fixture.ts` 构造认证 WSS 候选失败后继续调用前驱 RPC。其网络行为依赖 localhost TCP，受限环境可能无法监听；该测试在新的提交中仍须运行，不能用旧记录代替。
+
+## Unified Peer Routing 与端到端安全会话
+
+直连 Peer 链路（如 WebRTC DataChannel）继续作为底层 Carrier 承载同一 `Frame v1 (envelope) -> Envelope -> Packet` 协议栈，并在 Endpoint/Route（TS）与 `EndpointRouter`（Rust）采用一致的三级路由优先级：`local > active peer > gateway`。
+
+- **物理链路准入（`PeerGrant` / `PeerScope`）**：由 Control `PeerCoordinator` 签发，仅通过 `transport.peer.auth`（双向 HMAC-SHA256）认证物理邻居与链路活性（`transport.peer.ping`），不承载业务端口权限。
+- **逻辑业务授权与端到端加密（`PeerCredential` / `SecurePeer`）**：Control 使用 ES256 签发包含 `grantId`、`allowedPorts`、`terminalScope` 及双方 X25519 公钥的短期凭证（遵循 `[security].remote` 跨 Instance ACL）。每个 `grantId` 首次通信（及单方向达到 $2^{24}$ 包自动轮换时）执行一次 RFC 9180 HPKE Auth（`SecureInit`），并通过 `Context.Export` 导出双向 `AES-256-GCM` 密钥；稳态数据包使用 `SecureRecord`（`base_iv XOR seq` + 1024-bit 滑动窗口防重放），续期随下一条加密记录无感同步，撤销仅终止受影响的逻辑操作而不误杀共享物理连接。
+- **在途流固定与回退**：已建立的 RPC/Stream 严格固定在选定的物理链路（直连或 Gateway），链路中断即显式失败，不承诺底层跨链静默迁移；上层业务（如 TUI 终端）可按 `fromSeq` 回退或重建。当前生产业务消费面已接入 TUI 终端直连卸载；Worker↔Worker 业务自动卸载与 WebUI 浏览器直连待后续阶段接入。详细基准与验证记录见 [secure-peer-delivery.md](./secure-peer-delivery.md)。
 
 ## 当前源码定位与验证范围
 
