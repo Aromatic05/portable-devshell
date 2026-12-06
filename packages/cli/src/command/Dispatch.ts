@@ -12,6 +12,7 @@ import { executeContextLifecycle } from "./context/Lifecycle.js";
 import { executeContextMessage } from "./context/Message.js";
 import { executeDebugCommand } from "./context/Debug.js";
 import { executeExtensionCommand } from "./extension/Command.js";
+import { executeDoctorCommand } from "./doctor/Command.js";
 import { executeInstanceCreate } from "./instance/create/Command.js";
 import { executeInit } from "./Init.js";
 import { executeInstanceLifecycle } from "./instance/lifecycle/Command.js";
@@ -30,16 +31,19 @@ export interface CliDispatchContext {
     clients: CliClients;
     controlNegotiated: boolean;
     followEventLimit?: number;
+    homeDirectory?: string;
     outputFormat: CliOutputFormat;
     stdin: NodeJS.ReadableStream;
     stderr: { write(chunk: string): void };
     stdout: { write(chunk: string): void };
+    xdgRuntimeDir?: string;
     lifecycle(): Promise<CliLifecycleManagerLike>;
     migrate(): Promise<{ changed: boolean; domains: readonly string[] }>;
     negotiate(): Promise<void>;
     readJson(source: string, label: string): Promise<JsonValue>;
     requireStreamingOutput(label: string): void;
     rootUsage(): Promise<string>;
+    setExitCode?(code: number): void;
     startTui(): Promise<void>;
     update(version?: string): Promise<void>;
     version(): string;
@@ -97,6 +101,7 @@ export async function dispatchCliCommand(
     }
     const handlers = [
         executeInit,
+        executeDoctorCommand,
         executeControlLifecycle,
         executeOverviewCommand,
         executeCodeCommand,

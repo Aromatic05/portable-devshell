@@ -89,6 +89,7 @@ export class CliMain {
     async run(argv: readonly string[]): Promise<number> {
         let debug = false;
         let verbose = false;
+        let exitCode: number = cliExitCodes.success;
         try {
             const global = splitGlobalFlags(argv);
             debug = global.debug;
@@ -99,10 +100,12 @@ export class CliMain {
                 clients: this.#clients,
                 controlNegotiated: resolved.controlNegotiated,
                 followEventLimit: this.#followEventLimit,
+                homeDirectory: this.#homeDirectory,
                 outputFormat,
                 stdin: this.#stdin,
                 stderr: this.#stderr,
                 stdout: this.#stdout,
+                xdgRuntimeDir: this.#xdgRuntimeDir,
                 lifecycle: async () => await this.#lifecycle(),
                 migrate: async () =>
                     await migrateControlState({
@@ -121,6 +124,9 @@ export class CliMain {
                 },
                 rootUsage: async () =>
                     await this.#rootUsage(resolved.controlNegotiated),
+                setExitCode: (code) => {
+                    exitCode = code;
+                },
                 startTui: async () => await this.#startTui(),
                 update: async (version) => await this.#update(version),
                 version: () => resolvePortableDevshellApplicationVersion(),
@@ -154,7 +160,7 @@ export class CliMain {
                         );
                 },
             });
-            return cliExitCodes.success;
+            return exitCode;
         } catch (error) {
             this.#stderr.write(renderCliError(error, { debug, verbose }));
             return this.#exitMapper.map(error);
@@ -334,6 +340,7 @@ const builtinCliCommands = [
     "config",
     "context",
     "debug",
+    "doctor",
     "extension",
     "help",
     "init",
@@ -354,6 +361,7 @@ const builtinCliCommands = [
 
 const localCliCommands = [
     "help",
+    "doctor",
     "start",
     "stop",
     "restart",

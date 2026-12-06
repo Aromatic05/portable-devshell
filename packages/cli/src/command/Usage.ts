@@ -6,6 +6,7 @@ export type CliHelpTopic =
     | "config"
     | "context"
     | "debug"
+    | "doctor"
     | "oauth"
     | "terminal"
     | "tool";
@@ -22,6 +23,7 @@ export function renderCliUsage(
         "",
         "Commands:",
         "  init                           Initialize a local DevShell",
+        "  doctor [options]               Run layered diagnostics for host, config, sandbox, and runtime",
         "  migrate                        Migrate persistent DevShell state",
         "  update [version]               Update DevShell through the release installer",
         "  status [--memory]              Show Control status (default)",
@@ -133,6 +135,18 @@ export function renderCliTopicUsage(
                     "  devshell debug unload <patchId>",
                     "",
                     "Debug patch operations are accepted only through the local owner Control socket.",
+                ].join("\n");
+            case "doctor":
+                return [
+                    "Usage:",
+                    "  devshell doctor [--section <list>] [--instance <name>] [--quick] [--fix] [--strict]",
+                    "",
+                    "Options:",
+                    "  --section <list>   Comma-separated sections: host, config, control, network, sandbox, instances, extensions",
+                    "  --instance <name>  Filter instance and sandbox checks to one instance",
+                    "  --quick            Run fast first-start checks only",
+                    "  --fix              Safely apply idempotent cleanup fixes (e.g. orphaned tmp dirs)",
+                    "  --strict           Exit with code 1 on warnings as well as failures",
                 ].join("\n");
             case "terminal":
                 return [

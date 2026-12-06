@@ -2,7 +2,12 @@ import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { WORKER_PROTOCOL_RANGE } from "@portable-devshell/shared";
+import {
+    ControlPathHome,
+    toConfigView,
+    WORKER_PROTOCOL_RANGE,
+    type ConfigView,
+} from "@portable-devshell/shared";
 import { parseExtensionManifest } from "@portable-devshell/extension";
 import { CONTROL_PROTOCOL_RANGE } from "@portable-devshell/shared";
 import { FRAME_PROTOCOL_RANGE } from "@portable-devshell/shared/transport/frame";
@@ -86,6 +91,70 @@ export async function migrateControlState(
             ...(auditChanged ? ["audit"] : []),
         ],
     };
+}
+
+export interface ControlDiskConfigInspection {
+    readonly config?: ConfigView;
+    readonly configFile: string;
+    readonly error?: {
+        readonly code?: string;
+        readonly message: string;
+    };
+    readonly exists: boolean;
+    readonly instanceErrors: readonly {
+        readonly file: string;
+        readonly message: string;
+    }[];
+    readonly instancesDir: string;
+    readonly valid: boolean;
+}
+
+export async function inspectControlConfigOnDisk(
+    options: Pick<ControlMigrationOptions, "homeDirectory"> = {},
+): Promise<ControlDiskConfigInspection> {
+    const store = new ControlConfigStore();
+    try {
+        const result = await store.inspectReadOnly(options.homeDirectory);
+        const hasInstanceErrors = result.instanceErrors.length > 0;
+        return {
+            ...(result.config === undefined
+                ? {}
+                : { config: toConfigView(result.config) }),
+            configFile: result.configFile,
+            ...(hasInstanceErrors
+                ? {
+                      error: {
+                          message: `${result.instanceErrors.length} instance config file(s) failed validation: ${result.instanceErrors[0]!.file}: ${result.instanceErrors[0]!.message}`,
+                      },
+                  }
+                : {}),
+            exists: result.exists,
+            instanceErrors: result.instanceErrors,
+            instancesDir: result.instancesDir,
+            valid: !hasInstanceErrors,
+        };
+    } catch (error) {
+        const code =
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            typeof (error as { code?: unknown }).code === "string"
+                ? (error as { code: string }).code
+                : undefined;
+        const message = error instanceof Error ? error.message : String(error);
+        const paths = new ControlPathHome(options.homeDirectory);
+        return {
+            configFile: paths.configFile,
+            error: {
+                ...(code === undefined ? {} : { code }),
+                message,
+            },
+            exists: true,
+            instanceErrors: [],
+            instancesDir: paths.instancesDir,
+            valid: false,
+        };
+    }
 }
 
 export async function preflightControlUpdate(
