@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 
 import {
     Endpoint,
-    isSecurePacket,
     Rpc,
     Stream,
     createRemoteError,
@@ -114,9 +113,7 @@ export class ControlTransportServer {
             authorizeForward: (envelope, incoming) => {
                 if (
                     incoming !== undefined &&
-                    (isSecurePacket(envelope.packet)
-                        ? ![...this.#hostOwners.values()].some((owner) => owner.channel === incoming)
-                        : this.#hostOwners.get(envelope.source.host)?.channel !== incoming)
+                    this.#hostOwners.get(envelope.source.host)?.channel !== incoming
                 ) {
                     return false;
                 }

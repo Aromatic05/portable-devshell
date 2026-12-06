@@ -760,10 +760,12 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                 onChange: () => () => undefined,
             },
         });
+        const forwardedSources: string[] = [];
         server.setExternalForwarder({
             canReach: (host) => host === "alpha-worker",
             forward: async (envelope) => {
                 if (envelope.dest.host !== "alpha-worker") return "unroutable";
+                forwardedSources.push(envelope.source.host);
                 await workerEndpoint.forwardEnvelope(envelope);
                 return "forwarded";
             },
@@ -840,6 +842,31 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             /already owned by another active session/i,
         );
         workerSpoofer.close();
+
+        // 4. An authenticated sibling client cannot forward a SecurePacket with a spoofed source.host.
+        const otherClient = connectClient("tui-other");
+        await createServerTransport(otherClient, { clientKind: "tui" }).hello();
+        const countBeforeSpoof = forwardedSources.length;
+        const spoofPort = otherClient.bind("secure", "tui-owner");
+        await spoofPort.send(
+            { host: "alpha-worker", port: "secure" },
+            {
+                protocol: "secure",
+                kind: "record",
+                sessionId: new Uint8Array(16).fill(1),
+                sequence: 1,
+                ciphertext: new Uint8Array(32).fill(2),
+                hops: 8,
+            },
+            { host: "tui-owner", port: "secure" },
+        );
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(
+            forwardedSources.length,
+            countBeforeSpoof,
+            "ControlTransportServer must not forward SecurePackets whose source.host does not match the incoming client",
+        );
+        otherClient.close();
 
         const controlSpoofer = connectClient("server");
         await assert.rejects(
