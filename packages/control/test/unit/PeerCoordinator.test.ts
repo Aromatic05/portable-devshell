@@ -1615,4 +1615,49 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         workerA.close();
         workerB.close();
     });
+
+    it("discover reports peerDirect=false for workers whose configureTrust has not succeeded or failed", async () => {
+        const coordinator = new PeerCoordinator();
+        const workerEp = new Endpoint({ host: "worker-legacy" });
+        let trustSupported = false;
+
+        coordinator.registerNode({
+            host: "worker-legacy",
+            kind: "worker",
+            instance: "legacy",
+            capabilities: ["peer_direct"],
+            isOnline: () => true,
+            configureTrust: async () => {
+                if (!trustSupported) {
+                    throw new Error("Tool method not found.");
+                }
+                return await workerEp.securePublicKey();
+            },
+            acceptOffer: async () => ({ answerSdp: "v=0\r\n" }),
+        });
+
+        // After initializeTrust fails (e.g. legacy worker returning rpc.methodNotFound), peerDirect must be false.
+        assert.equal(coordinator.discover("worker-legacy").online, true);
+        await assert.rejects(
+            () => coordinator.initializeTrust("worker-legacy"),
+            /Tool method not found/,
+        );
+        assert.equal(coordinator.discover("worker-legacy").peerDirect, false);
+
+        // Once trust initializes, peerDirect becomes true.
+        trustSupported = true;
+        await coordinator.initializeTrust("worker-legacy");
+        assert.equal(coordinator.discover("worker-legacy").peerDirect, true);
+
+        // If a subsequent trust re-initialization fails, stale trust is cleared.
+        trustSupported = false;
+        await assert.rejects(
+            () => coordinator.initializeTrust("worker-legacy"),
+            /Tool method not found/,
+        );
+        assert.equal(coordinator.discover("worker-legacy").peerDirect, false);
+
+        coordinator.close();
+        workerEp.close();
+    });
 });

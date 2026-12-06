@@ -224,6 +224,7 @@ export class PeerCoordinator {
     #closed = false;
     readonly #clientKeys = new WeakMap<PeerNodeEntry, string>();
     readonly #workerKeys = new WeakMap<PeerNodeEntry, string>();
+    readonly #trustFailed = new WeakSet<PeerNodeEntry>();
     readonly #nodes = new Map<Host, PeerNodeEntry>();
     readonly #grants = new Map<string, GrantRecord>();
     readonly #revokedGrants = new Set<string>();
@@ -317,7 +318,8 @@ export class PeerCoordinator {
             peerDirect:
                 online &&
                 node.capabilities.includes("peer_direct") &&
-                node.acceptOffer !== undefined,
+                node.acceptOffer !== undefined &&
+                !this.#trustFailed.has(node),
         };
     }
 
@@ -366,15 +368,26 @@ export class PeerCoordinator {
         const node = this.#nodes.get(host);
         if (this.#closed || !node?.configureTrust || node.kind !== "worker")
             throw new Error("Worker trust endpoint is unavailable.");
-        const key = await node.configureTrust(this.#trust.publicKey);
+        let key: string;
+        try {
+            key = await node.configureTrust(this.#trust.publicKey);
+        } catch (error) {
+            this.#workerKeys.delete(node);
+            this.#trustFailed.add(node);
+            throw error;
+        }
         if (!key || Buffer.from(key, "base64url").length !== 32 ||
-            Buffer.from(key, "base64url").toString("base64url") !== key)
+            Buffer.from(key, "base64url").toString("base64url") !== key) {
+            this.#workerKeys.delete(node);
+            this.#trustFailed.add(node);
             throw new Error("Invalid secure peer public key.");
+        }
         if (this.#closed || this.#nodes.get(host) !== node || node.isOnline?.() === false)
             throw new Error("Worker identity changed while initializing trust.");
         const previous = this.#workerKeys.get(node);
         if (previous !== undefined && previous !== key)
             this.revokeByHost(host, "Worker cryptographic identity changed.");
+        this.#trustFailed.delete(node);
         this.#workerKeys.set(node, key);
         return key;
     }

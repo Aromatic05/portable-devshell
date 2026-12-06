@@ -279,8 +279,20 @@ export class TuiDomainSession {
 
     releaseInstance(instance: string): void {
         const workerHost = `${instance}-worker`;
+        const linkStatus = this.peerManager.status(workerHost);
+        const linkGrantId =
+            linkStatus.state !== "revoked" ? linkStatus.grantId : undefined;
         this.peerManager.revokePeer(workerHost, undefined, "Instance released.");
         this.peerManager.resetCooldown(workerHost);
+        if (linkGrantId !== undefined && this.#endpoint.connected) {
+            void this.#peerControlPort
+                .request(
+                    "revoke",
+                    { grantId: linkGrantId, reason: "Instance released." },
+                    AbortSignal.timeout(5000),
+                )
+                .catch(() => undefined);
+        }
         this.#runtimes.get(instance)?.close();
         this.#runtimes.delete(instance);
         this.#approvals.get(instance)?.close();

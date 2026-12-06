@@ -28,6 +28,8 @@ const TERMINAL_PORT = "terminal";
 export interface TerminalAttachment {
     ack(identity: TerminalVersionedIdentity, throughSeq: number): Promise<void>;
     close(): void;
+    /** Resolves once any outbound stream-close packet has settled (never rejects). */
+    readonly closing?: Promise<void>;
     next(): Promise<TerminalStreamMessage>;
     sendControl?(
         takeover: boolean,
@@ -172,8 +174,16 @@ class MessageStreamTerminalAttachment implements TerminalAttachment {
         });
     }
 
+    #closing?: Promise<void>;
+
+    get closing(): Promise<void> | undefined {
+        return this.#closing;
+    }
+
     close(): void {
-        if (!this.#finished) void this.#stream.close();
+        if (!this.#finished) {
+            this.#closing ??= this.#stream.close().catch(() => undefined);
+        }
         this.#finish();
     }
 

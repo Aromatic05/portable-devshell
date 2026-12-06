@@ -446,7 +446,24 @@ function attachLease(
         if (lifetime.signal.aborted) return;
         lifetime.abort();
         clearTimeout(timer);
-        try { attachment.close(); } finally { lease.release(); }
+        try {
+            attachment.close();
+        } catch (error) {
+            lease.release();
+            throw error;
+        }
+        const closing = attachment.closing;
+        if (closing === undefined) {
+            lease.release();
+            return;
+        }
+        const releaseOnce = () => {
+            clearTimeout(releaseTimer);
+            lease.release();
+        };
+        const releaseTimer = setTimeout(releaseOnce, 250);
+        releaseTimer.unref?.();
+        void closing.finally(releaseOnce);
     };
     const schedule = () => {
         const delay = Math.max(1, Math.min(30_000, Math.floor((expiresAt - Date.now()) / 3)));

@@ -14,6 +14,7 @@ import {
 } from "@portable-devshell/shared";
 
 import { ControlWebRtcBridge } from "../../../control/src/server/web/WebRtc.ts";
+import { PeerTrustAuthority } from "../../../control/src/server/peer/Trust.ts";
 import {
     TuiDirectTerminalClient,
     type TuiDirectLinkMode,
@@ -519,4 +520,154 @@ test("createWorkerBridgePeerDialer does not deadlock on large stderr output or c
         () => dialer.createOffer(),
         /WebRTC bridge|EPIPE|not writable/i,
     );
+});
+
+test("createPeerRoutedTerminalDialer flushes secure stream close before revoking lease without unhandled rejections", async (t) => {
+    class MemoryChannel extends ChannelBase {
+        peer?: MemoryChannel;
+        async write(data: Uint8Array): Promise<void> {
+            if (this.closed) throw this.closeError("Channel closed.");
+            const copy = Uint8Array.from(data);
+            queueMicrotask(() => {
+                if (this.peer && !this.peer.closed) this.peer.emitData(copy);
+            });
+        }
+        close(error?: Error): void {
+            if (this.closed) return;
+            this.finish(error);
+            const peer = this.peer;
+            this.peer = undefined;
+            if (peer && !peer.closed) queueMicrotask(() => peer.close(error));
+        }
+    }
+    const clientCh = new MemoryChannel();
+    const workerCh = new MemoryChannel();
+    clientCh.peer = workerCh;
+    workerCh.peer = clientCh;
+
+    const authority = new PeerTrustAuthority();
+    const worker = new Endpoint({ host: "worker-sec" });
+    const client = new Endpoint({ host: "tui-sec" });
+    t.after(() => {
+        client.close();
+        worker.close();
+    });
+
+    await Promise.all([
+        client.registerPeerChannel("worker-sec", clientCh, { role: "opener" }),
+        worker.registerPeerChannel("tui-sec", workerCh, { role: "acceptor" }),
+    ]);
+
+    const workerPub = await worker.securePublicKey();
+    const clientPub = await client.securePublicKey();
+    const grantId = "grant-close-flush-1";
+    const expiresAt = Date.now() + 60_000;
+    const signed = authority.issue({
+        grantId,
+        initiatorHost: "tui-sec",
+        initiatorKey: clientPub,
+        targetHost: "worker-sec",
+        targetKey: workerPub,
+        allowedPorts: ["terminal"],
+        expiresAt,
+        metadata: {
+            terminalId: "term-rtc-1",
+            generation: 1,
+            allowTakeover: false,
+            seqOffset: 0,
+        },
+    });
+    await worker.installPeerCredential(signed);
+
+    let remoteClosed = false;
+    let resolveRemoteClosed!: () => void;
+    const remoteClosedPromise = new Promise<void>((r) => {
+        resolveRemoteClosed = r;
+    });
+    const streamServer = new Stream(worker.bind("terminal"));
+    streamServer.onOpen(async (incoming, name) => {
+        if (name !== "attach") return;
+        incoming.onClose(() => {
+            remoteClosed = true;
+            resolveRemoteClosed();
+        });
+        await incoming.send({
+            name: "seed",
+            payload: { session: sampleSession },
+        });
+    });
+
+    let leaseReleased = false;
+    let resolveLeaseReleased!: () => void;
+    const leaseReleasedPromise = new Promise<void>((r) => {
+        resolveLeaseReleased = r;
+    });
+
+    const peerManager = {
+        ensurePeer: async () => ({
+            peerHost: "worker-sec",
+            state: "fallback",
+            mode: "relay",
+            reason: "gateway only",
+        }),
+    } as unknown as PeerLinkManager;
+
+    const dialDirect = createPeerRoutedTerminalDialer({
+        endpoint: client,
+        instance: "worker-sec",
+        peerManager,
+        resolveTerminalScope: async ({ terminalId, generation }) => {
+            await client.installPeerCredential(signed);
+            return {
+                terminalId,
+                generation,
+                allowTakeover: false,
+                seqOffset: 0,
+                lease: {
+                    expiresAt,
+                    refresh: async () => expiresAt,
+                    release: () => {
+                        if (leaseReleased) return;
+                        leaseReleased = true;
+                        client.revokePeerCredential(grantId, expiresAt);
+                        resolveLeaseReleased();
+                    },
+                },
+            };
+        },
+    });
+
+    const dialed = await dialDirect({
+        fromSeq: 0,
+        generation: 1,
+        signal: new AbortController().signal,
+        takeover: false,
+        terminalId: "term-rtc-1",
+    });
+    const attachment = "attachment" in dialed ? dialed.attachment : dialed;
+    const seed = await attachment.next();
+    assert.equal(seed.kind, "seed");
+
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+        unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    t.after(() => process.off("unhandledRejection", onUnhandled));
+
+    attachment.close();
+    await Promise.race([
+        Promise.all([remoteClosedPromise, leaseReleasedPromise]),
+        new Promise((_, reject) =>
+            setTimeout(
+                () => reject(new Error("Timed out waiting for stream close and lease release")),
+                3_000,
+            ),
+        ),
+    ]);
+    await new Promise((r) => setTimeout(r, 50));
+
+    assert.equal(remoteClosed, true, "remote worker must receive graceful encrypted stream.close");
+    assert.equal(leaseReleased, true, "credential lease must be released after stream close settles");
+    assert.deepEqual(unhandled, [], "closing a leased secure terminal must not emit unhandled rejections");
 });
