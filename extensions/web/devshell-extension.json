@@ -1,0 +1,182 @@
+{
+    "schemaVersion": "1.4.0",
+    "apiVersion": "5.2.0",
+    "activation": "lazy",
+    "id": "web",
+    "name": "portable-devshell Web Research",
+    "version": "0.1.0",
+    "entry": "index.js",
+    "capabilities": [
+        "assets",
+        "database",
+        "worker.process",
+        "artifacts",
+        "instance.observe",
+        "secrets",
+        "services"
+    ],
+    "optionalExtensionDependencies": {
+        "browser": "^0.1.0"
+    },
+    "config": {
+        "default": {
+            "allowPrivateHosts": [],
+            "artifactTtlSeconds": 3600,
+            "defaultBrowserFallback": true
+        },
+        "schema": {
+            "type": "object",
+            "properties": {
+                "allowPrivateHosts": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                },
+                "artifactTtlSeconds": {
+                    "type": "integer",
+                    "minimum": 60,
+                    "maximum": 86400
+                },
+                "defaultBrowserFallback": {
+                    "type": "boolean"
+                },
+                "searxngUrl": {
+                    "type": "string"
+                }
+            },
+            "additionalProperties": false
+        }
+    },
+    "secrets": {
+        "slots": [
+            {
+                "key": "BRAVE_API_KEY",
+                "optional": true,
+                "summary": "Brave Search API subscription token for primary official web search.",
+                "visibility": "model-hidden"
+            },
+            {
+                "key": "GITHUB_TOKEN",
+                "optional": true,
+                "summary": "GitHub token for higher rate limits and private repositories in web.repo.",
+                "visibility": "model-hidden"
+            },
+            {
+                "key": "EXA_API_KEY",
+                "optional": true,
+                "summary": "Optional Exa API key for authenticated Exa search.",
+                "visibility": "model-hidden"
+            },
+            {
+                "key": "SEARXNG_URL",
+                "optional": true,
+                "summary": "Optional self-hosted SearXNG base URL for web.search.",
+                "visibility": "model-hidden"
+            }
+        ]
+    },
+    "extensions": {
+        "cli.native-commands": [
+            {
+                "id": "web",
+                "title": "Web Research",
+                "summary": "Search the web, fetch pages/PDFs into directory artifacts, and research repositories on a Worker",
+                "usage": "web [--instance <name>] <search|fetch|repo|runtime|cache>"
+            }
+        ],
+        "cli.model-commands": [
+            {
+                "id": "web",
+                "title": "Web Research",
+                "summary": "Search the web, fetch pages/PDFs into read-only directory artifacts, and research GitHub repositories",
+                "usage": "web <search|fetch|repo> ..."
+            }
+        ],
+        "code.objects": [
+            {
+                "id": "web",
+                "scopeLevel": "instance",
+                "requiresWorkspace": false,
+                "summary": "Worker-side web search, URL/PDF fetch (materialized as real read-only directory artifacts), and repository research.",
+                "methods": [
+                    {
+                        "name": "search",
+                        "summary": "Run deterministic web search and materialize a read-only directory artifact (index.md, meta.json, results.json, results.md).",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "query": { "type": "string", "minLength": 1 },
+                                "limit": { "type": "integer", "minimum": 1, "maximum": 20 },
+                                "backend": {
+                                    "type": "string",
+                                    "enum": ["auto", "searxng", "brave", "exa", "ddgs", "bing-rss"]
+                                },
+                                "domains": {
+                                    "type": "array",
+                                    "items": { "type": "string" }
+                                },
+                                "excludeDomains": {
+                                    "type": "array",
+                                    "items": { "type": "string" }
+                                },
+                                "freshness": { "type": "string" }
+                            },
+                            "required": ["query"],
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.web.search({ query: 'rust landlock sandbox', limit: 8 })"
+                    },
+                    {
+                        "name": "fetch",
+                        "summary": "Fetch a webpage, PDF, or arXiv paper on the Worker and materialize a read-only directory artifact (index.md, meta.json, content.md, source/).",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "url": { "type": "string", "minLength": 1 },
+                                "format": { "type": "string", "enum": ["auto", "html", "pdf"] },
+                                "render": { "type": "string", "enum": ["auto", "http", "browser"] },
+                                "noCache": { "type": "boolean" },
+                                "timeoutMs": { "type": "integer", "minimum": 1000, "maximum": 60000 }
+                            },
+                            "required": ["url"],
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.web.fetch({ url: 'https://arxiv.org/abs/2301.00001' })"
+                    },
+                    {
+                        "name": "repo",
+                        "summary": "Research a GitHub repository via DeepWiki (primary) or GitHub API (fallback).",
+                        "audiences": ["native", "model"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "repo": { "type": "string", "minLength": 1 },
+                                "question": { "type": "string" },
+                                "mode": { "type": "string", "enum": ["ask", "structure", "contents"] },
+                                "backend": { "type": "string", "enum": ["auto", "deepwiki", "github"] },
+                                "asArtifact": { "type": "boolean" }
+                            },
+                            "required": ["repo"],
+                            "additionalProperties": false
+                        },
+                        "example": "await devshell.web.repo({ repo: 'owner/repo', question: 'How is routing structured?' })"
+                    },
+                    {
+                        "name": "clearCache",
+                        "summary": "Clear the Worker helper fetch cache and search circuit breaker state.",
+                        "audiences": ["native"],
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {},
+                            "additionalProperties": false
+                        }
+                    }
+                ]
+            }
+        ],
+        "skill.entries": [
+            { "id": "devshell-web", "directory": "skills/devshell-web" }
+        ]
+    }
+}
