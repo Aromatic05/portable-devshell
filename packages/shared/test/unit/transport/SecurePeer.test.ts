@@ -123,16 +123,25 @@ test("TypeScript opens the Rust-produced secure session Record interoperability 
     const initOuter = decodeWireEnvelope(Buffer.from(vector.typescriptInitEnvelope, "base64url"))!.envelope;
     assert.ok(isSecurePacket(initOuter.packet) && initOuter.packet.kind === "init");
     const sessionId = initOuter.packet.sessionId;
-    const concat = (a: Uint8Array, b: Uint8Array) => {
-        const out = new Uint8Array(a.byteLength + b.byteLength);
-        out.set(a, 0); out.set(b, a.byteLength);
+    const tagged = (domain: string, src: string, dst: string) => {
+        const parts = [encoder.encode(domain), encoder.encode(src), encoder.encode(dst)];
+        const out = new Uint8Array(12 + parts.reduce((n, p) => n + p.byteLength, 0) + sessionId.byteLength);
+        const view = new DataView(out.buffer);
+        let offset = 0;
+        for (const part of parts) {
+            view.setUint32(offset, part.byteLength, false);
+            offset += 4;
+            out.set(part, offset);
+            offset += part.byteLength;
+        }
+        out.set(sessionId, offset);
         return out;
     };
     const ctx = await suite.createRecipientContext({
         recipientKey: rustId,
         senderPublicKey: tsId.publicKey,
         enc: Uint8Array.from(initOuter.packet.encapsulatedKey),
-        info: concat(encoder.encode(JSON.stringify(["devshell-secure-session-v1", "typescript", "rust"])), sessionId),
+        info: tagged("devshell-secure-session-v1", "typescript", "rust"),
     });
     const r2sKeyRaw = await ctx.export(encoder.encode("devshell-session-r2s-key-v1"), 32);
     const r2sIv = new Uint8Array(await ctx.export(encoder.encode("devshell-session-r2s-iv-v1"), 12));
@@ -144,7 +153,7 @@ test("TypeScript opens the Rust-produced secure session Record interoperability 
     assert.equal(rustOuter.packet.sequence, 1);
     const iv = Uint8Array.from(r2sIv);
     iv[11]! ^= 1;
-    const aadPrefix = concat(encoder.encode(JSON.stringify(["devshell-secure-record-v1", "rust", "typescript"])), sessionId);
+    const aadPrefix = tagged("devshell-secure-record-v1", "rust", "typescript");
     const aad = new Uint8Array(aadPrefix.byteLength + 8);
     aad.set(aadPrefix, 0);
     aad[aad.byteLength - 1] = 1;
@@ -159,4 +168,107 @@ test("TypeScript opens the Rust-produced secure session Record interoperability 
         source: { host: "rust", port: "artifact" }, dest: { host: "typescript", port: "artifact" },
         packet: { protocol: "stream", type: "data", id: "interop", seq: 1, bytes: Uint8Array.of(0, 1, 255) },
     });
+});
+
+test("secure peer bounds accepted Init count and retries dropped renewedToken records", async () => {
+    const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const jwk = key.publicKey.export({ format: "jwk" });
+    const authorityKey = Buffer.concat([Buffer.of(4), Buffer.from(jwk.x!, "base64url"), Buffer.from(jwk.y!, "base64url")]).toString("base64url");
+    const issue = (claims: PeerCredential) => {
+        const signed = CREDENTIAL_HEADER + "." + Buffer.from(JSON.stringify(claims)).toString("base64url");
+        return { authorityKey, credential: signed + "." + sign("sha256", Buffer.from(signed), {
+            key: key.privateKey, dsaEncoding: "ieee-p1363",
+        }).toString("base64url") };
+    };
+
+    const a = new SecurePeer("a", { maxSessionPackets: 1, renewalRetryMs: 1 });
+    const b = new SecurePeer("b", { maxInitsPerGrant: 2, maxSeenSessions: 2 });
+    const baseExpiry = Date.now() + 60_000;
+    const claims: PeerCredential = {
+        grantId: "g-hardened", initiatorHost: "a", targetHost: "b",
+        initiatorKey: await a.publicKey(), targetKey: await b.publicKey(),
+        allowedPorts: ["artifact"], expiresAt: baseExpiry,
+    };
+    const cred = issue(claims);
+    await a.install(cred);
+    await b.install(cred);
+
+    const open: Envelope = {
+        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        packet: { protocol: "stream", type: "open", id: "s1", name: "pull" },
+    };
+    const init1 = await a.seal(open);
+    assert.deepEqual(await b.open(init1), open);
+    // Confirm bidirectional session via reply.
+    const reply1 = await b.seal({
+        source: { host: "b", port: "artifact" }, dest: { host: "a", port: "artifact" },
+        packet: { protocol: "stream", type: "data", id: "s1", seq: 1, bytes: Uint8Array.of(1) },
+    });
+    await a.open(reply1);
+
+    // Renew on sender; first record carrying renewedToken is dropped in transit.
+    const renewed = issue({ ...claims, expiresAt: baseExpiry + 120_000 });
+    await a.install(renewed);
+    const a2 = new SecurePeer("a", { maxSessionPackets: 10, renewalRetryMs: 5 });
+    const b2 = new SecurePeer("b", { maxInitsPerGrant: 2, maxSeenSessions: 2 });
+    const claims2: PeerCredential = {
+        ...claims, grantId: "g-retry",
+        initiatorKey: await a2.publicKey(), targetKey: await b2.publicKey(),
+    };
+    const cred2 = issue(claims2);
+    await a2.install(cred2);
+    await b2.install(cred2);
+    await b2.open(await a2.seal(open));
+    await a2.open(await b2.seal({
+        source: { host: "b", port: "artifact" }, dest: { host: "a", port: "artifact" },
+        packet: { protocol: "stream", type: "data", id: "s1", seq: 1, bytes: Uint8Array.of(1) },
+    }));
+    const renewed2 = issue({ ...claims2, expiresAt: baseExpiry + 180_000 });
+    await a2.install(renewed2);
+    // Drop first record that carries renewedToken.
+    const dropped = await a2.seal({
+        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        packet: { protocol: "stream", type: "data", id: "s1", seq: 1, bytes: Uint8Array.of(2) },
+    });
+    assert.ok(isSecurePacket(dropped.packet) && dropped.packet.kind === "record");
+    await new Promise((r) => setTimeout(r, 10));
+    // Subsequent record after renewalRetryMs re-attaches renewedToken.
+    const retried = await a2.seal({
+        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        packet: { protocol: "stream", type: "data", id: "s1", seq: 2, bytes: Uint8Array.of(3) },
+    });
+    assert.ok(isSecurePacket(retried.packet) && retried.packet.kind === "record");
+    assert.deepEqual(await b2.open(retried), {
+        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        packet: { protocol: "stream", type: "data", id: "s1", seq: 2, bytes: Uint8Array.of(3) },
+    });
+
+    // Per-grant / global Init cap rejects excessive Init floods on b.
+    await b.open(await a.seal({
+        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        packet: { protocol: "stream", type: "data", id: "s1", seq: 1, bytes: Uint8Array.of(1) },
+    }));
+    // maxSessionPackets=1 -> next seal emits a 2nd Init (accepted: count reaches cap 2).
+    const init2 = await a.seal({
+        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        packet: { protocol: "stream", type: "data", id: "s1", seq: 2, bytes: Uint8Array.of(2) },
+    });
+    assert.ok(isSecurePacket(init2.packet) && init2.packet.kind === "init");
+    await b.open(init2);
+    // Confirm init2 then exhaust it to produce init3 -> exceeds b's cap (2).
+    await a.open(await b.seal({
+        source: { host: "b", port: "artifact" }, dest: { host: "a", port: "artifact" },
+        packet: { protocol: "stream", type: "data", id: "s1", seq: 2, bytes: Uint8Array.of(2) },
+    }));
+    await b.open(await a.seal({
+        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        packet: { protocol: "stream", type: "data", id: "s1", seq: 3, bytes: Uint8Array.of(3) },
+    }));
+    const init3 = await a.seal({
+        source: { host: "a", port: "artifact" }, dest: { host: "b", port: "artifact" },
+        packet: { protocol: "stream", type: "data", id: "s1", seq: 4, bytes: Uint8Array.of(4) },
+    });
+    assert.ok(isSecurePacket(init3.packet) && init3.packet.kind === "init");
+    await assert.rejects(b.open(init3), /Too many/);
+    a.reset(); b.reset(); a2.reset(); b2.reset();
 });
