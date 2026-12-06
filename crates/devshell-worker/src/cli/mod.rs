@@ -22,6 +22,9 @@ enum Command {
     Retire(InstanceArgs),
     Gc(GcArgs),
     Terminal(terminal::TerminalArgs),
+    /// Probe OS-level process sandbox capabilities on this host.
+    #[command(name = "probe-sandbox")]
+    ProbeSandbox,
     #[command(name = "_process-host", hide = true)]
     ProcessHost(InstanceArgs),
     #[command(name = "_upgrade-restart", hide = true)]
@@ -77,6 +80,11 @@ pub fn run() -> Result<String, String> {
         Command::Retire(args) => instance::maintain::retire::run(args),
         Command::Gc(args) => instance::maintain::gc::run(args),
         Command::Terminal(args) => terminal::run(args),
+        Command::ProbeSandbox => {
+            let report = crate::capability::sandbox::probe::probe_sandbox();
+            serde_json::to_string_pretty(&report)
+                .map_err(|error| format!("failed to serialize sandbox probe report: {error}"))
+        }
         Command::ProcessHost(args) => {
             let instance = crate::instance::InstanceName::parse(&args.instance)?;
             crate::capability::process::host::serve(&instance)?;
@@ -92,6 +100,12 @@ mod tests {
     use clap::Parser;
 
     use super::{Cli, Command};
+
+    #[test]
+    fn probe_sandbox_subcommand_parses() {
+        let cli = Cli::try_parse_from(["devshell-worker", "probe-sandbox"]).unwrap();
+        assert!(matches!(cli.command, Command::ProbeSandbox));
+    }
 
     #[test]
     fn enroll_accepts_an_explicit_reverse_proxy() {

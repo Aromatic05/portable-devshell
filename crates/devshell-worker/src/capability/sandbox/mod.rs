@@ -1,4 +1,5 @@
 pub mod landlock;
+pub mod probe;
 pub mod seatbelt;
 
 use std::collections::{BTreeMap, BTreeSet};
