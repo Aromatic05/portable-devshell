@@ -10,7 +10,6 @@ use stream::StreamState;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameRole {
-    #[cfg(test)]
     Opener,
     Acceptor,
 }
@@ -58,7 +57,6 @@ impl FrameProtocol {
         }
     }
 
-    #[cfg(test)]
     pub fn open(
         &mut self,
         service: String,
@@ -202,6 +200,11 @@ impl FrameProtocol {
             }
             Frame::Open { .. } => unreachable!(),
         }
+    }
+
+    pub fn is_accepted(&self, stream_id: u32) -> bool {
+        self.active_stream_id == Some(stream_id)
+            && self.stream.as_ref().is_some_and(|stream| stream.accepted)
     }
 
     pub fn next_data_frame(

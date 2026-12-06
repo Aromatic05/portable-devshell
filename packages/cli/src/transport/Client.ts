@@ -1,7 +1,9 @@
 import {
     CONTROL_PROTOCOL_VERSION,
     Endpoint,
+    PEER_CONTROL_PORT,
     connectControlChannel,
+    createPortClient,
     createApprovalTransport,
     createCliCommandTransport,
     createCodeTransport,
@@ -62,6 +64,18 @@ export interface CliClients {
     instance: InstanceTransport;
     mcp: AuthTransport;
     overview: OverviewTransport;
+    peer?: {
+        discover(targetHost: string): Promise<unknown>;
+        list(): Promise<unknown>;
+        connect(input: {
+            readonly initiatorHost: string;
+            readonly targetHost: string;
+            readonly allowedPorts: readonly string[];
+            readonly stunServers?: readonly string[];
+        }): Promise<unknown>;
+        revoke(input: { readonly grantId?: string; readonly host?: string; readonly reason?: string }): Promise<unknown>;
+        grants(host?: string): Promise<unknown>;
+    };
     reverse: ConnectionTransport;
     runtime(instance: string): CliClientRuntime;
     server: ServerTransport;
@@ -75,6 +89,7 @@ export function createCliClients(options: CliClientOptions = {}): CliClients {
     const endpoint = new Endpoint({
         connectChannel: (signal) => connectControlChannel(options, signal),
     });
+    const peerPort = createPortClient(endpoint, "@control", PEER_CONTROL_PORT);
     return {
         approval: (instance) => createApprovalTransport(endpoint, instance),
         cli: createCliCommandAdapter(
@@ -90,6 +105,14 @@ export function createCliClients(options: CliClientOptions = {}): CliClients {
         instance: createInstanceTransport(endpoint),
         mcp: createAuthTransport(endpoint),
         overview: createOverviewTransport(endpoint),
+        peer: {
+            discover: (targetHost) => peerPort.request("discover", { targetHost }),
+            list: () => peerPort.request("list", {}),
+            connect: (input) => peerPort.request("connect", input),
+            revoke: (input) => peerPort.request("revoke", input),
+            grants: (host) =>
+                peerPort.request("grants", host === undefined ? {} : { host }),
+        },
         reverse: createConnectionTransport(endpoint),
         runtime: (instance) => {
             const runtime: ProcessTransport = createProcessTransport(

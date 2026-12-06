@@ -1,7 +1,13 @@
-import type {
-    ControlConfig,
-    Endpoint,
+import {
+    PEER_CONTROL_PORT,
+    isSecurePacket,
+    Rpc,
+    controlErrorCodes,
+    createRemoteError,
+    type ControlConfig,
+    type Endpoint,
 } from "@portable-devshell/shared";
+import type { Instance } from "@portable-devshell/core";
 
 import type { ArtifactRuntime } from "../artifact/Api.js";
 import type { CodeRuntime } from "../code/Api.js";
@@ -26,9 +32,16 @@ import type {
     InstanceEditorCoordinator,
     ReverseCredentials,
 } from "../instance/Api.js";
+import { isEntryInstanceAllowedTarget } from "../instance/Public.js";
 import { createOperationalOverviewRuntime } from "../overview/index.js";
 import { OperationalOverviewInstanceCollector } from "../overview/Public.js";
 import { ControlRouteRegistry } from "./Route.js";
+import {
+    PeerCoordinator,
+    defaultPeerLinkPolicy,
+    defaultPeerPolicy,
+    defaultPeerVisibility,
+} from "./peer/index.js";
 import { ControlHttpServer } from "./http/index.js";
 import type { ControlHttpLease } from "./http/Api.js";
 import type { McpControlModule } from "./mcp/Module.js";
@@ -80,6 +93,11 @@ export class ControlServer {
     readonly #config: ControlServerConfig;
     readonly #readConfig: () => ControlConfig;
     readonly #extensionRoutes: ControlExtensionRouteService;
+    readonly #peer: PeerCoordinator;
+    readonly #workerEndpoints = new Map<string, Endpoint>();
+    readonly #clientPeerHosts = new Map<string, string>();
+    readonly #peerWorkerCleanups = new Map<string, () => void>();
+    readonly #unregisterPeerWorkers: Array<() => void> = [];
     readonly #internalControlEndpoint: Endpoint;
     readonly #mcp: McpControlModule;
     readonly #http: ControlHttpServer;
@@ -107,6 +125,79 @@ export class ControlServer {
         this.#reverseCredentials = options.reverse.credentials;
         this.#reverseDirectHost = options.reverse.directHost;
         this.#reverseIngress = options.reverse.ingress;
+        const checkWorkerTargetAcl = (
+            initiator: { readonly kind: string; readonly host: string; readonly instance?: string },
+            target: { readonly host: string; readonly instance?: string },
+        ): string | undefined => {
+            if (initiator.kind !== "worker") return undefined;
+            const entryInstance = initiator.instance;
+            const targetInstance = target.instance;
+            if (
+                entryInstance === undefined ||
+                targetInstance === undefined ||
+                !isEntryInstanceAllowedTarget(
+                    options.instances,
+                    entryInstance,
+                    targetInstance,
+                )
+            ) {
+                return `Instance ${targetInstance ?? target.host} is not accessible from ${entryInstance ?? initiator.host}.`;
+            }
+            return undefined;
+        };
+        this.#peer = new PeerCoordinator({
+            linkPolicy: (input) => {
+                const base = defaultPeerLinkPolicy(input);
+                if (!base.allowed) return base;
+                const denial = checkWorkerTargetAcl(input.initiator, input.target);
+                return denial === undefined ? base : { allowed: false, reason: denial };
+            },
+            policy: (input) => {
+                const base = defaultPeerPolicy(input);
+                if (!base.allowed) return base;
+                const denial = checkWorkerTargetAcl(input.initiator, input.target);
+                return denial === undefined ? base : { allowed: false, reason: denial };
+            },
+            canDiscover: (input) => {
+                if (!defaultPeerVisibility(input)) return false;
+                if (input.isLocalAdmin) return true;
+                if (input.caller?.kind === "worker") {
+                    if (input.caller.host === input.target.host) return true;
+                    const entryInstance = input.caller.instance;
+                    const targetInstance = input.target.instance;
+                    return (
+                        input.target.kind === "worker" &&
+                        entryInstance !== undefined &&
+                        targetInstance !== undefined &&
+                        isEntryInstanceAllowedTarget(
+                            options.instances,
+                            entryInstance,
+                            targetInstance,
+                        )
+                    );
+                }
+                return true;
+            },
+        });
+        this.#unregisterPeerWorkers.push(
+            options.instances.onAdding((instance) =>
+                this.#registerPeerWorker(instance),
+            ),
+        );
+        this.#unregisterPeerWorkers.push(
+            options.instances.onDetached((instance) => {
+                const workerHost = `${instance.config.name}-worker`;
+                this.#peerWorkerCleanups.get(workerHost)?.();
+                this.#peerWorkerCleanups.delete(workerHost);
+            }),
+        );
+        this.#unregisterPeerWorkers.push(
+            options.instanceChanges.onChange(() => {
+                void this.#peer
+                    .revalidatePolicies("Instance configuration changed.")
+                    .catch(() => undefined);
+            }),
+        );
 
         this.#extensionRoutes = new ControlExtensionRouteService(options.extensions);
         const tuiPages = new TuiExtensionPageService(options.extensions);
@@ -178,6 +269,7 @@ export class ControlServer {
                 instances: options.instances,
                 oauthApprovals: () => options.mcp.oauthApprovals,
             }),
+            peer: this.#peer,
             restart: options.restart,
             reverse: this.#reverseCredentials,
             ...(options.extensionSandbox === false ? { sandboxEnabled: false } : {}),
@@ -193,10 +285,54 @@ export class ControlServer {
         const listeners: ControlTransportListener[] = [this.#socketListener];
         if (this.#web.listener !== undefined) listeners.push(this.#web.listener);
         this.#transport = new ControlTransportServer({
+            authorizeForward: (envelope) => isSecurePacket(envelope.packet),
             listeners,
-            onConnectionDetached: options.onConnectionDetached,
+            onConnectionDetached: (connectionId) => {
+                const host = this.#clientPeerHosts.get(connectionId);
+                if (host !== undefined) {
+                    this.#clientPeerHosts.delete(connectionId);
+                    this.#peer.unregisterNode(
+                        host,
+                        "Control client connection closed.",
+                        connectionId,
+                    );
+                }
+                options.onConnectionDetached?.(connectionId);
+            },
+            onSessionNegotiated: ({ connectionId, host, peer }) => {
+                const kind =
+                    peer === "tui" || peer === "cli" || peer === "web"
+                        ? peer
+                        : "cli";
+                try {
+                    this.#peer.registerNode({
+                        host,
+                        kind,
+                        ownerToken: connectionId,
+                        capabilities: ["peer_direct"],
+                    });
+                    this.#clientPeerHosts.set(connectionId, host);
+                } catch (error) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.clientIdentityInvalid,
+                        message:
+                            error instanceof Error
+                                ? error.message
+                                : String(error),
+                        retryable: false,
+                    });
+                }
+            },
             routes: this.#routes,
         });
+        this.#transport.setExternalForwarder({
+            canReach: (host) => this.#workerEndpoints.get(host)?.connected === true,
+            forward: (envelope) =>
+                this.#forwardAcrossEndpoints(envelope, this.#transport),
+        });
+        for (const instance of options.instances.list()) {
+            this.#registerPeerWorker(instance);
+        }
         this.#config = new ControlServerConfig({
             mcp: this.#mcp,
             replaceHttpRoutes: (config) => this.#replaceHttpRoutes(config),
@@ -398,7 +534,265 @@ export class ControlServer {
         this.#ready = true;
     }
 
+    #registerPeerWorker(instance: Instance): () => void {
+        const { endpoint, workerHost } = instance.workerTransport;
+        this.#peerWorkerCleanups.get(workerHost)?.();
+        this.#peerWorkerCleanups.delete(workerHost);
+        const trustRequest = async (method: string, payload: Record<string, string | number>) => {
+            if (!endpoint.connected) {
+                throw new Error(`Worker ${workerHost} transport is disconnected.`);
+            }
+            const signal = AbortSignal.timeout(5000);
+            const rpc = new Rpc(await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal));
+            try {
+                return await rpc.request(method, payload, signal);
+            } finally {
+                rpc.close();
+            }
+        };
+        const unregisterNode = this.#peer.registerNode({
+            host: workerHost,
+            kind: "worker",
+            instance: instance.config.name,
+            ownerToken: instance.incarnation,
+            capabilities: ["peer_direct"],
+            isOnline: () => endpoint.connected,
+            configureTrust: async (authorityKey) => {
+                const reply = await trustRequest("peer.trust", { authorityKey }) as { publicKey?: string };
+                if (typeof reply?.publicKey !== "string") throw new Error("Worker did not provide a public key.");
+                return reply.publicKey;
+            },
+            installCredential: async (credential) => { await trustRequest("peer.installCredential", { credential }); },
+            revokeCredential: async (grantId, expiresAt) => { await trustRequest("peer.revokeCredential", { grantId, expiresAt }); },
+            resolveTerminalScope: ({ terminalId, generation, takeover }) => {
+                const scope = instance.terminalDirectScope(terminalId);
+                if (scope.generation === undefined) {
+                    throw createRemoteError({
+                        code: "target.invalid",
+                        message: `Terminal ${terminalId} was not found on instance ${instance.config.name}.`,
+                        retryable: false,
+                    });
+                }
+                if (
+                    generation !== undefined &&
+                    scope.generation !== generation
+                ) {
+                    throw createRemoteError({
+                        code: "instance.conflict",
+                        message: `Terminal ${terminalId} generation changed.`,
+                        retryable: false,
+                    });
+                }
+                if (scope.pty === false && takeover === true) {
+                    throw createRemoteError({
+                        code: "target.invalid",
+                        message:
+                            "Pipe tasks are read-only and do not support takeover.",
+                        retryable: false,
+                    });
+                }
+                return {
+                    terminalId,
+                    generation: scope.generation,
+                    allowTakeover: scope.pty !== false && takeover !== false,
+                    seqOffset: scope.seqOffset,
+                };
+            },
+            dialOffer: async (stunServers, signal) => {
+                const conn = await endpoint.connect(
+                    workerHost,
+                    PEER_CONTROL_PORT,
+                    signal,
+                );
+                const rpc = new Rpc(conn);
+                try {
+                    const reply = (await rpc.request(
+                        "peer.dial",
+                        stunServers === undefined ? {} : { stunServers },
+                        signal,
+                    )) as { dialId?: string; offerSdp?: string };
+                    if (
+                        typeof reply?.dialId !== "string" ||
+                        typeof reply?.offerSdp !== "string"
+                    ) {
+                        throw new Error(
+                            `Worker ${workerHost} returned an invalid peer.dial response.`,
+                        );
+                    }
+                    return { dialId: reply.dialId, offerSdp: reply.offerSdp };
+                } finally {
+                    rpc.close();
+                }
+            },
+            completeDial: async (dialId, grant, answerSdp, signal) => {
+                const conn = await endpoint.connect(
+                    workerHost,
+                    PEER_CONTROL_PORT,
+                    signal,
+                );
+                const rpc = new Rpc(conn);
+                try {
+                    await rpc.request(
+                        "peer.completeDial",
+                        { dialId, grant, answerSdp },
+                        signal,
+                    );
+                } finally {
+                    rpc.close();
+                }
+            },
+            cancelDial: async (dialId) => {
+                if (!endpoint.connected) {
+                    throw new Error(`Worker ${workerHost} transport is disconnected.`);
+                }
+                const signal = AbortSignal.timeout(5000);
+                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
+                const rpc = new Rpc(conn);
+                try {
+                    await rpc.request("peer.cancelDial", { dialId }, signal);
+                } finally {
+                    rpc.close();
+                }
+            },
+            acceptOffer: async (grant, offerSdp, signal) => {
+                const conn = await endpoint.connect(
+                    workerHost,
+                    PEER_CONTROL_PORT,
+                    signal,
+                );
+                const rpc = new Rpc(conn);
+                try {
+                    const reply = (await rpc.request(
+                        "peer.acceptOffer",
+                        { grant, offerSdp },
+                        signal,
+                    )) as { answerSdp?: string };
+                    if (typeof reply?.answerSdp !== "string" || reply.answerSdp.length === 0) {
+                        throw new Error(`Worker ${workerHost} returned an invalid answerSdp.`);
+                    }
+                    return { answerSdp: reply.answerSdp };
+                } finally {
+                    rpc.close();
+                }
+            },
+            revokeGrant: async (grantId, reason) => {
+                if (!endpoint.connected) {
+                    throw new Error(`Worker ${workerHost} transport is disconnected.`);
+                }
+                const signal = AbortSignal.timeout(5000);
+                const conn = await endpoint.connect(workerHost, PEER_CONTROL_PORT, signal);
+                const rpc = new Rpc(conn);
+                try {
+                    await rpc.request("peer.revoke", { grantId, reason }, signal);
+                } finally {
+                    rpc.close();
+                }
+            },
+        });
+        let offTransportClose: (() => void) | undefined;
+        let offTransportOpen: (() => void) | undefined;
+        try {
+            this.#workerEndpoints.set(workerHost, endpoint);
+            // Star-topology switch: hook this Worker Endpoint once into the central
+            // Control Envelope forwarder (O(N) wiring instead of O(N^2) pairwise routes).
+            endpoint.setExternalForwarder({
+                canReach: (host) => {
+                    if (host === workerHost) return false;
+                    const destWorker = this.#workerEndpoints.get(host);
+                    if (destWorker !== undefined) return destWorker.connected;
+                    const node = this.#peer.node(host);
+                    return (
+                        node !== undefined &&
+                        node.kind !== "worker" &&
+                        node.isOnline?.() !== false
+                    );
+                },
+                forward: (envelope) =>
+                    this.#forwardAcrossEndpoints(envelope, endpoint),
+            });
+            offTransportClose = endpoint.onTransportClose(() => {
+                this.#peer.revokeByHost(
+                    workerHost,
+                    `Worker ${workerHost} transport disconnected.`,
+                );
+            });
+            // Initialize a fresh Control authority immediately after a verified
+            // management connection opens, including reverse Worker reconnects.
+            const initializeTrust = () => {
+                void this.#peer.initializeTrust(workerHost).catch(error => {
+                    if (endpoint.connected && this.#workerEndpoints.get(workerHost) === endpoint)
+                        console.warn(`Worker ${workerHost} trust initialization failed:`, error);
+                });
+            };
+            offTransportOpen = endpoint.onTransportOpen(initializeTrust);
+            if (endpoint.connected) initializeTrust();
+        } catch (error) {
+            offTransportOpen?.();
+            offTransportClose?.();
+            endpoint.setExternalForwarder(undefined);
+            if (this.#workerEndpoints.get(workerHost) === endpoint) {
+                this.#workerEndpoints.delete(workerHost);
+            }
+            unregisterNode();
+            throw error;
+        }
+        const cleanup = () => {
+            offTransportOpen?.();
+            offTransportClose?.();
+            endpoint.setExternalForwarder(undefined);
+            if (this.#workerEndpoints.get(workerHost) === endpoint) {
+                this.#workerEndpoints.delete(workerHost);
+            }
+            unregisterNode();
+        };
+        this.#peerWorkerCleanups.set(workerHost, cleanup);
+        return cleanup;
+    }
+
+    async #forwardAcrossEndpoints(
+        envelope: Parameters<Endpoint["forwardEnvelope"]>[0],
+        sourceEndpoint: Endpoint | ControlTransportServer,
+    ): Promise<"forwarded" | "denied" | "unroutable"> {
+        if (!isSecurePacket(envelope.packet)) return "denied";
+        const destWorker = this.#workerEndpoints.get(envelope.dest.host);
+        let target: Endpoint | ControlTransportServer | undefined;
+        if (destWorker !== undefined) {
+            // Destination is a registered Worker host: deliver only to that
+            // Worker's connected Endpoint, never looping back to sourceEndpoint
+            // or misrouting a Worker host to the client transport server.
+            target =
+                destWorker !== sourceEndpoint && destWorker.connected
+                    ? destWorker
+                    : undefined;
+        } else if (sourceEndpoint !== this.#transport) {
+            const destNode = this.#peer.node(envelope.dest.host);
+            if (
+                destNode !== undefined &&
+                destNode.kind !== "worker" &&
+                destNode.isOnline?.() !== false
+            ) {
+                target = this.#transport;
+            }
+        }
+        if (target === undefined) return "unroutable";
+        try {
+            await target.forwardEnvelope(envelope);
+            return "forwarded";
+        } catch {
+            return "unroutable";
+        }
+    }
+
     async stop(): Promise<void> {
+        for (const cleanup of this.#peerWorkerCleanups.values()) {
+            cleanup();
+        }
+        this.#peerWorkerCleanups.clear();
+        this.#clientPeerHosts.clear();
+        this.#peer.close();
+        for (const unregister of this.#unregisterPeerWorkers.splice(0)) {
+            unregister();
+        }
         const failures: unknown[] = [];
         try { this.#artifactUninstall?.(); }
         catch (error) { failures.push(error); }

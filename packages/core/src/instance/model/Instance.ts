@@ -150,6 +150,33 @@ export class Instance {
         return this.#worker.execution.artifact;
     }
 
+    /** Underlying Control <-> Worker Endpoint and canonical worker host identity. */
+    get workerTransport(): { readonly endpoint: Endpoint; readonly workerHost: string } {
+        return {
+            endpoint: this.#worker.supervision.endpoint,
+            workerHost: `${this.#config.name}-worker`,
+        };
+    }
+
+    /** Control-authoritative terminal sequence offset and session metadata for direct peer offload. */
+    terminalDirectScope(terminalId: string): {
+        readonly seqOffset: number;
+        readonly generation?: number;
+        readonly pty?: boolean;
+    } {
+        const seqOffset = this.#state.terminal.api.seqOffset?.(terminalId) ?? 0;
+        try {
+            const session = this.#state.terminal.sessions.api.get(terminalId);
+            return {
+                seqOffset,
+                generation: session.generation,
+                pty: session.pty,
+            };
+        } catch {
+            return { seqOffset };
+        }
+    }
+
     openWorkerProcess(input: WorkerExecProcessInput, signal?: AbortSignal) {
         return this.#worker.execution.tunnel.execProcess(input, signal);
     }

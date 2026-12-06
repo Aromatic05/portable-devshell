@@ -15,9 +15,14 @@ export interface TuiDirectDialInput extends TerminalAttachInput {
     readonly signal: AbortSignal;
 }
 
+export interface TuiDirectDialResult {
+    readonly attachment: TerminalAttachment;
+    readonly linkMode: TuiDirectLinkMode;
+}
+
 export type TuiDirectDialer = (
     input: TuiDirectDialInput,
-) => Promise<TerminalAttachment>;
+) => Promise<TerminalAttachment | TuiDirectDialResult>;
 
 export interface TuiDirectTerminalClientOptions {
     readonly connectTimeoutMs?: number;
@@ -176,13 +181,22 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         if (this.#active.sendControl === undefined) {
             throw new Error("Terminal control toggle is unavailable.");
         }
-        if (this.#mode === "relay") {
+        const trackedRelayOp = this.#mode === "relay";
+        if (trackedRelayOp) {
             this.#pendingRelayOps.add(command.clientSeq);
         }
-        await this.#active.sendControl(takeover, {
-            ...command,
-            version: Math.max(command.version, this.#latestVersion),
-        });
+        try {
+            await this.#active.sendControl(takeover, {
+                ...command,
+                version: Math.max(command.version, this.#latestVersion),
+            });
+        } catch (error) {
+            if (trackedRelayOp) {
+                this.#pendingRelayOps.delete(command.clientSeq);
+                this.#notifyRelayDrainWaiters();
+            }
+            throw error;
+        }
         this.#takeover = takeover;
     }
 
@@ -194,13 +208,22 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             await this.#transitionPromise;
         }
         if (this.#closed) throw new Error("Terminal attachment is closed.");
-        if (this.#mode === "relay") {
+        const trackedRelayOp = this.#mode === "relay";
+        if (trackedRelayOp) {
             this.#pendingRelayOps.add(command.clientSeq);
         }
-        await this.#active.sendInput(data, {
-            ...command,
-            version: Math.max(command.version, this.#latestVersion),
-        });
+        try {
+            await this.#active.sendInput(data, {
+                ...command,
+                version: Math.max(command.version, this.#latestVersion),
+            });
+        } catch (error) {
+            if (trackedRelayOp) {
+                this.#pendingRelayOps.delete(command.clientSeq);
+                this.#notifyRelayDrainWaiters();
+            }
+            throw error;
+        }
     }
 
     async sendResize(
@@ -214,13 +237,22 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         if (this.#closed) throw new Error("Terminal attachment is closed.");
         this.#desiredCols = cols;
         this.#desiredRows = rows;
-        if (this.#mode === "relay") {
+        const trackedRelayOp = this.#mode === "relay";
+        if (trackedRelayOp) {
             this.#pendingRelayOps.add(command.clientSeq);
         }
-        await this.#active.sendResize(cols, rows, {
-            ...command,
-            version: Math.max(command.version, this.#latestVersion),
-        });
+        try {
+            await this.#active.sendResize(cols, rows, {
+                ...command,
+                version: Math.max(command.version, this.#latestVersion),
+            });
+        } catch (error) {
+            if (trackedRelayOp) {
+                this.#pendingRelayOps.delete(command.clientSeq);
+                this.#notifyRelayDrainWaiters();
+            }
+            throw error;
+        }
     }
 
     async #waitForRelayDrain(): Promise<void> {
@@ -252,12 +284,17 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
 
         let direct: TerminalAttachment | undefined;
         try {
-            direct = await this.#dialDirect({
-                ...this.#attachInput,
-                fromSeq: this.#highestSeq,
-                signal: this.#dialAbort.signal,
-                takeover: this.#takeover,
-            });
+            const dialedTakeover = this.#takeover;
+            const dialed = normalizeDialResult(
+                await this.#dialDirect({
+                    ...this.#attachInput,
+                    fromSeq: this.#highestSeq,
+                    signal: this.#dialAbort.signal,
+                    takeover: dialedTakeover,
+                }),
+            );
+            direct = dialed.attachment;
+            const promotedMode = dialed.linkMode;
             if (this.#closed || this.#exited) {
                 direct.close();
                 return;
@@ -309,7 +346,9 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
 
                 // Gate 3: If takeover=true and Direct supports explicit control handoff,
                 // deterministically acquire the Process Host control lease and reconcile
-                // terminal size & version before promoting Direct.
+                // terminal size & version before promoting Direct. Conversely, if Direct
+                // was dialed with takeover=true while Relay later released human control,
+                // explicitly release control on Direct before promoting it.
                 if (this.#takeover && direct.sendControl !== undefined) {
                     const handoffOk = await this.#completeDirectControlHandoff(
                         direct,
@@ -322,14 +361,36 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                         }
                         return;
                     }
+                } else if (
+                    dialedTakeover &&
+                    !this.#takeover &&
+                    direct.sendControl !== undefined
+                ) {
+                    try {
+                        await direct.sendControl(false, {
+                            clientSeq: HANDOFF_CONTROL_CLIENT_SEQ,
+                            generation: this.#attachInput.generation,
+                            terminalId: this.#attachInput.terminalId,
+                            version: this.#latestVersion,
+                        });
+                    } catch (error) {
+                        this.#onDirectError?.(
+                            error instanceof Error ? error : new Error(String(error)),
+                        );
+                        direct.close();
+                        if (!this.#closed && !this.#exited) {
+                            await this.#reattachRelayAfterAbortedUpgrade();
+                        }
+                        return;
+                    }
                 }
 
-                this.#mode = "direct";
-                this.#onLinkModeChange?.("direct");
+                this.#mode = promotedMode;
+                this.#onLinkModeChange?.(promotedMode);
                 for (const msg of bufferedDirectMessages) {
-                    this.#handleMessage(msg, direct, "direct");
+                    this.#handleMessage(msg, direct, promotedMode);
                 }
-                void this.#pump(direct, "direct");
+                void this.#pump(direct, promotedMode, true);
             } finally {
                 this.#transitionPromise = undefined;
                 resolveTransition();
@@ -491,6 +552,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
     async #pump(
         stream: TerminalAttachment,
         sourceMode: TuiDirectLinkMode,
+        canFallbackToRelay = sourceMode === "direct",
     ): Promise<void> {
         while (!this.#closed && this.#active === stream) {
             let message: TerminalStreamMessage;
@@ -505,7 +567,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             if (this.#closed || this.#active !== stream) return;
             if (message.kind === "closed") {
                 if (
-                    sourceMode === "direct" &&
+                    canFallbackToRelay &&
                     !this.#exited &&
                     (message.error !== undefined ||
                         message.session === undefined ||
@@ -646,6 +708,14 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         }
         this.#queue.push(message);
     }
+}
+
+function normalizeDialResult(
+    result: TerminalAttachment | TuiDirectDialResult,
+): TuiDirectDialResult {
+    return "attachment" in result
+        ? result
+        : { attachment: result, linkMode: "direct" };
 }
 
 async function nextWithTimeout(

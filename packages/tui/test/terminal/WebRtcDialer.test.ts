@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
-import { access } from "node:fs/promises";
+import { access, chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
 import {
+    ChannelBase,
     Endpoint,
     Stream,
+    type PeerLinkManager,
     type TerminalSessionDescriptor,
     type TerminalStreamMessage,
 } from "@portable-devshell/shared";
@@ -16,7 +19,11 @@ import {
     type TuiDirectLinkMode,
 } from "../../src/terminal/control/Direct.ts";
 import { TuiControlTerminalPtyFactory } from "../../src/terminal/control/Pty.ts";
-import { createTuiWebRtcDialer } from "../../src/terminal/control/WebRtcDialer.ts";
+import {
+    createPeerRoutedTerminalDialer,
+    createTuiWebRtcDialer,
+    createWorkerBridgePeerDialer,
+} from "../../src/terminal/control/WebRtcDialer.ts";
 
 const WORKTREE_ROOT = resolve(import.meta.dirname, "../../../..");
 const BINARY_NAME = process.platform === "win32" ? "devshell-worker.exe" : "devshell-worker";
@@ -51,6 +58,164 @@ const sampleSession: TerminalSessionDescriptor = {
     terminalId: "term-rtc-1",
     version: 1,
 };
+
+test("unified terminal dialer authorizes each terminal without replacing the host route", async () => {
+    const requested: string[] = [];
+    const upgrades: unknown[] = [];
+    const endpoint = {
+        connect: async (host: string, port: string) => {
+            assert.equal(host, "worker-a");
+            assert.equal(port, "terminal");
+            throw new Error("attach reached");
+        },
+    } as unknown as Endpoint;
+    const peerManager = {
+        ensurePeer: async (_host: string, options: { force?: boolean }) => {
+            upgrades.push(options.force);
+            return { state: "active" };
+        },
+    } as unknown as PeerLinkManager;
+    const dial = createPeerRoutedTerminalDialer({
+        endpoint, instance: "worker-a", peerManager,
+        resolveTerminalScope: async ({ terminalId, generation }) => {
+            requested.push(terminalId);
+            return { terminalId, generation, allowTakeover: true, seqOffset: 0 };
+        },
+    });
+    for (const terminalId of ["term-a", "term-b"])
+        await assert.rejects(dial({ terminalId, generation: 1, fromSeq: 0,
+            signal: new AbortController().signal }), /attach reached/);
+    assert.deepEqual(requested, ["term-a", "term-b"]);
+    assert.deepEqual(upgrades, [undefined, undefined]);
+});
+
+test("unified terminal dialer uses secure gateway when direct route is unavailable", async () => {
+    const endpoint = {
+        connect: async () => { throw new Error("gateway attach reached"); },
+    } as unknown as Endpoint;
+    const peerManager = {
+        ensurePeer: async () => { throw new Error("direct unavailable"); },
+    } as unknown as PeerLinkManager;
+    const dial = createPeerRoutedTerminalDialer({
+        endpoint, instance: "worker-a", peerManager,
+        resolveTerminalScope: async ({ terminalId, generation }) =>
+            ({ terminalId, generation, allowTakeover: true, seqOffset: 0 }),
+    });
+    await assert.rejects(dial({ terminalId: "term-b", generation: 1, fromSeq: 0,
+        signal: new AbortController().signal }), /gateway attach reached/);
+});
+
+test("unified terminal dialer reports relay linkMode when direct peer falls back to secure gateway", async (t) => {
+    class MemoryChannel extends ChannelBase {
+        peer?: MemoryChannel;
+        async write(data: Uint8Array): Promise<void> {
+            if (this.closed) throw new Error("Channel closed.");
+            const copy = Uint8Array.from(data);
+            queueMicrotask(() => { if (!this.peer?.closed) this.peer?.emitData(copy); });
+        }
+        close(error?: Error): void {
+            if (this.closed) return;
+            this.finish(error);
+            const peer = this.peer;
+            this.peer = undefined;
+            if (peer && !peer.closed) queueMicrotask(() => peer.close(error));
+        }
+    }
+    const clientCh = new MemoryChannel();
+    const serverCh = new MemoryChannel();
+    clientCh.peer = serverCh;
+    serverCh.peer = clientCh;
+
+    const gateway = new Endpoint({ host: "worker-a" });
+    const endpoint = new Endpoint({
+        host: "tui-local",
+        connectChannel: async () => clientCh,
+    });
+    t.after(() => {
+        endpoint.close();
+        gateway.close();
+    });
+    const accepted = gateway.accept(serverCh);
+    const streamServer = new Stream(gateway.bind("terminal"));
+    streamServer.onOpen(async (incoming, name) => {
+        if (name !== "attach") return;
+        await incoming.send({
+            name: "seed",
+            payload: { session: sampleSession, snapshot: { data: "gw$ ", seq: 1 } },
+        });
+        await incoming.send({
+            name: "output",
+            payload: { data: "secure-gateway-ok\r\n", seq: 2 },
+        });
+    });
+
+    const peerManager = {
+        ensurePeer: async () => ({
+            peerHost: "worker-a",
+            state: "fallback",
+            mode: "relay",
+            reason: "direct unavailable",
+        }),
+    } as unknown as PeerLinkManager;
+
+    const dialDirect = createPeerRoutedTerminalDialer({
+        endpoint,
+        instance: "worker-a",
+        peerManager,
+        resolveTerminalScope: async ({ terminalId, generation }) => ({
+            terminalId,
+            generation,
+            allowTakeover: false,
+            seqOffset: 0,
+        }),
+    });
+
+    const modes: TuiDirectLinkMode[] = [];
+    let relayClosed = false;
+    let resolveRelayNext: ((msg: { kind: "closed" }) => void) | undefined;
+    const client = new TuiDirectTerminalClient({
+        connectTimeoutMs: 5_000,
+        dialDirect,
+        onLinkModeChange: (mode) => modes.push(mode),
+        relay: {
+            attach: async () => ({
+                ack: async () => {},
+                close: () => {
+                    relayClosed = true;
+                    resolveRelayNext?.({ kind: "closed" });
+                },
+                next: () =>
+                    relayClosed
+                        ? Promise.resolve({ kind: "closed" as const })
+                        : new Promise((resolveFn) => {
+                              resolveRelayNext = resolveFn;
+                          }),
+                sendInput: async () => {},
+                sendResize: async () => {},
+            }),
+            kill: async () => sampleSession,
+            open: async () => sampleSession,
+        },
+    });
+
+    const attachment = await client.attach({
+        fromSeq: 0,
+        generation: 1,
+        takeover: false,
+        terminalId: "term-rtc-1",
+    });
+    t.after(() => attachment.close());
+
+    const seed = await attachment.next();
+    assert.equal(seed.kind, "seed");
+    const out = await attachment.next();
+    assert.equal(out.kind, "output");
+    assert.equal(out.frame.data, "secure-gateway-ok\r\n");
+    await accepted;
+    assert.equal(relayClosed, true);
+    assert.equal(modes.includes("direct"), false, "gateway fallback must never report direct mode");
+    assert.ok(modes.every((mode) => mode === "relay"));
+});
 
 test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/input end-to-end over local UDP DTLS", { timeout: 20_000 }, async (t) => {
     const workerBin = await resolveTestWorkerBinary();
@@ -327,4 +492,31 @@ test("TuiControlTerminalPtyFactory auto-upgrades via directOffer and updates lin
         { instance: "worker-local", mode: "relay" },
         { instance: "worker-local", mode: "direct" },
     ]);
+});
+
+test("createWorkerBridgePeerDialer does not deadlock on large stderr output or crash on broken stdin", { timeout: 10_000 }, async (t) => {
+    if (process.platform === "win32") {
+        t.skip("POSIX executable script test");
+        return;
+    }
+    const dir = await mkdtemp(join(tmpdir(), "webrtc-bridge-stderr-"));
+    const scriptPath = join(dir, "fake-worker");
+    // Writes 256 KB to stderr (exceeding typical 64 KB pipe buffer) and exits
+    // immediately without reading stdin so stdin writes encounter EPIPE.
+    const script = [
+        `#!${process.execPath}`,
+        `process.stderr.write("x".repeat(256 * 1024));`,
+        `process.exit(1);`,
+    ].join("\n");
+    await writeFile(scriptPath, script, "utf8");
+    await chmod(scriptPath, 0o755);
+    t.after(async () => {
+        await rm(dir, { recursive: true, force: true });
+    });
+
+    const dialer = createWorkerBridgePeerDialer({ workerExecutable: scriptPath });
+    await assert.rejects(
+        () => dialer.createOffer(),
+        /WebRTC bridge|EPIPE|not writable/i,
+    );
 });

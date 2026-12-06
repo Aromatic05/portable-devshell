@@ -87,6 +87,42 @@ export { attachToolCallErrorPayload, readToolCallErrorPayload } from "./executio
 export { snapshotJson } from "./types/JsonSnapshot.js";
 export { createRemoteError, errorMessage, RemoteError, type RemoteErrorBody, toRemoteError, toRemoteErrorBody, TRANSPORT_PROTOCOL_VERSION_UNSUPPORTED_CODE, TRANSPORT_RPC_RESULT_UNCERTAIN_CODE } from "./transport/Error.js";
 export { Endpoint } from "./transport/endpoint/Endpoint.js";
+export { type Address, type Host, type PortName } from "./transport/endpoint/Address.js";
+export {
+    PEER_AUTH_METHOD,
+    PEER_AUTH_PORT,
+    PEER_CONTROL_PORT,
+    PEER_PING_METHOD,
+    computePeerAuthProof,
+    fromBase64Url,
+    generatePeerNonce,
+    isPeerScopeExpired,
+    peerScopeFromGrant,
+    toBase64Url,
+    verifyPeerAuthProof,
+    type PeerGrant,
+    type PeerLinkStatus,
+    type PeerRouteState,
+    type PeerScope,
+} from "./transport/endpoint/PeerGrant.js";
+export { isSecurePacket, type SecurePacket } from "./transport/envelope/Wire.js";
+export {
+    SecurePeer, SECURE_PORT, CREDENTIAL_HEADER,
+    type PeerCredential, type SignedPeerCredential,
+} from "./transport/endpoint/SecurePeer.js";
+export {
+    PeerLinkManager,
+    authenticatePeerChannel,
+    type EnsurePeerOptions,
+    type PeerAcceptSession,
+    type PeerDialSession,
+    type PeerDirectDialer,
+    type PeerLinkManagerOptions,
+    type PeerLinkPolicyOptions,
+    type PeerOfferExchangeInput,
+    type PeerOfferExchangeResult,
+    type PeerSignaler,
+} from "./transport/endpoint/PeerManager.js";
 export { createPortClient, type PortClient } from "./transport/endpoint/PortClient.js";
 export { type Channel, ChannelBase, StreamChannel } from "./transport/endpoint/channel/Channel.js";
 export { LocalChannel } from "./transport/endpoint/channel/Local.js";

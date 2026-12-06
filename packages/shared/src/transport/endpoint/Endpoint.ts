@@ -1,11 +1,14 @@
-import { EnvelopeCodec } from "../envelope/Codec.js";
+import { EnvelopeCodec, type Envelope } from "../envelope/Codec.js";
 import { FrameProtocol } from "../frame/Protocol.js";
 import { FrameStreamChannel } from "../frame/Stream.js";
 import { Rpc } from "../packet/Rpc.js";
 import { createTransportId, type Host, type PortName } from "./Address.js";
 import type { Channel } from "./channel/Channel.js";
+import type { PeerScope } from "./PeerGrant.js";
+import type { SignedPeerCredential } from "./SecurePeer.js";
 import {
     Connection, Port, Route, PEER_PROMOTION_METHOD, PEER_PROMOTION_PORT,
+    type ExternalForwarder, type ExternalForwardResult,
 } from "./route/Route.js";
 
 const ENVELOPE_SERVICE = "envelope";
@@ -17,6 +20,10 @@ export interface EndpointOptions {
     readonly preserveAcceptedPeers?: boolean;
     /** Only the acceptor can authorize promotion of an unverified candidate. */
     authorizePeerPromotion?(host: Host, channel: Channel): boolean;
+    /** Optional ownership gate controlling whether an accepted channel may bind `host` in `#peers`. */
+    authorizePeerHost?(host: Host, channel: Channel): boolean;
+    /** Optional policy hook invoked whenever this Endpoint forwards an inbound Envelope to another peer/gateway. */
+    authorizeForward?(envelope: Envelope, incoming?: Channel): Promise<boolean> | boolean;
     connectChannel?(signal?: AbortSignal): Promise<Channel>;
     /** Authenticate a newly opened link before releasing regular RPC/stream requests. */
     initializeConnection?(connect: (host: Host, port: PortName) => Connection): Promise<void>;
@@ -35,10 +42,11 @@ export class Endpoint {
     readonly #initializeConnection?: EndpointOptions["initializeConnection"];
     readonly #preserveAcceptedPeers: boolean;
     readonly #authorizePeerPromotion?: EndpointOptions["authorizePeerPromotion"];
+    readonly #authorizePeerHost?: EndpointOptions["authorizePeerHost"];
     readonly #closeListeners = new Set<(error?: Error) => void>();
     readonly #openListeners = new Set<() => void>();
     readonly #ports = new Map<string, Port>();
-    readonly #route = new Route();
+    readonly #route: Route;
     readonly #links = new Set<Link>();
     #gateway?: Link;
     #standbyGateway?: Link;
@@ -47,10 +55,24 @@ export class Endpoint {
 
     constructor(options: EndpointOptions = {}) {
         this.host = options.host ?? createTransportId();
+        this.#route = new Route(this.host, options.authorizeForward);
         this.#connectChannel = options.connectChannel;
         this.#initializeConnection = options.initializeConnection;
         this.#preserveAcceptedPeers = options.preserveAcceptedPeers ?? false;
         this.#authorizePeerPromotion = options.authorizePeerPromotion;
+        this.#authorizePeerHost = options.authorizePeerHost;
+    }
+
+    securePublicKey(): Promise<string> {
+        return this.#route.securePublicKey();
+    }
+
+    installPeerCredential(input: SignedPeerCredential, replaceAuthority = false): Promise<void> {
+        return this.#route.installCredential(input, replaceAuthority);
+    }
+
+    revokePeerCredential(grantId: string, expiresAt?: number): void {
+        this.#route.revokeCredential(grantId, expiresAt);
     }
 
     get connected(): boolean {
@@ -79,10 +101,113 @@ export class Endpoint {
     ): Promise<Connection> {
         const lifecycle = this.#lifecycle;
         signal?.throwIfAborted();
-        if (host !== this.host) await this.#connect(signal);
+        if (host !== this.host && !this.#route.hasPeer(host)) {
+            await this.#connect(signal);
+        }
         lifecycle.signal.throwIfAborted();
         signal?.throwIfAborted();
         return this.bind(port).connect(host, port);
+    }
+
+    hasPeer(host: Host): boolean {
+        return this.#route.hasPeer(host);
+    }
+
+    peerScopeFor(host: Host): PeerScope | undefined {
+        return this.#route.peerScopeFor(host);
+    }
+
+    peerScopeForChannel(channel: Channel): PeerScope | undefined {
+        return this.#route.peerScopeForChannel(channel);
+    }
+
+    /**
+     * Opens or accepts the Frame `envelope` stream on a direct peer channel and
+     * registers it as a Peer Route for `host`.
+     */
+    async registerPeerChannel(
+        host: Host,
+        channel: Channel,
+        options: {
+            readonly role: "opener" | "acceptor";
+            readonly scope?: PeerScope;
+            readonly onDetached?: (error?: Error) => void;
+        },
+    ): Promise<() => void> {
+        const frame = new FrameProtocol(channel, { role: options.role });
+        let codec: EnvelopeCodec;
+        try {
+            if (options.role === "opener") {
+                codec = new EnvelopeCodec(
+                    new FrameStreamChannel(await frame.open(ENVELOPE_SERVICE)),
+                );
+            } else {
+                const request = await frame.nextOpen();
+                if (request === undefined || request.service !== ENVELOPE_SERVICE) {
+                    frame.close();
+                    throw new Error(`Expected ${ENVELOPE_SERVICE} service.`);
+                }
+                codec = new EnvelopeCodec(
+                    new FrameStreamChannel(await request.accept()),
+                );
+            }
+        } catch (error) {
+            frame.close();
+            throw error;
+        }
+        return this.registerVerifiedPeer(
+            host,
+            frame,
+            codec,
+            channel,
+            options.scope,
+            options.onDetached,
+        );
+    }
+
+    /**
+     * Promotes an already-framed and authenticated direct peer link into the
+     * Route table under `host`.
+     */
+    registerVerifiedPeer(
+        host: Host,
+        frame: FrameProtocol,
+        codec: EnvelopeCodec,
+        channel: Channel,
+        scope?: PeerScope,
+        onDetached?: (error?: Error) => void,
+    ): () => void {
+        const detach = this.#route.registerPeer(host, codec, channel, scope, {
+            detached: (_peerHost, error) => onDetached?.(error),
+        });
+        return this.#link(frame, codec, detach);
+    }
+
+    revokePeer(host: Host, grantId?: string, reason?: string): boolean {
+        return this.#route.revokePeer(host, grantId, reason);
+    }
+
+    registerExternalRoute(
+        host: Host,
+        forward: (envelope: Envelope) => Promise<void>,
+    ): () => void {
+        return this.#route.registerExternalRoute(host, forward);
+    }
+
+    setExternalForwarder(
+        forwarder?:
+            | ExternalForwarder
+            | ((envelope: Envelope) => Promise<ExternalForwardResult>),
+    ): void {
+        this.#route.setExternalForwarder(forwarder);
+    }
+
+    forwardEnvelope(envelope: Envelope): Promise<void> {
+        return this.#route.forwardEnvelope(envelope);
+    }
+
+    bindPeerHost(host: Host, channel: Channel): boolean {
+        return this.#route.bindPeerHost(host, channel);
     }
 
     async accept(
@@ -99,7 +224,12 @@ export class Endpoint {
             new FrameStreamChannel(await request.accept()),
         );
         return this.#link(frame, codec, this.#route.attach(
-            codec, channel, lifecycle, this.#preserveAcceptedPeers, this.#authorizePeerPromotion,
+            codec,
+            channel,
+            lifecycle,
+            this.#preserveAcceptedPeers,
+            this.#authorizePeerPromotion,
+            this.#authorizePeerHost,
         ));
     }
 
@@ -188,6 +318,7 @@ export class Endpoint {
     }
 
     close(): void {
+        this.#route.resetCredentials();
         const lifecycle = this.#lifecycle;
         this.#lifecycle = new AbortController();
         this.#connecting = undefined;

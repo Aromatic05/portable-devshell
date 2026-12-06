@@ -39,7 +39,8 @@ export const envelopeSchema = {
                                 "value": {
                                     "oneof": [
                                         "json",
-                                        "streamData"
+                                        "streamData",
+                                        "secure"
                                     ]
                                 }
                             },
@@ -51,6 +52,10 @@ export const envelopeSchema = {
                                 "streamData": {
                                     "type": "StreamData",
                                     "id": 2
+                                },
+                                "secure": {
+                                    "type": "SecurePacket",
+                                    "id": 3
                                 }
                             }
                         },
@@ -67,6 +72,90 @@ export const envelopeSchema = {
                                 "data": {
                                     "type": "bytes",
                                     "id": 3
+                                }
+                            }
+                        },
+                        "SecurePacket": {
+                            "oneofs": {
+                                "body": {
+                                    "oneof": [
+                                        "init",
+                                        "record"
+                                    ]
+                                }
+                            },
+                            "fields": {
+                                "hops": {
+                                    "type": "uint32",
+                                    "id": 1
+                                },
+                                "init": {
+                                    "type": "SecureInit",
+                                    "id": 2
+                                },
+                                "record": {
+                                    "type": "SecureRecord",
+                                    "id": 3
+                                }
+                            }
+                        },
+                        "SecureInit": {
+                            "fields": {
+                                "sessionId": {
+                                    "type": "bytes",
+                                    "id": 1
+                                },
+                                "senderKey": {
+                                    "type": "bytes",
+                                    "id": 2
+                                },
+                                "encapsulatedKey": {
+                                    "type": "bytes",
+                                    "id": 3
+                                },
+                                "ciphertext": {
+                                    "type": "bytes",
+                                    "id": 4
+                                }
+                            }
+                        },
+                        "SecureRecord": {
+                            "fields": {
+                                "sessionId": {
+                                    "type": "bytes",
+                                    "id": 1
+                                },
+                                "sequence": {
+                                    "type": "uint64",
+                                    "id": 2
+                                },
+                                "ciphertext": {
+                                    "type": "bytes",
+                                    "id": 3
+                                }
+                            }
+                        },
+                        "SecureInitPayload": {
+                            "fields": {
+                                "credential": {
+                                    "type": "string",
+                                    "id": 1
+                                },
+                                "envelope": {
+                                    "type": "bytes",
+                                    "id": 2
+                                }
+                            }
+                        },
+                        "SecureRecordPayload": {
+                            "fields": {
+                                "envelope": {
+                                    "type": "bytes",
+                                    "id": 1
+                                },
+                                "credential": {
+                                    "type": "string",
+                                    "id": 2
                                 }
                             }
                         }

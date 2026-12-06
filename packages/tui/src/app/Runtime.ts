@@ -227,9 +227,41 @@ export class TuiRuntime {
         });
         this.keyDispatcher = new TuiKeyDispatcher();
         if (dependencies.terminal === undefined) {
+            const domainEndpoint =
+                "endpoint" in domains ? domains.endpoint : undefined;
+            const domainPeerManager =
+                "peerManager" in domains ? domains.peerManager : undefined;
             this.#controlTerminalPty = new TuiControlTerminalPtyFactory({
                 client: (instance) => domains.terminalTransport(instance),
                 direct: {
+                    ...(domainEndpoint === undefined ||
+                    domainPeerManager === undefined
+                        ? {}
+                        : {
+                              endpoint: domainEndpoint,
+                              peerManager: domainPeerManager,
+                              ...("resolveTerminalPeerScope" in domains &&
+                              typeof domains.resolveTerminalPeerScope ===
+                                  "function"
+                                  ? {
+                                        resolveTerminalScope: (
+                                            input: {
+                                                readonly targetHost: string;
+                                                readonly terminalId: string;
+                                                readonly generation: number;
+                                                readonly takeover?: boolean;
+                                            },
+                                            signal?: AbortSignal,
+                                        ) =>
+                                            domains.resolveTerminalPeerScope(
+                                                input,
+                                                signal,
+                                            ),
+                                    }
+                                  : {}),
+                              targetHostForInstance: (instance: string) =>
+                                  `${instance}-worker`,
+                          }),
                     stunServers: () =>
                         domains.config.state.view?.network
                             ?.stunServers ?? [],

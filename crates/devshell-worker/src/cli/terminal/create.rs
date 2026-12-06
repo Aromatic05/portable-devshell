@@ -266,6 +266,7 @@ fn spawn_persistent_terminal(
     };
 
     let request = RpcRequest {
+        owner: None,
         message_type: "request".into(),
         id: format!("cli-terminal-create-{}", Uuid::new_v4()),
         method: "task_manage".into(),

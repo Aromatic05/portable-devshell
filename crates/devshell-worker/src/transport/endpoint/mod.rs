@@ -1,4 +1,7 @@
 pub mod channel;
+pub mod peer;
+pub mod router;
+mod secure;
 mod output_budget;
 mod rpc;
 mod stream;
@@ -30,11 +33,15 @@ use channel::LocalIpcStream;
 use output_budget::OutputCredit;
 use rpc::dispatch_rpc;
 use stream::{
-    ActiveStream, ByteService, StreamInputCommand, complete_stream_open, dispatch_stream,
-    fail_stream, finish_stream_if_ready, stream_envelope,
+    ActiveStreams, StreamKey, ByteService, StreamInputCommand, StreamToken, complete_stream_open,
+    current_stream, dispatch_stream, fail_stream, finish_stream_if_ready, message_stream_envelope,
+    stream_envelope,
 };
 
-pub use stream::{StreamReader, StreamService, StreamServiceFactory, StreamWriter};
+pub use stream::{
+    MessageStreamSender, MessageStreamServiceFactory, MessageStreamSession, StreamReader,
+    StreamService, StreamServiceFactory, StreamWriter,
+};
 
 const ENVELOPE_SERVICE: &str = "envelope";
 const RECEIVE_WINDOW: u32 = 256 * 1024;
@@ -102,21 +109,37 @@ impl From<&str> for EndpointError {
 #[derive(Clone)]
 pub struct EndpointContext {
     host: String,
+    management_host: String,
     router: Arc<RpcRouter>,
+    peer_router: Arc<router::EndpointRouter>,
     stream_factories: Vec<Arc<dyn StreamServiceFactory>>,
+    message_stream_factories: Vec<Arc<dyn MessageStreamServiceFactory>>,
 }
 
 impl EndpointContext {
     pub fn new(instance: &str, router: Arc<RpcRouter>) -> Self {
+        let host = format!("{instance}-worker");
+        let peer_router = Arc::new(router::EndpointRouter::new(host.clone()));
         Self {
-            host: format!("{instance}-worker"),
+            host,
+            management_host: instance.to_string(),
             router,
+            peer_router,
             stream_factories: Vec::new(),
+            message_stream_factories: Vec::new(),
         }
     }
 
     pub fn with_stream_factory(mut self, factory: Arc<dyn StreamServiceFactory>) -> Self {
         self.stream_factories.push(factory);
+        self
+    }
+
+    pub fn with_message_stream_factory(
+        mut self,
+        factory: Arc<dyn MessageStreamServiceFactory>,
+    ) -> Self {
+        self.message_stream_factories.push(factory);
         self
     }
 }
@@ -126,27 +149,31 @@ enum EndpointEvent {
     ChannelClosed,
     ChannelFailed(String),
     WakeNotifications,
+    WakeSecure,
     Outbound(Envelope),
     StreamOpened {
-        id: String,
-        generation: Arc<()>,
+        id: StreamToken,
         result: Result<ByteService, EndpointError>,
         input: Receiver<StreamInputCommand>,
     },
     StreamData {
-        id: String,
+        id: StreamToken,
         data: Vec<u8>,
         credit: OutputCredit,
     },
     StreamInputFinished {
-        id: String,
+        id: StreamToken,
     },
     StreamOutputFinished {
-        id: String,
+        id: StreamToken,
     },
     StreamFailed {
-        id: String,
+        id: StreamToken,
         error: EndpointError,
+    },
+    MessageStreamPacket {
+        id: StreamToken,
+        packet: StreamPacket,
     },
 }
 
@@ -158,23 +185,23 @@ struct PendingOutput {
 }
 
 struct EndpointState {
+    link_id: u64,
     frame: FrameProtocol,
     envelope_decoder: EnvelopeDecoder,
     envelope_stream: Option<u32>,
-    peer_host: Option<String>,
-    streams: HashMap<String, ActiveStream>,
+    streams: ActiveStreams,
     pending: VecDeque<PendingOutput>,
     events_tx: Sender<EndpointEvent>,
     context: EndpointContext,
 }
 
 impl EndpointState {
-    fn new(events_tx: Sender<EndpointEvent>, context: EndpointContext) -> Self {
+    fn new(events_tx: Sender<EndpointEvent>, context: EndpointContext, link_id: u64) -> Self {
         Self {
+            link_id,
             frame: FrameProtocol::new(FrameRole::Acceptor),
             envelope_decoder: EnvelopeDecoder::default(),
             envelope_stream: None,
-            peer_host: None,
             streams: HashMap::new(),
             pending: VecDeque::new(),
             events_tx,
@@ -213,7 +240,6 @@ impl EndpointState {
                 while let Some(data) = self.frame.read_data(stream_id)? {
                     let byte_len = u32::try_from(data.len()).map_err(|error| error.to_string())?;
                     for envelope in self.envelope_decoder.push(&data)? {
-                        self.peer_host = Some(envelope.source.host.clone());
                         self.dispatch_envelope(envelope)?;
                     }
                     if let Some(window) = self.frame.consume(stream_id, byte_len)? {
@@ -235,43 +261,11 @@ impl EndpointState {
     }
 
     fn dispatch_envelope(&mut self, envelope: Envelope) -> Result<(), String> {
-        if envelope.dest.host != self.context.host {
-            return Err(format!(
-                "Envelope destination {} is not this Endpoint.",
-                envelope.dest.host
-            ));
-        }
-        let Envelope {
-            source,
-            dest,
-            packet,
-        } = envelope;
-        match packet {
-            Packet::Rpc(packet) => {
-                dispatch_rpc(source, dest, packet, &self.events_tx, &self.context)
-            }
-            Packet::Event(_) => Ok(()),
-            Packet::Stream(packet) => dispatch_stream(
-                source,
-                dest,
-                packet,
-                &mut self.streams,
-                &self.events_tx,
-                &self.context,
-            ),
-        }
+        dispatch_inbound(envelope, &self.context, self.link_id, &mut self.streams, &self.events_tx)
     }
 
     fn poll_ready_streams(&mut self) -> Result<(), String> {
-        let ids = self
-            .streams
-            .iter()
-            .filter_map(|(id, active)| active.output_eof.then_some(id.clone()))
-            .collect::<Vec<_>>();
-        for id in ids {
-            finish_stream_if_ready(&id, &mut self.streams, &mut self.pending)?;
-        }
-        Ok(())
+        poll_ready_streams(&mut self.streams, &mut self.pending, &self.context)
     }
 
     fn drain_and_flush<W: Write>(
@@ -286,7 +280,7 @@ impl EndpointState {
             wake_pending.store(false, Ordering::Release);
             let hit_cap = drain_notifications(
                 &self.context,
-                self.peer_host.as_deref(),
+                self.envelope_stream.is_some(),
                 &mut self.pending,
             )?;
             let flushed_any = if let Some(stream_id) = self.envelope_stream {
@@ -331,11 +325,50 @@ where
     });
 
     let mut frame_decoder = FrameDecoder::default();
-    let mut state = EndpointState::new(events_tx, context);
+    struct GatewayGuard {
+        router: Arc<router::EndpointRouter>,
+        link_id: u64,
+    }
+    impl Drop for GatewayGuard {
+        fn drop(&mut self) {
+            self.router.clear_secure_waker(self.link_id);
+            self.router.clear_gateway(self.link_id);
+        }
+    }
+    let (gw_out_tx, gw_out_rx) = mpsc::channel::<Envelope>();
+    let gw_events_tx = events_tx.clone();
+    thread::spawn(move || {
+        while let Ok(env) = gw_out_rx.recv() {
+            if gw_events_tx.send(EndpointEvent::Outbound(env)).is_err() {
+                break;
+            }
+        }
+    });
+    let gw_link_id = context.peer_router.set_gateway(gw_out_tx, Arc::new(|| {}));
+    let secure_wake_pending = Arc::new(AtomicBool::new(false));
+    let secure_wake_flag = Arc::clone(&secure_wake_pending);
+    let secure_wake_tx = events_tx.clone();
+    context.peer_router.set_secure_waker(
+        gw_link_id,
+        Arc::new(move || {
+            if !secure_wake_flag.swap(true, Ordering::AcqRel) {
+                let _ = secure_wake_tx.send(EndpointEvent::WakeSecure);
+            }
+        }),
+    );
+    let _gateway_guard = GatewayGuard {
+        router: Arc::clone(&context.peer_router),
+        link_id: gw_link_id,
+    };
+    let mut state = EndpointState::new(events_tx, context, gw_link_id);
 
     loop {
-        let event = if state.needs_completion_poll() {
-            match events_rx.recv_timeout(POLL_INTERVAL) {
+        let poll = if state.needs_completion_poll() { Some(POLL_INTERVAL) }
+            else if state.streams.values().any(|s| s.credential_id.is_some()) {
+                Some(Duration::from_secs(1))
+            } else { state.context.peer_router.next_secure_poll() };
+        let event = if let Some(poll) = poll {
+            match events_rx.recv_timeout(poll) {
                 Ok(event) => Some(event),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
@@ -356,75 +389,233 @@ where
                 }
                 EndpointEvent::ChannelClosed => return Ok(()),
                 EndpointEvent::ChannelFailed(error) => return Err(error),
-                EndpointEvent::WakeNotifications => {}
-                EndpointEvent::Outbound(envelope) => {
-                    queue_envelope(&mut state.pending, envelope)?;
-                }
-                EndpointEvent::StreamOpened {
-                    id,
-                    generation,
-                    result,
-                    input,
-                } => {
-                    complete_stream_open(
-                        &id,
-                        &generation,
-                        result,
-                        input,
-                        &mut state.streams,
-                        &state.events_tx,
-                    )?;
-                }
-                EndpointEvent::StreamData { id, data, credit } => {
-                    if let Some(active) = state.streams.get_mut(&id) {
-                        active.send_seq += 1;
-                        queue_envelope(
-                            &mut state.pending,
-                            stream_envelope(
-                                active,
-                                StreamPacket::Data {
-                                    id,
-                                    seq: active.send_seq,
-                                    message: None,
-                                    bytes: Some(data),
-                                },
-                            ),
-                        )?;
-                        state.pending.back_mut().unwrap()._credit = Some(credit);
-                    }
-                }
-                EndpointEvent::StreamInputFinished { id } => {
-                    if let Some(active) = state.streams.get_mut(&id) {
-                        active.service.input_finished();
-                    }
-                    finish_stream_if_ready(&id, &mut state.streams, &mut state.pending)?;
-                }
-                EndpointEvent::StreamOutputFinished { id } => {
-                    if let Some(active) = state.streams.get_mut(&id) {
-                        active.output_eof = true;
-                    }
-                    finish_stream_if_ready(&id, &mut state.streams, &mut state.pending)?;
-                }
-                EndpointEvent::StreamFailed { id, error } => {
-                    fail_stream(id, error, &mut state.streams, &mut state.pending)?;
-                }
+                EndpointEvent::WakeNotifications | EndpointEvent::WakeSecure => {}
+                event => handle_endpoint_event(
+                    event,
+                    &mut state.streams,
+                    &mut state.pending,
+                    &state.events_tx,
+                    &state.context,
+                )?,
             }
         }
 
+        secure_wake_pending.store(false, Ordering::Release);
         state.poll_ready_streams()?;
         state.drain_and_flush(&wake_pending, &mut output)?;
     }
 }
 
+/// Physical links carry opaque secure envelopes. Only the logical destination
+/// opens them; authorization and RPC/Stream dispatch are identical for all links.
+fn dispatch_inbound(
+    envelope: Envelope,
+    context: &EndpointContext,
+    link_id: u64,
+    streams: &mut ActiveStreams,
+    events: &Sender<EndpointEvent>,
+) -> Result<(), String> {
+    let (envelope, credential) = if matches!(envelope.packet, Packet::Secure(_)) {
+        if envelope.dest.host != context.host {
+            let _ = context.peer_router.forward_secure(envelope, link_id);
+            return Ok(());
+        }
+        match context.peer_router.open_secure(envelope) {
+            Ok((inner, ack, credential)) => {
+                if let Some(ack) = ack {
+                    let _ = events.send(EndpointEvent::Outbound(ack));
+                }
+                match inner {
+                    Some(envelope) => (envelope, Some(credential)),
+                    None => return Ok(()),
+                }
+            }
+            Err(_) => return Ok(()), // Unauthenticated traffic cannot tear down a transit link.
+        }
+    } else {
+        if envelope.dest.host != context.host {
+            return Err("Envelope destination is not this Endpoint.".into());
+        }
+        // Only Gateway ingress reaches this branch; direct-link plaintext is
+        // handled exclusively by the physical liveness protocol.
+        if envelope.source.host != context.management_host {
+            return Ok(());
+        }
+        (envelope, None)
+    };
+    let Envelope { source, dest, packet } = envelope;
+    match packet {
+        Packet::Rpc(packet) => {
+            if dest.port == "peer" && source.host != context.management_host {
+                return Ok(());
+            }
+            dispatch_rpc(source, dest, packet, events, context, link_id, credential.as_ref().map(|c| c.id.as_str()))
+        }
+        Packet::Event(_) => Ok(()),
+        Packet::Stream(packet) => {
+            if context.peer_router.resolve_stream_packet(link_id, &source, &packet) { return Ok(()); }
+            let key = match &packet {
+                StreamPacket::Open { id, .. } => Some(StreamKey::new(id.clone(), source.clone(), dest.clone())),
+                _ => None,
+            };
+            // Drop an invalidated old generation before a same-ID Open is
+            // admitted under a new credential.
+            if let Some(key) = &key {
+                if streams.get(key).is_some_and(|s| s.credential_id.as_ref().is_some_and(|id| !context.peer_router.credential_active(id))) {
+                    streams.remove(key);
+                }
+            }
+            let fresh = key.as_ref().is_some_and(|key| !streams.contains_key(key));
+            let is_secure = credential.is_some();
+            if let Err(error) = dispatch_stream(
+                source,
+                dest,
+                packet,
+                streams,
+                events,
+                context,
+                credential.as_ref().and_then(|c| c.metadata.as_ref()),
+            ) {
+                if !is_secure {
+                    return Err(error);
+                }
+                return Ok(());
+            }
+            if fresh {
+                if let Some(active) = key.as_ref().and_then(|key| streams.get_mut(key)) {
+                    active.credential_id = credential.map(|c| c.id);
+                }
+            }
+            Ok(())
+        }
+        Packet::Secure(_) => Err("Nested secure envelope.".into()),
+    }
+}
+
+/// Shared application dispatch for every physical transport. Credits remain
+/// owned by PendingOutput until Frame has written the complete envelope.
+fn handle_endpoint_event(
+    event: EndpointEvent,
+    streams: &mut ActiveStreams,
+    pending: &mut VecDeque<PendingOutput>,
+    events_tx: &Sender<EndpointEvent>,
+    context: &EndpointContext,
+) -> Result<(), String> {
+    let mut queue = |envelope| {
+        match context.peer_router.protect(envelope) {
+            Ok(protected) => queue_envelope(pending, protected),
+            Err(_) => Ok(()),
+        }
+    };
+    match event {
+        EndpointEvent::Outbound(envelope) => {
+            queue(envelope)?;
+        }
+        EndpointEvent::StreamOpened {
+            id,
+            result,
+            input,
+        } => {
+            complete_stream_open(
+                &id,
+                result,
+                input,
+                streams,
+                events_tx,
+            )?;
+        }
+        EndpointEvent::StreamData { id, data, credit } => {
+            if let Some(active) = current_stream(streams, &id) {
+                active.send_seq += 1;
+                let envelope = stream_envelope(
+                        active,
+                        StreamPacket::Data {
+                            id: id.key.id.clone(),
+                            seq: active.send_seq,
+                            message: None,
+                            bytes: Some(data),
+                        },
+                    );
+                match context.peer_router.protect(envelope) {
+                    Ok(protected) => {
+                        queue_envelope(pending, protected)?;
+                        pending.back_mut().unwrap()._credit = Some(credit);
+                    }
+                    Err(_) => {
+                        let mut active = streams.remove(&id.key).expect("current stream exists");
+                        active.service.reset();
+                    }
+                }
+            }
+        }
+        EndpointEvent::StreamInputFinished { id } => {
+            if let Some(active) = current_stream(streams, &id) {
+                active.service.input_finished();
+                finish_stream_if_ready(&id.key, streams, &mut queue)?;
+            }
+        }
+        EndpointEvent::StreamOutputFinished { id } => {
+            if let Some(active) = current_stream(streams, &id) {
+                active.output_eof = true;
+                finish_stream_if_ready(&id.key, streams, &mut queue)?;
+            }
+        }
+        EndpointEvent::StreamFailed { id, error } => {
+            fail_stream(id, error, streams, &mut queue)?;
+        }
+        EndpointEvent::MessageStreamPacket { id, packet } => {
+            if let Some(envelope) = message_stream_envelope(streams, &id, packet) {
+                match context.peer_router.protect(envelope) {
+                    Ok(protected) => queue_envelope(pending, protected)?,
+                    Err(_) => {
+                        if let Some(mut active) = streams.remove(&id.key) {
+                            active.service.reset();
+                        }
+                    }
+                }
+            }
+        }
+        EndpointEvent::ChannelData(_)
+        | EndpointEvent::ChannelClosed
+        | EndpointEvent::ChannelFailed(_)
+        | EndpointEvent::WakeNotifications
+        | EndpointEvent::WakeSecure => {}
+    }
+    Ok(())
+}
+
+fn poll_ready_streams(
+    streams: &mut ActiveStreams,
+    pending: &mut VecDeque<PendingOutput>,
+    context: &EndpointContext,
+) -> Result<(), String> {
+    context.peer_router.reap_secure(&context.router);
+    streams.retain(|_, active| active.credential_id.as_ref()
+        .is_none_or(|id| context.peer_router.credential_active(id)));
+    let ids = streams
+        .iter()
+        .filter_map(|(id, active)| active.output_eof.then_some(id.clone()))
+        .collect::<Vec<_>>();
+    for id in ids {
+        finish_stream_if_ready(&id, streams, |envelope| {
+            match context.peer_router.protect(envelope) {
+                Ok(protected) => queue_envelope(pending, protected),
+                Err(_) => Ok(()),
+            }
+        })?;
+    }
+    Ok(())
+}
+
 fn drain_notifications(
     context: &EndpointContext,
-    peer_host: Option<&str>,
+    connected: bool,
     pending: &mut VecDeque<PendingOutput>,
 ) -> Result<bool, String> {
-    let Some(peer_host) = peer_host else {
+    if !connected {
         return Ok(false);
-    };
-    drain_notification_queue(&context.host, peer_host, pending, || {
+    }
+    drain_notification_queue(&context.host, &context.management_host, pending, || {
         context.router.try_pop_notification()
     })
 }
@@ -489,12 +680,12 @@ fn drain_notification_queue(
 
 fn queue_envelope(
     pending: &mut VecDeque<PendingOutput>,
-    envelope: Envelope,
+    envelope: impl std::borrow::Borrow<Envelope>,
 ) -> Result<(), String> {
     pending.push_back(PendingOutput {
         _credit: None,
         notification: false,
-        data: encode_envelope(&envelope)?,
+        data: encode_envelope(envelope.borrow())?,
         offset: 0,
     });
     Ok(())
@@ -506,6 +697,15 @@ fn flush_output<W: Write>(
     pending: &mut VecDeque<PendingOutput>,
     output: &mut W,
 ) -> Result<bool, String> {
+    flush_pending(frame, stream_id, pending, |frame| write_frame(output, frame))
+}
+
+fn flush_pending(
+    frame: &mut FrameProtocol,
+    stream_id: u32,
+    pending: &mut VecDeque<PendingOutput>,
+    mut write: impl FnMut(&Frame) -> Result<(), String>,
+) -> Result<bool, String> {
     let mut flushed_any = false;
     loop {
         let Some(front) = pending.front_mut() else {
@@ -516,7 +716,7 @@ fn flush_output<W: Write>(
         else {
             return Ok(flushed_any);
         };
-        write_frame(output, &data)?;
+        write(&data)?;
         front.offset += written;
         if front.offset == front.data.len() {
             pending.pop_front();

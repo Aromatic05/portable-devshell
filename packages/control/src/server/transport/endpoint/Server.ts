@@ -33,8 +33,18 @@ export interface ControlTransportRouteProvider {
 }
 
 export interface ControlTransportServerOptions {
+    authorizeForward?: (envelope: {
+        readonly source: { readonly host: string; readonly port: string };
+        readonly dest: { readonly host: string; readonly port: string };
+        readonly packet?: unknown;
+    }) => Promise<boolean> | boolean;
     listeners: readonly ControlTransportListener[];
     onConnectionDetached?: (connectionId: string) => void;
+    onSessionNegotiated?: (session: {
+        readonly connectionId: string;
+        readonly host: string;
+        readonly peer: ControlClientKind;
+    }) => void;
     routes: ControlTransportRouteProvider;
 }
 
@@ -71,11 +81,16 @@ interface ActiveConnection {
 }
 
 export class ControlTransportServer {
-    readonly #endpoint = new Endpoint({ host: "server" });
+    readonly #endpoint: Endpoint;
     readonly #ports = new Map<string, BoundPort>();
     readonly #sessions = new Map<Channel, Map<string, Session>>();
+    readonly #hostOwners = new Map<
+        string,
+        { readonly channel: Channel; readonly connectionId: string }
+    >();
     readonly #connections = new Set<ActiveConnection>();
     readonly #onConnectionDetached: (connectionId: string) => void;
+    readonly #onSessionNegotiated?: ControlTransportServerOptions["onSessionNegotiated"];
     readonly #routes: ControlTransportRouteProvider;
     #unsubscribeRoutes?: () => void;
     #listeners: ControlTransportListener[];
@@ -91,8 +106,25 @@ export class ControlTransportServer {
                 "Control transport server requires at least one listener.",
             );
         this.#listeners = [...options.listeners];
+        this.#endpoint = new Endpoint({
+            host: "server",
+            authorizePeerHost: (host, channel) =>
+                this.#hostOwners.get(host)?.channel === channel,
+            authorizeForward: (envelope, incoming) => {
+                if (
+                    incoming !== undefined &&
+                    this.#hostOwners.get(envelope.source.host)?.channel !== incoming
+                ) {
+                    return false;
+                }
+                return options.authorizeForward === undefined
+                    ? true
+                    : options.authorizeForward(envelope);
+            },
+        });
         this.#onConnectionDetached =
             options.onConnectionDetached ?? (() => undefined);
+        this.#onSessionNegotiated = options.onSessionNegotiated;
         this.#routes = options.routes;
         this.#syncPorts();
     }
@@ -106,6 +138,25 @@ export class ControlTransportServer {
         } finally {
             if (this.#startPromise === start) this.#startPromise = undefined;
         }
+    }
+
+    registerExternalRoute(
+        host: string,
+        forward: (envelope: Parameters<Endpoint["forwardEnvelope"]>[0]) => Promise<void>,
+    ): () => void {
+        return this.#endpoint.registerExternalRoute(host, forward);
+    }
+
+    setExternalForwarder(
+        forwarder?: Parameters<Endpoint["setExternalForwarder"]>[0],
+    ): void {
+        this.#endpoint.setExternalForwarder(forwarder);
+    }
+
+    forwardEnvelope(
+        envelope: Parameters<Endpoint["forwardEnvelope"]>[0],
+    ): Promise<void> {
+        return this.#endpoint.forwardEnvelope(envelope);
     }
 
     async #startAfterClose(): Promise<void> {
@@ -262,8 +313,12 @@ export class ControlTransportServer {
         const detached = (host: string) => {
             const session = sessions.get(host);
             if (session === undefined) return;
+            session.pending = undefined;
             session.disconnected.abort(new Error("Control connection closed."));
             sessions.delete(host);
+            if (this.#hostOwners.get(host)?.connectionId === session.connectionId) {
+                this.#hostOwners.delete(host);
+            }
             this.#onConnectionDetached(session.connectionId);
         };
         channel.onClose(() => {
@@ -485,6 +540,14 @@ export class ControlTransportServer {
                         "Control connection identity negotiation is already in progress.",
                     retryable: false,
                 });
+            if (rpc.peer.host === "*" || rpc.peer.host === this.#endpoint.host ||
+                rpc.peer.host.endsWith("-worker") ||
+                this.#routes.hosts().some(route => route.host === rpc.peer.host))
+                throw createRemoteError({
+                    code: controlErrorCodes.clientIdentityInvalid,
+                    message: "Client host is reserved by Control.",
+                    retryable: false,
+                });
             const request = readControlHelloRequest(payload);
             if (!session.admission.allowedPeers.includes(request.clientKind))
                 throw createRemoteError({
@@ -516,11 +579,40 @@ export class ControlTransportServer {
                 },
                 finish: (ok) => {
                     if (session.pending !== pending) return;
-                    if (ok) {
-                        session.peer = pending.peer;
-                        session.protocolVersion = pending.protocolVersion;
+                    try {
+                        if (ok) {
+                            if (
+                                session.disconnected.signal.aborted ||
+                                rpc.incoming?.closed === true
+                            ) {
+                                throw createRemoteError({
+                                    code: controlErrorCodes.clientIdentityInvalid,
+                                    message:
+                                        "Control connection closed before session negotiation completed.",
+                                    retryable: false,
+                                });
+                            }
+                            this.#onSessionNegotiated?.({
+                                connectionId: session.connectionId,
+                                host: rpc.peer.host,
+                                peer: pending.peer,
+                            });
+                            session.peer = pending.peer;
+                            session.protocolVersion = pending.protocolVersion;
+                            if (rpc.incoming !== undefined) {
+                                this.#hostOwners.set(rpc.peer.host, {
+                                    channel: rpc.incoming,
+                                    connectionId: session.connectionId,
+                                });
+                                this.#endpoint.bindPeerHost(
+                                    rpc.peer.host,
+                                    rpc.incoming,
+                                );
+                            }
+                        }
+                    } finally {
+                        session.pending = undefined;
                     }
-                    session.pending = undefined;
                 },
             };
         }

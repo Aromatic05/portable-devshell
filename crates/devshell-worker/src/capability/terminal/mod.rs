@@ -6,4 +6,5 @@ mod model;
 mod path;
 
 pub use adapter::TerminalManager;
+pub use direct::TerminalStreamFactory;
 pub use model::*;

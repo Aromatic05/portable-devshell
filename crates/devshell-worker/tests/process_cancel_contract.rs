@@ -68,6 +68,7 @@ impl FakeHost {
                 }
                 Err(error) => panic!("accept {method}: {error}"),
             };
+            stream.set_nonblocking(false).unwrap();
             stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
             let mut length = [0; 4];
             stream.read_exact(&mut length).unwrap();

@@ -69,7 +69,7 @@ pub(crate) fn encode_envelope(instance: &str, port: &str, packet: &Value) -> io:
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(wire::Envelope {
         source: Some(wire::Address {
-            host: "test".into(),
+            host: instance.into(),
             port: port.into(),
         }),
         dest: Some(wire::Address {
@@ -219,6 +219,12 @@ pub(crate) fn try_read_envelope(buffer: &mut VecDeque<u8>) -> io::Result<Option<
         wire::packet::Value::StreamData(data) => serde_json::json!({
             "protocol": "stream", "type": "data", "id": data.id, "seq": data.seq, "bytes": data.data,
         }),
+        wire::packet::Value::Secure(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unexpected secure packet in plaintext test harness",
+            ));
+        }
     };
     Ok(Some(serde_json::json!({ "packet": packet })))
 }

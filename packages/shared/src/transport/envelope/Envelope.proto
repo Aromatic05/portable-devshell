@@ -17,6 +17,7 @@ message Packet {
   oneof value {
     bytes json = 1;
     StreamData stream_data = 2;
+    SecurePacket secure = 3;
   }
 }
 
@@ -24,4 +25,38 @@ message StreamData {
   string id = 1;
   uint64 seq = 2;
   bytes data = 3;
+}
+
+// Routers see only the outer host addresses, hop count, and opaque ciphertext.
+message SecurePacket {
+  uint32 hops = 1;
+  oneof body {
+    SecureInit init = 2;
+    SecureRecord record = 3;
+  }
+}
+
+// Establishes a bidirectional symmetric session using RFC 9180 HPKE Auth.
+message SecureInit {
+  bytes session_id = 1;
+  bytes sender_key = 2;
+  bytes encapsulated_key = 3;
+  bytes ciphertext = 4;
+}
+
+// Steady-state data packet protected by session AES-256-GCM keys.
+message SecureRecord {
+  bytes session_id = 1;
+  uint64 sequence = 2;
+  bytes ciphertext = 3;
+}
+
+message SecureInitPayload {
+  string credential = 1;
+  bytes envelope = 2;
+}
+
+message SecureRecordPayload {
+  bytes envelope = 1;
+  string credential = 2;
 }

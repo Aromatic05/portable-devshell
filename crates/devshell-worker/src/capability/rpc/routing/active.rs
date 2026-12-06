@@ -35,6 +35,7 @@ enum ToolCallClass {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ActiveToolCallKey {
+    owner: Option<(String, String, String, String)>,
     rpc_request_id: String,
     ctx_id: String,
 }
@@ -42,6 +43,7 @@ struct ActiveToolCallKey {
 impl ActiveToolCallKey {
     fn from_request(request: &RpcRequest) -> Self {
         Self {
+            owner: request.owner.clone(),
             rpc_request_id: request.id.clone(),
             ctx_id: request
                 .context
@@ -164,7 +166,12 @@ impl ActiveToolCallRegistry {
         })
     }
 
-    pub fn cancel(&self, ctx_id: &str, rpc_request_id: &str) -> Result<bool, RpcError> {
+    pub fn cancel(
+        &self,
+        ctx_id: &str,
+        rpc_request_id: &str,
+        owner: Option<&(String, String, String, String)>,
+    ) -> Result<bool, RpcError> {
         let state = self.state.lock().map_err(|_| {
             RpcError::new(
                 "worker.toolSchedulerFailed",
@@ -172,6 +179,7 @@ impl ActiveToolCallRegistry {
             )
         })?;
         let key = ActiveToolCallKey {
+            owner: owner.cloned(),
             rpc_request_id: rpc_request_id.to_string(),
             ctx_id: ctx_id.to_string(),
         };
@@ -182,7 +190,7 @@ impl ActiveToolCallRegistry {
         Ok(true)
     }
 
-    pub fn cancel_request(&self, rpc_request_id: &str) -> Result<bool, RpcError> {
+    pub fn cancel_request(&self, rpc_request_id: &str, owner: Option<&(String, String, String, String)>) -> Result<bool, RpcError> {
         let state = self.state.lock().map_err(|_| {
             RpcError::new(
                 "worker.toolSchedulerFailed",
@@ -193,7 +201,7 @@ impl ActiveToolCallRegistry {
             .calls
             .iter()
             .find_map(|(key, cancellation)| {
-                (key.rpc_request_id == rpc_request_id).then_some(cancellation)
+                (key.rpc_request_id == rpc_request_id && key.owner.as_ref() == owner).then_some(cancellation)
             })
         else {
             return Ok(false);
@@ -519,6 +527,19 @@ mod tests {
     }
 
     #[test]
+    fn request_cancellation_is_bound_to_logical_source() {
+        let registry = Arc::new(ActiveToolCallRegistry::new());
+        let mut request = RpcRequest::request("same", "artifact.payload.open", serde_json::json!({}));
+        let management = registry.acquire_control(&request).unwrap();
+        let owner = ("peer-a".to_string(), "artifact".to_string(), "artifact".to_string(), "grant-a".to_string());
+        request.owner = Some(owner.clone());
+        let peer = registry.acquire_control(&request).unwrap();
+        assert!(registry.cancel_request("same", Some(&owner)).unwrap());
+        assert!(peer.cancellation().check().is_err());
+        assert!(management.cancellation().check().is_ok());
+    }
+
+    #[test]
     fn cancellable_control_calls_share_request_cancellation_registry() {
         let registry = Arc::new(ActiveToolCallRegistry::new());
         let request = RpcRequest::request(
@@ -530,7 +551,7 @@ mod tests {
 
         assert!(
             registry
-                .cancel("ctx-worker-default", "artifact-open")
+                .cancel("ctx-worker-default", "artifact-open", None)
                 .unwrap()
         );
         let error = permit.cancellation().check().unwrap_err();
@@ -538,5 +559,62 @@ mod tests {
 
         drop(permit);
         registry.wait_idle(Duration::from_millis(10)).unwrap();
+    }
+
+    #[test]
+    fn tool_call_cancel_is_isolated_by_owner() {
+        let registry = Arc::new(ActiveToolCallRegistry::new());
+        let mut request = RpcRequest::request("call-1", "bash_run", serde_json::json!({}));
+        let control_permit = registry.acquire(&request).unwrap();
+
+        let peer_a = (
+            "peer-a".to_string(),
+            "tool".to_string(),
+            "tool".to_string(),
+            "grant-a".to_string(),
+        );
+        let peer_b = (
+            "peer-b".to_string(),
+            "tool".to_string(),
+            "tool".to_string(),
+            "grant-b".to_string(),
+        );
+        request.owner = Some(peer_a.clone());
+        let peer_a_permit = registry.acquire(&request).unwrap();
+
+        // Another peer cannot cancel Control's or Peer A's active call.
+        assert!(
+            !registry
+                .cancel("ctx-worker-default", "call-1", Some(&peer_b))
+                .unwrap()
+        );
+        assert!(control_permit.cancellation().check().is_ok());
+        assert!(peer_a_permit.cancellation().check().is_ok());
+
+        // Peer A can cancel its own call without affecting Control's call.
+        assert!(
+            registry
+                .cancel("ctx-worker-default", "call-1", Some(&peer_a))
+                .unwrap()
+        );
+        assert!(peer_a_permit.cancellation().check().is_err());
+        assert!(control_permit.cancellation().check().is_ok());
+
+        // Peer A still cannot cancel Control's call after its own permit is dropped.
+        drop(peer_a_permit);
+        assert!(
+            !registry
+                .cancel("ctx-worker-default", "call-1", Some(&peer_a))
+                .unwrap()
+        );
+        assert!(control_permit.cancellation().check().is_ok());
+
+        // Control (owner: None) can cancel its own call.
+        assert!(
+            registry
+                .cancel("ctx-worker-default", "call-1", None)
+                .unwrap()
+        );
+        assert!(control_permit.cancellation().check().is_err());
     }
 }
