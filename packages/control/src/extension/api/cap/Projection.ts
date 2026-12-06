@@ -27,6 +27,7 @@ export const EXTENSION_CAPABILITY_CONTEXT_KEYS = Object.freeze({
     "instance.observe": "instanceObserve",
     processes: "processes",
     secrets: "secrets",
+    services: "services",
     "toolcall.history": "toolCallHistory",
     "worker.delegate": "workerDelegate",
     "worker.execute": "workerExecute",

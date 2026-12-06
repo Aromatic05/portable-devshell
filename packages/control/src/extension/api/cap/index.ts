@@ -14,6 +14,7 @@ import type {
 } from "@portable-devshell/extension/instance";
 import type { ExtensionProcessCapability } from "@portable-devshell/extension/process";
 import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
+import type { ExtensionServiceCapability } from "@portable-devshell/extension/service";
 import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
 import type { ExtensionWorkerCapability } from "@portable-devshell/extension/worker";
 import type { InstanceRegistry } from "../../../instance/Api.js";
@@ -92,6 +93,12 @@ export interface ExtensionCapabilityAssemblerOptions {
         extensionId: string;
         generation: string;
     }) => ExtensionSecretCapability;
+    servicesFactory?: (input: {
+        allowed: boolean;
+        extensionId: string;
+        generation: string;
+        manifest: ExtensionManifest;
+    }) => ExtensionServiceCapability;
     toolCallDecorator?: ExtensionToolCallDecorator;
     workerDelegateFactory?: (input: {
         allowed: boolean;
@@ -117,6 +124,7 @@ export interface ExtensionCapabilitySet {
     instanceObserve: ExtensionInstanceObserveCapability;
     processes: ExtensionProcessRuntime;
     secrets: ExtensionSecretCapability;
+    services: ExtensionServiceCapability;
     toolCallHistory: ToolCallHistoryCapability;
     workerDelegate: ExtensionWorkerRuntime;
     workerExecute: ExtensionWorkerRuntime;
@@ -273,6 +281,13 @@ export class ExtensionCapabilityAssembler {
                 extensionId,
                 generation,
             }) ?? unavailableSecrets(extensionId);
+        const services =
+            this.#options.servicesFactory?.({
+                allowed: manifest.capabilities.includes("services"),
+                extensionId,
+                generation,
+                manifest,
+            }) ?? unavailableServices(extensionId);
         const contextCapabilities = projectExtensionCapabilities(
             manifest.capabilities,
             {
@@ -286,6 +301,7 @@ export class ExtensionCapabilityAssembler {
                 instanceObserve: () => instanceCapabilities.observe,
                 processes: () => processes,
                 secrets: () => secrets,
+                services: () => services,
                 toolCallHistory: () => toolCallHistory,
                 workerDelegate: () => workerDelegate,
                 workerExecute: () => workerExecute,
@@ -304,6 +320,7 @@ export class ExtensionCapabilityAssembler {
             instanceObserve: instanceCapabilities.observe,
             processes,
             secrets,
+            services,
             toolCallHistory,
             workerDelegate,
             workerExecute,
@@ -358,6 +375,21 @@ function unavailableSecrets(
     };
     return Object.freeze({
         get: async () => unavailable(),
+        has: async () => unavailable(),
+        list: async () => unavailable(),
+    });
+}
+
+function unavailableServices(
+    extensionId: string,
+): ExtensionServiceCapability {
+    const unavailable = (): never => {
+        throw new Error(
+            `Extension ${extensionId} requested services but the host did not configure that capability.`,
+        );
+    };
+    return Object.freeze({
+        call: async () => unavailable(),
         has: async () => unavailable(),
         list: async () => unavailable(),
     });

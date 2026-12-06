@@ -7,6 +7,7 @@ import type {
 } from "./Api.js";
 import type { ConfigRegistry } from "../config/Api.js";
 import type { ExtensionCatalogSnapshot } from "@portable-devshell/shared";
+import { ExtensionServiceCapabilityControl } from "./api/cap/service/index.js";
 import {
     ExtensionLoader,
     type ExtensionLoaderOptions,
@@ -45,7 +46,15 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
             options;
         const paths = new ExtensionPathLayout(pathOptions);
         const changes = new ExtensionChangeHub();
+        let hostRef: ExtensionHost | undefined;
         const loader = new ExtensionLoader({
+            servicesFactory: ({ allowed, extensionId, manifest }) =>
+                new ExtensionServiceCapabilityControl({
+                    allowed,
+                    callerExtensionId: extensionId,
+                    host: () => hostRef,
+                    manifest,
+                }),
             ...loaderOptions,
             paths,
             points: createControlExtensionPointRegistry(),
@@ -59,6 +68,7 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
                 id !== "access" ||
                 (await hasEnabledAccessEndpoints(paths.stateDirectory(id))),
         });
+        hostRef = this;
         this.changes = changes;
         this.#paths = paths;
         this.#installer = new ExtensionInstallService({
