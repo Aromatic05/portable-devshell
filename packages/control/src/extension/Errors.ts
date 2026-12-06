@@ -1,3 +1,4 @@
+import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import {
     controlErrorCodes,
     createRemoteError,
@@ -42,6 +43,47 @@ export function extensionInvalid(id: string, reason: string): Error {
         details: { extensionId: id, reason },
         message: `Extension ${id} ${reason}.`,
         retryable: false,
+    });
+}
+
+export function extensionDependencyUnsatisfied(
+    id: string,
+    reason: string,
+    details?: Readonly<Record<string, ExtensionJsonValue>>,
+): Error {
+    return createRemoteError({
+        code: controlErrorCodes.extensionDependencyUnsatisfied,
+        details: {
+            extensionId: id,
+            reason,
+            ...(details ?? {}),
+        },
+        message: `Extension ${id} ${reason}.`,
+        retryable: false,
+    });
+}
+
+export function extensionDependencyUnavailable(
+    extensionId: string,
+    reason: string,
+    options?: {
+        readonly cause?: unknown;
+        readonly retryable?: boolean;
+        readonly serviceId?: string;
+    },
+): Error {
+    return createRemoteError({
+        code: controlErrorCodes.extensionDependencyUnavailable,
+        ...(options?.cause === undefined ? {} : { cause: options.cause }),
+        details: {
+            extensionId,
+            reason,
+            ...(options?.serviceId === undefined
+                ? {}
+                : { serviceId: options.serviceId }),
+        },
+        message: `Extension dependency ${extensionId} is unavailable: ${reason}.`,
+        retryable: options?.retryable ?? false,
     });
 }
 

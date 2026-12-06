@@ -84,7 +84,7 @@ export type CliParsedCommand =
     | { json: boolean; kind: "extension.list" }
     | { extensionId: string; kind: "extension.inspect" }
     | { extensionId: string; kind: "extension.enable" }
-    | { extensionId: string; kind: "extension.disable" }
+    | { cascade?: boolean; extensionId: string; kind: "extension.disable" }
     | { extensionId: string; kind: "extension.reload" }
     | { kind: "extension.install"; source: string }
     | { extensionId: string; kind: "extension.remove"; purge: boolean }

@@ -56,8 +56,23 @@ export function parseExtensionCommand(
                 extensionId: extensionId(argv[1]),
                 kind: "extension.inspect",
             };
+        case "disable": {
+            if (argv.length < 2 || argv.length > 3)
+                throw CliRenderError.usage(
+                    "extension disable requires <extensionId> [--cascade]",
+                );
+            const cascade = argv[2] === "--cascade";
+            if (argv[2] !== undefined && !cascade)
+                throw CliRenderError.usage(
+                    `Unknown extension disable option: ${argv[2]}`,
+                );
+            return {
+                ...(cascade ? { cascade: true } : {}),
+                extensionId: extensionId(argv[1]),
+                kind: "extension.disable",
+            };
+        }
         case "enable":
-        case "disable":
         case "reload":
             if (argv.length !== 2)
                 throw CliRenderError.usage(
@@ -123,7 +138,10 @@ export async function executeExtensionCommand(
             return true;
         case "extension.disable":
             context.writeJson(
-                await context.clients.extension.disable(command.extensionId),
+                await context.clients.extension.disable(
+                    command.extensionId,
+                    command.cascade ? { cascade: true } : undefined,
+                ),
             );
             return true;
         case "extension.reload":

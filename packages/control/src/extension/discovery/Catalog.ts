@@ -39,6 +39,14 @@ export class ExtensionCatalog {
         return this.#extensions.get(extensionId);
     }
 
+    listManifests(): ReadonlyMap<string, ExtensionManifest> {
+        const manifests = new Map<string, ExtensionManifest>();
+        for (const [extensionId, entry] of this.#extensions) {
+            manifests.set(extensionId, entry.manifest);
+        }
+        return manifests;
+    }
+
     list(pointId: string): readonly ExtensionCatalogRegistration[] {
         return [...this.#registrations.values()]
             .filter((registration) => registration.pointId === pointId)

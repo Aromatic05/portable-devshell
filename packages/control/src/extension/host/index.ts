@@ -18,13 +18,23 @@ import {
 } from "../registration/GenerationEvents.js";
 import {
     ExtensionCatalog,
+    type ExtensionCatalogGeneration,
     type ExtensionCatalogRegistration,
 } from "../discovery/Catalog.js";
+import {
+    assertNoDependencyCycle,
+    assertStrongDependenciesSatisfied,
+    assertUpgradePreservesDependents,
+    listDirectStrongDependents,
+    resolveCascadeDisableOrder,
+    resolveStartupDependencyPlan,
+} from "../discovery/DependencyGraph.js";
 import { ExtensionRetirementTracker } from "../registration/Retirement.js";
 import type { ExtensionPointRegistry } from "../registration/PointRegistry.js";
 import { ExtensionConfigPublisher } from "./ConfigPublisher.js";
 import {
     ExtensionCandidatePublicationError,
+    extensionDependencyUnsatisfied,
     extensionFailure,
     extensionInvalid,
     extensionNotActive,
@@ -64,6 +74,7 @@ export class ExtensionHost {
     readonly #recoveryAttempts = new Map<string, { attempts: number; at: number }>();
     readonly #changeHub?: ExtensionChangeHub;
     #publicVisibility = new Map<string, string>();
+    readonly #activating = new Set<string>();
     readonly #active = new Map<string, ExtensionGeneration>();
     readonly #catalog: ExtensionCatalog;
     readonly #config: ExtensionConfigPublisher;
@@ -100,16 +111,41 @@ export class ExtensionHost {
             const entries = Object.entries(snapshot.extensions).sort(
                 ([left], [right]) => left.localeCompare(right),
             );
+            const entryById = new Map<string, ExtensionRegistryEntry>(entries);
+            const readableManifests = new Map<string, ExtensionManifest>();
+            const readableGenerations = new Map<string, string>();
             for (const [id, entry] of entries) {
                 if (!entry.enabled) continue;
+                const resolved = await this.#readStartupManifest(id, entry);
+                if (resolved !== undefined) {
+                    readableManifests.set(id, resolved.manifest);
+                    readableGenerations.set(id, resolved.generation);
+                }
+            }
+            const plan = resolveStartupDependencyPlan(readableManifests);
+            for (const [failedId, error] of plan.failures) {
+                this.#recordFailure(
+                    failedId,
+                    readableGenerations.get(failedId) ??
+                        entryById.get(failedId)?.selectedGeneration,
+                    error,
+                );
+            }
+            for (const id of plan.order) {
+                const entry = entryById.get(id);
+                if (entry === undefined || !entry.enabled) continue;
                 await this.#catalogEntry(id, entry).catch((error: unknown) => {
                     this.#recordFailure(id, entry.selectedGeneration, error);
                 });
             }
-            for (const [id, entry] of entries) {
-                if (!entry.enabled) continue;
+            for (const id of plan.order) {
+                const entry = entryById.get(id);
+                if (entry === undefined || !entry.enabled) continue;
                 const catalog = this.#catalog.getExtension(id);
-                if (catalog === undefined || !(await this.#wantsEagerActivation(id, catalog.manifest)))
+                if (
+                    catalog === undefined ||
+                    !(await this.#wantsEagerActivation(id, catalog.manifest))
+                )
                     continue;
                 await this.#activateCatalogEntry(id, "eager").catch(
                     (error: unknown) => {
@@ -152,6 +188,11 @@ export class ExtensionHost {
         return active.acquire();
     }
 
+    getCatalogExtension(id: string): ExtensionCatalogGeneration | undefined {
+        if (!this.#started || this.#stopping) return undefined;
+        return this.#catalog.getExtension(id);
+    }
+
     listDeclarations(pointId: string): readonly ExtensionCatalogRegistration[] {
         if (!this.#started || this.#stopping) return [];
         return this.#catalog.list(pointId);
@@ -163,6 +204,20 @@ export class ExtensionHost {
     }
 
     async acquireRegistration(
+        pointId: string,
+        id: string,
+        expected?: Pick<ExtensionCatalogRegistration, "extensionId" | "declaration">,
+    ): Promise<ExtensionRegistrationLease> {
+        return await this.acquireRegistrationForCaller(
+            undefined,
+            pointId,
+            id,
+            expected,
+        );
+    }
+
+    async acquireRegistrationForCaller(
+        callerExtensionId: string | undefined,
         pointId: string,
         id: string,
         expected?: Pick<ExtensionCatalogRegistration, "extensionId" | "declaration">,
@@ -186,52 +241,77 @@ export class ExtensionHost {
                 id,
             );
         }
-        return await this.#exclusive(async () => {
+        if (
+            callerExtensionId !== undefined &&
+            this.#activating.has(callerExtensionId)
+        ) {
+            if (this.#activating.has(catalog.extensionId)) {
+                throw extensionInvalid(
+                    callerExtensionId,
+                    `cannot re-entrantly invoke activating Extension ${catalog.extensionId}`,
+                );
+            }
+            return await this.#acquireRegistrationUnlocked(
+                pointId,
+                id,
+                identity,
+            );
+        }
+        return await this.#exclusive(
+            async () =>
+                await this.#acquireRegistrationUnlocked(pointId, id, identity),
+        );
+    }
+
+    async #acquireRegistrationUnlocked(
+        pointId: string,
+        id: string,
+        identity: Pick<ExtensionCatalogRegistration, "extensionId" | "declaration">,
+    ): Promise<ExtensionRegistrationLease> {
+        if (!this.#started && this.#activating.size === 0) {
             this.#assertRunning();
-            const current = this.#catalog.get(pointId, id);
-            if (current === undefined) {
-                throw new Error(
-                    `No Extension registration for ${pointId}/${id}.`,
-                );
-            }
-            assertRegistrationIdentity(identity, current);
-            const currentActive = this.#active.get(current.extensionId);
-            if (currentActive?.state === "faulted")
-                await this.#recoverFaulted(current.extensionId, currentActive);
-            const available = this.#active.get(current.extensionId);
-            if (
-                available?.generation === current.generation &&
-                available.state === "active"
-            ) {
-                return this.#acquireRegistrationFromGeneration(
-                    current.extensionId,
-                    available,
-                    pointId,
-                    id,
-                );
-            }
-            await this.#activateCatalogEntry(current.extensionId);
-            const resolved = this.#catalog.get(pointId, id);
-            if (resolved === undefined) {
-                throw new Error(
-                    `No Extension registration for ${pointId}/${id}.`,
-                );
-            }
-            assertRegistrationIdentity(identity, resolved);
-            const activated = this.#active.get(resolved.extensionId);
-            if (
-                activated === undefined ||
-                activated.generation !== resolved.generation
-            ) {
-                throw extensionNotActive(resolved.extensionId);
-            }
+        } else if (this.#stopping) {
+            this.#assertRunning();
+        }
+        const current = this.#catalog.get(pointId, id);
+        if (current === undefined) {
+            throw new Error(`No Extension registration for ${pointId}/${id}.`);
+        }
+        assertRegistrationIdentity(identity, current);
+        const currentActive = this.#active.get(current.extensionId);
+        if (currentActive?.state === "faulted")
+            await this.#recoverFaulted(current.extensionId, currentActive);
+        const available = this.#active.get(current.extensionId);
+        if (
+            available?.generation === current.generation &&
+            available.state === "active"
+        ) {
             return this.#acquireRegistrationFromGeneration(
-                resolved.extensionId,
-                activated,
+                current.extensionId,
+                available,
                 pointId,
                 id,
             );
-        });
+        }
+        await this.#activateCatalogEntry(current.extensionId);
+        const resolved = this.#catalog.get(pointId, id);
+        if (resolved === undefined) {
+            throw new Error(`No Extension registration for ${pointId}/${id}.`);
+        }
+        assertRegistrationIdentity(identity, resolved);
+        const activated = this.#active.get(resolved.extensionId);
+        if (
+            activated === undefined ||
+            activated.generation !== resolved.generation
+        ) {
+            throw extensionNotActive(resolved.extensionId);
+        }
+        return this.#acquireRegistrationFromGeneration(
+            resolved.extensionId,
+            activated,
+            pointId,
+            id,
+        );
     }
 
     #acquireRegistrationFromGeneration(
@@ -298,9 +378,11 @@ export class ExtensionHost {
     async selectGeneration(id: string, generation: string): Promise<void> {
         await this.#exclusive(async () => {
             this.#assertRunning();
+            const preSnapshot = this.#requireRegistry();
+            const willBeEnabled = preSnapshot.extensions[id]?.enabled ?? true;
             let candidate: ExtensionGeneration;
             try {
-                await this.#preflightGeneration(id, generation);
+                await this.#preflightGeneration(id, generation, willBeEnabled);
                 candidate = await this.#loadCandidate(id, generation);
             } catch (error) {
                 throw extensionFailure(id, generation, error);
@@ -318,6 +400,9 @@ export class ExtensionHost {
                     generation,
                     candidate.manifest,
                 );
+                if (willBeEnabled) {
+                    this.#assertDependencyGraphAllows(id, candidate.manifest);
+                }
                 if (candidate.state === "faulted") {
                     throw (
                         candidate.faultError ??
@@ -458,27 +543,63 @@ export class ExtensionHost {
         });
     }
 
-    async disable(id: string): Promise<void> {
+    resolveDisableTargets(
+        id: string,
+        options?: { cascade?: boolean },
+    ): readonly string[] {
+        if (options?.cascade !== true) return [id];
+        return resolveCascadeDisableOrder(id, this.#catalog.listManifests());
+    }
+
+    async disable(id: string, options?: { cascade?: boolean }): Promise<void> {
         await this.#exclusive(async () => {
             this.#assertRunning();
             const snapshot = this.#requireRegistry();
             const entry = snapshot.extensions[id];
             if (entry === undefined) throw extensionNotFound(id);
-            if (entry.enabled) {
-                const next = cloneExtensionRegistry(snapshot);
-                next.extensions[id] = { ...entry, enabled: false };
+            const activeManifests = this.#catalog.listManifests();
+            const directDependents = listDirectStrongDependents(
+                id,
+                activeManifests,
+            );
+            if (directDependents.length > 0 && options?.cascade !== true) {
+                throw extensionDependencyUnsatisfied(
+                    id,
+                    `is required by enabled Extension(s): ${directDependents.join(", ")}. Disable dependents first or pass --cascade`,
+                    { dependents: [...directDependents] },
+                );
+            }
+            const targets =
+                options?.cascade === true
+                    ? resolveCascadeDisableOrder(id, activeManifests)
+                    : [id];
+            const next = cloneExtensionRegistry(snapshot);
+            let registryChanged = false;
+            for (const targetId of targets) {
+                const targetEntry = next.extensions[targetId];
+                if (targetEntry !== undefined && targetEntry.enabled) {
+                    next.extensions[targetId] = {
+                        ...targetEntry,
+                        enabled: false,
+                    };
+                    registryChanged = true;
+                }
+            }
+            if (registryChanged) {
                 await this.#registry.write(next);
                 this.#registrySnapshot = next;
             }
-            this.#config.remove(id);
-            this.#removeCatalog(id);
-            const active = this.#active.get(id);
-            if (active !== undefined) {
-                this.#active.delete(id);
-                this.#retirement.track(id, active);
+            for (const targetId of targets) {
+                this.#config.remove(targetId);
+                this.#removeCatalog(targetId);
+                const active = this.#active.get(targetId);
+                if (active !== undefined) {
+                    this.#active.delete(targetId);
+                    this.#retirement.track(targetId, active);
+                }
+                this.#failures.delete(targetId);
+                this.#runtimeFailures.delete(targetId);
             }
-            this.#failures.delete(id);
-            this.#runtimeFailures.delete(id);
         });
     }
 
@@ -641,6 +762,37 @@ export class ExtensionHost {
         await this.#retirement.drainAll();
     }
 
+    async #readStartupManifest(
+        id: string,
+        entry: ExtensionRegistryEntry,
+    ): Promise<{ generation: string; manifest: ExtensionManifest } | undefined> {
+        const candidates = [
+            ...new Set(
+                [
+                    entry.selectedGeneration,
+                    entry.lastKnownGoodGeneration,
+                ].filter((value): value is string => value !== undefined),
+            ),
+        ];
+        if (candidates.length === 0) {
+            this.#recordFailure(
+                id,
+                undefined,
+                new Error(`Extension ${id} has no selected generation.`),
+            );
+            return undefined;
+        }
+        for (const generation of candidates) {
+            try {
+                const manifest = await this.#loader.readManifest(id, generation);
+                return { generation, manifest };
+            } catch (error) {
+                this.#recordFailure(id, generation, error);
+            }
+        }
+        return undefined;
+    }
+
     async #catalogEntry(
         id: string,
         entry: ExtensionRegistryEntry,
@@ -669,6 +821,7 @@ export class ExtensionHost {
                 manifest = await this.#loader.readManifest(id, generation);
                 this.#catalog.assertCanReplace(id, generation, manifest);
                 this.#config.assertCanReplace(id, generation, manifest);
+                this.#assertDependencyGraphAllows(id, manifest);
             } catch (error) {
                 selectedFailure ??= error;
                 this.#recordFailure(id, generation, error);
@@ -820,7 +973,13 @@ export class ExtensionHost {
         if (this.#retirement.hasFailedIdleDisposal(id, generation)) {
             await this.#retirement.waitForDrain(id, generation);
         }
-        const candidate = await this.#loader.load(id, generation);
+        this.#activating.add(id);
+        let candidate: ExtensionGeneration;
+        try {
+            candidate = await this.#loader.load(id, generation);
+        } finally {
+            this.#activating.delete(id);
+        }
         if (candidate.manifest.id !== id) {
             const failure = new Error(
                 `Extension generation ${generation} declares id ${candidate.manifest.id}, expected ${id}.`,
@@ -841,11 +1000,24 @@ export class ExtensionHost {
     async #preflightGeneration(
         id: string,
         generation: string,
+        willBeEnabled = true,
     ): Promise<ExtensionManifest> {
         const manifest = await this.#loader.readManifest(id, generation);
         this.#catalog.assertCanReplace(id, generation, manifest);
         this.#config.assertCanReplace(id, generation, manifest);
+        if (willBeEnabled) this.#assertDependencyGraphAllows(id, manifest);
         return manifest;
+    }
+
+    #assertDependencyGraphAllows(
+        id: string,
+        manifest: ExtensionManifest,
+    ): void {
+        const nextManifests = new Map(this.#catalog.listManifests());
+        nextManifests.set(id, manifest);
+        assertNoDependencyCycle(nextManifests);
+        assertStrongDependenciesSatisfied(id, manifest, nextManifests);
+        assertUpgradePreservesDependents(id, manifest, nextManifests);
     }
 
     async #commitCandidate(
@@ -865,6 +1037,7 @@ export class ExtensionHost {
                 candidate.generation,
                 candidate.manifest,
             );
+            this.#assertDependencyGraphAllows(id, candidate.manifest);
             candidate.activate();
         } catch (error) {
             const cleanupFailures: unknown[] = [];

@@ -80,10 +80,23 @@ export const EXTENSION_NAMESPACE = defineNamespace({
                     "Extension control",
                 );
                 const id = requireString(input, "id");
-                await control.disable(id);
+                const cascade =
+                    typeof input === "object" &&
+                    input !== null &&
+                    !Array.isArray(input) &&
+                    (input as { cascade?: unknown }).cascade === true;
+                await control.disable(id, cascade ? { cascade: true } : undefined);
                 return { enabled: false, id };
             },
-            inputSchema: ID_REQUIRED_SCHEMA,
+            inputSchema: {
+                additionalProperties: false,
+                properties: {
+                    cascade: { type: "boolean" },
+                    id: { type: "string" },
+                },
+                required: ["id"],
+                type: "object",
+            },
             name: "disable",
             requireLocalOwner: true,
             summary: "Disable an installed extension.",
