@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { rm, symlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -40,3 +41,44 @@ test(
         }
     },
 );
+
+test("CLI version and topic help do not load Control or bundled extensions", () => {
+    const loader = new URL(
+        "../../../mcp/test/RegisterWorkspacePackages.mjs",
+        import.meta.url,
+    ).href;
+    const main = new URL("../../src/app/Main.ts", import.meta.url).href;
+    const result = spawnSync(
+        process.execPath,
+        [
+            "--import",
+            "tsx",
+            "--import",
+            loader,
+            "--input-type=module",
+            "--eval",
+            `
+import { registerHooks } from 'node:module';
+registerHooks({
+    resolve(specifier, context, nextResolve) {
+        if (specifier === '@portable-devshell/control' ||
+            (specifier.startsWith('@portable-devshell/') && specifier.endsWith('-extension'))) {
+            throw new Error('Unexpected startup import: ' + specifier);
+        }
+        return nextResolve(specifier, context);
+    },
+});
+const { CliMain } = await import(${JSON.stringify(main)});
+for (const args of [['--version'], ['doctor', '--help']]) {
+    const status = await new CliMain().run(args);
+    if (status !== 0) process.exit(status);
+}
+`,
+        ],
+        { encoding: "utf8", timeout: 20_000, windowsHide: true },
+    );
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /devshell \d+\.\d+\.\d+/u);
+    assert.match(result.stdout, /doctor/u);
+});

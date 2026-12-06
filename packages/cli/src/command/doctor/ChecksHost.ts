@@ -4,10 +4,7 @@ import { access, readdir, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
-import {
-    inspectControlConfigOnDisk,
-    type ControlDiskConfigInspection,
-} from "@portable-devshell/control";
+import type { ControlDiskConfigInspection } from "@portable-devshell/control";
 import {
     ControlPathHome,
     ControlPathRuntime,
@@ -68,6 +65,9 @@ export async function runHostAndConfigChecks(
     }
 
     if (options.includeConfig) {
+        const { inspectControlConfigOnDisk } = await import(
+            "@portable-devshell/control"
+        );
         diskConfig = await inspectControlConfigOnDisk({
             ...(options.homeDirectory === undefined
                 ? {}

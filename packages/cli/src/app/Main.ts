@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { migrateControlState } from "@portable-devshell/control";
 import type { JsonValue } from "@portable-devshell/shared";
 import { CliParser, type CliParsedCommand } from "../command/Parse.js";
 import {
@@ -15,7 +14,6 @@ import {
 } from "../command/Dispatch.js";
 import { renderCliUsage } from "../command/Usage.js";
 import type { CliLifecycleManagerLike } from "../command/control/server/Lifecycle.js";
-import { cliBuiltinExtensionSources } from "../command/extension/Builtin.js";
 import {
     createCliClients,
     negotiateCliControl,
@@ -107,12 +105,16 @@ export class CliMain {
                 stdout: this.#stdout,
                 xdgRuntimeDir: this.#xdgRuntimeDir,
                 lifecycle: async () => await this.#lifecycle(),
-                migrate: async () =>
-                    await migrateControlState({
+                migrate: async () => {
+                    const { migrateControlState } = await import(
+                        "@portable-devshell/control"
+                    );
+                    return await migrateControlState({
                         ...(this.#homeDirectory === undefined
                             ? {}
                             : { homeDirectory: this.#homeDirectory }),
-                    }),
+                    });
+                },
                 negotiate: async () => await negotiateCliControl(this.#clients),
                 readJson: async (source, label) =>
                     await readCliJsonSource(source, label, this.#stdin),
@@ -241,10 +243,12 @@ export class CliMain {
     async #lifecycle(): Promise<CliLifecycleManagerLike> {
         if (this.#createLifecycleManager !== undefined)
             return await this.#createLifecycleManager();
-        const [lifecycle, control] = await Promise.all([
-            import("@portable-devshell/shared"),
-            import("@portable-devshell/control"),
-        ]);
+        const [lifecycle, control, { cliBuiltinExtensionSources }] =
+            await Promise.all([
+                import("@portable-devshell/shared"),
+                import("@portable-devshell/control"),
+                import("../command/extension/Builtin.js"),
+            ]);
         return new lifecycle.ControlLifecycleManager({
             daemonModulePath: control.controlDaemonModulePath(),
             env: {
