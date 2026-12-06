@@ -22,6 +22,8 @@ export const controlErrorCodes = {
     debugPatchNotFound: "control.debugPatchNotFound",
     debugTargetNotFound: "control.debugTargetNotFound",
     extensionAccessDenied: "control.extensionAccessDenied",
+    extensionDependencyUnavailable: "extension.dependencyUnavailable",
+    extensionDependencyUnsatisfied: "control.extensionDependencyUnsatisfied",
     extensionFailed: "control.extensionFailed",
     extensionInvalid: "control.extensionInvalid",
     extensionNotActive: "control.extensionNotActive",

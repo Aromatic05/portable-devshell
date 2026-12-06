@@ -74,6 +74,10 @@
             "types": "./dist/domain/secret.d.ts",
             "default": "./dist/domain/secret.js"
         },
+        "./service": {
+            "types": "./dist/domain/service.d.ts",
+            "default": "./dist/domain/service.js"
+        },
         "./skill": {
             "types": "./dist/domain/skill.d.ts",
             "default": "./dist/domain/skill.js"

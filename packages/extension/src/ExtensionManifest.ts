@@ -9,8 +9,8 @@ import type {
 
 import type { SecretVisibility } from "./domain/secret.js";
 
-export const EXTENSION_API_VERSION = "5.1.0";
-export const EXTENSION_MANIFEST_SCHEMA_VERSION = "1.3.0";
+export const EXTENSION_API_VERSION = "5.2.0";
+export const EXTENSION_MANIFEST_SCHEMA_VERSION = "1.4.0";
 
 export type ExtensionCoreConfigAccess = "read" | "read-write";
 
@@ -39,6 +39,8 @@ export interface ExtensionManifest {
     capabilities: readonly ExtensionCapability[];
     config?: ExtensionConfigDeclaration;
     entry: string;
+    /** Required sibling Extensions and compatible semver ranges. */
+    extensionDependencies?: Readonly<Record<string, string>>;
     /** Static declarations keyed by stable domain-owned Extension Point id. */
     extensions: Readonly<Record<string, readonly ExtensionPointDeclaration[]>>;
     /** Bare package roots and compatible versions accepted from the host's shared dependency tree. */
@@ -47,6 +49,8 @@ export interface ExtensionManifest {
     /** Opt-in lazy runtime eviction. Only use for reactivatable Extensions with no unleased background state. */
     idleTimeoutMs?: number;
     name: string;
+    /** Optional sibling Extensions and compatible semver ranges for graceful degradation. */
+    optionalExtensionDependencies?: Readonly<Record<string, string>>;
     schemaVersion: string;
     /** Static metadata describing persistent Secret slots consumed by this Extension. */
     secrets?: ExtensionSecretsDeclaration;
@@ -74,11 +78,13 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
         "capabilities",
         "config",
         "entry",
+        "extensionDependencies",
         "extensions",
         "hostDependencies",
         "id",
         "idleTimeoutMs",
         "name",
+        "optionalExtensionDependencies",
         "schemaVersion",
         "secrets",
         "version",
@@ -146,17 +152,63 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
             "Extension manifest secrets requires schemaVersion 1.3.0 or newer.",
         );
     }
+    const extensionDependencies =
+        value.extensionDependencies !== undefined
+            ? readExtensionDependencies(
+                  value.extensionDependencies,
+                  "extensionDependencies",
+                  id,
+              )
+            : undefined;
+    const optionalExtensionDependencies =
+        value.optionalExtensionDependencies !== undefined
+            ? readExtensionDependencies(
+                  value.optionalExtensionDependencies,
+                  "optionalExtensionDependencies",
+                  id,
+              )
+            : undefined;
+    if (
+        (extensionDependencies !== undefined ||
+            optionalExtensionDependencies !== undefined) &&
+        compareSemVer(
+            parseSemVer(schemaVersion, "schemaVersion"),
+            parseSemVer("1.4.0", "schemaVersion"),
+        ) < 0
+    ) {
+        throw new TypeError(
+            "Extension manifest extensionDependencies and optionalExtensionDependencies require schemaVersion 1.4.0 or newer.",
+        );
+    }
+    if (
+        extensionDependencies !== undefined &&
+        optionalExtensionDependencies !== undefined
+    ) {
+        for (const dependencyId of Object.keys(extensionDependencies)) {
+            if (Object.hasOwn(optionalExtensionDependencies, dependencyId)) {
+                throw new TypeError(
+                    `Extension dependency ${dependencyId} cannot be declared in both extensionDependencies and optionalExtensionDependencies.`,
+                );
+            }
+        }
+    }
     return {
         activation,
         apiVersion,
         capabilities: parsedCapabilities,
         ...(config === undefined ? {} : { config }),
         entry,
+        ...(extensionDependencies === undefined
+            ? {}
+            : { extensionDependencies }),
         extensions: readExtensions(value.extensions),
         hostDependencies: readHostDependencies(value.hostDependencies),
         id,
         ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
         name: readString(value.name, "name"),
+        ...(optionalExtensionDependencies === undefined
+            ? {}
+            : { optionalExtensionDependencies }),
         schemaVersion,
         ...(secrets === undefined ? {} : { secrets }),
         version: readString(value.version, "version"),
@@ -473,6 +525,34 @@ function cloneJsonValue(value: unknown, field: string): ExtensionJsonValue {
         return result;
     }
     throw new TypeError(`Extension manifest ${field} must be JSON-compatible.`);
+}
+
+function readExtensionDependencies(
+    value: unknown,
+    field: "extensionDependencies" | "optionalExtensionDependencies",
+    selfId: string,
+): Readonly<Record<string, string>> {
+    if (!isRecord(value) || Array.isArray(value)) {
+        throw new TypeError(
+            `Extension ${field} must map Extension ids to version ranges.`,
+        );
+    }
+    const dependencies: Record<string, string> = {};
+    for (const [candidate, range] of Object.entries(value)) {
+        const dependencyId = readLocalId(candidate, `${field} key`);
+        if (dependencyId === selfId) {
+            throw new TypeError(
+                `Extension ${selfId} cannot declare a self-dependency in ${field}.`,
+            );
+        }
+        if (typeof range !== "string" || !isExtensionVersionRange(range)) {
+            throw new TypeError(
+                `Invalid Extension dependency version range for ${dependencyId} in ${field}: ${String(range)}.`,
+            );
+        }
+        dependencies[dependencyId] = range;
+    }
+    return Object.freeze(dependencies);
 }
 
 function readHostDependencies(

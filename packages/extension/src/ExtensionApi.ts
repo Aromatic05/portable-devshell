@@ -24,6 +24,7 @@ import type {
 import type { ToolCallHistoryCapability } from "./domain/toolcall.js";
 import type { ExtensionProcessCapability } from "./domain/process.js";
 import type { ExtensionSecretCapability } from "./domain/secret.js";
+import type { ExtensionServiceCapability } from "./domain/service.js";
 import type {
     ExtensionWorkerDelegateCapability,
     ExtensionWorkerExecuteCapability,
@@ -87,6 +88,7 @@ export interface ExtensionCapabilities {
     readonly instanceObserve?: ExtensionInstanceObserveCapability;
     readonly processes?: ExtensionProcessCapability;
     readonly secrets?: ExtensionSecretCapability;
+    readonly services?: ExtensionServiceCapability;
     readonly toolCallHistory?: ToolCallHistoryCapability;
     /** Controlled Worker execution whose tool transcript is owned by the delegating Extension. */
     readonly workerDelegate?: ExtensionWorkerDelegateCapability;

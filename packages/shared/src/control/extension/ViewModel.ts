@@ -105,9 +105,12 @@ export class ExtensionViewModel {
         );
     }
 
-    disable(extensionId: string): Promise<ExtensionRuntimeRecord> {
+    disable(
+        extensionId: string,
+        options?: { cascade?: boolean },
+    ): Promise<ExtensionRuntimeRecord> {
         return this.#mutateExtensions(
-            () => this.#runtime.disable(extensionId),
+            () => this.#runtime.disable(extensionId, options),
             (record) => this.#upsertExtension(record),
         );
     }
