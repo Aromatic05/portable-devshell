@@ -8,6 +8,7 @@ export const EXTENSION_CAPABILITY_IDS = [
     "instance.manage",
     "instance.observe",
     "processes",
+    "secrets",
     "toolcall.history",
     "worker.delegate",
     "worker.execute",

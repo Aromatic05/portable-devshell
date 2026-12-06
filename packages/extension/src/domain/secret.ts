@@ -1,6 +1,40 @@
 import type { ExtensionJsonValue } from "../ExtensionCore.js";
 import type { ToolCallRewriteContext } from "./toolcall.js";
 
+export type SecretPersistence = "ephemeral" | "persistent";
+export type SecretScopeKind = "context" | "extension" | "instance" | "control";
+export type SecretVisibility = "model-hidden" | "model-blind" | "user-only";
+
+export interface ExtensionSecretMetadata {
+    readonly bytes: number;
+    readonly createdAtMs: number;
+    readonly expiresAtMs?: number;
+    readonly key: string;
+    readonly persistence: SecretPersistence;
+    readonly scope: string;
+    readonly updatedAtMs: number;
+    readonly visibility: SecretVisibility;
+}
+
+export interface ExtensionSecretValue {
+    readonly base64: string;
+    readonly key: string;
+    readonly metadata: ExtensionSecretMetadata;
+    readonly utf8?: string;
+}
+
+/**
+ * Host-owned persistent Secret capability scoped strictly to the calling
+ * Extension's own `extension:<self>` namespace. Read-only for Extension code;
+ * never exposes `user-only` secrets, other Extensions' namespaces, or Context
+ * secrets.
+ */
+export interface ExtensionSecretCapability {
+    get(key: string): Promise<ExtensionSecretValue | undefined>;
+    has(key: string): Promise<boolean>;
+    list(): Promise<readonly ExtensionSecretMetadata[]>;
+}
+
 /**
  * Builtin Secret's ToolCall rewrite interface. It is invocation-scoped Host
  * state, not a manifest capability or a separately registrable Extension Point.

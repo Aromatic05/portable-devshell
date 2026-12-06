@@ -50,6 +50,7 @@ test("Extension manifest accepts only the resource capability taxonomy and stati
                 "instance.manage",
                 "instance.observe",
                 "processes",
+                "secrets",
                 "toolcall.history",
                 "worker.delegate",
                 "worker.execute",
@@ -368,9 +369,62 @@ test("Extension manifest rejects unknown fields and unsupported schema versions"
         () =>
             parseExtensionManifest({
                 ...base,
-                schemaVersion: "1.3.0",
+                schemaVersion: "1.4.0",
             }),
         /schemaVersion/u,
+    );
+});
+
+test("Extension manifest validates static secrets.slots declarations", () => {
+    const manifest = parseExtensionManifest({
+        ...base,
+        capabilities: ["secrets"],
+        schemaVersion: "1.3.0",
+        secrets: {
+            slots: [
+                {
+                    key: "BRAVE_API_KEY",
+                    optional: true,
+                    summary: "Brave Search API key",
+                    visibility: "model-hidden",
+                },
+            ],
+        },
+    });
+    assert.deepEqual(manifest.secrets, {
+        slots: [
+            {
+                key: "BRAVE_API_KEY",
+                optional: true,
+                summary: "Brave Search API key",
+                visibility: "model-hidden",
+            },
+        ],
+    });
+    assert.throws(
+        () =>
+            parseExtensionManifest({
+                ...base,
+                schemaVersion: "1.2.0",
+                secrets: {
+                    slots: [{ key: "A", summary: "desc" }],
+                },
+            }),
+        /schemaVersion 1\.3\.0/u,
+    );
+    assert.throws(
+        () =>
+            parseExtensionManifest({
+                ...base,
+                schemaVersion: "1.3.0",
+                secrets: {
+                    slots: [
+                        { key: "DUP", summary: "one" },
+                        { key: "DUP", summary: "two" },
+                    ],
+                },
+            }),
+        /duplicate key/u,
     );
 });
 
