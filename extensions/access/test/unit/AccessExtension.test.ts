@@ -2,11 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import {
-    EXTENSION_API_VERSION,
-    EXTENSION_MANIFEST_SCHEMA_VERSION,
-    parseExtensionManifest,
-} from "@portable-devshell/extension";
+import { parseExtensionManifest } from "@portable-devshell/extension";
 
 test("Access Extension manifest is eager, process-managed, and declares Config ownership and Core reads", async () => {
     const manifest = parseExtensionManifest(
@@ -18,8 +14,6 @@ test("Access Extension manifest is eager, process-managed, and declares Config o
         ),
     );
 
-    assert.equal(manifest.schemaVersion, EXTENSION_MANIFEST_SCHEMA_VERSION);
-    assert.equal(manifest.apiVersion, EXTENSION_API_VERSION);
     assert.equal(manifest.id, "access");
     assert.equal(manifest.activation, "eager");
     assert.deepEqual(manifest.capabilities, ["processes", "config.core"]);

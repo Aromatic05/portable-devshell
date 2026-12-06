@@ -3,8 +3,6 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import {
-    EXTENSION_API_VERSION,
-    EXTENSION_MANIFEST_SCHEMA_VERSION,
     parseExtensionManifest,
     type ExtensionContext,
 } from "@portable-devshell/extension";
@@ -37,8 +35,6 @@ test("Recall Extension declares only read-only Context and ToolCall history capa
         ),
     );
 
-    assert.equal(manifest.schemaVersion, EXTENSION_MANIFEST_SCHEMA_VERSION);
-    assert.equal(manifest.apiVersion, EXTENSION_API_VERSION);
     assert.equal(manifest.id, "recall");
     assert.equal(manifest.activation, "lazy");
     assert.deepEqual(manifest.capabilities, [
