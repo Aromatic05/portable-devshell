@@ -1,6 +1,6 @@
 use prost::Message;
 
-use crate::transport::packet::{self, Packet, SecurePacket, StreamPacket};
+use crate::transport::packet::{self, Packet, SecureBody, SecurePacket, StreamPacket};
 use crate::transport::wire::generated as wire;
 
 pub const ENVELOPE_MAX_SIZE: usize = 16 * 1024 * 1024;
@@ -94,10 +94,24 @@ fn from_wire(envelope: wire::Envelope) -> Result<Envelope, String> {
 fn to_wire_packet(packet: &Packet) -> Result<wire::Packet, String> {
     let value = match packet {
         Packet::Secure(packet) => wire::packet::Value::Secure(wire::SecurePacket {
-            sender_key: packet.sender_key.clone(),
-            encapsulated_key: packet.encapsulated_key.clone(),
-            ciphertext: packet.ciphertext.clone(),
             hops: packet.hops,
+            body: Some(match &packet.body {
+                SecureBody::Init { session_id, sender_key, encapsulated_key, ciphertext } => {
+                    wire::secure_packet::Body::Init(wire::SecureInit {
+                        session_id: session_id.clone(),
+                        sender_key: sender_key.clone(),
+                        encapsulated_key: encapsulated_key.clone(),
+                        ciphertext: ciphertext.clone(),
+                    })
+                }
+                SecureBody::Record { session_id, sequence, ciphertext } => {
+                    wire::secure_packet::Body::Record(wire::SecureRecord {
+                        session_id: session_id.clone(),
+                        sequence: *sequence,
+                        ciphertext: ciphertext.clone(),
+                    })
+                }
+            }),
         }),
         Packet::Stream(StreamPacket::Data {
             id,
@@ -126,12 +140,25 @@ fn from_wire_packet(packet: wire::Packet) -> Result<Packet, String> {
         .value
         .ok_or_else(|| "Envelope packet value is missing.".to_string())?
     {
-        wire::packet::Value::Secure(value) => Ok(Packet::Secure(SecurePacket {
-            sender_key: value.sender_key,
-            encapsulated_key: value.encapsulated_key,
-            ciphertext: value.ciphertext,
-            hops: value.hops,
-        })),
+        wire::packet::Value::Secure(value) => {
+            let body = match value
+                .body
+                .ok_or_else(|| "Secure packet body is missing.".to_string())?
+            {
+                wire::secure_packet::Body::Init(init) => SecureBody::Init {
+                    session_id: init.session_id,
+                    sender_key: init.sender_key,
+                    encapsulated_key: init.encapsulated_key,
+                    ciphertext: init.ciphertext,
+                },
+                wire::secure_packet::Body::Record(record) => SecureBody::Record {
+                    session_id: record.session_id,
+                    sequence: record.sequence,
+                    ciphertext: record.ciphertext,
+                },
+            };
+            Ok(Packet::Secure(SecurePacket { hops: value.hops, body }))
+        }
         wire::packet::Value::Json(value) => {
             let value = serde_json::from_slice(&value).map_err(|error| error.to_string())?;
             packet::from_json(value)

@@ -2,15 +2,25 @@
 
 ## Scope
 
-Functional baseline: `9fbf69f47` on `feat/unified-peer-routing` (following
-`159f1b33b` and `3c2aa041b`). Control issues and renews signed data credentials;
-physical peer grants authorize link establishment separately. Intermediate
-nodes forward encrypted business envelopes. Revocation, expiry and trust-epoch
-changes invalidate the affected logical operations without indiscriminately
-closing shared links. A subsequent operation can use the Gateway when the direct
-link is unavailable; an already pinned operation fails explicitly rather than
-silently moving to another physical channel. TUI terminal attachments renew
-while active and release the data credential on close.
+Functional baseline on `feat/unified-peer-routing` (building on `159f1b33b`,
+`3c2aa041b`, `9fbf69f47`, and `4b867eb04`, upgraded to session-keyed AEAD).
+Control issues and renews signed data credentials; physical peer grants
+authorize link establishment separately. Intermediate nodes forward encrypted
+business envelopes. Each grant establishes a bidirectional symmetric session
+once (and on rekey after $2^{24}$ packets per direction) using RFC 9180 HPKE
+Auth (`DHKEM(X25519, HKDF-SHA256)` + `HKDF-SHA256` + `AES-256-GCM`) and exports
+directional `AES-256-GCM` traffic keys and base IVs via `Context.Export`
+(RFC 9180 §5.3). Steady-state envelopes use compact `SecureRecord` frames with
+explicit per-direction sequence numbers, `base_iv XOR seq` nonces, and a
+1024-packet sliding replay window. Renewed leases propagate in-band on the next
+encrypted record without dropping active streams.
+
+Revocation, expiry and trust-epoch changes invalidate the affected logical
+operations and tear down their session keys without indiscriminately closing
+shared links. A subsequent operation can use the Gateway when the direct link is
+unavailable; an already pinned operation fails explicitly rather than silently
+moving to another physical channel. TUI terminal attachments renew while active
+and release the data credential on close.
 
 A Control restart establishes a new authority epoch, not a persistent signing
 key. Worker trust initialization runs on authenticated management connections;
@@ -33,38 +43,41 @@ TSX_TSCONFIG_PATH=tsconfig.test.json node --import tsx packages/shared/test/benc
 TSX_TSCONFIG_PATH=tsconfig.test.json node --import tsx packages/shared/test/benchmark/SecureRoute.ts
 ```
 
-### Envelope codec and authenticated HPKE
+### Envelope codec and session AES-256-GCM
 
-One iteration constructs a Stream DATA envelope, optionally seals it, encodes,
-decodes and optionally opens it at a second endpoint. Warmup: 50 iterations.
-Three measured rounds of 1,000 iterations at 64 B and 4 KiB, or 300 at 64 KiB;
-median by round elapsed time. Payload throughput counts useful input bytes only.
-The plain case is a codec microbenchmark, not a permitted cross-host plaintext
-transport and not a measurement of the previous production implementation.
+The initial `Stream OPEN` establishes the bidirectional session via HPKE Auth
+(`SecureInit`, excluded from the steady-state loop). Each measured iteration
+constructs a `Stream DATA` envelope, optionally seals it into a `SecureRecord`,
+encodes, decodes and optionally opens it at a second endpoint. Warmup: 50
+iterations. Three measured rounds of 1,000 iterations at 64 B and 4 KiB, or 300
+at 64 KiB; median by round elapsed time. Payload throughput counts useful input
+bytes only. The plain case is a codec microbenchmark, not a permitted cross-host
+plaintext transport and not a measurement of the previous production
+implementation.
 
-| Runtime | Payload | Plain us/envelope | HPKE us/envelope | Plain MiB/s | HPKE MiB/s |
+| Runtime | Payload | Plain us/envelope | Session us/envelope | Plain MiB/s | Session MiB/s |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Rust Release | 64 B | 0.594 | 219.084 | 102.77 | 0.279 |
-| Rust Release | 4 KiB | 0.816 | 221.089 | 4784.34 | 17.67 |
-| Rust Release | 64 KiB | 52.246 | 356.568 | 1196.27 | 175.28 |
-| TypeScript | 64 B | 2.687 | 1006.255 | 22.72 | 0.061 |
-| TypeScript | 4 KiB | 6.950 | 848.006 | 562.07 | 4.61 |
-| TypeScript | 64 KiB | 82.914 | 993.067 | 753.79 | 62.94 |
+| Rust Release | 64 B | 0.489 | 2.120 | 124.73 | 28.80 |
+| Rust Release | 4 KiB | 0.720 | 3.735 | 5427.73 | 1045.86 |
+| Rust Release | 64 KiB | 53.126 | 91.742 | 1176.46 | 681.26 |
+| TypeScript | 64 B | 7.013 | 54.784 | 8.70 | 1.11 |
+| TypeScript | 4 KiB | 6.432 | 51.652 | 607.33 | 75.63 |
+| TypeScript | 64 KiB | 55.740 | 154.560 | 1121.27 | 404.37 |
 
-Encoded lengths (TypeScript; Rust is equivalent except variable-length sequence
-encoding in the first sample):
+Encoded lengths (TypeScript and Rust match):
 
-| Payload | Plain bytes | HPKE bytes | Additional bytes |
-| --- | ---: | ---: | ---: |
-| 64 B | 123 | 735 | 612 |
-| 4 KiB | 4159 | 4772 | 613 |
-| 64 KiB | 65603 | 66221 | 618 |
+| Payload | Plain bytes | Previous HPKE bytes | Session bytes | Additional bytes vs plain |
+| --- | ---: | ---: | ---: | ---: |
+| 64 B | 123 | 735 | 216 | 93 |
+| 4 KiB | 4159 | 4772 | 4253 | 94 |
+| 64 KiB | 65603 | 66221 | 65703 | 100 |
 
-Per-envelope HPKE Auth has a substantial fixed public-key cost. With 64 KiB
-payloads, its additional encoded bytes are about 0.94% of the plain encoded
-length; for 64-byte messages the encoded length is about six times the plain
-case. These figures do not include physical framing, DTLS, network latency or
-parallel transfer capacity. Do not interpret them as end-to-end WAN throughput.
+Moving steady-state data envelopes from per-packet HPKE Auth to HPKE-derived
+`AES-256-GCM` sessions reduced per-envelope wire overhead by ~519 bytes (~85%)
+and improved steady-state envelope throughput by ~55–103x in Rust (64 B / 4 KiB)
+and ~16–18x in TypeScript (64 B / 4 KiB). These figures do not include physical
+framing, DTLS, network latency or parallel transfer capacity. Do not interpret
+them as end-to-end WAN throughput.
 
 ### Secure Gateway versus secure direct route
 
@@ -79,32 +92,28 @@ actual route and returned data; fallback is checked after physical revocation.
 
 | Route | Request payload | Mean RTT ms | p50 RTT ms | p95 RTT ms | RPC/s | Control bytes/RPC |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Gateway | 64 B | 1.918 | 1.775 | 3.063 | 521.4 | 3632.57 |
-| Direct | 64 B | 1.718 | 1.577 | 2.274 | 581.9 | 0 |
-| Gateway | 4 KiB | 1.796 | 1.647 | 2.401 | 556.6 | 19762 |
-| Direct | 4 KiB | 1.795 | 1.566 | 2.341 | 557.0 | 0 |
+| Gateway | 64 B | 0.229 | 0.210 | 0.346 | 4361.2 | 1414 |
+| Direct | 64 B | 0.168 | 0.150 | 0.260 | 5939.6 | 0 |
+| Gateway | 4 KiB | 0.250 | 0.225 | 0.374 | 3997.1 | 17542 |
+| Direct | 4 KiB | 0.192 | 0.164 | 0.268 | 5205.2 | 0 |
 
-The direct route eliminated measured steady-state Control forwarding traffic.
-Local RTT differences are small because endpoint cryptography dominates the
-in-memory route cost. This is not a physical-network latency measurement and
-does not establish a universal speedup. Production-path integration tests
-separately exercise local UDP/DTLS, actual Worker PTY and Gateway routing.
+With session keys eliminating per-RPC asymmetric cryptography, local in-process
+Direct RPC throughput increased from ~557–582 RPC/s to ~5,205–5,940 RPC/s (~9–10x),
+Gateway RPC control forwarding bytes at 64 B dropped from 3,633 B/RPC to 1,414
+B/RPC, and Direct eliminates steady-state Control forwarding traffic entirely.
+This is not a physical-network latency measurement and does not establish a
+universal speedup. Production-path integration tests separately exercise local
+UDP/DTLS, actual Worker PTY and Gateway routing.
 
 ## Local verification boundary
 
-- Rust endpoint, RPC routing and direct terminal regression: 33 passed; the
-  explicit performance test is ignored by ordinary test runs and passed when
-  selected in release mode.
-- TypeScript shared transport, Control peer coordinator and TUI WebRTC dialer:
-  122 passed, with `TMPDIR=/tmp` to stay within Unix Socket path limits. The
-  original temporary directory was too long; the affected test source was not
-  changed to suppress the error.
+- Rust endpoint, RPC routing, direct terminal and cross-language interop
+  regression: 36 passed; the explicit performance test is ignored by ordinary
+  test runs and passed when selected in release mode.
+- TypeScript `@portable-devshell/shared` suite: 320 passed, plus Control peer
+  coordinator, TUI WebRTC dialer, and production integration suites (20 passed,
+  with `TMPDIR=/tmp` to stay within Unix Socket path limits).
 - Production Control peer routing, unified Worker peer routing and real TUI
   direct terminal integration: 3 passed after building the current Worker.
-- Production and test TypeScript type checks succeeded.
-
-This is a locally validated delivery candidate for the changed transport scope,
-not an assertion that all-platform CI, WAN benchmarks, or long-duration
-production soak have completed. The remaining per-message HPKE cost is visible
-in the recorded results. Replacing it with a session cipher would be a separate
-protocol design, not an unmeasured change hidden in this delivery.
+- Production and test TypeScript type checks, ESLint on modified files, and
+  `@portable-devshell/web` browser bundle build succeeded.

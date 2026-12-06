@@ -13,10 +13,23 @@ pub enum Packet {
 
 #[derive(Clone, Debug)]
 pub struct SecurePacket {
-    pub sender_key: Vec<u8>,
-    pub encapsulated_key: Vec<u8>,
-    pub ciphertext: Vec<u8>,
     pub hops: u32,
+    pub body: SecureBody,
+}
+
+#[derive(Clone, Debug)]
+pub enum SecureBody {
+    Init {
+        session_id: Vec<u8>,
+        sender_key: Vec<u8>,
+        encapsulated_key: Vec<u8>,
+        ciphertext: Vec<u8>,
+    },
+    Record {
+        session_id: Vec<u8>,
+        sequence: u64,
+        ciphertext: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

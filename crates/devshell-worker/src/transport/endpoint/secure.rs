@@ -1,30 +1,46 @@
-//! End-to-end secure envelopes. HPKE Auth (RFC 9180) authenticates the
-//! sender's key; Control's ES256 credential binds keys to hosts and grants.
-use std::collections::{HashMap, HashSet};
+//! End-to-end secure sessions. RFC 9180 HPKE Auth establishes a bidirectional
+//! session once per grant (and on rekey); Control's ES256 credential binds
+//! static X25519 keys to hosts and grants; steady-state envelopes use
+//! AES-256-GCM with keys exported from the HPKE context and explicit sequence
+//! numbers for reorder-tolerant replay protection.
+use std::collections::{HashMap, VecDeque};
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use hpke::{
     Deserializable, Kem, OpModeR, OpModeS, Serializable,
-    aead::AesGcm128, kdf::HkdfSha256, kem::X25519HkdfSha256 as DhKem,
-    single_shot_open, single_shot_seal,
+    aead::AesGcm256, kdf::HkdfSha256, kem::X25519HkdfSha256 as DhKem,
+    setup_receiver, setup_sender,
 };
 use prost::Message;
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
+use ring::rand::{SecureRandom, SystemRandom};
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::transport::envelope::{Address, Envelope, EnvelopeDecoder, encode};
-use crate::transport::packet::{Packet, RpcPacket, SecurePacket, StreamPacket};
-use crate::transport::wire::generated::SecurePayload;
+use crate::transport::packet::{Packet, RpcPacket, SecureBody, SecurePacket, StreamPacket};
+use crate::transport::wire::generated::{SecureInitPayload, SecureRecordPayload};
 use super::peer::now_epoch_ms;
 
 pub const SECURE_PORT: &str = "secure";
-const INFO: &[u8] = b"devshell-secure-envelope-v1";
+const SESSION_INFO_DOMAIN: &str = "devshell-secure-session-v1";
+const INIT_AAD_DOMAIN: &str = "devshell-secure-init-v1";
+const RECORD_AAD_DOMAIN: &str = "devshell-secure-record-v1";
+const EXPORT_S2R_KEY: &[u8] = b"devshell-session-s2r-key-v1";
+const EXPORT_S2R_IV: &[u8] = b"devshell-session-s2r-iv-v1";
+const EXPORT_R2S_KEY: &[u8] = b"devshell-session-r2s-key-v1";
+const EXPORT_R2S_IV: &[u8] = b"devshell-session-r2s-iv-v1";
 const HEADER: &[u8] = br#"{"alg":"ES256","typ":"devshell-peer-v1"}"#;
+const SESSION_ID_BYTES: usize = 16;
 const REPLAY_WINDOW: u64 = 1024;
 const MAX_SEQUENCE: u64 = (1u64 << 53) - 1;
+const MAX_SESSION_PACKETS: u64 = 1u64 << 24;
+const MAX_SESSIONS_PER_GRANT: usize = 4;
+
 type PublicKey = <DhKem as Kem>::PublicKey;
 type PrivateKey = <DhKem as Kem>::PrivateKey;
+type SessionId = [u8; SESSION_ID_BYTES];
 
 #[derive(Clone, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -66,7 +82,7 @@ impl Credential {
         {
             return false;
         }
-        matches!(&e.packet, Packet::Stream(StreamPacket::Open {name, message: Some(message), ..})
+        matches!(&e.packet, Packet::Stream(StreamPacket::Open { name, message: Some(message), .. })
             if e.dest.port == "terminal" && name == "attach"
             && message.get("terminalId") == scope.get("terminalId")
             && message.get("generation") == scope.get("generation")
@@ -74,8 +90,6 @@ impl Credential {
             && (message.get("takeover").and_then(Value::as_bool) != Some(true)
                 || scope.get("allowTakeover").and_then(Value::as_bool) == Some(true)))
     }
-
-
 }
 
 fn decode_key(value: &str, len: usize) -> Result<Vec<u8>, String> {
@@ -112,6 +126,101 @@ fn verify(token: &str, authority: &[u8]) -> Result<Credential, String> {
     decode_key(&c.initiator_key, 32)?;
     decode_key(&c.target_key, 32)?;
     Ok(c)
+}
+
+fn tagged_context(domain: &str, source: &str, dest: &str, session_id: &SessionId) -> Result<Vec<u8>, String> {
+    let mut out = serde_json::to_vec(&[domain, source, dest]).map_err(|e| e.to_string())?;
+    out.extend_from_slice(session_id);
+    Ok(out)
+}
+
+fn record_aad(prefix: &[u8], sequence: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(prefix.len() + 8);
+    out.extend_from_slice(prefix);
+    out.extend_from_slice(&sequence.to_be_bytes());
+    out
+}
+
+fn compute_nonce(base_iv: &[u8; 12], sequence: u64) -> Nonce {
+    let mut nonce = *base_iv;
+    let seq = sequence.to_be_bytes();
+    for i in 0..8 {
+        nonce[4 + i] ^= seq[i];
+    }
+    Nonce::assume_unique_for_key(nonce)
+}
+
+struct ReplayWindow {
+    highest: u64,
+    bits: [u64; (REPLAY_WINDOW as usize) / 64],
+}
+
+impl Default for ReplayWindow {
+    fn default() -> Self {
+        Self { highest: 0, bits: [0; (REPLAY_WINDOW as usize) / 64] }
+    }
+}
+
+impl ReplayWindow {
+    fn allows(&self, seq: u64) -> bool {
+        if seq == 0 || seq > MAX_SESSION_PACKETS {
+            return false;
+        }
+        if seq > self.highest {
+            return true;
+        }
+        if self.highest - seq >= REPLAY_WINDOW {
+            return false;
+        }
+        let idx = (seq as usize) & ((REPLAY_WINDOW as usize) - 1);
+        (self.bits[idx >> 6] & (1u64 << (idx & 63))) == 0
+    }
+
+    fn accept(&mut self, seq: u64) {
+        if seq > self.highest {
+            let delta = seq - self.highest;
+            if delta >= REPLAY_WINDOW {
+                self.bits = [0; (REPLAY_WINDOW as usize) / 64];
+            } else {
+                for s in (self.highest + 1)..=seq {
+                    let idx = (s as usize) & ((REPLAY_WINDOW as usize) - 1);
+                    self.bits[idx >> 6] &= !(1u64 << (idx & 63));
+                }
+            }
+            self.highest = seq;
+        }
+        let idx = (seq as usize) & ((REPLAY_WINDOW as usize) - 1);
+        self.bits[idx >> 6] |= 1u64 << (idx & 63);
+    }
+}
+
+fn derive_session_keys(
+    mut export: impl FnMut(&[u8], &mut [u8]) -> Result<(), hpke::HpkeError>,
+    creator: bool,
+) -> Result<(LessSafeKey, [u8; 12], LessSafeKey, [u8; 12]), String> {
+    let mut s2r_key = [0u8; 32];
+    let mut s2r_iv = [0u8; 12];
+    let mut r2s_key = [0u8; 32];
+    let mut r2s_iv = [0u8; 12];
+    let res = (|| -> Result<_, String> {
+        export(EXPORT_S2R_KEY, &mut s2r_key).map_err(|_| "Session key export failed.")?;
+        export(EXPORT_S2R_IV, &mut s2r_iv).map_err(|_| "Session IV export failed.")?;
+        export(EXPORT_R2S_KEY, &mut r2s_key).map_err(|_| "Session key export failed.")?;
+        export(EXPORT_R2S_IV, &mut r2s_iv).map_err(|_| "Session IV export failed.")?;
+        let (send_raw, send_iv, recv_raw, recv_iv) = if creator {
+            (&s2r_key, s2r_iv, &r2s_key, r2s_iv)
+        } else {
+            (&r2s_key, r2s_iv, &s2r_key, s2r_iv)
+        };
+        let send_key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, send_raw)
+            .map_err(|_| "Invalid session key.")?);
+        let recv_key = LessSafeKey::new(UnboundKey::new(&AES_256_GCM, recv_raw)
+            .map_err(|_| "Invalid session key.")?);
+        Ok((send_key, send_iv, recv_key, recv_iv))
+    })();
+    s2r_key.fill(0);
+    r2s_key.fill(0);
+    res
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -168,21 +277,45 @@ fn packet_info(e: &Envelope) -> Result<PacketInfo, String> {
     })
 }
 
+struct SessionState {
+    grant_id: String,
+    peer_host: String,
+    send_key: LessSafeKey,
+    send_iv: [u8; 12],
+    recv_key: LessSafeKey,
+    recv_iv: [u8; 12],
+    send_aad_prefix: Vec<u8>,
+    recv_aad_prefix: Vec<u8>,
+    sent_token: String,
+    send_seq: u64,
+    replay: ReplayWindow,
+}
+
+impl Drop for SessionState {
+    fn drop(&mut self) {
+        self.send_iv.fill(0);
+        self.recv_iv.fill(0);
+    }
+}
+
 struct CredentialState {
     claims: Credential,
     token: String,
     peer_key: PublicKey,
-    sequence: u64,
-    highest: u64,
-    received: HashSet<u64>,
+    active_session: Option<SessionId>,
+    session_ids: VecDeque<SessionId>,
 }
 
 pub struct SecurePeer {
     host: String,
+    max_session_packets: u64,
+    rng: SystemRandom,
     identity: (PrivateKey, PublicKey),
     authority: Option<Vec<u8>>,
     credentials: HashMap<String, CredentialState>,
     tokens: HashMap<String, String>,
+    sessions: HashMap<SessionId, SessionState>,
+    seen_sessions: HashMap<SessionId, u64>,
     conversations: HashMap<ConversationKey, Conversation>,
     revoked: HashMap<String, u64>,
     invalidated: Vec<(ConversationKey, Conversation)>,
@@ -191,9 +324,25 @@ pub struct SecurePeer {
 impl SecurePeer {
     pub fn new(host: String) -> Self {
         Self {
-            host, identity: DhKem::gen_keypair(), authority: None,
-            credentials: HashMap::new(), tokens: HashMap::new(), conversations: HashMap::new(), revoked: HashMap::new(), invalidated: Vec::new(),
+            host,
+            max_session_packets: MAX_SESSION_PACKETS,
+            rng: SystemRandom::new(),
+            identity: DhKem::gen_keypair(),
+            authority: None,
+            credentials: HashMap::new(),
+            tokens: HashMap::new(),
+            sessions: HashMap::new(),
+            seen_sessions: HashMap::new(),
+            conversations: HashMap::new(),
+            revoked: HashMap::new(),
+            invalidated: Vec::new(),
         }
+    }
+
+    #[cfg(test)]
+    fn set_max_session_packets_for_test(&mut self, limit: u64) {
+        assert!((1..=MAX_SESSION_PACKETS).contains(&limit));
+        self.max_session_packets = limit;
     }
 
     pub fn public_key(&self) -> String {
@@ -208,6 +357,8 @@ impl SecurePeer {
             self.authority = Some(key);
             self.credentials.clear();
             self.tokens.clear();
+            self.sessions.clear();
+            self.seen_sessions.clear();
             self.invalidated.extend(self.conversations.drain());
             self.revoked.clear();
         }
@@ -240,12 +391,21 @@ impl SecurePeer {
                 existing.claims = c;
                 existing.token = token.into();
                 self.tokens.insert(token.into(), id.clone());
+                let new_expiry = existing.claims.expires_at;
+                for sid in &existing.session_ids {
+                    let entry = self.seen_sessions.entry(*sid).or_insert(new_expiry);
+                    *entry = (*entry).max(new_expiry);
+                }
             }
             return Ok(id);
         }
         let peer_key = PublicKey::from_bytes(&decode_key(peer_key, 32)?).map_err(|_| "Invalid peer key.")?;
         self.credentials.insert(id.clone(), CredentialState {
-            claims: c, token: token.into(), peer_key, sequence: 0, highest: 0, received: HashSet::new(),
+            claims: c,
+            token: token.into(),
+            peer_key,
+            active_session: None,
+            session_ids: VecDeque::new(),
         });
         self.tokens.insert(token.into(), id.clone());
         Ok(id)
@@ -262,8 +422,19 @@ impl SecurePeer {
     fn prune(&mut self) {
         let now = now_epoch_ms();
         self.revoked.retain(|_, expires_at| *expires_at > now);
-        self.credentials.retain(|_, s| s.claims.expires_at > now && !self.revoked.contains_key(&s.claims.grant_id));
+        let mut dropped_sessions = Vec::new();
+        self.credentials.retain(|_, s| {
+            let keep = s.claims.expires_at > now && !self.revoked.contains_key(&s.claims.grant_id);
+            if !keep {
+                dropped_sessions.extend(s.session_ids.iter().copied());
+            }
+            keep
+        });
+        for sid in dropped_sessions {
+            self.sessions.remove(&sid);
+        }
         self.tokens.retain(|_, id| self.credentials.contains_key(id));
+        self.seen_sessions.retain(|sid, expires_at| *expires_at > now || self.sessions.contains_key(sid));
         let expired: Vec<_> = self.conversations.iter()
             .filter(|(_, c)| !self.credentials.contains_key(&c.grant_id))
             .map(|(key, _)| key.clone()).collect();
@@ -274,6 +445,27 @@ impl SecurePeer {
         }
     }
 
+    fn register_session(&mut self, grant_id: &str, sid: SessionId, session: SessionState) {
+        self.sessions.insert(sid, session);
+        let Some(state) = self.credentials.get_mut(grant_id) else {
+            self.sessions.remove(&sid);
+            return;
+        };
+        let expires_at = state.claims.expires_at;
+        let seen = self.seen_sessions.entry(sid).or_insert(expires_at);
+        *seen = (*seen).max(expires_at);
+        state.session_ids.push_back(sid);
+        while state.session_ids.len() > MAX_SESSIONS_PER_GRANT {
+            if let Some(evicted) = state.session_ids.pop_front() {
+                self.sessions.remove(&evicted);
+                if state.active_session == Some(evicted) {
+                    state.active_session = None;
+                }
+            }
+        }
+        state.active_session = Some(sid);
+    }
+
     pub(super) fn take_invalidated(&mut self) -> Vec<(ConversationKey, Conversation)> {
         self.prune();
         std::mem::take(&mut self.invalidated)
@@ -281,7 +473,9 @@ impl SecurePeer {
 
     pub(super) fn next_expiry(&self) -> Option<u64> {
         self.credentials.values().map(|s| s.claims.expires_at)
-            .chain(self.revoked.values().copied().filter(|v| *v != u64::MAX)).min()
+            .chain(self.revoked.values().copied().filter(|v| *v != u64::MAX))
+            .chain(self.seen_sessions.values().copied())
+            .min()
     }
 
     pub(super) fn is_active(&self, id: &str) -> bool {
@@ -289,7 +483,7 @@ impl SecurePeer {
             && !self.revoked.contains_key(id)
     }
 
-    fn check(&mut self, e: &Envelope, grant_id: &str, info: PacketInfo) -> Result<(), String> {
+    fn validate(&self, e: &Envelope, grant_id: &str, info: &PacketInfo) -> Result<(), String> {
         let c = &self.credentials.get(grant_id).ok_or("Missing credential.")?.claims;
         let (_, _, peer) = c.endpoints(&self.host)?;
         if c.expires_at <= now_epoch_ms() || self.revoked.contains_key(&c.grant_id)
@@ -302,23 +496,32 @@ impl SecurePeer {
             if !c.permits_initial(e) || info.key.as_ref().is_some_and(|k| self.conversations.contains_key(k)) {
                 return Err("Peer operation is not authorized.".into());
             }
-            if let Some(key) = info.key {
-                self.conversations.insert(key, Conversation { grant_id: grant_id.into(), origin: e.source.host.clone() });
-            }
         } else {
-            let key = info.key.ok_or("Missing operation identity.")?;
-            let active = self.conversations.get(&key).filter(|c| c.grant_id == grant_id)
+            let key = info.key.as_ref().ok_or("Missing operation identity.")?;
+            let active = self.conversations.get(key).filter(|c| c.grant_id == grant_id)
                 .ok_or("Peer packet has no matching authorized operation.")?;
             if let Some(cancel) = info.rpc_cancel {
                 if (active.origin == e.source.host) != cancel {
                     return Err("Invalid RPC direction.".into());
                 }
             }
-            if info.final_packet {
+        }
+        Ok(())
+    }
+
+    fn commit(&mut self, e: &Envelope, grant_id: &str, info: PacketInfo) {
+        if info.initial {
+            if let Some(key) = info.key {
+                self.conversations.insert(key, Conversation {
+                    grant_id: grant_id.into(),
+                    origin: e.source.host.clone(),
+                });
+            }
+        } else if info.final_packet {
+            if let Some(key) = info.key {
                 self.conversations.remove(&key);
             }
         }
-        Ok(())
     }
 
     pub fn seal(&mut self, e: Envelope) -> Result<Envelope, String> {
@@ -332,23 +535,90 @@ impl SecurePeer {
         } else {
             info.key.as_ref().and_then(|k| self.conversations.get(k)).map(|c| c.grant_id.clone())
         }.ok_or("No authorized peer credential.")?;
-        let state = self.credentials.get_mut(&grant_id).ok_or("Missing credential.")?;
-        if state.sequence >= MAX_SEQUENCE {
-            return Err("Peer sequence exhausted.".into());
+        self.validate(&e, &grant_id, &info)?;
+
+        let active_sid = self.credentials.get(&grant_id)
+            .and_then(|s| s.active_session)
+            .filter(|sid| self.sessions.get(sid).is_some_and(|s| s.send_seq < self.max_session_packets));
+
+        if let Some(sid) = active_sid {
+            let current_token = self.credentials[&grant_id].token.clone();
+            let session = self.sessions.get_mut(&sid).ok_or("Missing active session.")?;
+            let sequence = session.send_seq + 1;
+            let renewed_token = if session.sent_token != current_token {
+                Some(current_token)
+            } else {
+                None
+            };
+            let mut ciphertext = SecureRecordPayload {
+                envelope: encode(&e)?,
+                credential: renewed_token.clone().unwrap_or_default(),
+            }.encode_to_vec();
+            let aad = record_aad(&session.send_aad_prefix, sequence);
+            session.send_key
+                .seal_in_place_append_tag(compute_nonce(&session.send_iv, sequence), Aad::from(&aad), &mut ciphertext)
+                .map_err(|_| "Secure record encryption failed.")?;
+            session.send_seq = sequence;
+            if let Some(token) = renewed_token {
+                session.sent_token = token;
+            }
+            self.commit(&e, &grant_id, info);
+            return Ok(Envelope {
+                source: Address { host: e.source.host, port: SECURE_PORT.into() },
+                dest: Address { host: e.dest.host, port: SECURE_PORT.into() },
+                packet: Packet::Secure(SecurePacket {
+                    hops: 8,
+                    body: SecureBody::Record {
+                        session_id: sid.to_vec(),
+                        sequence,
+                        ciphertext,
+                    },
+                }),
+            });
         }
-        state.sequence += 1;
-        let plaintext = SecurePayload { credential: state.token.clone(), sequence: state.sequence, envelope: encode(&e)? }.encode_to_vec();
-        let aad = serde_json::to_vec(&[&e.source.host, &e.dest.host]).map_err(|e| e.to_string())?;
-        let (enc, ciphertext) = single_shot_seal::<AesGcm128, HkdfSha256, DhKem>(
-            &OpModeS::Auth(self.identity.clone()), &state.peer_key, INFO, &plaintext, &aad,
-        ).map_err(|_| "Secure envelope encryption failed.")?;
-        self.check(&e, &grant_id, info)?;
+
+        let mut sid = [0u8; SESSION_ID_BYTES];
+        self.rng.fill(&mut sid).map_err(|_| "Failed to generate session id.")?;
+        let (peer_key, token) = {
+            let state = self.credentials.get(&grant_id).ok_or("Missing credential.")?;
+            (state.peer_key.clone(), state.token.clone())
+        };
+        let hpke_info = tagged_context(SESSION_INFO_DOMAIN, &e.source.host, &e.dest.host, &sid)?;
+        let (enc, mut ctx) = setup_sender::<AesGcm256, HkdfSha256, DhKem>(
+            &OpModeS::Auth(self.identity.clone()), &peer_key, &hpke_info,
+        ).map_err(|_| "Secure session setup failed.")?;
+        let plaintext = SecureInitPayload { credential: token.clone(), envelope: encode(&e)? }.encode_to_vec();
+        let aad = tagged_context(INIT_AAD_DOMAIN, &e.source.host, &e.dest.host, &sid)?;
+        let ciphertext = ctx.seal(&plaintext, &aad).map_err(|_| "Secure init encryption failed.")?;
+        let (send_key, send_iv, recv_key, recv_iv) = derive_session_keys(|label, out| ctx.export(label, out), true)?;
+        let send_aad_prefix = tagged_context(RECORD_AAD_DOMAIN, &e.source.host, &e.dest.host, &sid)?;
+        let recv_aad_prefix = tagged_context(RECORD_AAD_DOMAIN, &e.dest.host, &e.source.host, &sid)?;
+        let session = SessionState {
+            grant_id: grant_id.clone(),
+            peer_host: e.dest.host.clone(),
+            send_key,
+            send_iv,
+            recv_key,
+            recv_iv,
+            send_aad_prefix,
+            recv_aad_prefix,
+            sent_token: token,
+            send_seq: 0,
+            replay: ReplayWindow::default(),
+        };
+        self.register_session(&grant_id, sid, session);
+        self.commit(&e, &grant_id, info);
         Ok(Envelope {
             source: Address { host: e.source.host, port: SECURE_PORT.into() },
             dest: Address { host: e.dest.host, port: SECURE_PORT.into() },
             packet: Packet::Secure(SecurePacket {
-                sender_key: self.identity.1.to_bytes().to_vec(),
-                encapsulated_key: enc.to_bytes().to_vec(), ciphertext, hops: 8,
+                hops: 8,
+                body: SecureBody::Init {
+                    session_id: sid.to_vec(),
+                    sender_key: self.identity.1.to_bytes().to_vec(),
+                    encapsulated_key: enc.to_bytes().to_vec(),
+                    ciphertext,
+                },
             }),
         })
     }
@@ -357,53 +627,132 @@ impl SecurePeer {
         if outer.dest.host != self.host || outer.source.port != SECURE_PORT || outer.dest.port != SECURE_PORT {
             return Err("Secure packet is not addressed here.".into());
         }
+        self.prune();
         let Packet::Secure(packet) = outer.packet else { return Err("Expected secure packet.".into()); };
-        let sender = PublicKey::from_bytes(&packet.sender_key).map_err(|_| "Invalid sender key.")?;
-        let enc = <DhKem as Kem>::EncappedKey::from_bytes(&packet.encapsulated_key).map_err(|_| "Invalid encapsulated key.")?;
-        let aad = serde_json::to_vec(&[&outer.source.host, &outer.dest.host]).map_err(|e| e.to_string())?;
-        let plaintext = single_shot_open::<AesGcm128, HkdfSha256, DhKem>(
-            &OpModeR::Auth(sender), &self.identity.0, &enc, INFO, &packet.ciphertext, &aad,
-        ).map_err(|_| "Secure envelope authentication failed.")?;
-        let payload = SecurePayload::decode(plaintext.as_slice()).map_err(|_| "Invalid secure payload.")?;
-        let grant_id = self.state_id(&payload.credential)?;
-        let state = &self.credentials[&grant_id];
-        let (_, key, host) = state.claims.endpoints(&self.host)?;
-        if host != outer.source.host || key != URL_SAFE_NO_PAD.encode(&packet.sender_key) {
-            return Err("Secure sender identity mismatch.".into());
+        match packet.body {
+            SecureBody::Record { session_id, sequence, mut ciphertext } => {
+                let sid: SessionId = session_id.try_into().map_err(|_| "Invalid secure session id.")?;
+                let grant_id = {
+                    let session = self.sessions.get(&sid).ok_or("Unknown secure session.")?;
+                    if session.peer_host != outer.source.host {
+                        return Err("Unknown secure session.".into());
+                    }
+                    let state = self.credentials.get(&session.grant_id).ok_or("Peer credential expired or revoked.")?;
+                    if state.claims.expires_at <= now_epoch_ms() || self.revoked.contains_key(&session.grant_id) {
+                        return Err("Peer credential expired or revoked.".into());
+                    }
+                    if !session.replay.allows(sequence) {
+                        return Err("Replayed secure packet.".into());
+                    }
+                    let aad = record_aad(&session.recv_aad_prefix, sequence);
+                    let plaintext = session.recv_key
+                        .open_in_place(compute_nonce(&session.recv_iv, sequence), Aad::from(&aad), &mut ciphertext)
+                        .map_err(|_| "Secure record authentication failed.")?;
+                    let payload = SecureRecordPayload::decode(&*plaintext)
+                        .map_err(|_| "Invalid secure record payload.")?;
+                    (session.grant_id.clone(), payload)
+                };
+                let (grant_id, payload) = grant_id;
+                if !payload.credential.is_empty() {
+                    let updated_id = self.state_id(&payload.credential)?;
+                    if updated_id != grant_id {
+                        return Err("Secure session credential mismatch.".into());
+                    }
+                    if self.credentials[&grant_id].token == payload.credential {
+                        if let Some(session) = self.sessions.get_mut(&sid) {
+                            session.sent_token = payload.credential;
+                        }
+                    }
+                }
+                let mut decoder = EnvelopeDecoder::default();
+                let mut envelopes = decoder.push(&payload.envelope)?;
+                if envelopes.len() != 1 || !decoder.is_empty() {
+                    return Err("Invalid secure inner envelope.".into());
+                }
+                let e = envelopes.remove(0);
+                if e.source.host != outer.source.host || e.dest.host != self.host {
+                    return Err("Secure envelope address mismatch.".into());
+                }
+                let info = packet_info(&e)?;
+                self.validate(&e, &grant_id, &info)?;
+                if let Some(session) = self.sessions.get_mut(&sid) {
+                    session.replay.accept(sequence);
+                }
+                self.commit(&e, &grant_id, info);
+                let metadata = match &e.packet {
+                    Packet::Stream(StreamPacket::Open { .. }) => self.credentials[&grant_id].claims.metadata.clone(),
+                    _ => None,
+                };
+                Ok((e, VerifiedCredential { id: grant_id, metadata }))
+            }
+            SecureBody::Init { session_id, sender_key, encapsulated_key, ciphertext } => {
+                let sid: SessionId = session_id.try_into().map_err(|_| "Invalid secure session id.")?;
+                if self.seen_sessions.contains_key(&sid) || self.sessions.contains_key(&sid) {
+                    return Err("Replayed secure packet.".into());
+                }
+                let sender = PublicKey::from_bytes(&sender_key).map_err(|_| "Invalid sender key.")?;
+                let enc = <DhKem as Kem>::EncappedKey::from_bytes(&encapsulated_key)
+                    .map_err(|_| "Invalid encapsulated key.")?;
+                let hpke_info = tagged_context(SESSION_INFO_DOMAIN, &outer.source.host, &outer.dest.host, &sid)?;
+                let mut ctx = setup_receiver::<AesGcm256, HkdfSha256, DhKem>(
+                    &OpModeR::Auth(sender), &self.identity.0, &enc, &hpke_info,
+                ).map_err(|_| "Secure session setup failed.")?;
+                let aad = tagged_context(INIT_AAD_DOMAIN, &outer.source.host, &outer.dest.host, &sid)?;
+                let plaintext = ctx.open(&ciphertext, &aad)
+                    .map_err(|_| "Secure envelope authentication failed.")?;
+                let payload = SecureInitPayload::decode(plaintext.as_slice())
+                    .map_err(|_| "Invalid secure init payload.")?;
+                let grant_id = self.state_id(&payload.credential)?;
+                {
+                    let state = &self.credentials[&grant_id];
+                    let (_, key, host) = state.claims.endpoints(&self.host)?;
+                    if host != outer.source.host || key != URL_SAFE_NO_PAD.encode(&sender_key) {
+                        return Err("Secure sender identity mismatch.".into());
+                    }
+                }
+                let mut decoder = EnvelopeDecoder::default();
+                let mut envelopes = decoder.push(&payload.envelope)?;
+                if envelopes.len() != 1 || !decoder.is_empty() {
+                    return Err("Invalid secure inner envelope.".into());
+                }
+                let e = envelopes.remove(0);
+                if e.source.host != outer.source.host || e.dest.host != self.host {
+                    return Err("Secure envelope address mismatch.".into());
+                }
+                let info = packet_info(&e)?;
+                self.validate(&e, &grant_id, &info)?;
+                let (send_key, send_iv, recv_key, recv_iv) = derive_session_keys(|label, out| ctx.export(label, out), false)?;
+                let send_aad_prefix = tagged_context(RECORD_AAD_DOMAIN, &self.host, &outer.source.host, &sid)?;
+                let recv_aad_prefix = tagged_context(RECORD_AAD_DOMAIN, &outer.source.host, &self.host, &sid)?;
+                let session = SessionState {
+                    grant_id: grant_id.clone(),
+                    peer_host: outer.source.host.clone(),
+                    send_key,
+                    send_iv,
+                    recv_key,
+                    recv_iv,
+                    send_aad_prefix,
+                    recv_aad_prefix,
+                    sent_token: payload.credential,
+                    send_seq: 0,
+                    replay: ReplayWindow::default(),
+                };
+                self.register_session(&grant_id, sid, session);
+                self.commit(&e, &grant_id, info);
+                let metadata = match &e.packet {
+                    Packet::Stream(StreamPacket::Open { .. }) => self.credentials[&grant_id].claims.metadata.clone(),
+                    _ => None,
+                };
+                Ok((e, VerifiedCredential { id: grant_id, metadata }))
+            }
         }
-        let mut decoder = EnvelopeDecoder::default();
-        let mut envelopes = decoder.push(&payload.envelope)?;
-        if envelopes.len() != 1 || !decoder.is_empty() {
-            return Err("Invalid secure inner envelope.".into());
-        }
-        let e = envelopes.remove(0);
-        if e.source.host != outer.source.host || e.dest.host != self.host {
-            return Err("Secure envelope address mismatch.".into());
-        }
-        let seq = payload.sequence;
-        if seq == 0 || seq > MAX_SEQUENCE || seq <= state.highest.saturating_sub(REPLAY_WINDOW) || state.received.contains(&seq) {
-            return Err("Replayed secure packet.".into());
-        }
-        let info = packet_info(&e)?;
-        self.check(&e, &grant_id, info)?;
-        let state = self.credentials.get_mut(&grant_id).ok_or("Missing credential.")?;
-        state.highest = state.highest.max(seq);
-        state.received.insert(seq);
-        state.received.retain(|s| *s > state.highest.saturating_sub(REPLAY_WINDOW));
-        // Only stream creation needs the validated resource metadata. Do not
-        // clone an authorization record for each data packet or RPC reply.
-        let metadata = match &e.packet {
-            Packet::Stream(StreamPacket::Open { .. }) => state.claims.metadata.clone(),
-            _ => None,
-        };
-        Ok((e, VerifiedCredential { id: grant_id, metadata }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::{rand::SystemRandom, signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING, KeyPair}};
+    use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING, KeyPair};
     use serde_json::json;
 
     #[test]
@@ -414,18 +763,26 @@ mod tests {
         let mut peer = SecurePeer::new("rust".into());
         peer.identity = DhKem::derive_keypair(&[2; 32]);
         peer.set_authority(fixture["authorityKey"].as_str().unwrap()).unwrap();
-        let bytes = URL_SAFE_NO_PAD.decode(fixture["typescriptEnvelope"].as_str().unwrap()).unwrap();
-        let mut decoded = EnvelopeDecoder::default().push(&bytes).unwrap();
+        let init_bytes = URL_SAFE_NO_PAD.decode(fixture["typescriptInitEnvelope"].as_str().unwrap()).unwrap();
+        let mut decoded = EnvelopeDecoder::default().push(&init_bytes).unwrap();
         let (opened, _) = peer.open(decoded.remove(0)).unwrap();
         assert!(matches!(opened.packet, Packet::Stream(StreamPacket::Open { id, name, message: Some(message) }) if
             id == "interop" && name == "pull" && message["artifactId"] == "fixture"));
+
+        let record_bytes = URL_SAFE_NO_PAD.decode(fixture["typescriptRecordEnvelope"].as_str().unwrap()).unwrap();
+        let mut decoded_record = EnvelopeDecoder::default().push(&record_bytes).unwrap();
+        let (opened_record, _) = peer.open(decoded_record.remove(0)).unwrap();
+        assert!(matches!(opened_record.packet, Packet::Stream(StreamPacket::Data { id, seq: 1, bytes: Some(bytes), .. }) if
+            id == "interop" && bytes == vec![9, 8, 7]));
+
         let reply = Envelope {
             source: Address { host: "rust".into(), port: "artifact".into() },
             dest: Address { host: "typescript".into(), port: "artifact".into() },
             packet: Packet::Stream(StreamPacket::Data { id: "interop".into(), seq: 1, message: None, bytes: Some(vec![0, 1, 255]) }),
         };
         let sealed = peer.seal(reply).unwrap();
-        assert!(matches!(sealed.packet, Packet::Secure(_)));
+        assert!(matches!(sealed.packet, Packet::Secure(SecurePacket { body: SecureBody::Record { sequence: 1, .. }, .. })));
+        assert_eq!(URL_SAFE_NO_PAD.encode(encode(&sealed).unwrap()), fixture["rustRecordEnvelope"].as_str().unwrap());
     }
 
     #[test]
@@ -462,26 +819,60 @@ mod tests {
         assert!(a.seal(request("bad", "other")).is_err());
         let outer = a.seal(request("s", "t")).unwrap();
         assert_eq!(outer.dest.port, SECURE_PORT);
+        assert!(matches!(outer.packet, Packet::Secure(SecurePacket { body: SecureBody::Init { .. }, .. })));
         let encoded = encode(&outer).unwrap();
         let decoded = EnvelopeDecoder::default().push(&encoded).unwrap().pop().unwrap();
         let (opened, credential) = b.open(decoded).unwrap();
         assert_eq!(opened.source, addr("a"));
         assert_eq!(credential.metadata.unwrap()["terminalScope"], claims["metadata"]["terminalScope"]);
+
+        // Renew on sender only: next symmetric record propagates the renewed lease seamlessly.
         claims["expiresAt"] = json!(now_epoch_ms() + 120_000);
         let renewed = issue(&claims);
         a.install(&renewed).unwrap();
-        b.install(&renewed).unwrap();
         assert!(b.open(outer).is_err());
+
         let mut changed = claims.clone();
         changed["allowedPorts"] = json!(["core"]);
         changed["expiresAt"] = json!(now_epoch_ms() + 180_000);
         assert!(a.install(&issue(&changed)).is_err());
-        let reply = Envelope { source: addr("b"), dest: addr("a"),
+
+        // Bidirectional symmetric records + out-of-order acceptance + replay rejection.
+        let r1 = b.seal(Envelope { source: addr("b"), dest: addr("a"),
             packet: Packet::Stream(StreamPacket::Data {
                 id: "s".into(), seq: 1, message: None, bytes: Some(vec![0, 1, 255]),
-            }) };
-        let (reply, _) = a.open(b.seal(reply).unwrap()).unwrap();
-        assert!(matches!(reply.packet, Packet::Stream(StreamPacket::Data { bytes: Some(bytes), .. }) if bytes == vec![0, 1, 255]));
+            }) }).unwrap();
+        assert!(matches!(r1.packet, Packet::Secure(SecurePacket { body: SecureBody::Record { sequence: 1, .. }, .. })));
+        let r2 = b.seal(Envelope { source: addr("b"), dest: addr("a"),
+            packet: Packet::Stream(StreamPacket::Data {
+                id: "s".into(), seq: 2, message: None, bytes: Some(vec![4, 5, 6]),
+            }) }).unwrap();
+        let (opened_r2, _) = a.open(r2.clone()).unwrap();
+        assert!(matches!(opened_r2.packet, Packet::Stream(StreamPacket::Data { bytes: Some(bytes), .. }) if bytes == vec![4, 5, 6]));
+        let (opened_r1, _) = a.open(r1.clone()).unwrap();
+        assert!(matches!(opened_r1.packet, Packet::Stream(StreamPacket::Data { bytes: Some(bytes), .. }) if bytes == vec![0, 1, 255]));
+        assert!(a.open(r1).is_err());
+        assert!(a.open(r2).is_err());
+
+        // Propagate renewed token inside record from a -> b, and verify automatic rekeying.
+        a.set_max_session_packets_for_test(2);
+        let d1 = a.seal(Envelope { source: addr("a"), dest: addr("b"),
+            packet: Packet::Stream(StreamPacket::Data { id: "s".into(), seq: 1, message: None, bytes: Some(vec![1]) }) }).unwrap();
+        assert!(matches!(d1.packet, Packet::Secure(SecurePacket { body: SecureBody::Record { sequence: 1, .. }, .. })));
+        b.open(d1).unwrap();
+        assert_eq!(b.credentials["g"].claims.expires_at, claims["expiresAt"].as_u64().unwrap());
+
+        let d2 = a.seal(Envelope { source: addr("a"), dest: addr("b"),
+            packet: Packet::Stream(StreamPacket::Data { id: "s".into(), seq: 2, message: None, bytes: Some(vec![2]) }) }).unwrap();
+        assert!(matches!(d2.packet, Packet::Secure(SecurePacket { body: SecureBody::Record { sequence: 2, .. }, .. })));
+        // 3rd packet exceeds max_session_packets=2, triggering automatic HPKE rekey.
+        let d3 = a.seal(Envelope { source: addr("a"), dest: addr("b"),
+            packet: Packet::Stream(StreamPacket::Data { id: "s".into(), seq: 3, message: None, bytes: Some(vec![3]) }) }).unwrap();
+        assert!(matches!(d3.packet, Packet::Secure(SecurePacket { body: SecureBody::Init { .. }, .. })));
+        // Deliver d3 before d2 to verify old and new sessions coexist across rekey.
+        b.open(d3).unwrap();
+        b.open(d2).unwrap();
+
         b.revoke("g", None);
         assert_eq!(b.take_invalidated().len(), 1);
         assert!(b.open(a.seal(request("next", "t")).unwrap()).is_err());

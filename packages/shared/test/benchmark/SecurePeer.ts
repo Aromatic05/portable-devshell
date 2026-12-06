@@ -46,7 +46,7 @@ for (const size of [64, 4096, 65536]) {
         for (let i = 0; i < samples; i++) results.push(await run(count));
         results.sort((a, b) => a.elapsed - b.elapsed);
         const mid = results[1];
-        console.log(JSON.stringify({ runtime: "TypeScript", mode: secure ? "HPKE" : "plain", size, count,
+        console.log(JSON.stringify({ runtime: "TypeScript", mode: secure ? "session" : "plain", size, count,
             usPerEnvelope: mid.elapsed * 1000 / count, mibPerSec: size * count / (mid.elapsed / 1000) / 1048576,
             wireBytes: mid.wireBytes }));
     }

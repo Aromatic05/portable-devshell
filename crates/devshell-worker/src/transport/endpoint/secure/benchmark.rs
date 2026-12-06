@@ -55,7 +55,7 @@ fn secure_envelope_benchmark() {
             let mut samples = [run(count), run(count), run(count)];
             samples.sort_by(|a,b| a.0.total_cmp(&b.0));
             let (seconds, wire_bytes) = samples[1];
-            println!("{}", json!({"runtime":"Rust","mode":if secure {"HPKE"} else {"plain"},"size":size,"count":count,
+            println!("{}", json!({"runtime":"Rust","mode":if secure {"session"} else {"plain"},"size":size,"count":count,
                 "usPerEnvelope":seconds*1e6/count as f64,"mibPerSec":size as f64*count as f64/seconds/1048576.0,"wireBytes":wire_bytes}));
         }
     }

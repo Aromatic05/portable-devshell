@@ -76,38 +76,86 @@ export const envelopeSchema = {
                             }
                         },
                         "SecurePacket": {
+                            "oneofs": {
+                                "body": {
+                                    "oneof": [
+                                        "init",
+                                        "record"
+                                    ]
+                                }
+                            },
                             "fields": {
-                                "senderKey": {
+                                "hops": {
+                                    "type": "uint32",
+                                    "id": 1
+                                },
+                                "init": {
+                                    "type": "SecureInit",
+                                    "id": 2
+                                },
+                                "record": {
+                                    "type": "SecureRecord",
+                                    "id": 3
+                                }
+                            }
+                        },
+                        "SecureInit": {
+                            "fields": {
+                                "sessionId": {
                                     "type": "bytes",
                                     "id": 1
                                 },
-                                "encapsulatedKey": {
+                                "senderKey": {
                                     "type": "bytes",
                                     "id": 2
                                 },
-                                "ciphertext": {
+                                "encapsulatedKey": {
                                     "type": "bytes",
                                     "id": 3
                                 },
-                                "hops": {
-                                    "type": "uint32",
+                                "ciphertext": {
+                                    "type": "bytes",
                                     "id": 4
                                 }
                             }
                         },
-                        "SecurePayload": {
+                        "SecureRecord": {
                             "fields": {
-                                "credential": {
-                                    "type": "string",
+                                "sessionId": {
+                                    "type": "bytes",
                                     "id": 1
                                 },
                                 "sequence": {
                                     "type": "uint64",
                                     "id": 2
                                 },
-                                "envelope": {
+                                "ciphertext": {
                                     "type": "bytes",
                                     "id": 3
+                                }
+                            }
+                        },
+                        "SecureInitPayload": {
+                            "fields": {
+                                "credential": {
+                                    "type": "string",
+                                    "id": 1
+                                },
+                                "envelope": {
+                                    "type": "bytes",
+                                    "id": 2
+                                }
+                            }
+                        },
+                        "SecureRecordPayload": {
+                            "fields": {
+                                "envelope": {
+                                    "type": "bytes",
+                                    "id": 1
+                                },
+                                "credential": {
+                                    "type": "string",
+                                    "id": 2
                                 }
                             }
                         }
