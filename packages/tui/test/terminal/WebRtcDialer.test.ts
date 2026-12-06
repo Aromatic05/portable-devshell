@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 
 import {
+    ChannelBase,
     Endpoint,
     Stream,
     type PeerLinkManager,
@@ -97,6 +98,118 @@ test("unified terminal dialer uses secure gateway when direct route is unavailab
     });
     await assert.rejects(dial({ terminalId: "term-b", generation: 1, fromSeq: 0,
         signal: new AbortController().signal }), /gateway attach reached/);
+});
+
+test("unified terminal dialer reports relay linkMode when direct peer falls back to secure gateway", async (t) => {
+    class MemoryChannel extends ChannelBase {
+        peer?: MemoryChannel;
+        async write(data: Uint8Array): Promise<void> {
+            if (this.closed) throw new Error("Channel closed.");
+            const copy = Uint8Array.from(data);
+            queueMicrotask(() => { if (!this.peer?.closed) this.peer?.emitData(copy); });
+        }
+        close(error?: Error): void {
+            if (this.closed) return;
+            this.finish(error);
+            const peer = this.peer;
+            this.peer = undefined;
+            if (peer && !peer.closed) queueMicrotask(() => peer.close(error));
+        }
+    }
+    const clientCh = new MemoryChannel();
+    const serverCh = new MemoryChannel();
+    clientCh.peer = serverCh;
+    serverCh.peer = clientCh;
+
+    const gateway = new Endpoint({ host: "worker-a" });
+    const endpoint = new Endpoint({
+        host: "tui-local",
+        connectChannel: async () => clientCh,
+    });
+    t.after(() => {
+        endpoint.close();
+        gateway.close();
+    });
+    const accepted = gateway.accept(serverCh);
+    const streamServer = new Stream(gateway.bind("terminal"));
+    streamServer.onOpen(async (incoming, name) => {
+        if (name !== "attach") return;
+        await incoming.send({
+            name: "seed",
+            payload: { session: sampleSession, snapshot: { data: "gw$ ", seq: 1 } },
+        });
+        await incoming.send({
+            name: "output",
+            payload: { data: "secure-gateway-ok\r\n", seq: 2 },
+        });
+    });
+
+    const peerManager = {
+        ensurePeer: async () => ({
+            peerHost: "worker-a",
+            state: "fallback",
+            mode: "relay",
+            reason: "direct unavailable",
+        }),
+    } as unknown as PeerLinkManager;
+
+    const dialDirect = createPeerRoutedTerminalDialer({
+        endpoint,
+        instance: "worker-a",
+        peerManager,
+        resolveTerminalScope: async ({ terminalId, generation }) => ({
+            terminalId,
+            generation,
+            allowTakeover: false,
+            seqOffset: 0,
+        }),
+    });
+
+    const modes: TuiDirectLinkMode[] = [];
+    let relayClosed = false;
+    let resolveRelayNext: ((msg: { kind: "closed" }) => void) | undefined;
+    const client = new TuiDirectTerminalClient({
+        connectTimeoutMs: 5_000,
+        dialDirect,
+        onLinkModeChange: (mode) => modes.push(mode),
+        relay: {
+            attach: async () => ({
+                ack: async () => {},
+                close: () => {
+                    relayClosed = true;
+                    resolveRelayNext?.({ kind: "closed" });
+                },
+                next: () =>
+                    relayClosed
+                        ? Promise.resolve({ kind: "closed" as const })
+                        : new Promise((resolveFn) => {
+                              resolveRelayNext = resolveFn;
+                          }),
+                sendInput: async () => {},
+                sendResize: async () => {},
+            }),
+            kill: async () => sampleSession,
+            open: async () => sampleSession,
+        },
+    });
+
+    const attachment = await client.attach({
+        fromSeq: 0,
+        generation: 1,
+        takeover: false,
+        terminalId: "term-rtc-1",
+    });
+    t.after(() => attachment.close());
+
+    const seed = await attachment.next();
+    assert.equal(seed.kind, "seed");
+    const out = await attachment.next();
+    assert.equal(out.kind, "output");
+    assert.equal(out.frame.data, "secure-gateway-ok\r\n");
+    await accepted;
+    assert.equal(relayClosed, true);
+    assert.equal(modes.includes("direct"), false, "gateway fallback must never report direct mode");
+    assert.ok(modes.every((mode) => mode === "relay"));
 });
 
 test("Real devshell-worker _webrtc-bridge delivers TUI terminal attach/output/input end-to-end over local UDP DTLS", { timeout: 20_000 }, async (t) => {

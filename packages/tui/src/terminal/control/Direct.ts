@@ -15,9 +15,14 @@ export interface TuiDirectDialInput extends TerminalAttachInput {
     readonly signal: AbortSignal;
 }
 
+export interface TuiDirectDialResult {
+    readonly attachment: TerminalAttachment;
+    readonly linkMode: TuiDirectLinkMode;
+}
+
 export type TuiDirectDialer = (
     input: TuiDirectDialInput,
-) => Promise<TerminalAttachment>;
+) => Promise<TerminalAttachment | TuiDirectDialResult>;
 
 export interface TuiDirectTerminalClientOptions {
     readonly connectTimeoutMs?: number;
@@ -252,12 +257,16 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
 
         let direct: TerminalAttachment | undefined;
         try {
-            direct = await this.#dialDirect({
-                ...this.#attachInput,
-                fromSeq: this.#highestSeq,
-                signal: this.#dialAbort.signal,
-                takeover: this.#takeover,
-            });
+            const dialed = normalizeDialResult(
+                await this.#dialDirect({
+                    ...this.#attachInput,
+                    fromSeq: this.#highestSeq,
+                    signal: this.#dialAbort.signal,
+                    takeover: this.#takeover,
+                }),
+            );
+            direct = dialed.attachment;
+            const promotedMode = dialed.linkMode;
             if (this.#closed || this.#exited) {
                 direct.close();
                 return;
@@ -324,12 +333,12 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
                     }
                 }
 
-                this.#mode = "direct";
-                this.#onLinkModeChange?.("direct");
+                this.#mode = promotedMode;
+                this.#onLinkModeChange?.(promotedMode);
                 for (const msg of bufferedDirectMessages) {
-                    this.#handleMessage(msg, direct, "direct");
+                    this.#handleMessage(msg, direct, promotedMode);
                 }
-                void this.#pump(direct, "direct");
+                void this.#pump(direct, promotedMode, true);
             } finally {
                 this.#transitionPromise = undefined;
                 resolveTransition();
@@ -491,6 +500,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
     async #pump(
         stream: TerminalAttachment,
         sourceMode: TuiDirectLinkMode,
+        canFallbackToRelay = sourceMode === "direct",
     ): Promise<void> {
         while (!this.#closed && this.#active === stream) {
             let message: TerminalStreamMessage;
@@ -505,7 +515,7 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
             if (this.#closed || this.#active !== stream) return;
             if (message.kind === "closed") {
                 if (
-                    sourceMode === "direct" &&
+                    canFallbackToRelay &&
                     !this.#exited &&
                     (message.error !== undefined ||
                         message.session === undefined ||
@@ -646,6 +656,14 @@ class TuiDirectTerminalAttachment implements TerminalAttachment {
         }
         this.#queue.push(message);
     }
+}
+
+function normalizeDialResult(
+    result: TerminalAttachment | TuiDirectDialResult,
+): TuiDirectDialResult {
+    return "attachment" in result
+        ? result
+        : { attachment: result, linkMode: "direct" };
 }
 
 async function nextWithTimeout(

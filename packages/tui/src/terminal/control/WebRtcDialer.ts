@@ -495,12 +495,18 @@ export function createPeerRoutedTerminalDialer(
         try {
             // A credential authorizes the operation, not the link. Reuse any
             // direct link, with the secure gateway as the ordinary fallback.
+            const hasDirectPeer = () =>
+                typeof options.endpoint.hasPeer === "function"
+                    ? options.endpoint.hasPeer(targetHost)
+                    : true;
+            let directReady = false;
             try {
-                await options.peerManager.ensurePeer(targetHost, {
+                const status = await options.peerManager.ensurePeer(targetHost, {
                     allowedPorts: ["terminal"],
                     stunServers: options.stunServers,
                     signal: input.signal,
                 });
+                directReady = status.state === "active" && hasDirectPeer();
             } catch (error) {
                 if (input.signal.aborted) throw error;
             }
@@ -513,7 +519,11 @@ export function createPeerRoutedTerminalDialer(
                     takeover: input.takeover,
                     terminalId: input.terminalId,
                 }), input.signal, "Peer-routed terminal attach aborted.");
-            return scope.lease ? attachLease(attachment, scope.lease) : attachment;
+            const wrapped = scope.lease ? attachLease(attachment, scope.lease) : attachment;
+            return {
+                attachment: wrapped,
+                linkMode: directReady && hasDirectPeer() ? "direct" : "relay",
+            };
         } catch (error) {
             scope.lease?.release();
             throw error;
