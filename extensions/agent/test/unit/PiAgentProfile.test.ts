@@ -33,6 +33,30 @@ test("Pi Agent Profile keeps only prompt and candidate model policy", () => {
         prompt: "Review the requested change and report concrete evidence.",
         source: "project",
     });
+
+    const readOnlyProfile = parsePiAgentProfile(
+        [
+            "---",
+            "name: research",
+            "readOnly: true",
+            "models: [deepseek/deepseek-v4.1-flash]",
+            "---",
+            "Research sources and summarize findings.",
+        ].join("\n"),
+        {
+            fallbackName: "research",
+            filePath: ".pi/agents/research.md",
+            source: "project",
+        },
+    );
+    assert.deepEqual(readOnlyProfile, {
+        candidateModels: ["deepseek/deepseek-v4.1-flash"],
+        filePath: ".pi/agents/research.md",
+        name: "research",
+        prompt: "Research sources and summarize findings.",
+        readOnly: true,
+        source: "project",
+    });
 });
 
 test("Pi Agent namespace gives the main Agent a stable Codex-style path", () => {
