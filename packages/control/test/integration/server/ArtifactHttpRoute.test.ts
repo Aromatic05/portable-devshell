@@ -16,6 +16,15 @@ import { ArtifactService } from "../../../src/artifact/Service.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
 
 class MemoryShareEndpoint implements WorkerArtifactApi {
+    async commitDirectory(): Promise<never> {
+        throw new Error("unused");
+    }
+    async inspectDirectory(): Promise<never> {
+        throw new Error("unused");
+    }
+    async listDirectories(): Promise<never> {
+        throw new Error("unused");
+    }
     async retainText(): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }> {
         throw new Error("unused");
     }

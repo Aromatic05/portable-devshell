@@ -36,6 +36,34 @@ export function createWorkerArtifact(
 ): WorkerArtifactApi {
     const port = createPortClient(endpoint, workerHost, "artifact");
     return {
+        commitDirectory: async (input) =>
+            await port.request("artifact.bundle.commit", {
+                ...(input.entries === undefined
+                    ? {}
+                    : { entries: input.entries.map((entry) => ({ ...entry })) }),
+                ...(input.kind === undefined ? {} : { kind: input.kind }),
+                ...(input.removeStaging === undefined
+                    ? {}
+                    : { removeStaging: input.removeStaging }),
+                ...(input.stagingPath === undefined
+                    ? {}
+                    : { stagingPath: input.stagingPath }),
+                ...(input.ttlSeconds === undefined
+                    ? {}
+                    : { ttlSeconds: input.ttlSeconds }),
+            }),
+        inspectDirectory: async (artifactId) => {
+            const reply = await port.request<{
+                bundle?: Awaited<ReturnType<WorkerArtifactApi["commitDirectory"]>> | null;
+            }>("artifact.bundle.inspect", { artifactId });
+            return reply.bundle ?? undefined;
+        },
+        listDirectories: async () => {
+            const reply = await port.request<{
+                bundles?: readonly Awaited<ReturnType<WorkerArtifactApi["commitDirectory"]>>[];
+            }>("artifact.bundle.list", {});
+            return reply.bundles ?? [];
+        },
         retainText: async (text) => await port.request("artifact.result.retainText", { text }),
         openArtifactPayload: async (input, signal) =>
             await port.request(

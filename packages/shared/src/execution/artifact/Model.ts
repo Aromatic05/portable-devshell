@@ -182,6 +182,31 @@ export interface ArtifactTransferRecord {
     updatedAt: string;
 }
 
+export interface ArtifactDirectoryEntry {
+    readonly base64?: string;
+    readonly path: string;
+    readonly utf8?: string;
+}
+
+export interface ArtifactDirectoryCommitInput {
+    readonly entries?: readonly ArtifactDirectoryEntry[];
+    readonly kind?: string;
+    readonly removeStaging?: boolean;
+    readonly stagingPath?: string;
+    readonly ttlSeconds?: number;
+}
+
+export interface ArtifactDirectoryRecord {
+    readonly artifactId: string;
+    readonly blake3: string;
+    readonly bytes: number;
+    readonly createdAtMs: number;
+    readonly expiresAtMs: number;
+    readonly fileCount: number;
+    readonly kind?: string;
+    readonly path: string;
+}
+
 export interface ArtifactTransferResult {
     operation: "cancel" | "start" | "status";
     transfer: ArtifactTransferRecord;

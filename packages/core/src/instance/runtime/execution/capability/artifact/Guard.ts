@@ -6,6 +6,18 @@ export function guardArtifact(
 ): WorkerArtifactApi {
 
     return {
+        commitDirectory: async (input) => {
+            assertReady();
+            return await artifact.commitDirectory(input);
+        },
+        inspectDirectory: async (artifactId) => {
+            assertReady();
+            return await artifact.inspectDirectory(artifactId);
+        },
+        listDirectories: async () => {
+            assertReady();
+            return await artifact.listDirectories();
+        },
         retainText: async (text) => {
             assertReady();
             return await artifact.retainText(text);

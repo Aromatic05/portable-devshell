@@ -2,6 +2,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { InstanceRegistry } from "../instance/Api.js";
 import type {
+    ArtifactDirectoryCommitInput,
+    ArtifactDirectoryRecord,
     ArtifactImageContent,
     ArtifactSnapshot,
     ArtifactShareInput,
@@ -58,6 +60,15 @@ export interface ArtifactImageApi {
 }
 
 export interface ArtifactManagementApi {
+    commitDirectory(
+        instance: string,
+        input: ArtifactDirectoryCommitInput,
+    ): Promise<ArtifactDirectoryRecord>;
+    inspectDirectory(
+        instance: string,
+        artifactId: string,
+    ): Promise<ArtifactDirectoryRecord | undefined>;
+    listDirectories(instance: string): Promise<readonly ArtifactDirectoryRecord[]>;
     retainText(instance: string, text: string): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }>;
     createShare(
         input: ArtifactShareInput,

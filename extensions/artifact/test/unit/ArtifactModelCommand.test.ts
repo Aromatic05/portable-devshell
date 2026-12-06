@@ -22,6 +22,15 @@ const invocation: CliModelCommandInvocationContext = {
 
 function capability(calls: unknown[]): ExtensionArtifactCapability {
     return {
+        async commitDirectory() {
+            throw new Error("unused");
+        },
+        async inspectDirectory() {
+            throw new Error("unused");
+        },
+        async listDirectories() {
+            throw new Error("unused");
+        },
         async retainText() {
             throw new Error("unused");
         },

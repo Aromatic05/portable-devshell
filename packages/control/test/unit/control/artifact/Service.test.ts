@@ -60,6 +60,15 @@ async function waitWithAbort(
 }
 
 class MemoryArtifactEndpoint implements WorkerArtifactApi {
+    async commitDirectory(): Promise<never> {
+        throw new Error("unused");
+    }
+    async inspectDirectory(): Promise<never> {
+        throw new Error("unused");
+    }
+    async listDirectories(): Promise<never> {
+        throw new Error("unused");
+    }
     async retainText(): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }> {
         throw new Error("unused");
     }
