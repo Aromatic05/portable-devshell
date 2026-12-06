@@ -142,6 +142,51 @@ export class ControlConfigStore {
         return { changed: false };
     }
 
+    async inspectReadOnly(
+        homeDirectory?: string,
+    ): Promise<{
+        config?: ControlConfig;
+        configFile: string;
+        exists: boolean;
+        instancesDir: string;
+    }> {
+        const paths = new ControlPathHome(homeDirectory);
+        let globalSource: string;
+        try {
+            globalSource = await readFile(paths.configFile, "utf8");
+        } catch (error) {
+            if (isFileMissingError(error)) {
+                return {
+                    configFile: paths.configFile,
+                    exists: false,
+                    instancesDir: paths.instancesDir,
+                };
+            }
+            throw attachConfigFile(error, paths.configFile);
+        }
+
+        let globalConfig: ControlGlobalConfig;
+        try {
+            globalConfig = normalizeConfigGlobalDraft(
+                this.#globalDocument.decode(this.#tomlCodec.decode(globalSource)),
+            );
+        } catch (error) {
+            throw attachConfigFile(error, paths.configFile);
+        }
+
+        const instances = await this.#readInstances(paths, globalConfig, undefined);
+        const validated = this.#validator.validate({
+            ...globalConfig,
+            instances,
+        });
+        return {
+            config: validated,
+            configFile: paths.configFile,
+            exists: true,
+            instancesDir: paths.instancesDir,
+        };
+    }
+
     async #read(paths: ControlPathHome, database: DatabaseSync, trackInstances = true): Promise<ControlConfig | undefined> {
         await recoverConfigTransaction(paths);
         let globalConfig: ControlGlobalConfig | undefined;
