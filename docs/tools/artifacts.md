@@ -8,7 +8,7 @@ Artifact 在 MCP 上只保留图片查看 primitive：
 artifact_viewImage
 ```
 
-`artifact_viewImage` 由 control 提供，并合并到实例 MCP endpoint 的固定工具 catalog。分享和跨实例传输属于 Artifact Extension command，不再作为 MCP tool 暴露。`bash_run` 会为超过 recovery 阈值或已经被 Worker 截断的 stdout/stderr 使用内部 ArtifactStore 保留可恢复输出（仍受 Artifact 存储上限约束），并返回 `/.devshell/tool-results/<id>/<stdout|stderr>` 形式的只读路径；模型通过普通 `file_read` 按需读取，不存在独立的 Artifact 文本读取工具。
+`artifact_viewImage` 由 control 提供，并合并到实例 MCP endpoint 的固定工具 catalog。分享和跨实例传输属于 Artifact Extension command，不再作为 MCP tool 暴露。`bash_run` 会为超过 recovery 阈值或已经被 Worker 截断的 stdout/stderr 使用内部 ArtifactStore 保留可恢复输出（仍受 Artifact 存储上限约束），并返回 `/.devshell/tool-results/<id>/<stdout|stderr>` 形式的只读路径；模型通过普通 `file_read` 按需读取，不存在独立的 Artifact 文本读取工具。对于包含索引、Markdown 与原件的多文件结果，Extension 可通过 `artifacts.commitDirectory` 在目标 Worker 上原子提交不可变只读真实目录 Artifact（`<artifacts_dir>/bundles/<artifact-id>/`）；该受管目录在 `security.mode = "workspace"` 与 OS 沙箱下均显式只读放行，模型可直接使用 `file_read` / `file_glob` / `file_grep` / `artifact_viewImage` 与只读 shell 工具访问，且可直接参与 `devshell artifact share` / `transfer`。
 
 本地用户通过 `devshell artifact ...` 使用 Artifact native Extension command。模型要调用同一 domain，必须先由当前 instance 的 `[extensions].model` 允许 `artifact`，然后在 `bash_run` 中通过 Context-bound `devshell artifact ...` 调用；不存在从 model command 到 builtin CLI 的 fallback。
 
