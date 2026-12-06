@@ -13,6 +13,7 @@ import type {
     ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
 import type { ExtensionProcessCapability } from "@portable-devshell/extension/process";
+import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
 import type { ExtensionWorkerCapability } from "@portable-devshell/extension/worker";
 import type { InstanceRegistry } from "../../../instance/Api.js";
@@ -86,6 +87,11 @@ export interface ExtensionCapabilityAssemblerOptions {
         instance: string,
         query?: ToolCallQuery,
     ): Promise<ToolCallRecord[]>;
+    secretsFactory?: (input: {
+        allowed: boolean;
+        extensionId: string;
+        generation: string;
+    }) => ExtensionSecretCapability;
     toolCallDecorator?: ExtensionToolCallDecorator;
     workerDelegateFactory?: (input: {
         allowed: boolean;
@@ -110,6 +116,7 @@ export interface ExtensionCapabilitySet {
     instanceManage: ExtensionInstanceManageCapability;
     instanceObserve: ExtensionInstanceObserveCapability;
     processes: ExtensionProcessRuntime;
+    secrets: ExtensionSecretCapability;
     toolCallHistory: ToolCallHistoryCapability;
     workerDelegate: ExtensionWorkerRuntime;
     workerExecute: ExtensionWorkerRuntime;
@@ -260,6 +267,12 @@ export class ExtensionCapabilityAssembler {
             instances: this.#options.instances,
         });
         cleanups.push(() => workerProcesses.closeAll());
+        const secrets =
+            this.#options.secretsFactory?.({
+                allowed: manifest.capabilities.includes("secrets"),
+                extensionId,
+                generation,
+            }) ?? unavailableSecrets(extensionId);
         const contextCapabilities = projectExtensionCapabilities(
             manifest.capabilities,
             {
@@ -272,6 +285,7 @@ export class ExtensionCapabilityAssembler {
                 instanceManage: () => instanceCapabilities.manage,
                 instanceObserve: () => instanceCapabilities.observe,
                 processes: () => processes,
+                secrets: () => secrets,
                 toolCallHistory: () => toolCallHistory,
                 workerDelegate: () => workerDelegate,
                 workerExecute: () => workerExecute,
@@ -289,6 +303,7 @@ export class ExtensionCapabilityAssembler {
             instanceManage: instanceCapabilities.manage,
             instanceObserve: instanceCapabilities.observe,
             processes,
+            secrets,
             toolCallHistory,
             workerDelegate,
             workerExecute,
@@ -318,6 +333,9 @@ function unavailableArtifacts(
         );
     };
     return Object.freeze({
+        commitDirectory: async () => unavailable(),
+        inspectDirectory: async () => unavailable(),
+        listDirectories: async () => unavailable(),
         retainText: async () => unavailable(),
         cancelTransfer: async () => unavailable(),
         createShare: async () => unavailable(),
@@ -327,6 +345,21 @@ function unavailableArtifacts(
         revokeShare: async () => unavailable(),
         startTransfer: async () => unavailable(),
         waitForTransfer: async () => unavailable(),
+    });
+}
+
+function unavailableSecrets(
+    extensionId: string,
+): ExtensionSecretCapability {
+    const unavailable = (): never => {
+        throw new Error(
+            `Extension ${extensionId} requested secrets but the host did not configure that capability.`,
+        );
+    };
+    return Object.freeze({
+        get: async () => unavailable(),
+        has: async () => unavailable(),
+        list: async () => unavailable(),
     });
 }
 

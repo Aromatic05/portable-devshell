@@ -135,6 +135,21 @@ test("update preflight validates referenced installed Extension generations befo
 
     await writeFile(
         paths.manifestFile(id, generation),
+        `${JSON.stringify({
+            ...manifest("^2.0.0"),
+            apiVersion: "5.0.0",
+            schemaVersion: "1.2.0",
+        })}\n`,
+        "utf8",
+    );
+    const compatibleMinor = await preflightControlUpdate({
+        environment: { ...process.env, XDG_DATA_HOME: dataHome },
+        homeDirectory,
+    });
+    assert.equal(compatibleMinor.extensions.checkedGenerations, 1);
+
+    await writeFile(
+        paths.manifestFile(id, generation),
         `${JSON.stringify(manifest("^3.0.0"))}\n`,
         "utf8",
     );

@@ -150,6 +150,38 @@ export class ArtifactService implements ArtifactApi {
         return await this.#imageService.read(imageRef);
     }
 
+    async commitDirectory(
+        instance: string,
+        input: import("@portable-devshell/shared").ArtifactDirectoryCommitInput,
+    ): Promise<import("@portable-devshell/shared").ArtifactDirectoryRecord> {
+        return await requireArtifactEndpoint(
+            this.#resolveEndpoint,
+            instance,
+            instance,
+        ).commitDirectory(input);
+    }
+
+    async inspectDirectory(
+        instance: string,
+        artifactId: string,
+    ): Promise<import("@portable-devshell/shared").ArtifactDirectoryRecord | undefined> {
+        return await requireArtifactEndpoint(
+            this.#resolveEndpoint,
+            instance,
+            instance,
+        ).inspectDirectory(artifactId);
+    }
+
+    async listDirectories(
+        instance: string,
+    ): Promise<readonly import("@portable-devshell/shared").ArtifactDirectoryRecord[]> {
+        return await requireArtifactEndpoint(
+            this.#resolveEndpoint,
+            instance,
+            instance,
+        ).listDirectories();
+    }
+
     async retainText(instance: string, text: string): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }> {
         return await requireArtifactEndpoint(this.#resolveEndpoint, instance, instance).retainText(text);
     }

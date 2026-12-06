@@ -1,3 +1,4 @@
+pub mod bundle;
 pub mod payload;
 pub mod receive;
 pub use receive::direct;

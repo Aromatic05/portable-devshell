@@ -27,6 +27,8 @@ import {
     ExtensionInstanceObserveCapabilityControl,
 } from "./extension/api/cap/instance/index.js";
 import { ExtensionContextObserveCapabilityControl } from "./extension/api/cap/context/index.js";
+import { ExtensionSecretCapabilityControl } from "./extension/api/cap/secret/index.js";
+import { PersistentSecretStore } from "./secret/Public.js";
 import {
     readBuiltinExtensionSources,
     type BuiltinExtensionSource,
@@ -232,7 +234,19 @@ export class ControlFactory {
                     throw new Error("Worker Context is not bound to the selected Instance and Workspace.");
                 }
             };
+            const persistentSecrets = new PersistentSecretStore({
+                directory: join(controlPaths.controlHomeDir, "secrets"),
+            });
             const extensions = createExtensionRuntime({
+                onPurgeExtension: (id) => {
+                    persistentSecrets.deleteScope(`extension:${id}`);
+                },
+                secretsFactory: ({ allowed, extensionId }) =>
+                    new ExtensionSecretCapabilityControl({
+                        allowed,
+                        extensionId,
+                        vault: persistentSecrets,
+                    }),
                 sandboxEnabled: this.#extensionSandbox,
                 configRegistry: options.config.registry,
                 pathOptions: {
@@ -512,6 +526,7 @@ export class ControlFactory {
                 instanceChanges: options.instances.changes,
                 instances: options.instances.registry,
                 internalEndpoint,
+                persistentSecrets,
                 toolRegistry,
             });
             composedState = state;

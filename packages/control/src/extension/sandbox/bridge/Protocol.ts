@@ -7,6 +7,8 @@ import {
 } from "@portable-devshell/extension";
 import type {
     ExtensionArtifactCapability,
+    ExtensionArtifactDirectoryCommitInput,
+    ExtensionArtifactDirectoryRecord,
     ExtensionArtifactShareInput,
     ExtensionArtifactShareRecord,
     ExtensionArtifactShareRevokeResult,
@@ -38,6 +40,10 @@ import type {
     ExtensionProcessExit,
     ExtensionProcessStartInput,
 } from "@portable-devshell/extension/process";
+import type {
+    ExtensionSecretMetadata,
+    ExtensionSecretValue,
+} from "@portable-devshell/extension/secret";
 import type {
     ToolCallHistoryQuery,
     ToolCallHistoryRecord,
@@ -139,6 +145,22 @@ export interface SandboxArtifactRetainTextInput {
 export type SandboxArtifactRetainTextOutput = Awaited<
     ReturnType<ExtensionArtifactCapability["retainText"]>
 >;
+
+export type SandboxArtifactDirectoryCommitInput =
+    ExtensionArtifactDirectoryCommitInput;
+
+export interface SandboxArtifactDirectoryInspectInput {
+    artifactId: string;
+    instance: string;
+}
+
+export interface SandboxArtifactDirectoryListInput {
+    instance: string;
+}
+
+export interface SandboxSecretKeyInput {
+    key: string;
+}
 
 export interface SandboxArtifactTransferIdInput {
     transferId: string;
@@ -271,6 +293,10 @@ export interface SandboxCapabilityMap {
         input: SandboxArtifactTransferIdInput;
         output: ExtensionArtifactTransferResult;
     };
+    "artifacts.commitDirectory": {
+        input: SandboxArtifactDirectoryCommitInput;
+        output: ExtensionArtifactDirectoryRecord;
+    };
     "artifacts.createShare": {
         input: SandboxArtifactShareInput;
         output: ExtensionArtifactShareRecord;
@@ -278,6 +304,14 @@ export interface SandboxCapabilityMap {
     "artifacts.getTransfer": {
         input: SandboxArtifactTransferIdInput;
         output: ExtensionArtifactTransferRecord;
+    };
+    "artifacts.inspectDirectory": {
+        input: SandboxArtifactDirectoryInspectInput;
+        output: ExtensionArtifactDirectoryRecord | undefined;
+    };
+    "artifacts.listDirectories": {
+        input: SandboxArtifactDirectoryListInput;
+        output: readonly ExtensionArtifactDirectoryRecord[];
     };
     "artifacts.listShares": {
         input: undefined;
@@ -434,6 +468,18 @@ export interface SandboxCapabilityMap {
     "processes.terminate": {
         input: SandboxProcessTerminateInput;
         output: void;
+    };
+    "secrets.get": {
+        input: SandboxSecretKeyInput;
+        output: ExtensionSecretValue | undefined;
+    };
+    "secrets.has": {
+        input: SandboxSecretKeyInput;
+        output: boolean;
+    };
+    "secrets.list": {
+        input: undefined;
+        output: readonly ExtensionSecretMetadata[];
     };
     "toolCallHistory.listInstances": {
         input: undefined;

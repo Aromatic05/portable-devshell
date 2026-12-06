@@ -35,6 +35,27 @@ export class ArtifactHostBridge {
 
     endpointFor(context: ArtifactHostAccessContext): WorkerArtifactApi {
         return {
+            commitDirectory: async () => {
+                throw createRemoteError({
+                    code: "artifact.hostHandleUnsupported",
+                    message: "Directory Artifacts require a Worker instance.",
+                    retryable: false,
+                });
+            },
+            inspectDirectory: async () => {
+                throw createRemoteError({
+                    code: "artifact.hostHandleUnsupported",
+                    message: "Directory Artifacts require a Worker instance.",
+                    retryable: false,
+                });
+            },
+            listDirectories: async () => {
+                throw createRemoteError({
+                    code: "artifact.hostHandleUnsupported",
+                    message: "Directory Artifacts require a Worker instance.",
+                    retryable: false,
+                });
+            },
             retainText: async () => {
                 throw createRemoteError({
                     code: "artifact.hostHandleUnsupported",

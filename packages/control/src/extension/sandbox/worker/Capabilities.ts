@@ -7,6 +7,7 @@ import type {
 } from "@portable-devshell/extension";
 import type {
     ExtensionArtifactCapability,
+    ExtensionArtifactDirectoryCommitInput,
     ExtensionArtifactShareInput,
     ExtensionArtifactTransferInput,
 } from "@portable-devshell/extension/artifact";
@@ -27,6 +28,7 @@ import type {
     ExtensionInstanceManageCapability,
     ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
+import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 import type {
     ToolCallHistoryCapability,
     ToolCallHistoryQuery,
@@ -93,6 +95,7 @@ export function createSandboxWorkerCapabilityClients(options: {
             instanceManage: () => createInstanceManageCapability(request),
             instanceObserve: () => createInstanceObserveCapability(request),
             processes: () => options.processRuntime.createCapability(request),
+            secrets: () => createSecretCapability(request),
             toolCallHistory: () => createToolCallHistoryCapability(request),
             workerDelegate: () =>
                 createWorkerCapability(
@@ -178,6 +181,20 @@ function createArtifactCapability(
     requestCapability: SandboxCapabilityRequester,
 ): ExtensionArtifactCapability {
     return Object.freeze({
+        commitDirectory: async (input: ExtensionArtifactDirectoryCommitInput) =>
+            await requestCapability("artifacts.commitDirectory", {
+                ...input,
+                ...(input.entries === undefined
+                    ? {}
+                    : { entries: input.entries.map((entry) => ({ ...entry })) }),
+            }),
+        inspectDirectory: async (instance: string, artifactId: string) =>
+            await requestCapability("artifacts.inspectDirectory", {
+                artifactId,
+                instance,
+            }),
+        listDirectories: async (instance: string) =>
+            await requestCapability("artifacts.listDirectories", { instance }),
         retainText: async (instance: string, text: string) =>
             await requestCapability("artifacts.retainText", { instance, text }),
         cancelTransfer: async (transferId: string) =>
@@ -204,6 +221,18 @@ function createArtifactCapability(
             await requestCapability("artifacts.waitForTransfer", {
                 transferId,
             }),
+    });
+}
+
+function createSecretCapability(
+    requestCapability: SandboxCapabilityRequester,
+): ExtensionSecretCapability {
+    return Object.freeze({
+        get: async (key: string) =>
+            await requestCapability("secrets.get", { key }),
+        has: async (key: string) =>
+            await requestCapability("secrets.has", { key }),
+        list: async () => await requestCapability("secrets.list"),
     });
 }
 

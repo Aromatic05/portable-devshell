@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::{Builder, NamedTempFile};
 use uuid::Uuid;
 
+use crate::capability::artifact::bundle::ArtifactBundleStore;
 use crate::capability::artifact::storage;
 use crate::capability::artifact::types::{ArtifactReference, ArtifactStream};
 use crate::capability::artifact::unix_time_millis;
@@ -41,6 +42,7 @@ impl Default for ArtifactPolicy {
 
 pub struct ArtifactStore {
     root: PathBuf,
+    bundles: ArtifactBundleStore,
     leases_dir: PathBuf,
     temp_dir: PathBuf,
     policy: ArtifactPolicy,
@@ -122,8 +124,10 @@ impl ArtifactStore {
         storage::ensure_private_dir(&temp_dir)?;
         storage::ensure_private_dir(&leases_dir)?;
         storage::clear_temp_files(&temp_dir)?;
+        let bundles = ArtifactBundleStore::new(root.join("bundles"))?;
         let store = Arc::new(Self {
             root,
+            bundles,
             leases_dir,
             temp_dir,
             policy,
@@ -133,6 +137,14 @@ impl ArtifactStore {
             }),
         });
         Ok(store)
+    }
+
+    pub fn bundles(&self) -> &ArtifactBundleStore {
+        &self.bundles
+    }
+
+    pub fn bundles_dir(&self) -> &std::path::Path {
+        self.bundles.canonical_root()
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, ArtifactStoreState>, ToolError> {

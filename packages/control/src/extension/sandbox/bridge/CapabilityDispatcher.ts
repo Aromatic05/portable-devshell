@@ -4,6 +4,8 @@ import type {
 } from "@portable-devshell/extension";
 import type {
     ExtensionArtifactCapability,
+    ExtensionArtifactDirectoryCommitInput,
+    ExtensionArtifactDirectoryEntry,
     ExtensionArtifactSource,
     ExtensionArtifactTarget,
 } from "@portable-devshell/extension/artifact";
@@ -24,6 +26,7 @@ import type {
     ExtensionInstanceManageCapability,
     ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
+import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 import type {
     ToolCallHistoryCapability,
     ToolCallHistoryQuery,
@@ -68,6 +71,7 @@ export interface SandboxCapabilityDispatcherOptions {
     instanceManage: ExtensionInstanceManageCapability;
     instanceObserve: ExtensionInstanceObserveCapability;
     processes: ExtensionSandboxProcessBridge;
+    secrets?: ExtensionSecretCapability;
     send: (message: ExtensionHostToSandboxMessage) => void;
     sessions: ExtensionSandboxWorkerSessions;
     toolCallHistory: ToolCallHistoryCapability;
@@ -108,11 +112,21 @@ export class SandboxCapabilityDispatcher {
                 "Extension sandbox Database capability is unavailable.",
             );
         };
+        const requireSecrets = (): ExtensionSecretCapability => {
+            if (options.secrets !== undefined) return options.secrets;
+            throw new Error(
+                "Extension sandbox secrets capability is unavailable.",
+            );
+        };
 
         this.#handlers = {
             "artifacts.cancelTransfer": async (_ctx, input) =>
                 await options.artifacts.cancelTransfer(
                     readStringField(input, "transferId"),
+                ),
+            "artifacts.commitDirectory": async (_ctx, input) =>
+                await options.artifacts.commitDirectory(
+                    parseArtifactDirectoryCommitInput(input),
                 ),
             "artifacts.createShare": async (_ctx, input) =>
                 await options.artifacts.createShare(
@@ -121,6 +135,17 @@ export class SandboxCapabilityDispatcher {
             "artifacts.getTransfer": async (_ctx, input) =>
                 await options.artifacts.getTransfer(
                     readStringField(input, "transferId"),
+                ),
+            "artifacts.inspectDirectory": async (_ctx, input) => {
+                const record = requireRecord(input, "artifacts.inspectDirectory");
+                return await options.artifacts.inspectDirectory(
+                    readNonEmptyString(record, "instance"),
+                    readNonEmptyString(record, "artifactId"),
+                );
+            },
+            "artifacts.listDirectories": async (_ctx, input) =>
+                await options.artifacts.listDirectories(
+                    readStringField(input, "instance"),
                 ),
             "artifacts.listShares": async () =>
                 await options.artifacts.listShares(),
@@ -349,6 +374,11 @@ export class SandboxCapabilityDispatcher {
                     parseProcessTerminateInput(input),
                 );
             },
+            "secrets.get": async (_ctx, input) =>
+                await requireSecrets().get(readStringField(input, "key")),
+            "secrets.has": async (_ctx, input) =>
+                await requireSecrets().has(readStringField(input, "key")),
+            "secrets.list": async () => await requireSecrets().list(),
 
             "toolCallHistory.listInstances": async () =>
                 await options.toolCallHistory.listInstances(),
@@ -901,5 +931,84 @@ function parseWorkerProcessStartInput(
         ...(cwd === undefined ? {} : { cwd }),
         executable: parseResourcePath(record.executable, "executable"),
         instance: readNonEmptyString(record, "instance"),
+    };
+}
+
+function parseArtifactDirectoryCommitInput(
+    input: unknown,
+): ExtensionArtifactDirectoryCommitInput {
+    const record = requireRecord(input, "artifacts.commitDirectory");
+    const instance = readNonEmptyString(record, "instance");
+    const stagingPath = readOptionalString(record, "stagingPath");
+    const kind = readOptionalString(record, "kind");
+    const removeStaging =
+        record.removeStaging === undefined
+            ? undefined
+            : typeof record.removeStaging === "boolean"
+              ? record.removeStaging
+              : (() => {
+                    throw new TypeError(
+                        "artifacts.commitDirectory removeStaging must be boolean.",
+                    );
+                })();
+    const ttlSeconds =
+        record.ttlSeconds === undefined
+            ? undefined
+            : typeof record.ttlSeconds === "number" &&
+                Number.isFinite(record.ttlSeconds) &&
+                record.ttlSeconds > 0
+              ? record.ttlSeconds
+              : (() => {
+                    throw new TypeError(
+                        "artifacts.commitDirectory ttlSeconds must be a positive number.",
+                    );
+                })();
+    let entries: ExtensionArtifactDirectoryEntry[] | undefined;
+    if (record.entries !== undefined) {
+        if (!Array.isArray(record.entries)) {
+            throw new TypeError(
+                "artifacts.commitDirectory entries must be an array.",
+            );
+        }
+        entries = record.entries.map((item, index) => {
+            const entry = requireRecord(
+                item,
+                `artifacts.commitDirectory.entries[${index}]`,
+            );
+            const path = readNonEmptyString(entry, "path");
+            const utf8 =
+                entry.utf8 === undefined
+                    ? undefined
+                    : typeof entry.utf8 === "string"
+                      ? entry.utf8
+                      : (() => {
+                            throw new TypeError(
+                                `artifacts.commitDirectory.entries[${index}].utf8 must be string.`,
+                            );
+                        })();
+            const base64 =
+                entry.base64 === undefined
+                    ? undefined
+                    : typeof entry.base64 === "string"
+                      ? entry.base64
+                      : (() => {
+                            throw new TypeError(
+                                `artifacts.commitDirectory.entries[${index}].base64 must be string.`,
+                            );
+                        })();
+            return {
+                path,
+                ...(utf8 === undefined ? {} : { utf8 }),
+                ...(base64 === undefined ? {} : { base64 }),
+            };
+        });
+    }
+    return {
+        ...(entries === undefined ? {} : { entries }),
+        instance,
+        ...(kind === undefined ? {} : { kind }),
+        ...(removeStaging === undefined ? {} : { removeStaging }),
+        ...(stagingPath === undefined ? {} : { stagingPath }),
+        ...(ttlSeconds === undefined ? {} : { ttlSeconds }),
     };
 }

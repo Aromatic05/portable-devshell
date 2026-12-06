@@ -22,6 +22,7 @@ import type {
     ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
 import type { ExtensionProcessCapability } from "@portable-devshell/extension/process";
+import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
 import type {
     ExtensionWorkerCapability,
@@ -89,6 +90,7 @@ export interface ExtensionSandboxHostOptions {
     onFault?(error: Error): void;
     processes: ExtensionProcessCapability;
     resourceLimits?: ResourceLimits;
+    secrets?: ExtensionSecretCapability;
     toolCallHistory: ToolCallHistoryCapability;
     workerDelegate: ExtensionWorkerCapability;
     workerExecute: ExtensionWorkerCapability;
@@ -219,6 +221,9 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             instanceManage: options.instanceManage,
             instanceObserve: options.instanceObserve,
             processes: this.#processes,
+            ...(options.secrets === undefined
+                ? {}
+                : { secrets: options.secrets }),
             send: (message) => this.#send(message),
             sessions: this.#sessions,
             toolCallHistory: options.toolCallHistory,

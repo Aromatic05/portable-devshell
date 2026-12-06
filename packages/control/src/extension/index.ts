@@ -30,6 +30,7 @@ type ExtensionRuntimeOptions = Omit<
     "paths" | "points"
 > & {
     configRegistry?: ConfigRegistry;
+    onPurgeExtension?: (id: string) => void | Promise<void>;
     pathOptions?: ExtensionPathLayoutOptions;
 };
 
@@ -40,7 +41,8 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
     readonly #paths: ExtensionPathLayout;
 
     constructor(options: ExtensionRuntimeOptions) {
-        const { configRegistry, pathOptions, ...loaderOptions } = options;
+        const { configRegistry, onPurgeExtension, pathOptions, ...loaderOptions } =
+            options;
         const paths = new ExtensionPathLayout(pathOptions);
         const changes = new ExtensionChangeHub();
         const loader = new ExtensionLoader({
@@ -61,6 +63,7 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
         this.#paths = paths;
         this.#installer = new ExtensionInstallService({
             host: this,
+            ...(onPurgeExtension === undefined ? {} : { onPurgeExtension }),
             paths,
         });
         this.control = new ExtensionControlService({

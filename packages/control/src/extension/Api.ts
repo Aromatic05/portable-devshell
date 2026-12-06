@@ -1,3 +1,4 @@
+import type { ExtensionSecretSlotDeclaration } from "@portable-devshell/extension";
 import type { ExtensionContextEnvironmentRetiredEvent } from "@portable-devshell/extension/context";
 import type {
     ExtensionCatalogSnapshot,
@@ -46,6 +47,10 @@ export interface ExtensionRuntime {
         sourcePath: string,
     ): Promise<ExtensionRuntimeRecord>;
     listDeclarations(pointId: string): readonly ExtensionCatalogRegistration[];
+    listSecretSlots?(): readonly {
+        readonly extensionId: string;
+        readonly slots: readonly ExtensionSecretSlotDeclaration[];
+    }[];
     onChange(listener: () => void): () => void;
     retireInstanceGeneration(instance: string): Promise<void>;
     start(): Promise<void>;

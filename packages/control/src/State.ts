@@ -25,6 +25,7 @@ import { resolveExecutionDrivers } from "./extension/api/point/execution/index.j
 import { syncExtensionBuiltinSkills } from "./extension/api/point/skill/Sync.js";
 import { ToolCallExtensionBinding } from "./extension/api/point/toolcall/index.js";
 import { ToolCallSecretRewrite } from "./extension/api/interface/secret/index.js";
+import type { PersistentSecretStoreApi } from "./secret/Api.js";
 import { ContextSecretStore } from "./secret/Public.js";
 import type { BuiltinExtensionSource } from "./extension/install/BuiltinSource.js";
 import type { InstanceRegistry } from "./instance/Api.js";
@@ -43,6 +44,7 @@ export interface ControlStateOptions {
     instanceChanges: InstanceChangeHub;
     instances: InstanceRegistry;
     internalEndpoint: Endpoint;
+    persistentSecrets?: PersistentSecretStoreApi;
     toolRegistry: ToolCallRegistry;
 }
 
@@ -70,8 +72,12 @@ export class ControlState {
         this.extensions = options.extensions;
         this.secrets = new ContextSecretStore();
         this.secretService = new SecretService({
+            declaredSlots: () => this.extensions.listSecretSlots?.() ?? [],
             endpoint: options.internalEndpoint,
             instances: options.instances,
+            ...(options.persistentSecrets === undefined
+                ? {}
+                : { persistent: options.persistentSecrets }),
             store: this.secrets,
         });
         this.#builtinExtensionSources = Object.freeze([
@@ -81,7 +87,11 @@ export class ControlState {
 
         const extensionToolCalls = new ToolCallExtensionBinding(
             this.extensions,
-            new ToolCallSecretRewrite(options.config, this.secrets),
+            new ToolCallSecretRewrite(
+                options.config,
+                this.secrets,
+                options.persistentSecrets,
+            ),
         );
         this.#unsubscribeContextSecrets =
             this.contexts.api.registry.changes.onChange((change) => {

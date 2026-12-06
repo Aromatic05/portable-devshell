@@ -1,5 +1,7 @@
 import type {
     ExtensionArtifactCapability,
+    ExtensionArtifactDirectoryCommitInput,
+    ExtensionArtifactDirectoryRecord,
     ExtensionArtifactShareInput,
     ExtensionArtifactShareRecord,
     ExtensionArtifactShareRevokeResult,
@@ -37,6 +39,46 @@ export class ExtensionArtifactCapabilityControl implements ExtensionArtifactCapa
         this.#allowed = options.allowed;
         this.#extensionId = options.extensionId;
         this.#service = options.service;
+    }
+
+    async commitDirectory(
+        input: ExtensionArtifactDirectoryCommitInput,
+    ): Promise<ExtensionArtifactDirectoryRecord> {
+        this.#assertAllowed();
+        const instance = requireText(input.instance, "instance");
+        return await this.#service.commitDirectory(instance, {
+            ...(input.entries === undefined ? {} : { entries: input.entries }),
+            ...(input.kind === undefined ? {} : { kind: input.kind }),
+            ...(input.removeStaging === undefined
+                ? {}
+                : { removeStaging: input.removeStaging }),
+            ...(input.stagingPath === undefined
+                ? {}
+                : { stagingPath: input.stagingPath }),
+            ...(input.ttlSeconds === undefined
+                ? {}
+                : { ttlSeconds: input.ttlSeconds }),
+        });
+    }
+
+    async inspectDirectory(
+        instance: string,
+        artifactId: string,
+    ): Promise<ExtensionArtifactDirectoryRecord | undefined> {
+        this.#assertAllowed();
+        return await this.#service.inspectDirectory(
+            requireText(instance, "instance"),
+            requireText(artifactId, "artifactId"),
+        );
+    }
+
+    async listDirectories(
+        instance: string,
+    ): Promise<readonly ExtensionArtifactDirectoryRecord[]> {
+        this.#assertAllowed();
+        return await this.#service.listDirectories(
+            requireText(instance, "instance"),
+        );
     }
 
     async retainText(instance: string, text: string): Promise<{ path: string; sourceBytes: number; expiresAtMs: number }> {

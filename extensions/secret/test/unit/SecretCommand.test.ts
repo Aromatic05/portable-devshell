@@ -67,3 +67,56 @@ test("Secret command honors cancellation without faulting the Extension", async 
         await rm(root, { force: true, recursive: true });
     }
 });
+
+test("Secret command routes persistent set/list/delete and slots operations", async () => {
+    const root = await mkdtemp(join(tmpdir(), "devshell-secret-persistent-cli-"));
+    const calls: unknown[] = [];
+    const secretStore = async (req: unknown) => {
+        calls.push(req);
+        return { ok: true };
+    };
+    try {
+        const keyFile = join(root, "key.txt");
+        await writeFile(keyFile, "brave-api-key-val", "utf8");
+        await executeSecretCommand(
+            [
+                "set",
+                "BRAVE_API_KEY",
+                "--scope",
+                "extension:web",
+                "--visibility",
+                "model-hidden",
+                "--file",
+                "key.txt",
+            ],
+            { ...invocation(root), secretStore },
+        );
+        await executeSecretCommand(
+            ["list", "--scope", "extension:web"],
+            { ...invocation(root), secretStore },
+        );
+        await executeSecretCommand(
+            ["delete", "BRAVE_API_KEY", "--scope", "extension:web"],
+            { ...invocation(root), secretStore },
+        );
+        await executeSecretCommand(
+            ["slots", "--extension", "web"],
+            { ...invocation(root), secretStore },
+        );
+        assert.deepEqual(calls, [
+            {
+                bytesBase64: Buffer.from("brave-api-key-val").toString("base64"),
+                key: "BRAVE_API_KEY",
+                op: "persistentSet",
+                scope: "extension:web",
+                source: "cli",
+                visibility: "model-hidden",
+            },
+            { op: "persistentList", scope: "extension:web" },
+            { key: "BRAVE_API_KEY", op: "persistentDelete", scope: "extension:web" },
+            { extensionId: "web", op: "slots" },
+        ]);
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});

@@ -7,6 +7,15 @@ import { executeArtifactCommand } from "../../src/builtin/ArtifactCommand.ts";
 
 function fakeCapability(calls: unknown[]): ExtensionArtifactCapability {
     return {
+        async commitDirectory() {
+            throw new Error("unused");
+        },
+        async inspectDirectory() {
+            throw new Error("unused");
+        },
+        async listDirectories() {
+            throw new Error("unused");
+        },
         async retainText() {
             throw new Error("unused");
         },

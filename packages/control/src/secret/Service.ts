@@ -6,20 +6,32 @@ import {
     type Endpoint,
 } from "@portable-devshell/shared";
 
+import type { SecretVisibility } from "@portable-devshell/extension/secret";
 import type { InstanceRegistry } from "../instance/Api.js";
 import type {
     ContextSecretSetInput,
     ContextSecretStoreApi,
     ContextSecretSummary,
+    DeclaredExtensionSecretSlot,
+    ExtensionSecretSlotReader,
+    PersistentSecretSetInput,
+    PersistentSecretStoreApi,
+    PersistentSecretSummary,
     SecretPutResult,
     SecretPutToFileInput,
     SecretServiceApi,
     SecretSetFromFileInput,
 } from "./Api.js";
+import {
+    defaultVisibilityForScope,
+    validateSecretVisibility,
+} from "./PersistentSecretStore.js";
 
 export interface SecretServiceOptions {
+    readonly declaredSlots?: ExtensionSecretSlotReader;
     readonly endpoint: Endpoint;
     readonly instances: InstanceRegistry;
+    readonly persistent?: PersistentSecretStoreApi;
     readonly store: ContextSecretStoreApi;
 }
 
@@ -44,13 +56,17 @@ interface WorkerSecretSshWriteReply {
 }
 
 export class SecretService implements SecretServiceApi {
+    readonly #declaredSlots?: ExtensionSecretSlotReader;
     readonly #endpoint: Endpoint;
     readonly #instances: InstanceRegistry;
+    readonly #persistent?: PersistentSecretStoreApi;
     readonly #store: ContextSecretStoreApi;
 
     constructor(options: SecretServiceOptions) {
+        this.#declaredSlots = options.declaredSlots;
         this.#endpoint = options.endpoint;
         this.#instances = options.instances;
+        this.#persistent = options.persistent;
         this.#store = options.store;
     }
 
@@ -67,6 +83,77 @@ export class SecretService implements SecretServiceApi {
             deleted: this.#store.delete(ctxId, key),
             key,
         };
+    }
+
+    setPersistent(input: PersistentSecretSetInput): PersistentSecretSummary {
+        return this.#requirePersistent().set(input);
+    }
+
+    listPersistent(options?: {
+        readonly scope?: string;
+        readonly visibilities?: readonly SecretVisibility[];
+    }): readonly PersistentSecretSummary[] {
+        return this.#requirePersistent().list(options);
+    }
+
+    deletePersistent(
+        scope: string,
+        key: string,
+    ): { readonly deleted: boolean; readonly key: string; readonly scope: string } {
+        return {
+            deleted: this.#requirePersistent().delete(scope, key),
+            key,
+            scope,
+        };
+    }
+
+    deleteScope(scope: string): { readonly deletedCount: number; readonly scope: string } {
+        return {
+            deletedCount: this.#requirePersistent().deleteScope(scope),
+            scope,
+        };
+    }
+
+    listDeclaredSlots(extensionId?: string): readonly DeclaredExtensionSecretSlot[] {
+        const declared = this.#declaredSlots?.() ?? [];
+        const vault = this.#persistent;
+        const out: DeclaredExtensionSecretSlot[] = [];
+        for (const group of declared) {
+            if (extensionId !== undefined && group.extensionId !== extensionId) {
+                continue;
+            }
+            const scope = `extension:${group.extensionId}`;
+            for (const slot of group.slots) {
+                out.push(
+                    Object.freeze({
+                        configured: vault?.has(scope, slot.key) ?? false,
+                        extensionId: group.extensionId,
+                        key: slot.key,
+                        optional: slot.optional === true,
+                        scope,
+                        summary: slot.summary,
+                        visibility: slot.visibility ?? defaultVisibilityForScope(scope),
+                    }),
+                );
+            }
+        }
+        out.sort((left, right) =>
+            left.extensionId === right.extensionId
+                ? left.key.localeCompare(right.key)
+                : left.extensionId.localeCompare(right.extensionId),
+        );
+        return out;
+    }
+
+    #requirePersistent(): PersistentSecretStoreApi {
+        if (this.#persistent === undefined) {
+            throw createRemoteError({
+                code: "secret.persistentUnavailable",
+                message: "Control persistent secret vault is unavailable.",
+                retryable: false,
+            });
+        }
+        return this.#persistent;
     }
 
     async setFromFile(
@@ -235,12 +322,92 @@ export async function dispatchSecretStoreRequest(
     service: SecretServiceApi,
     raw: unknown,
     signal?: AbortSignal,
+    options?: { readonly localOwner?: boolean },
 ): Promise<unknown> {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
         throw new TypeError("secret.store request must be an object.");
     }
     const req = raw as Record<string, unknown>;
     const op = req.op;
+    if (op === "persistentSet" || op === "persistentList" || op === "persistentDelete" || op === "slots") {
+        if (options?.localOwner !== true) {
+            throw createRemoteError({
+                code: controlErrorCodes.debugAccessDenied,
+                message: `Persistent secret operation ${op} requires local owner authority.`,
+                retryable: false,
+            });
+        }
+        if (op === "slots") {
+            const extensionId =
+                typeof req.extensionId === "string" && req.extensionId.length > 0
+                    ? req.extensionId
+                    : undefined;
+            return { slots: service.listDeclaredSlots?.(extensionId) ?? [] };
+        }
+        if (op === "persistentList") {
+            const scope =
+                typeof req.scope === "string" && req.scope.length > 0
+                    ? req.scope
+                    : undefined;
+            const visibilities = Array.isArray(req.visibilities)
+                ? req.visibilities.map((v) => validateSecretVisibility(v))
+                : undefined;
+            return {
+                secrets:
+                    service.listPersistent?.({
+                        ...(scope === undefined ? {} : { scope }),
+                        ...(visibilities === undefined ? {} : { visibilities }),
+                    }) ?? [],
+            };
+        }
+        if (op === "persistentDelete") {
+            if (service.deletePersistent === undefined) {
+                throw createRemoteError({
+                    code: "secret.persistentUnavailable",
+                    message: "Control persistent secret vault is unavailable.",
+                    retryable: false,
+                });
+            }
+            return service.deletePersistent(
+                String(req.scope ?? ""),
+                String(req.key ?? ""),
+            );
+        }
+        if (service.setPersistent === undefined) {
+            throw createRemoteError({
+                code: "secret.persistentUnavailable",
+                message: "Control persistent secret vault is unavailable.",
+                retryable: false,
+            });
+        }
+        const decoded = Buffer.from(String(req.bytesBase64 ?? ""), "base64");
+        try {
+            const scope = String(req.scope ?? "");
+            return service.setPersistent({
+                bytes: new Uint8Array(
+                    decoded.buffer,
+                    decoded.byteOffset,
+                    decoded.byteLength,
+                ),
+                key: String(req.key ?? ""),
+                scope,
+                source:
+                    req.source === "stdin" ||
+                    req.source === "webui" ||
+                    req.source === "tui" ||
+                    req.source === "worker-file" ||
+                    req.source === "ssh-file"
+                        ? req.source
+                        : "cli",
+                ...(typeof req.ttlSec === "number" ? { ttlSec: req.ttlSec } : {}),
+                ...(req.visibility === undefined
+                    ? {}
+                    : { visibility: validateSecretVisibility(req.visibility) }),
+            });
+        } finally {
+            decoded.fill(0);
+        }
+    }
     if (op === "list") {
         return { secrets: service.list(String(req.ctxId ?? "")) };
     }

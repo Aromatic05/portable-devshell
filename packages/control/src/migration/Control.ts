@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { WORKER_PROTOCOL_RANGE } from "@portable-devshell/shared";
-import { EXTENSION_API_VERSION, parseExtensionManifest } from "@portable-devshell/extension";
+import { parseExtensionManifest } from "@portable-devshell/extension";
 import { CONTROL_PROTOCOL_RANGE } from "@portable-devshell/shared";
 import { FRAME_PROTOCOL_RANGE } from "@portable-devshell/shared/transport/frame";
 
@@ -137,24 +137,21 @@ export async function preflightControlUpdate(
                     );
                 }
                 const apiVersion = (raw as { apiVersion?: unknown }).apiVersion;
-                if (apiVersion === EXTENSION_API_VERSION) {
+                if (
+                    typeof apiVersion === "string" &&
+                    /^4\.[0-9]+\.[0-9]+$/u.test(apiVersion)
+                ) {
+                    // Historical API 4 generations are retained as data only.
+                    // The host may replace them with current builtins after start;
+                    // it must not execute their incompatible code in ABI 5.
+                } else {
                     const manifest = parseExtensionManifest(raw);
                     const lease = resolver.register(
                         paths.generationDirectory(id, generation),
                         manifest.hostDependencies,
                     );
                     lease.release();
-                } else if (
-                    typeof apiVersion !== "string" ||
-                    !/^4\.[0-9]+\.[0-9]+$/u.test(apiVersion)
-                ) {
-                    throw new Error(
-                        `Extension generation ${generation} declares unsupported API version ${String(apiVersion)}.`,
-                    );
                 }
-                // Historical API 4 generations are retained as data only.
-                // The host may replace them with current builtins after start;
-                // it must not execute their incompatible code in ABI 5.
                 checkedGenerations += 1;
             }
         }

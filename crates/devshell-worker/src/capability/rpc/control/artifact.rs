@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use crate::capability::artifact::bundle::ArtifactDirectoryCommitInput;
 use crate::capability::artifact::direct::{
     ArtifactDirectPushInput, ArtifactDirectReceiveOpenInput, ArtifactDirectTransfer,
 };
@@ -45,6 +46,37 @@ pub fn retain_text(payloads: Arc<ArtifactPayloadStore>) -> Arc<dyn ControlHandle
             "sourceBytes": reference.source_bytes,
             "expiresAtMs": reference.expires_at_ms
         }))
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ArtifactBundleInspectInput {
+    artifact_id: String,
+}
+
+pub fn bundle_commit(payloads: Arc<ArtifactPayloadStore>) -> Arc<dyn ControlHandler> {
+    control_handler(move |request| {
+        let input: ArtifactDirectoryCommitInput = parse_params(request)?;
+        let record = payloads.commit_directory(input).map_err(RpcError::from)?;
+        serialize(record)
+    })
+}
+
+pub fn bundle_inspect(payloads: Arc<ArtifactPayloadStore>) -> Arc<dyn ControlHandler> {
+    control_handler(move |request| {
+        let input: ArtifactBundleInspectInput = parse_params(request)?;
+        let record = payloads
+            .inspect_directory(&input.artifact_id)
+            .map_err(RpcError::from)?;
+        serialize(serde_json::json!({ "bundle": record }))
+    })
+}
+
+pub fn bundle_list(payloads: Arc<ArtifactPayloadStore>) -> Arc<dyn ControlHandler> {
+    control_handler(move |_request| {
+        let bundles = payloads.list_directories().map_err(RpcError::from)?;
+        serialize(serde_json::json!({ "bundles": bundles }))
     })
 }
 

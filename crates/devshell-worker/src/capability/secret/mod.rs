@@ -644,7 +644,7 @@ mod tests {
     fn writes_and_reads_secret_file_atomically_with_0600_and_no_clobber() {
         let dir = tempfile::tempdir().unwrap();
         let ws = dir.path().to_string_lossy().to_string();
-        let policy = WorkspaceSecurityPolicy;
+        let policy = WorkspaceSecurityPolicy::default();
         let payload = b"\x00binary\n'quote' $var\xff";
 
         let written = write_secret_file("./deploy.key", Some(&ws), payload, 0o600, false, &policy)
@@ -677,7 +677,7 @@ mod tests {
         let file = dir.path().join("big.key");
         fs::write(&file, vec![b'x'; 64]).unwrap();
 
-        let ws_policy = WorkspaceSecurityPolicy;
+        let ws_policy = WorkspaceSecurityPolicy::default();
         let abs = file.to_string_lossy().to_string();
         assert_eq!(
             read_secret_file(&abs, None, 1024, &ws_policy).unwrap_err().code,

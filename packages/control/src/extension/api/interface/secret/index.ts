@@ -13,7 +13,10 @@ import {
     type ControlConfig,
 } from "@portable-devshell/shared";
 
-import type { ContextSecretStoreApi } from "../../../../secret/Api.js";
+import type {
+    ContextSecretStoreApi,
+    PersistentSecretStoreApi,
+} from "../../../../secret/Api.js";
 
 const PASSIVE_MASK_MIN_UTF8_LENGTH = 6;
 const PASSIVE_MASK_MIN_BASE64_LENGTH = 8;
@@ -29,14 +32,17 @@ export interface ToolCallSecretRewriteScope {
 
 export class ToolCallSecretRewrite {
     readonly #config?: () => ControlConfig;
+    readonly #persistentSecrets?: PersistentSecretStoreApi;
     readonly #secrets?: ContextSecretStoreApi;
 
     constructor(
         config?: () => ControlConfig,
         secrets?: ContextSecretStoreApi,
+        persistentSecrets?: PersistentSecretStoreApi,
     ) {
         this.#config = config;
         this.#secrets = secrets;
+        this.#persistentSecrets = persistentSecrets;
     }
 
     scope(extensionId: string | undefined): ToolCallSecretRewriteScope {
@@ -171,6 +177,31 @@ export class ToolCallSecretRewrite {
                                         : "";
                                 if (utf8 === undefined && base64.length === 0) continue;
                                 merged.set(active.key, {
+                                    base64,
+                                    ...(utf8 === undefined ? {} : { utf8 }),
+                                });
+                            }
+                        }
+                        if (this.#persistentSecrets !== undefined) {
+                            let redactedIndex = 0;
+                            for (const entry of this.#persistentSecrets.listActiveForMasking()) {
+                                const utf8 =
+                                    entry.utf8 !== undefined &&
+                                    entry.utf8.length >= PASSIVE_MASK_MIN_UTF8_LENGTH
+                                        ? entry.utf8
+                                        : undefined;
+                                const base64 =
+                                    entry.base64.length >= PASSIVE_MASK_MIN_BASE64_LENGTH
+                                        ? entry.base64
+                                        : "";
+                                if (utf8 === undefined && base64.length === 0) continue;
+                                // Never leak key names for model-hidden or user-only persistent secrets.
+                                const maskName =
+                                    entry.metadata.visibility === "model-blind" &&
+                                    !merged.has(entry.key)
+                                        ? entry.key
+                                        : `REDACTED_${redactedIndex++}`;
+                                merged.set(maskName, {
                                     base64,
                                     ...(utf8 === undefined ? {} : { utf8 }),
                                 });

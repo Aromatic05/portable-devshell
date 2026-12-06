@@ -7,8 +7,10 @@ import type {
     ExtensionPointDeclaration,
 } from "./ExtensionCore.js";
 
-export const EXTENSION_API_VERSION = "5.0.0";
-export const EXTENSION_MANIFEST_SCHEMA_VERSION = "1.2.0";
+import type { SecretVisibility } from "./domain/secret.js";
+
+export const EXTENSION_API_VERSION = "5.1.0";
+export const EXTENSION_MANIFEST_SCHEMA_VERSION = "1.3.0";
 
 export type ExtensionCoreConfigAccess = "read" | "read-write";
 
@@ -16,6 +18,17 @@ export interface ExtensionConfigDeclaration {
     readonly coreAccess?: Readonly<Record<string, ExtensionCoreConfigAccess>>;
     readonly default?: Readonly<Record<string, ExtensionJsonValue>>;
     readonly schema?: boolean | Readonly<Record<string, ExtensionJsonValue>>;
+}
+
+export interface ExtensionSecretSlotDeclaration {
+    readonly key: string;
+    readonly optional?: boolean;
+    readonly summary: string;
+    readonly visibility?: SecretVisibility;
+}
+
+export interface ExtensionSecretsDeclaration {
+    readonly slots: readonly ExtensionSecretSlotDeclaration[];
 }
 
 export type ExtensionActivationPolicy = "eager" | "lazy";
@@ -35,6 +48,8 @@ export interface ExtensionManifest {
     idleTimeoutMs?: number;
     name: string;
     schemaVersion: string;
+    /** Static metadata describing persistent Secret slots consumed by this Extension. */
+    secrets?: ExtensionSecretsDeclaration;
     version: string;
 }
 
@@ -65,6 +80,7 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
         "idleTimeoutMs",
         "name",
         "schemaVersion",
+        "secrets",
         "version",
     ]);
 
@@ -117,6 +133,19 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
             "Extension config.core capability and config.coreAccess scope must be declared together.",
         );
     }
+    const secrets =
+        value.secrets !== undefined ? readSecrets(value.secrets) : undefined;
+    if (
+        secrets !== undefined &&
+        compareSemVer(
+            parseSemVer(schemaVersion, "schemaVersion"),
+            parseSemVer("1.3.0", "schemaVersion"),
+        ) < 0
+    ) {
+        throw new TypeError(
+            "Extension manifest secrets requires schemaVersion 1.3.0 or newer.",
+        );
+    }
     return {
         activation,
         apiVersion,
@@ -129,8 +158,85 @@ export function parseExtensionManifest(value: unknown): ExtensionManifest {
         ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
         name: readString(value.name, "name"),
         schemaVersion,
+        ...(secrets === undefined ? {} : { secrets }),
         version: readString(value.version, "version"),
     };
+}
+
+const SECRET_SLOT_KEY_PATTERN = /^[A-Za-z0-9_.-]{1,64}$/u;
+const SECRET_VISIBILITIES = new Set<SecretVisibility>([
+    "model-hidden",
+    "model-blind",
+    "user-only",
+]);
+
+function readSecrets(value: unknown): ExtensionSecretsDeclaration {
+    if (!isRecord(value))
+        throw new TypeError("Extension manifest secrets must be an object.");
+    assertOnlyKeys(value, ["slots"]);
+    if (!Array.isArray(value.slots) || value.slots.length === 0) {
+        throw new TypeError(
+            "Extension manifest secrets.slots must be a non-empty array.",
+        );
+    }
+    const seen = new Set<string>();
+    const slots: ExtensionSecretSlotDeclaration[] = value.slots.map(
+        (entry, index) => {
+            if (!isRecord(entry)) {
+                throw new TypeError(
+                    `Extension manifest secrets.slots[${index}] must be an object.`,
+                );
+            }
+            assertOnlyKeys(entry, ["key", "optional", "summary", "visibility"]);
+            const key = readString(
+                entry.key,
+                `secrets.slots[${index}].key`,
+            );
+            if (!SECRET_SLOT_KEY_PATTERN.test(key)) {
+                throw new TypeError(
+                    `Extension manifest secrets.slots[${index}].key must match [A-Za-z0-9_.-]{1,64}.`,
+                );
+            }
+            if (seen.has(key)) {
+                throw new TypeError(
+                    `Extension manifest secrets.slots contains duplicate key: ${key}.`,
+                );
+            }
+            seen.add(key);
+            const summary = readString(
+                entry.summary,
+                `secrets.slots[${index}].summary`,
+            );
+            let optional: boolean | undefined;
+            if (entry.optional !== undefined) {
+                if (typeof entry.optional !== "boolean") {
+                    throw new TypeError(
+                        `Extension manifest secrets.slots[${index}].optional must be a boolean.`,
+                    );
+                }
+                optional = entry.optional;
+            }
+            let visibility: SecretVisibility | undefined;
+            if (entry.visibility !== undefined) {
+                if (
+                    typeof entry.visibility !== "string" ||
+                    !SECRET_VISIBILITIES.has(entry.visibility as SecretVisibility)
+                ) {
+                    throw new TypeError(
+                        `Extension manifest secrets.slots[${index}].visibility must be model-hidden, model-blind, or user-only.`,
+                    );
+                }
+                visibility = entry.visibility as SecretVisibility;
+            }
+            return {
+                key,
+                ...(optional === undefined ? {} : { optional }),
+                summary,
+                ...(visibility === undefined ? {} : { visibility }),
+            };
+        },
+    );
+    return { slots };
 }
 
 function readConfig(value: unknown): NonNullable<ExtensionManifest["config"]> {

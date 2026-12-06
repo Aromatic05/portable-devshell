@@ -2,7 +2,7 @@
 
 portable-devshell 的 Extension 运行在 **Control**。Worker 不加载 Extension，也不存在 native Worker plugin ABI。
 
-当前 public Extension API version 为 `5.0.0`，manifest schema version 为 `1.2.0`。Builtin Extension 与独立安装的 Extension 使用同一套 ABI；builtin 身份不绕过 capability、registration、sandbox 或 generation ownership。
+当前 public Extension API version 为 `5.1.0`，manifest schema version 为 `1.3.0`。Builtin Extension 与独立安装的 Extension 使用同一套 ABI；builtin 身份不绕过 capability、registration、sandbox 或 generation ownership。
 
 ## 核心模型
 
@@ -64,10 +64,16 @@ instance.events.publish
 instance.manage
 instance.observe
 processes
+secrets
 toolcall.history
 worker.delegate
 worker.execute
+worker.process
 ```
+
+`secrets` 是按 Extension 自身命名空间 `extension:<id>` 隔离的持久化只读凭据 capability：由 Control 独立加密 Vault（`<controlHome>/secrets/`）托管，区分临时（`context:<ctxId>`）与持久化（`extension / instance / control`）以及可见性（`model-hidden / model-blind / user-only`）。Extension 运行时只能读取自身命名空间下非 `user-only` 的凭据；Manifest 1.3.0 可通过静态 `secrets.slots` 声明凭据槽位，供 `devshell secret slots` 在不激活 lazy 扩展的情况下发现，`remove --purge` 自动删除该扩展命名空间凭据。
+
+`artifacts` 除 `retainText` / share / transfer 外，还提供 `commitDirectory` / `inspectDirectory` / `listDirectories`，支持在目标 Worker 上原子提交不可变只读真实目录型 Artifact（`<artifacts_dir>/bundles/<artifact-id>/`），并受 `WorkspaceSecurityPolicy` 与 OS 沙箱显式只读放行。
 
 `instance.observe`、`instance.manage` 与 `instance.events.publish` 刻意拆开 observation、mutation 与 event publication authority；`context.observe` 与 `toolcall.history` 也是只读 observation capability。`worker.execute` 与 `worker.delegate` 都提供受控 Worker execution，但 transcript ownership 不同。所有 capability 都只暴露对应 domain 的 public contract，不暴露 Control 内部 service/registry，也不是 generic RPC capability。
 

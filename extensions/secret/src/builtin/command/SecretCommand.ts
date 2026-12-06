@@ -21,12 +21,16 @@ export const SECRET_USAGE = [
     "Usage:",
     "  devshell secret scan [directory] [--glob <pattern>] [--limit <n>]",
     "  devshell secret set <key> --ctx <ctxId> [--file <path> | --ssh <host>:<path> --instance <name>] [--once] [--ttl <sec>]",
+    "  devshell secret set <key> --scope <control|extension:<id>|instance:<name>> [--visibility model-hidden|model-blind|user-only] [--file <path>] [--ttl <sec>]",
     "  devshell secret put <key> <path> --ctx <ctxId> --instance <name> [--workspace <abs>] [--overwrite] [--mode <0600>]",
     "  devshell secret put <key> --ssh <host>:<path> --ctx <ctxId> --instance <name> [--overwrite] [--mode <0600>] [--transport auto|sftp|ssh-pipe]",
     "  devshell secret list --ctx <ctxId>",
+    "  devshell secret list --persistent [--scope <control|extension:<id>|instance:<name>>]",
     "  devshell secret delete <key> --ctx <ctxId>",
+    "  devshell secret delete <key> --scope <control|extension:<id>|instance:<name>>",
+    "  devshell secret slots [--extension <id>]",
     "",
-    "Secret values are stored in Control memory per ctxId and never echoed back.",
+    "Ephemeral (--ctx) secrets live in Control memory; persistent (--scope) secrets are stored in Control's encrypted vault and never echoed back.",
 ].join("\n");
 
 export async function executeSecretCommand(
@@ -63,6 +67,9 @@ export async function executeSecretCommand(
     if (subcommand === "delete") {
         return { kind: "json", value: await runNativeDelete(argv.slice(1), invocation) };
     }
+    if (subcommand === "slots") {
+        return { kind: "json", value: await runNativeSlots(argv.slice(1), invocation) };
+    }
     throw usageError(`Unknown secret command: ${subcommand}`);
 }
 
@@ -73,6 +80,8 @@ async function runNativeSet(
     const store = requireSecretStore(invocation.secretStore);
     let key: string | undefined;
     let ctxId: string | undefined;
+    let scope: string | undefined;
+    let visibility: string | undefined;
     let filePath: string | undefined;
     let sshRaw: string | undefined;
     let instance: string | undefined;
@@ -85,6 +94,10 @@ async function runNativeSet(
         const arg = args[i]!;
         if (arg === "--ctx") {
             ctxId = requireOption(args, ++i, "--ctx");
+        } else if (arg === "--scope") {
+            scope = requireOption(args, ++i, "--scope");
+        } else if (arg === "--visibility") {
+            visibility = requireOption(args, ++i, "--visibility");
         } else if (arg === "--file") {
             filePath = requireOption(args, ++i, "--file");
         } else if (arg === "--ssh") {
@@ -112,7 +125,48 @@ async function runNativeSet(
         }
     }
     if (key === undefined) throw usageError("secret set requires <key>");
-    if (ctxId === undefined) throw usageError("secret set requires --ctx <ctxId>");
+    if (ctxId !== undefined && scope !== undefined) {
+        throw usageError("secret set accepts either --ctx or --scope, not both");
+    }
+    if (scope !== undefined) {
+        if (once) throw usageError("secret set --scope does not support --once");
+        if (sshRaw !== undefined) {
+            throw usageError("secret set --scope does not support --ssh");
+        }
+        if (instance !== undefined) {
+            throw usageError("secret set --scope does not support --instance; encode instance in --scope instance:<name>");
+        }
+        let bytes: Uint8Array;
+        let source: "cli" | "stdin";
+        if (filePath !== undefined) {
+            const resolved = resolveLocalPath(filePath, invocation);
+            const buf = await readFile(resolved);
+            bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+            source = "cli";
+        } else {
+            bytes = await readAllStdin(invocation.io, invocation.signal);
+            source = "stdin";
+        }
+        try {
+            return await store({
+                bytesBase64: Buffer.from(bytes).toString("base64"),
+                key,
+                op: "persistentSet",
+                scope,
+                source,
+                ...(ttlSec === undefined ? {} : { ttlSec }),
+                ...(visibility === undefined ? {} : { visibility }),
+            });
+        } finally {
+            bytes.fill(0);
+        }
+    }
+    if (ctxId === undefined) {
+        throw usageError("secret set requires --ctx <ctxId> or --scope <scope>");
+    }
+    if (visibility !== undefined) {
+        throw usageError("secret set --visibility is only supported with --scope");
+    }
     if (filePath !== undefined && sshRaw !== undefined) {
         throw usageError("secret set accepts either --file or --ssh, not both");
     }
@@ -245,15 +299,33 @@ async function runNativeList(
 ): Promise<ExtensionJsonValue> {
     const store = requireSecretStore(invocation.secretStore);
     let ctxId: string | undefined;
+    let scope: string | undefined;
+    let persistent = false;
     for (let i = 0; i < args.length; i += 1) {
         const arg = args[i]!;
         if (arg === "--ctx") {
             ctxId = requireOption(args, ++i, "--ctx");
+        } else if (arg === "--scope") {
+            scope = requireOption(args, ++i, "--scope");
+            persistent = true;
+        } else if (arg === "--persistent") {
+            persistent = true;
         } else {
             throw usageError(`Unknown secret list argument: ${arg}`);
         }
     }
-    if (ctxId === undefined) throw usageError("secret list requires --ctx <ctxId>");
+    if (ctxId !== undefined && persistent) {
+        throw usageError("secret list accepts either --ctx or --persistent/--scope, not both");
+    }
+    if (persistent) {
+        return await store({
+            op: "persistentList",
+            ...(scope === undefined ? {} : { scope }),
+        });
+    }
+    if (ctxId === undefined) {
+        throw usageError("secret list requires --ctx <ctxId>, --scope <scope>, or --persistent");
+    }
     return await store({ ctxId, op: "list" });
 }
 
@@ -264,10 +336,13 @@ async function runNativeDelete(
     const store = requireSecretStore(invocation.secretStore);
     let key: string | undefined;
     let ctxId: string | undefined;
+    let scope: string | undefined;
     for (let i = 0; i < args.length; i += 1) {
         const arg = args[i]!;
         if (arg === "--ctx") {
             ctxId = requireOption(args, ++i, "--ctx");
+        } else if (arg === "--scope") {
+            scope = requireOption(args, ++i, "--scope");
         } else if (arg.startsWith("-")) {
             throw usageError(`Unknown secret delete option: ${arg}`);
         } else if (key === undefined) {
@@ -277,8 +352,36 @@ async function runNativeDelete(
         }
     }
     if (key === undefined) throw usageError("secret delete requires <key>");
-    if (ctxId === undefined) throw usageError("secret delete requires --ctx <ctxId>");
+    if (ctxId !== undefined && scope !== undefined) {
+        throw usageError("secret delete accepts either --ctx or --scope, not both");
+    }
+    if (scope !== undefined) {
+        return await store({ key, op: "persistentDelete", scope });
+    }
+    if (ctxId === undefined) {
+        throw usageError("secret delete requires --ctx <ctxId> or --scope <scope>");
+    }
     return await store({ ctxId, key, op: "delete" });
+}
+
+async function runNativeSlots(
+    args: readonly string[],
+    invocation: CliNativeCommandInvocationContext,
+): Promise<ExtensionJsonValue> {
+    const store = requireSecretStore(invocation.secretStore);
+    let extensionId: string | undefined;
+    for (let i = 0; i < args.length; i += 1) {
+        const arg = args[i]!;
+        if (arg === "--extension") {
+            extensionId = requireOption(args, ++i, "--extension");
+        } else {
+            throw usageError(`Unknown secret slots argument: ${arg}`);
+        }
+    }
+    return await store({
+        op: "slots",
+        ...(extensionId === undefined ? {} : { extensionId }),
+    });
 }
 
 function parseSecretScanArgs(

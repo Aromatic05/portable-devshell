@@ -157,6 +157,11 @@ export class ExtensionHost {
         return this.#catalog.list(pointId);
     }
 
+    listSecretSlots() {
+        if (!this.#started || this.#stopping) return [];
+        return this.#catalog.listSecretSlots();
+    }
+
     async acquireRegistration(
         pointId: string,
         id: string,
