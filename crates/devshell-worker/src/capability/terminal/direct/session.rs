@@ -1,7 +1,7 @@
 //! Direct terminal session loop, Process Host output pump, and control lease management.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -186,14 +186,90 @@ impl TerminalStreamFactory {
     }
 }
 
+struct ControlLeaseInner {
+    controller: Option<String>,
+    generation: u64,
+    renew_running: bool,
+    stopped: bool,
+}
+
+struct ControlLease {
+    state: Mutex<ControlLeaseInner>,
+    cv: Condvar,
+}
+
+impl ControlLease {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ControlLeaseInner {
+                controller: None,
+                generation: 0,
+                renew_running: false,
+                stopped: false,
+            }),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn current(&self) -> Option<String> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|guard| guard.controller.clone())
+    }
+
+    /// Installs a newly acquired controller lease. Returns `Err(())` if the
+    /// session has already been stopped (caller should release immediately).
+    /// Returns `Ok(true)` when the caller must spawn the single renewal thread.
+    fn install(&self, controller: String) -> Result<bool, ()> {
+        let Ok(mut guard) = self.state.lock() else {
+            return Err(());
+        };
+        if guard.stopped {
+            return Err(());
+        }
+        guard.controller = Some(controller);
+        guard.generation = guard.generation.wrapping_add(1);
+        let should_spawn = !guard.renew_running;
+        if should_spawn {
+            guard.renew_running = true;
+        }
+        self.cv.notify_all();
+        Ok(should_spawn)
+    }
+
+    fn take(&self) -> Option<String> {
+        let Ok(mut guard) = self.state.lock() else {
+            return None;
+        };
+        let prev = guard.controller.take();
+        if prev.is_some() {
+            guard.generation = guard.generation.wrapping_add(1);
+            self.cv.notify_all();
+        }
+        prev
+    }
+
+    fn stop_and_take(&self) -> Option<String> {
+        let Ok(mut guard) = self.state.lock() else {
+            return None;
+        };
+        guard.stopped = true;
+        let prev = guard.controller.take();
+        guard.generation = guard.generation.wrapping_add(1);
+        self.cv.notify_all();
+        prev
+    }
+}
+
 struct TerminalMessageSession {
     manager: TerminalManager,
     scope: AuthorizedDirectScope,
-    out: Arc<DirectStreamOut>,
-    active_controller: Arc<Mutex<Option<String>>>,
+    active_controller: Arc<ControlLease>,
     flow: Arc<DirectFlowControl>,
     stop: Arc<AtomicBool>,
     sub_closer: Arc<Mutex<Option<LocalIpcStream>>>,
+    cmd_tx: Option<mpsc::Sender<Value>>,
     reg_id: u64,
     cleaned_up: bool,
 }
@@ -205,6 +281,7 @@ impl TerminalMessageSession {
         }
         self.cleaned_up = true;
         self.stop.store(true, Ordering::Release);
+        self.cmd_tx.take();
         unregister_direct_sender(&self.scope.terminal_id, self.reg_id);
         self.flow.close();
         if let Ok(mut guard) = self.sub_closer.lock() {
@@ -212,12 +289,7 @@ impl TerminalMessageSession {
                 let _ = stream.shutdown_both();
             }
         }
-        if let Some(ctrl) = self
-            .active_controller
-            .lock()
-            .ok()
-            .and_then(|mut g| g.take())
-        {
+        if let Some(ctrl) = self.active_controller.stop_and_take() {
             let _ = self.manager.control(TerminalControlInput {
                 terminal_id: self.scope.terminal_id.clone(),
                 generation: self.scope.generation,
@@ -233,15 +305,15 @@ impl MessageStreamSession for TerminalMessageSession {
         if self.stop.load(Ordering::Acquire) {
             return;
         }
-        handle_client_stream_command(
-            &self.manager,
-            &self.scope,
-            &self.out,
-            &message,
-            &self.active_controller,
-            &self.flow,
-            &self.stop,
-        );
+        if message["name"].as_str() == Some("ack") {
+            if let Some(through_seq) = message["payload"]["throughSeq"].as_u64() {
+                self.flow.ack_through(through_seq);
+            }
+            return;
+        }
+        if let Some(tx) = &self.cmd_tx {
+            let _ = tx.send(message);
+        }
     }
 
     fn on_fin(&mut self) {
@@ -420,7 +492,7 @@ impl TerminalStreamFactory {
         let out = Arc::new(DirectStreamOut::envelope(sender));
         let stop = Arc::new(AtomicBool::new(false));
         let flow = Arc::new(DirectFlowControl::new());
-        let active_controller: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let active_controller = ControlLease::new();
         let sub_closer: Arc<Mutex<Option<LocalIpcStream>>> = Arc::new(Mutex::new(None));
 
         let mut seed_payload = json!({
@@ -491,14 +563,15 @@ impl TerminalStreamFactory {
                 &stop,
             );
             stop.store(true, Ordering::Release);
+            let _ = active_controller.stop_and_take();
             return Ok(Box::new(TerminalMessageSession {
                 manager: self.manager.clone(),
                 scope,
-                out,
                 active_controller,
                 flow,
                 stop,
                 sub_closer,
+                cmd_tx: None,
                 reg_id: 0,
                 cleaned_up: true,
             }));
@@ -508,11 +581,22 @@ impl TerminalStreamFactory {
         let closer_flow = Arc::clone(&flow);
         let closer_out = Arc::clone(&out);
         let closer_sub = Arc::clone(&sub_closer);
+        let closer_lease = Arc::clone(&active_controller);
+        let closer_manager = self.manager.clone();
+        let closer_scope = scope.clone();
         let reg_id = register_direct_closer(
             &scope.terminal_id,
             Arc::new(move || {
                 closer_stop.store(true, Ordering::Release);
                 closer_flow.close();
+                if let Some(ctrl) = closer_lease.stop_and_take() {
+                    let _ = closer_manager.control(TerminalControlInput {
+                        terminal_id: closer_scope.terminal_id.clone(),
+                        generation: closer_scope.generation,
+                        controller: Some(ctrl),
+                        renew: false,
+                    });
+                }
                 closer_out.send_cancel(
                     "terminal.invalidated",
                     "Terminal direct session invalidated.",
@@ -548,14 +632,40 @@ impl TerminalStreamFactory {
             });
         }
 
+        let (cmd_tx, cmd_rx) = mpsc::channel::<Value>();
+        {
+            let cmd_manager = self.manager.clone();
+            let cmd_scope = scope.clone();
+            let cmd_out = Arc::clone(&out);
+            let cmd_lease = Arc::clone(&active_controller);
+            let cmd_flow = Arc::clone(&flow);
+            let cmd_stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                while let Ok(message) = cmd_rx.recv() {
+                    if cmd_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    handle_client_stream_command(
+                        &cmd_manager,
+                        &cmd_scope,
+                        &cmd_out,
+                        &message,
+                        &cmd_lease,
+                        &cmd_flow,
+                        &cmd_stop,
+                    );
+                }
+            });
+        }
+
         Ok(Box::new(TerminalMessageSession {
             manager: self.manager.clone(),
             scope,
-            out,
             active_controller,
             flow,
             stop,
             sub_closer,
+            cmd_tx: Some(cmd_tx),
             reg_id,
             cleaned_up: false,
         }))
@@ -591,7 +701,7 @@ pub(super) fn serve_direct_channel(
     let mut decoder = EnvelopeDecoder::default();
     let stop = Arc::new(AtomicBool::new(false));
     let sub_closer: Arc<Mutex<Option<LocalIpcStream>>> = Arc::new(Mutex::new(None));
-    let active_controller: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let active_controller = ControlLease::new();
     let flow = Arc::new(DirectFlowControl::new());
     let mut active_stream: Option<Arc<DirectStreamOut>> = None;
 
@@ -825,7 +935,7 @@ pub(super) fn serve_direct_channel(
             let _ = stream.shutdown_both();
         }
     }
-    if let Some(ctrl) = active_controller.lock().ok().and_then(|mut g| g.take()) {
+    if let Some(ctrl) = active_controller.stop_and_take() {
         let _ = manager.control(TerminalControlInput {
             terminal_id: scope.terminal_id.clone(),
             generation: scope.generation,
@@ -839,23 +949,41 @@ pub(super) fn serve_direct_channel(
 fn renew_control_lease_loop(
     manager: TerminalManager,
     scope: AuthorizedDirectScope,
-    holder: Arc<Mutex<Option<String>>>,
+    lease: Arc<ControlLease>,
     stop: Arc<AtomicBool>,
     out: Arc<DirectStreamOut>,
 ) {
     let mut last_renew = Instant::now();
-    while !stop.load(Ordering::Acquire) {
-        std::thread::sleep(Duration::from_millis(250));
-        if stop.load(Ordering::Acquire) {
-            return;
-        }
-        let current = holder.lock().ok().and_then(|g| g.clone());
-        let Some(ctrl) = current else {
-            return;
+    let mut tracked_gen: Option<u64> = None;
+    loop {
+        let (ctrl, lease_gen) = {
+            let Ok(mut guard) = lease.state.lock() else {
+                return;
+            };
+            loop {
+                if guard.stopped || stop.load(Ordering::Acquire) {
+                    guard.renew_running = false;
+                    return;
+                }
+                let Some(ctrl) = guard.controller.clone() else {
+                    guard.renew_running = false;
+                    return;
+                };
+                if tracked_gen != Some(guard.generation) {
+                    tracked_gen = Some(guard.generation);
+                    last_renew = Instant::now();
+                }
+                let elapsed = last_renew.elapsed();
+                if elapsed >= CONTROL_RENEW_INTERVAL {
+                    break (ctrl, guard.generation);
+                }
+                let remaining = CONTROL_RENEW_INTERVAL - elapsed;
+                let Ok((next_guard, _)) = lease.cv.wait_timeout(guard, remaining) else {
+                    return;
+                };
+                guard = next_guard;
+            }
         };
-        if last_renew.elapsed() < CONTROL_RENEW_INTERVAL {
-            continue;
-        }
         last_renew = Instant::now();
         if manager
             .control(TerminalControlInput {
@@ -866,16 +994,28 @@ fn renew_control_lease_loop(
             })
             .is_err()
         {
-            if let Ok(mut guard) = holder.lock() {
-                *guard = None;
+            let lost_current = {
+                let Ok(mut guard) = lease.state.lock() else {
+                    return;
+                };
+                if !guard.stopped && !stop.load(Ordering::Acquire) && guard.generation == lease_gen
+                {
+                    guard.controller = None;
+                    guard.renew_running = false;
+                    true
+                } else {
+                    false
+                }
+            };
+            if lost_current {
+                out.send_cancel(
+                    "terminal.controlLost",
+                    "Direct terminal control lease renewal failed.",
+                    &stop,
+                );
+                out.close_channel();
+                return;
             }
-            out.send_cancel(
-                "terminal.controlLost",
-                "Direct terminal control lease renewal failed.",
-                &stop,
-            );
-            out.close_channel();
-            return;
         }
     }
 }
@@ -885,7 +1025,7 @@ fn handle_client_stream_command(
     scope: &AuthorizedDirectScope,
     out: &Arc<DirectStreamOut>,
     msg: &Value,
-    active_controller: &Arc<Mutex<Option<String>>>,
+    active_controller: &Arc<ControlLease>,
     flow: &DirectFlowControl,
     stop: &Arc<AtomicBool>,
 ) {
@@ -906,7 +1046,7 @@ fn handle_client_stream_command(
             if tid != scope.terminal_id || generation != scope.generation {
                 return;
             }
-            let controller = active_controller.lock().ok().and_then(|g| g.clone());
+            let controller = active_controller.current();
             let write_input = TerminalWriteInput {
                 identity: TerminalCommandInput {
                     terminal_id: scope.terminal_id.clone(),
@@ -948,7 +1088,7 @@ fn handle_client_stream_command(
             if tid != scope.terminal_id || generation != scope.generation {
                 return;
             }
-            let controller = active_controller.lock().ok().and_then(|g| g.clone());
+            let controller = active_controller.current();
             let resize_input = TerminalResizeInput {
                 identity: TerminalCommandInput {
                     terminal_id: scope.terminal_id.clone(),
@@ -1014,6 +1154,9 @@ fn handle_client_stream_command(
             let result = if takeover {
                 let acquire_deadline = Instant::now() + CONTROL_ACQUIRE_RETRY_WINDOW;
                 loop {
+                    if stop.load(Ordering::Acquire) {
+                        return;
+                    }
                     match manager.control(TerminalControlInput {
                         terminal_id: scope.terminal_id.clone(),
                         generation: scope.generation,
@@ -1031,7 +1174,7 @@ fn handle_client_stream_command(
                         Err(err) => break Err(err),
                     }
                 }
-            } else if let Some(ctrl) = active_controller.lock().ok().and_then(|mut g| g.take()) {
+            } else if let Some(ctrl) = active_controller.take() {
                 manager.control(TerminalControlInput {
                     terminal_id: scope.terminal_id.clone(),
                     generation: scope.generation,
@@ -1063,23 +1206,35 @@ fn handle_client_stream_command(
                 Ok(val) => {
                     if takeover {
                         if let Some(ctrl) = val["controller"].as_str() {
-                            if let Ok(mut guard) = active_controller.lock() {
-                                *guard = Some(ctrl.to_string());
+                            match active_controller.install(ctrl.to_string()) {
+                                Ok(should_spawn) => {
+                                    if should_spawn {
+                                        let renew_manager = manager.clone();
+                                        let renew_scope = scope.clone();
+                                        let renew_lease = Arc::clone(active_controller);
+                                        let renew_stop = Arc::clone(stop);
+                                        let renew_out = Arc::clone(out);
+                                        std::thread::spawn(move || {
+                                            renew_control_lease_loop(
+                                                renew_manager,
+                                                renew_scope,
+                                                renew_lease,
+                                                renew_stop,
+                                                renew_out,
+                                            );
+                                        });
+                                    }
+                                }
+                                Err(()) => {
+                                    let _ = manager.control(TerminalControlInput {
+                                        terminal_id: scope.terminal_id.clone(),
+                                        generation: scope.generation,
+                                        controller: Some(ctrl.to_string()),
+                                        renew: false,
+                                    });
+                                    return;
+                                }
                             }
-                            let renew_manager = manager.clone();
-                            let renew_scope = scope.clone();
-                            let renew_holder = Arc::clone(active_controller);
-                            let renew_stop = Arc::clone(stop);
-                            let renew_out = Arc::clone(out);
-                            std::thread::spawn(move || {
-                                renew_control_lease_loop(
-                                    renew_manager,
-                                    renew_scope,
-                                    renew_holder,
-                                    renew_stop,
-                                    renew_out,
-                                );
-                            });
                         }
                     }
                     if let Ok(desc) =
@@ -1407,6 +1562,31 @@ mod tests {
         let default_scope = resolve_authorized_attach_scope("alpha", "t-1", 1, None, 5, true, None)
             .expect("omitted takeover retains the existing default");
         assert!(default_scope.allow_takeover);
+    }
+
+    #[test]
+    fn control_lease_coalesces_renewal_thread_across_rapid_toggles_and_stops_cleanly() {
+        let lease = ControlLease::new();
+        assert_eq!(lease.current(), None);
+
+        // First install requests spawning the single renewal thread.
+        assert_eq!(lease.install("ctrl-1".to_string()), Ok(true));
+        assert_eq!(lease.current().as_deref(), Some("ctrl-1"));
+
+        // Rapid release + re-acquire before the renewal thread exits must NOT spawn a second thread.
+        assert_eq!(lease.take().as_deref(), Some("ctrl-1"));
+        assert_eq!(lease.current(), None);
+        assert_eq!(lease.install("ctrl-2".to_string()), Ok(false));
+        assert_eq!(lease.current().as_deref(), Some("ctrl-2"));
+
+        // Duplicate acquire also does not spawn a second thread.
+        assert_eq!(lease.install("ctrl-3".to_string()), Ok(false));
+        assert_eq!(lease.current().as_deref(), Some("ctrl-3"));
+
+        // Stopping clears current controller and rejects late installs.
+        assert_eq!(lease.stop_and_take().as_deref(), Some("ctrl-3"));
+        assert_eq!(lease.current(), None);
+        assert_eq!(lease.install("ctrl-4".to_string()), Err(()));
     }
 }
 

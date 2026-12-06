@@ -955,3 +955,271 @@ fn idle_endpoint_wakes_immediately_on_notification_without_polling() {
     peer.shutdown(Shutdown::Both).unwrap();
     assert!(serving.join().unwrap().is_ok());
 }
+
+#[test]
+fn invalid_stream_data_cancels_only_offending_stream_without_erroring() {
+    struct NoopMessageSession;
+    impl super::MessageStreamSession for NoopMessageSession {
+        fn on_message(&mut self, _message: serde_json::Value) {}
+    }
+
+    let root = crate::testing::temp_dir();
+    let context = context(root.path());
+    let (events, receiver) = mpsc::channel();
+    let remote = Address {
+        host: "endpoint-fixture".into(),
+        port: "network".into(),
+    };
+    let local = address("network");
+
+    let mut streams = HashMap::new();
+    let mut make_byte_stream = |id: &str| {
+        let key = StreamKey::new(id, remote.clone(), local.clone());
+        let (input, rx) = mpsc::channel();
+        let generation = Arc::new(());
+        streams.insert(
+            key.clone(),
+            ActiveStream {
+                credential_id: None,
+                generation: Arc::clone(&generation),
+                service: ByteService::Opening(generation),
+                input,
+                source: local.clone(),
+                dest: remote.clone(),
+                output_budget: Arc::new(OutputBudget::default()),
+                recv_seq: 0,
+                send_seq: 0,
+                output_eof: false,
+            },
+        );
+        (key, rx)
+    };
+
+    let (bad_seq_key, _bad_seq_rx) = make_byte_stream("bad-seq");
+    let (bad_bytes_key, _bad_bytes_rx) = make_byte_stream("bad-bytes");
+    let (sibling_key, sibling_rx) = make_byte_stream("sibling");
+
+    let msg_key = StreamKey::new("bad-msg", remote.clone(), local.clone());
+    let msg_token = StreamToken::new(msg_key.clone());
+    streams.insert(
+        msg_key.clone(),
+        ActiveStream::message(&msg_token, Box::new(NoopMessageSession)),
+    );
+
+    // 1. Out-of-order sequence cancels only `bad-seq` and returns Ok(()).
+    dispatch_stream(
+        remote.clone(),
+        local.clone(),
+        StreamPacket::Data {
+            id: "bad-seq".into(),
+            seq: 2,
+            message: None,
+            bytes: Some(vec![1]),
+        },
+        &mut streams,
+        &events,
+        &context,
+        None,
+    )
+    .unwrap();
+    assert!(!streams.contains_key(&bad_seq_key));
+    let cancel_seq = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(matches!(
+        cancel_seq,
+        EndpointEvent::Outbound(Envelope {
+            packet: Packet::Stream(StreamPacket::Cancel { id, error: Some(_) }),
+            ..
+        }) if id == "bad-seq"
+    ));
+
+    // 2. Byte stream DATA missing `bytes` cancels only `bad-bytes` and returns Ok(()).
+    dispatch_stream(
+        remote.clone(),
+        local.clone(),
+        StreamPacket::Data {
+            id: "bad-bytes".into(),
+            seq: 1,
+            message: None,
+            bytes: None,
+        },
+        &mut streams,
+        &events,
+        &context,
+        None,
+    )
+    .unwrap();
+    assert!(!streams.contains_key(&bad_bytes_key));
+    let cancel_bytes = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(matches!(
+        cancel_bytes,
+        EndpointEvent::Outbound(Envelope {
+            packet: Packet::Stream(StreamPacket::Cancel { id, error: Some(_) }),
+            ..
+        }) if id == "bad-bytes"
+    ));
+
+    // 3. Message stream DATA missing `message` cancels only `bad-msg` and returns Ok(()).
+    dispatch_stream(
+        remote.clone(),
+        local.clone(),
+        StreamPacket::Data {
+            id: "bad-msg".into(),
+            seq: 1,
+            message: None,
+            bytes: Some(vec![1]),
+        },
+        &mut streams,
+        &events,
+        &context,
+        None,
+    )
+    .unwrap();
+    assert!(!streams.contains_key(&msg_key));
+    let cancel_msg = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(matches!(
+        cancel_msg,
+        EndpointEvent::Outbound(Envelope {
+            packet: Packet::Stream(StreamPacket::Cancel { id, error: Some(_) }),
+            ..
+        }) if id == "bad-msg"
+    ));
+
+    // 4. Sibling stream remains healthy and accepts valid DATA.
+    assert!(streams.contains_key(&sibling_key));
+    dispatch_stream(
+        remote,
+        local,
+        StreamPacket::Data {
+            id: "sibling".into(),
+            seq: 1,
+            message: None,
+            bytes: Some(b"ok".to_vec()),
+        },
+        &mut streams,
+        &events,
+        &context,
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        sibling_rx.try_recv(),
+        Ok(StreamInputCommand::Data(bytes)) if bytes == b"ok"
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_stream_sequence_keeps_serve_link_alive_for_subsequent_rpc() {
+    use std::os::unix::net::UnixStream;
+
+    let root = crate::testing::temp_dir();
+    let context = context(root.path());
+    let (mut peer, socket) = UnixStream::pair().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let input = socket.try_clone().unwrap();
+    let serving = thread::spawn(move || serve(input, socket, context));
+
+    let mut wire = encode_frame(&Frame::Open {
+        stream_id: 1,
+        service: ENVELOPE_SERVICE.into(),
+        metadata: Vec::new(),
+        receive_window: 1024 * 1024,
+    })
+    .unwrap();
+    for packet in [
+        Packet::Stream(StreamPacket::Open {
+            id: "bad-seq".into(),
+            name: "receive.write".into(),
+            message: Some(serde_json::json!({
+                "receiveId": uuid::Uuid::new_v4().to_string(),
+                "offsetBytes": 0
+            })),
+        }),
+        Packet::Stream(StreamPacket::Data {
+            id: "bad-seq".into(),
+            seq: 99,
+            message: None,
+            bytes: Some(vec![1, 2, 3]),
+        }),
+    ] {
+        let envelope = Envelope {
+            source: Address {
+                host: "endpoint-fixture".into(),
+                port: "artifact".into(),
+            },
+            dest: address("artifact"),
+            packet,
+        };
+        wire.extend(
+            encode_frame(&Frame::Data {
+                stream_id: 1,
+                data: encode_envelope(&envelope).unwrap(),
+            })
+            .unwrap(),
+        );
+    }
+    peer.write_all(&wire).unwrap();
+
+    let mut frame_decoder = FrameDecoder::default();
+    let mut envelope_decoder = EnvelopeDecoder::default();
+    let mut buffer = [0u8; 4096];
+    let mut cancelled = false;
+    while !cancelled {
+        let read = peer.read(&mut buffer).unwrap();
+        assert!(read > 0, "invalid stream sequence must not close shared link");
+        for frame in frame_decoder.push(&buffer[..read]).unwrap() {
+            if let Frame::Data { data, .. } = frame {
+                for envelope in envelope_decoder.push(&data).unwrap() {
+                    if matches!(
+                        envelope.packet,
+                        Packet::Stream(StreamPacket::Cancel { id, .. }) if id == "bad-seq"
+                    ) {
+                        cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let sibling_rpc = Envelope {
+        source: Address {
+            host: "endpoint-fixture".into(),
+            port: "transport".into(),
+        },
+        dest: address("transport"),
+        packet: Packet::Rpc(RpcPacket::Request {
+            id: "after-bad-seq".into(),
+            method: "transport.peer.promote".into(),
+            message: None,
+        }),
+    };
+    peer.write_all(
+        &encode_frame(&Frame::Data {
+            stream_id: 1,
+            data: encode_envelope(&sibling_rpc).unwrap(),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let mut replied = false;
+    while !replied {
+        let read = peer.read(&mut buffer).unwrap();
+        assert!(read > 0, "shared link must stay alive for subsequent RPCs");
+        for frame in frame_decoder.push(&buffer[..read]).unwrap() {
+            if let Frame::Data { data, .. } = frame {
+                for envelope in envelope_decoder.push(&data).unwrap() {
+                    if matches!(
+                        envelope.packet,
+                        Packet::Rpc(RpcPacket::Reply { id, .. }) if id == "after-bad-seq"
+                    ) {
+                        replied = true;
+                    }
+                }
+            }
+        }
+    }
+
+    peer.shutdown(Shutdown::Both).unwrap();
+    assert!(serving.join().unwrap().is_ok());
+}

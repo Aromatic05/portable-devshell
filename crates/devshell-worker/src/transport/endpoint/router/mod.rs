@@ -3,7 +3,7 @@ mod link;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 const PENDING_DIAL_TTL: Duration = Duration::from_secs(30);
 const MAX_PENDING_DIALS: usize = 16;
+const MAX_REVOKED_GRANTS: usize = 1000;
 
 use serde_json::Value;
 use uuid::Uuid;
@@ -57,6 +58,7 @@ struct RouterState {
     peers: HashMap<String, PeerSlot>,
     pending_grants: HashMap<String, Arc<dyn Fn() + Send + Sync>>,
     revoked_grants: HashSet<String>,
+    revoked_grant_order: VecDeque<String>,
 }
 
 struct PendingDialTable {
@@ -90,6 +92,7 @@ pub struct EndpointRouter {
     local_host: String,
     management_host: String,
     secure: Mutex<SecurePeer>,
+    secure_waker: Mutex<Option<(u64, Arc<dyn Fn() + Send + Sync>)>>,
     next_link_id: AtomicU64,
     state: Mutex<RouterState>,
     pending_dials: Arc<(Mutex<PendingDialTable>, Condvar)>,
@@ -263,6 +266,7 @@ impl EndpointRouter {
         let management_host = local_host.strip_suffix("-worker").unwrap_or(&local_host).to_string();
         Self {
             secure: Mutex::new(SecurePeer::new(local_host.clone())),
+            secure_waker: Mutex::new(None),
             local_host,
             management_host,
             next_link_id: AtomicU64::new(1),
@@ -271,6 +275,7 @@ impl EndpointRouter {
                 peers: HashMap::new(),
                 pending_grants: HashMap::new(),
                 revoked_grants: HashSet::new(),
+                revoked_grant_order: VecDeque::new(),
             }),
             pending_dials: Arc::new((
                 Mutex::new(PendingDialTable {
@@ -290,18 +295,49 @@ impl EndpointRouter {
         &self.local_host
     }
 
+    pub(super) fn set_secure_waker(&self, link_id: u64, waker: Arc<dyn Fn() + Send + Sync>) {
+        let mut guard = self.secure_waker.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some((link_id, waker));
+    }
+
+    pub(super) fn clear_secure_waker(&self, link_id: u64) {
+        let mut guard = self.secure_waker.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|(id, _)| *id == link_id) {
+            *guard = None;
+        }
+    }
+
+    fn wake_secure(&self) {
+        let waker = self
+            .secure_waker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|(_, waker)| Arc::clone(waker));
+        if let Some(waker) = waker {
+            waker();
+        }
+    }
+
     pub(super) fn configure_trust(&self, key: &str) -> Result<String, String> {
-        let mut secure = self.secure.lock().map_err(|_| "Secure peer state poisoned.")?;
-        secure.set_authority(key)?;
-        Ok(secure.public_key())
+        let public_key = {
+            let mut secure = self.secure.lock().map_err(|_| "Secure peer state poisoned.")?;
+            secure.set_authority(key)?;
+            secure.public_key()
+        };
+        self.wake_secure();
+        Ok(public_key)
     }
 
     pub(super) fn install_credential(&self, token: &str) -> Result<(), String> {
-        self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.install(token)
+        self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.install(token)?;
+        self.wake_secure();
+        Ok(())
     }
 
     pub(super) fn revoke_credential(&self, grant_id: &str, expires_at: Option<u64>) -> Result<(), String> {
         self.secure.lock().map_err(|_| "Secure peer state poisoned.")?.revoke(grant_id, expires_at);
+        self.wake_secure();
         Ok(())
     }
 
@@ -331,13 +367,21 @@ impl EndpointRouter {
             },
             _ => None,
         };
-        let mut secure = self.secure.lock().map_err(|_| "Secure peer state poisoned.")?;
-        let (inner, credential) = secure.open(envelope)?;
-        let ack = match init_sid {
-            Some(sid) => secure.seal_ack(&sid).ok().flatten(),
-            None => None,
+        let (result, expiry_changed) = {
+            let mut secure = self.secure.lock().map_err(|_| "Secure peer state poisoned.")?;
+            let prev_expiry = secure.next_expiry();
+            let (inner, credential) = secure.open(envelope)?;
+            let ack = match init_sid.as_deref() {
+                Some(sid) => secure.seal_ack(sid).ok().flatten(),
+                None => None,
+            };
+            let next_expiry = secure.next_expiry();
+            ((inner, ack, credential), prev_expiry != next_expiry)
         };
-        Ok((inner, ack, credential))
+        if expiry_changed || init_sid.is_some() {
+            self.wake_secure();
+        }
+        Ok(result)
     }
 
     pub(super) fn next_secure_poll(&self) -> Option<Duration> {
@@ -649,10 +693,14 @@ impl EndpointRouter {
     pub fn revoke_by_grant_id(&self, grant_id: &str) -> bool {
         let (pending_close, removed) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.revoked_grants.len() > 1000 {
-                state.revoked_grants.clear();
+            if state.revoked_grants.insert(grant_id.to_string()) {
+                state.revoked_grant_order.push_back(grant_id.to_string());
+                while state.revoked_grant_order.len() > MAX_REVOKED_GRANTS {
+                    if let Some(oldest) = state.revoked_grant_order.pop_front() {
+                        state.revoked_grants.remove(&oldest);
+                    }
+                }
             }
-            state.revoked_grants.insert(grant_id.to_string());
             let pending_close = state.pending_grants.remove(grant_id);
             let host = state
                 .peers
@@ -675,9 +723,13 @@ impl EndpointRouter {
     }
 
     fn is_link_active(&self, link_id: u64) -> bool {
+        let now = now_epoch_ms();
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.gateway.as_ref().is_some_and(|slot| slot.id == link_id)
-            || state.peers.values().any(|slot| slot.link.id == link_id)
+            || state
+                .peers
+                .values()
+                .any(|slot| slot.link.id == link_id && !slot.scope.is_expired(now))
     }
 
     fn fail_link_dependents(&self, link_id: u64, reason: &str) {
@@ -853,29 +905,50 @@ impl EndpointRouter {
                 false
             }
         }, None) {
-            Ok(pair) => pair,
+            Ok((target, Some(link))) => (target, link),
+            Ok((RouteTarget::Local, None)) => {
+                let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
+                guard.remove(&id);
+                return Err(format!(
+                    "Cannot send outbound peer RPC to local host {dest_host}."
+                ));
+            }
+            Ok((_, None)) => {
+                let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
+                guard.remove(&id);
+                return Err(format!("No route for {dest_host}:{dest_port}."));
+            }
             Err(err) => {
                 let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());
                 guard.remove(&id);
                 return Err(err);
             }
         };
-        if let Some((link_id, _)) = sent_link {
-            // A link can retire between route selection and registration.
-            // Recheck after enqueue so teardown cannot strand a pending call.
-            if !self.is_link_active(link_id) {
-                self.fail_link_dependents(link_id, "Transport link closed.");
-            }
+        let (link_id, _) = sent_link;
+        // A link can retire between route selection and registration.
+        // Recheck after enqueue so teardown cannot strand a pending call.
+        if !self.is_link_active(link_id) {
+            self.fail_link_dependents(link_id, "Transport link closed.");
         }
 
         let result = match reply_rx.recv_timeout(timeout) {
             Ok(reply) => reply,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
-                "RPC {method} to {dest_host}:{dest_port} timed out."
-            )),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(format!(
-                "RPC {method} to {dest_host}:{dest_port} closed before reply."
-            )),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(mut secure) = self.secure.lock() {
+                    secure.forget_rpc(&id, dest_host, dest_port);
+                }
+                Err(format!(
+                    "RPC {method} to {dest_host}:{dest_port} timed out."
+                ))
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                if let Ok(mut secure) = self.secure.lock() {
+                    secure.forget_rpc(&id, dest_host, dest_port);
+                }
+                Err(format!(
+                    "RPC {method} to {dest_host}:{dest_port} closed before reply."
+                ))
+            }
         };
         {
             let mut guard = self.pending_rpc.lock().unwrap_or_else(|e| e.into_inner());

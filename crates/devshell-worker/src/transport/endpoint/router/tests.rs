@@ -853,3 +853,85 @@ fn peer_accept_offer_synchronously_rejects_expired_wrong_host_and_revoked_grants
         }),
     }));
 }
+
+#[test]
+fn revoked_grants_use_fifo_eviction_preserving_recent_revocations() {
+    let router = EndpointRouter::new("alpha-worker");
+
+    for index in 0..1005 {
+        router.revoke_by_grant_id(&format!("grant-{index}"));
+    }
+    // Re-revoking an already-revoked grant must not cause extra FIFO evictions.
+    router.revoke_by_grant_id("grant-1004");
+
+    for index in 0..5 {
+        assert!(
+            !router.is_grant_revoked(&format!("grant-{index}")),
+            "oldest grant-{index} should have been evicted by FIFO cap"
+        );
+    }
+    for index in 5..1005 {
+        assert!(
+            router.is_grant_revoked(&format!("grant-{index}")),
+            "recent grant-{index} must remain revoked"
+        );
+    }
+}
+
+#[test]
+fn is_link_active_returns_false_for_expired_peer_slot() {
+    let router = EndpointRouter::new("alpha-worker");
+    let (expired_tx, _expired_rx) = mpsc::channel();
+    let expired_link_id = router
+        .register_peer(
+            PeerScope {
+                grant_id: "g-expired".to_string(),
+                peer_host: "expired-worker".to_string(),
+                expires_at: 1,
+            },
+            expired_tx,
+            Arc::new(|| {}),
+        )
+        .expect("register expired peer");
+    assert!(
+        !router.is_link_active(expired_link_id),
+        "expired peer link must not report active"
+    );
+
+    let (active_tx, _active_rx) = mpsc::channel();
+    let active_link_id = router
+        .register_peer(
+            PeerScope {
+                grant_id: "g-active".to_string(),
+                peer_host: "active-worker".to_string(),
+                expires_at: now_epoch_ms() + 60_000,
+            },
+            active_tx,
+            Arc::new(|| {}),
+        )
+        .expect("register active peer");
+    assert!(router.is_link_active(active_link_id));
+}
+
+#[test]
+fn call_rpc_to_local_host_fails_fast_instead_of_timing_out() {
+    let router = EndpointRouter::new("alpha-worker");
+    let started = std::time::Instant::now();
+    let err = router
+        .call_rpc(
+            "alpha-worker",
+            "artifact",
+            "artifact.list",
+            None,
+            Duration::from_secs(5),
+        )
+        .expect_err("call_rpc to local host must be rejected");
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "local call_rpc should fail fast rather than waiting for timeout"
+    );
+    assert!(
+        err.contains("local host"),
+        "unexpected error message: {err}"
+    );
+}

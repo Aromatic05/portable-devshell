@@ -299,6 +299,7 @@ fn route_peer_rpc(
                 );
             };
             let pending_close = handle.sender();
+            let timeout_close = pending_close.clone();
             if let Err(err) = context.peer_router.begin_pending_grant(
                 &scope.grant_id,
                 Arc::new(move || pending_close.close()),
@@ -344,13 +345,17 @@ fn route_peer_rpc(
                     id,
                     WorkerRpcError::new("peer.handshakeFailed", err),
                 ),
-                Err(_) => RpcResponse::failure(
-                    id,
-                    WorkerRpcError::new(
-                        "peer.handshakeTimeout",
-                        "Direct peer handshake timed out before activation.",
-                    ),
-                ),
+                Err(_) => {
+                    timeout_close.close();
+                    context.peer_router.revoke_by_grant_id(&scope.grant_id);
+                    RpcResponse::failure(
+                        id,
+                        WorkerRpcError::new(
+                            "peer.handshakeTimeout",
+                            "Direct peer handshake timed out before activation.",
+                        ),
+                    )
+                }
             }
         }
         "peer.call" => {

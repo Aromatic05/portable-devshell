@@ -26,7 +26,11 @@ pub fn handler(active_calls: Arc<ActiveToolCallRegistry>) -> Arc<dyn ControlHand
                 "rpcRequestId and ctxId must be non-empty.",
             ));
         }
-        let cancelled = active_calls.cancel(&params.ctx_id, &params.rpc_request_id)?;
+        let cancelled = active_calls.cancel(
+            &params.ctx_id,
+            &params.rpc_request_id,
+            request.owner.as_ref(),
+        )?;
         Ok(serde_json::json!({
             "cancelled": cancelled,
             "reason": params.reason,

@@ -38,6 +38,7 @@ pub fn serve_direct_peer_channel(
     let scope = match grant.scope_for(router.local_host()) {
         Ok(scope) => scope,
         Err(err) => {
+            router.clear_pending_grant(&grant.grant_id);
             handle.sender().close();
             if let Some(tx) = ready_signal {
                 let _ = tx.send(Err(err.clone()));
@@ -47,6 +48,7 @@ pub fn serve_direct_peer_channel(
     };
     let sender = handle.sender();
     if scope.is_expired(now_epoch_ms()) {
+        router.clear_pending_grant(&scope.grant_id);
         sender.close();
         let err = format!("Peer grant {} has expired.", scope.grant_id);
         if let Some(tx) = ready_signal {
@@ -148,6 +150,9 @@ pub fn serve_direct_peer_channel(
     let mut streams: ActiveStreams = HashMap::new();
     let run_result = (|| -> Result<(), String> {
         for envelope in trailing_envelopes {
+            if scope.is_expired(now_epoch_ms()) {
+                return Ok(());
+            }
             handle_inbound_peer_envelope(
                 &router,
                 &context,
@@ -160,6 +165,9 @@ pub fn serve_direct_peer_channel(
             )?;
         }
         loop {
+            if scope.is_expired(now_epoch_ms()) {
+                break;
+            }
             while let Ok(env) = outbound_rx.try_recv() {
                 link.queue_envelope(&env)?;
             }
@@ -169,10 +177,20 @@ pub fn serve_direct_peer_channel(
             poll_ready_streams(&mut streams, &mut link.pending_out, &context)?;
             link.flush_outbound()?;
 
+            if scope.is_expired(now_epoch_ms()) {
+                break;
+            }
+
             match handle.rx.recv_timeout(LINK_POLL_INTERVAL) {
                 Ok(DirectChannelEvent::Data(bytes)) => {
+                    if scope.is_expired(now_epoch_ms()) {
+                        break;
+                    }
                     let envelopes = link.feed_bytes(&bytes)?;
                     for envelope in envelopes {
+                        if scope.is_expired(now_epoch_ms()) {
+                            return Ok(());
+                        }
                         handle_inbound_peer_envelope(
                             &router,
                             &context,

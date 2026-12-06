@@ -410,8 +410,20 @@ impl ActiveStream {
         mut service: ByteService,
         events: Sender<EndpointEvent>,
     ) -> Result<Self, EndpointError> {
-        let input = service.take_input()?;
-        let output = service.take_output()?;
+        let input = match service.take_input() {
+            Ok(input) => input,
+            Err(error) => {
+                service.reset();
+                return Err(error);
+            }
+        };
+        let output = match service.take_output() {
+            Ok(output) => output,
+            Err(error) => {
+                service.reset();
+                return Err(error);
+            }
+        };
         let (input_tx, input_rx) = mpsc::channel();
         let token = StreamToken::new(StreamKey::new(id, dest.clone(), source.clone()));
         spawn_stream_input(token.clone(), input, input_rx, events.clone());
@@ -522,8 +534,28 @@ pub(super) fn dispatch_stream(
                     return Ok(());
                 }
             };
-            let active = ActiveStream::open(&id, dest, source, service, events.clone())
-                .map_err(|error| error.to_string())?;
+            let active = match ActiveStream::open(
+                &id,
+                dest.clone(),
+                source.clone(),
+                service,
+                events.clone(),
+            ) {
+                Ok(active) => active,
+                Err(error) => {
+                    events
+                        .send(EndpointEvent::Outbound(Envelope {
+                            source: dest,
+                            dest: source,
+                            packet: Packet::Stream(StreamPacket::Cancel {
+                                id,
+                                error: Some(error.into_stream_error()),
+                            }),
+                        }))
+                        .map_err(|error| error.to_string())?;
+                    return Ok(());
+                }
+            };
             streams.insert(key, active);
         }
         StreamPacket::Data {
@@ -538,24 +570,47 @@ pub(super) fn dispatch_stream(
             let Some(active) = streams.get_mut(&key) else {
                 return Ok(());
             };
-            if seq != active.recv_seq + 1 {
-                return Err(format!("Stream {} sequence is invalid.", key.id));
+            let protocol_error = if seq != active.recv_seq + 1 {
+                Some(format!("Stream {} sequence is invalid.", key.id))
+            } else if matches!(&active.service, ByteService::Message(_)) && message.is_none() {
+                Some("Stream message packet is missing payload.".to_string())
+            } else if !matches!(&active.service, ByteService::Message(_)) && bytes.is_none() {
+                Some("Stream byte packet is invalid.".to_string())
+            } else {
+                None
+            };
+            if let Some(reason) = protocol_error {
+                if let Some(active) = streams.remove(&key) {
+                    let cancel = stream_envelope(
+                        &active,
+                        StreamPacket::Cancel {
+                            id: key.id,
+                            error: Some(EndpointError::from(reason).into_stream_error()),
+                        },
+                    );
+                    drop(active);
+                    events
+                        .send(EndpointEvent::Outbound(cancel))
+                        .map_err(|error| error.to_string())?;
+                }
+                return Ok(());
             }
             active.recv_seq = seq;
             if let ByteService::Message(session) = &mut active.service {
-                let value = message
-                    .ok_or_else(|| "Stream message packet is missing payload.".to_string())?;
-                session.on_message(value);
+                if let Some(value) = message {
+                    session.on_message(value);
+                }
                 return Ok(());
             }
-            let bytes = bytes.ok_or_else(|| "Stream byte packet is invalid.".to_string())?;
-            if let Err(error) = active.input.send(StreamInputCommand::Data(bytes)) {
-                events
-                    .send(EndpointEvent::StreamFailed {
-                        id: StreamToken { key: key.clone(), generation: Arc::clone(&active.generation) },
-                        error: EndpointError::from(error.to_string()),
-                    })
-                    .map_err(|error| error.to_string())?;
+            if let Some(bytes) = bytes {
+                if let Err(error) = active.input.send(StreamInputCommand::Data(bytes)) {
+                    events
+                        .send(EndpointEvent::StreamFailed {
+                            id: StreamToken { key: key.clone(), generation: Arc::clone(&active.generation) },
+                            error: EndpointError::from(error.to_string()),
+                        })
+                        .map_err(|error| error.to_string())?;
+                }
             }
         }
         StreamPacket::Fin { id } => {

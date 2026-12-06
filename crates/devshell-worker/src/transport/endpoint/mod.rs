@@ -149,6 +149,7 @@ enum EndpointEvent {
     ChannelClosed,
     ChannelFailed(String),
     WakeNotifications,
+    WakeSecure,
     Outbound(Envelope),
     StreamOpened {
         id: StreamToken,
@@ -330,6 +331,7 @@ where
     }
     impl Drop for GatewayGuard {
         fn drop(&mut self) {
+            self.router.clear_secure_waker(self.link_id);
             self.router.clear_gateway(self.link_id);
         }
     }
@@ -343,6 +345,17 @@ where
         }
     });
     let gw_link_id = context.peer_router.set_gateway(gw_out_tx, Arc::new(|| {}));
+    let secure_wake_pending = Arc::new(AtomicBool::new(false));
+    let secure_wake_flag = Arc::clone(&secure_wake_pending);
+    let secure_wake_tx = events_tx.clone();
+    context.peer_router.set_secure_waker(
+        gw_link_id,
+        Arc::new(move || {
+            if !secure_wake_flag.swap(true, Ordering::AcqRel) {
+                let _ = secure_wake_tx.send(EndpointEvent::WakeSecure);
+            }
+        }),
+    );
     let _gateway_guard = GatewayGuard {
         router: Arc::clone(&context.peer_router),
         link_id: gw_link_id,
@@ -376,7 +389,7 @@ where
                 }
                 EndpointEvent::ChannelClosed => return Ok(()),
                 EndpointEvent::ChannelFailed(error) => return Err(error),
-                EndpointEvent::WakeNotifications => {}
+                EndpointEvent::WakeNotifications | EndpointEvent::WakeSecure => {}
                 event => handle_endpoint_event(
                     event,
                     &mut state.streams,
@@ -387,6 +400,7 @@ where
             }
         }
 
+        secure_wake_pending.store(false, Ordering::Release);
         state.poll_ready_streams()?;
         state.drain_and_flush(&wake_pending, &mut output)?;
     }
@@ -452,8 +466,21 @@ fn dispatch_inbound(
                 }
             }
             let fresh = key.as_ref().is_some_and(|key| !streams.contains_key(key));
-            dispatch_stream(source, dest, packet, streams, events, context,
-                credential.as_ref().and_then(|c| c.metadata.as_ref()))?;
+            let is_secure = credential.is_some();
+            if let Err(error) = dispatch_stream(
+                source,
+                dest,
+                packet,
+                streams,
+                events,
+                context,
+                credential.as_ref().and_then(|c| c.metadata.as_ref()),
+            ) {
+                if !is_secure {
+                    return Err(error);
+                }
+                return Ok(());
+            }
             if fresh {
                 if let Some(active) = key.as_ref().and_then(|key| streams.get_mut(key)) {
                     active.credential_id = credential.map(|c| c.id);
@@ -548,8 +575,11 @@ fn handle_endpoint_event(
                 }
             }
         }
-        EndpointEvent::ChannelData(_) | EndpointEvent::ChannelClosed |
-        EndpointEvent::ChannelFailed(_) | EndpointEvent::WakeNotifications => {}
+        EndpointEvent::ChannelData(_)
+        | EndpointEvent::ChannelClosed
+        | EndpointEvent::ChannelFailed(_)
+        | EndpointEvent::WakeNotifications
+        | EndpointEvent::WakeSecure => {}
     }
     Ok(())
 }
