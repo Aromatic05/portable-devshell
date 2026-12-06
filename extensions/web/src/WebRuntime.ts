@@ -535,24 +535,7 @@ export class WebRuntime {
         defaultBrowserFallback: boolean;
         searxngUrl?: string;
     }> {
-        const config = this.context.config;
-        const allowPrivateHostsRaw = await config?.get("allowPrivateHosts").catch(() => undefined);
-        const ttlRaw = await config?.get("artifactTtlSeconds").catch(() => undefined);
-        const fallbackRaw = await config?.get("defaultBrowserFallback").catch(() => undefined);
-        const searxngRaw = await config?.get("searxngUrl").catch(() => undefined);
-        return {
-            allowPrivateHosts: Array.isArray(allowPrivateHostsRaw)
-                ? allowPrivateHostsRaw.filter((entry): entry is string => typeof entry === "string")
-                : [],
-            artifactTtlSeconds:
-                typeof ttlRaw === "number" && Number.isSafeInteger(ttlRaw) && ttlRaw >= 60
-                    ? ttlRaw
-                    : 3600,
-            defaultBrowserFallback: fallbackRaw !== false,
-            ...(typeof searxngRaw === "string" && searxngRaw.trim().length > 0
-                ? { searxngUrl: searxngRaw.trim() }
-                : {}),
-        };
+        return await this.store.settings();
     }
 
     async #probe(

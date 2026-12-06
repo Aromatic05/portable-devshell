@@ -18,34 +18,6 @@
     "optionalExtensionDependencies": {
         "browser": "^0.1.0"
     },
-    "config": {
-        "default": {
-            "allowPrivateHosts": [],
-            "artifactTtlSeconds": 3600,
-            "defaultBrowserFallback": true
-        },
-        "schema": {
-            "type": "object",
-            "properties": {
-                "allowPrivateHosts": {
-                    "type": "array",
-                    "items": { "type": "string" }
-                },
-                "artifactTtlSeconds": {
-                    "type": "integer",
-                    "minimum": 60,
-                    "maximum": 86400
-                },
-                "defaultBrowserFallback": {
-                    "type": "boolean"
-                },
-                "searxngUrl": {
-                    "type": "string"
-                }
-            },
-            "additionalProperties": false
-        }
-    },
     "secrets": {
         "slots": [
             {

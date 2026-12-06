@@ -16,7 +16,7 @@
         "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -b && node scripts/package.mjs",
         "prepare-runtime": "node scripts/prepare-runtime.mjs",
         "typecheck": "tsc --noEmit -p ../../tsconfig.typecheck.json",
-        "test": "node --import tsx --test test/*.test.ts",
+        "test": "node --import tsx --test test/*.test.ts test/*.test.mjs",
         "package-product": "pnpm build && node scripts/package-product.mjs"
     }
 }

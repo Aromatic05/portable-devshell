@@ -156,7 +156,7 @@ export class Browser {
                 Promise.resolve(page.url()),
                 page.title().catch(() => ""),
                 page.content(),
-                page.evaluate(() => document.body?.innerText ?? "").catch(() => ""),
+                page.evaluate(() => globalThis.document?.body?.innerText ?? "").catch(() => ""),
             ]);
             const status = response?.status() ?? 200;
             return { finalUrl, title, html, text, status };

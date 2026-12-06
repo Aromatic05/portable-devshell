@@ -18,6 +18,7 @@ export const WEB_USAGE = [
     "  runtime install <instance> <runtime-directory>",
     "  runtime list",
     "  runtime use <instance> <generation>",
+    "  config list | config set <allowPrivateHosts|artifactTtlSeconds|defaultBrowserFallback|searxngUrl> <json-or-string>",
     "  cache clear",
     "Search and fetch materialize real read-only directory Artifacts on the target Worker.",
 ].join("\n");
@@ -247,6 +248,40 @@ export async function executeWebNativeCommand(
         );
     }
 
+    if (args[0] === "config") {
+        if (args[1] === "list" && args.length === 2) {
+            return {
+                kind: "json",
+                value: (await web.store.settings()) as unknown as ExtensionJsonValue,
+            };
+        }
+        if (args[1] === "set" && args.length === 4) {
+            const key = args[2]!;
+            const raw = args[3]!;
+            let parsed: unknown = raw;
+            if (key === "allowPrivateHosts") {
+                parsed = raw.trim().startsWith("[")
+                    ? JSON.parse(raw)
+                    : raw
+                          .split(",")
+                          .map((item) => item.trim())
+                          .filter(Boolean);
+            } else if (key === "artifactTtlSeconds") {
+                parsed = Number(raw);
+            } else if (key === "defaultBrowserFallback") {
+                parsed = raw === "true";
+            }
+            return {
+                kind: "json",
+                value: (await web.store.setSetting(
+                    key,
+                    parsed,
+                )) as unknown as ExtensionJsonValue,
+            };
+        }
+        throw new Error("Usage: devshell web config <list | set <key> <value>>");
+    }
+
     const { argv, instance } = parseLeadingInstance(args);
     if (isHelp(argv)) return { kind: "text", text: WEB_USAGE };
 
@@ -276,8 +311,8 @@ export async function executeWebModelCommand(
     if (isHelp(args)) return { kind: "text", text: WEB_USAGE };
     const { argv, instance } = parseLeadingInstance(args, invocation.instance);
     if (isHelp(argv)) return { kind: "text", text: WEB_USAGE };
-    if (argv[0] === "runtime" || argv[0] === "cache") {
-        throw new Error("Web runtime and cache management require the local Control owner.");
+    if (argv[0] === "runtime" || argv[0] === "cache" || argv[0] === "config") {
+        throw new Error("Web runtime, config, and cache management require the local Control owner.");
     }
     return await executeWebOperation(web, argv, {
         ...(invocation.ctxId === undefined ? {} : { ctxId: invocation.ctxId }),
