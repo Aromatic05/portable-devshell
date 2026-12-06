@@ -110,9 +110,21 @@ export interface PeerDiscoveryInfo {
     readonly peerDirect: boolean;
 }
 
+export interface PeerDiscoveryCaller {
+    readonly host?: Host;
+    readonly isLocalAdmin?: boolean;
+}
+
+export type PeerVisibilityEvaluator = (input: {
+    readonly caller?: PeerNodeEntry;
+    readonly target: PeerNodeEntry;
+    readonly isLocalAdmin: boolean;
+}) => boolean;
+
 export interface PeerCoordinatorOptions {
     readonly defaultTtlMs?: number;
     readonly policy?: PeerPolicyEvaluator;
+    readonly canDiscover?: PeerVisibilityEvaluator;
     readonly onAudit?: (event: PeerAuditEvent) => void;
     readonly now?: () => number;
 }
@@ -160,6 +172,18 @@ export function defaultPeerPolicy(input: {
     };
 }
 
+export function defaultPeerVisibility(input: {
+    readonly caller?: PeerNodeEntry;
+    readonly target: PeerNodeEntry;
+    readonly isLocalAdmin: boolean;
+}): boolean {
+    if (input.isLocalAdmin) return true;
+    if (input.caller !== undefined && input.caller.host === input.target.host) {
+        return true;
+    }
+    return input.target.kind === "worker";
+}
+
 type GrantRecord =
     | { readonly status: "pending"; readonly grant: PeerGrant }
     | { readonly status: "active"; readonly grant: PeerGrant };
@@ -180,12 +204,14 @@ export class PeerCoordinator {
     readonly #audit: PeerAuditEvent[] = [];
     readonly #defaultTtlMs: number;
     readonly #policy: PeerPolicyEvaluator;
+    readonly #canDiscover: PeerVisibilityEvaluator;
     readonly #onAudit?: (event: PeerAuditEvent) => void;
     readonly #now: () => number;
 
     constructor(options: PeerCoordinatorOptions = {}) {
         this.#defaultTtlMs = options.defaultTtlMs ?? DEFAULT_GRANT_TTL_MS;
         this.#policy = options.policy ?? defaultPeerPolicy;
+        this.#canDiscover = options.canDiscover ?? defaultPeerVisibility;
         this.#onAudit = options.onAudit;
         this.#now = options.now ?? (() => Date.now());
     }
@@ -248,9 +274,9 @@ export class PeerCoordinator {
         return this.#nodes.get(host);
     }
 
-    discover(targetHost: Host): PeerDiscoveryInfo {
+    discover(targetHost: Host, caller?: PeerDiscoveryCaller): PeerDiscoveryInfo {
         const node = this.#nodes.get(targetHost);
-        if (node === undefined) {
+        if (node === undefined || !this.#isVisibleTo(node, caller)) {
             return { host: targetHost, online: false, peerDirect: false };
         }
         const online = node.isOnline === undefined ? true : node.isOnline();
@@ -266,8 +292,21 @@ export class PeerCoordinator {
         };
     }
 
-    listNodes(): readonly PeerDiscoveryInfo[] {
-        return [...this.#nodes.values()].map((node) => this.discover(node.host));
+    listNodes(caller?: PeerDiscoveryCaller): readonly PeerDiscoveryInfo[] {
+        return [...this.#nodes.values()]
+            .filter((node) => this.#isVisibleTo(node, caller))
+            .map((node) => this.discover(node.host));
+    }
+
+    #isVisibleTo(target: PeerNodeEntry, caller?: PeerDiscoveryCaller): boolean {
+        if (caller === undefined) return true;
+        const callerNode =
+            caller.host === undefined ? undefined : this.#nodes.get(caller.host);
+        return this.#canDiscover({
+            caller: callerNode,
+            target,
+            isLocalAdmin: caller.isLocalAdmin === true,
+        });
     }
 
     activeGrants(host?: Host): readonly PeerGrant[] {

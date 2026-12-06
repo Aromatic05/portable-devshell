@@ -32,10 +32,15 @@ import type {
     InstanceEditorCoordinator,
     ReverseCredentials,
 } from "../instance/Api.js";
+import { isEntryInstanceAllowedTarget } from "../instance/Public.js";
 import { createOperationalOverviewRuntime } from "../overview/index.js";
 import { OperationalOverviewInstanceCollector } from "../overview/Public.js";
 import { ControlRouteRegistry } from "./Route.js";
-import { PeerCoordinator } from "./peer/index.js";
+import {
+    PeerCoordinator,
+    defaultPeerPolicy,
+    defaultPeerVisibility,
+} from "./peer/index.js";
 import { ControlHttpServer } from "./http/index.js";
 import type { ControlHttpLease } from "./http/Api.js";
 import type { McpControlModule } from "./mcp/Module.js";
@@ -119,7 +124,51 @@ export class ControlServer {
         this.#reverseCredentials = options.reverse.credentials;
         this.#reverseDirectHost = options.reverse.directHost;
         this.#reverseIngress = options.reverse.ingress;
-        this.#peer = new PeerCoordinator();
+        this.#peer = new PeerCoordinator({
+            policy: (input) => {
+                const base = defaultPeerPolicy(input);
+                if (!base.allowed) return base;
+                if (input.initiator.kind === "worker") {
+                    const entryInstance = input.initiator.instance;
+                    const targetInstance = input.target.instance;
+                    if (
+                        entryInstance === undefined ||
+                        targetInstance === undefined ||
+                        !isEntryInstanceAllowedTarget(
+                            options.instances,
+                            entryInstance,
+                            targetInstance,
+                        )
+                    ) {
+                        return {
+                            allowed: false,
+                            reason: `Instance ${targetInstance ?? input.target.host} is not accessible from ${entryInstance ?? input.initiator.host}.`,
+                        };
+                    }
+                }
+                return base;
+            },
+            canDiscover: (input) => {
+                if (!defaultPeerVisibility(input)) return false;
+                if (input.isLocalAdmin) return true;
+                if (input.caller?.kind === "worker") {
+                    if (input.caller.host === input.target.host) return true;
+                    const entryInstance = input.caller.instance;
+                    const targetInstance = input.target.instance;
+                    return (
+                        input.target.kind === "worker" &&
+                        entryInstance !== undefined &&
+                        targetInstance !== undefined &&
+                        isEntryInstanceAllowedTarget(
+                            options.instances,
+                            entryInstance,
+                            targetInstance,
+                        )
+                    );
+                }
+                return true;
+            },
+        });
         this.#unregisterPeerWorkers.push(
             options.instances.onAdding((instance) =>
                 this.#registerPeerWorker(instance),

@@ -15,8 +15,12 @@ import {
 } from "@portable-devshell/shared";
 import {
     createPeerRouteModule,
+    defaultPeerPolicy,
+    defaultPeerVisibility,
     PeerCoordinator,
+    type PeerAuditEvent,
 } from "../../src/server/peer/index.js";
+import { isEntryInstanceAllowedTarget } from "../../src/instance/Public.js";
 import { ControlTransportServer } from "../../src/server/transport/endpoint/Server.js";
 import type {
     ControlAcceptedChannel,
@@ -1175,5 +1179,165 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
 
         freshClient.close();
         await server.close();
+    });
+
+    it("enforces remote instance ACL on peer discovery, listing, authorization, and lease renewal", async () => {
+        const acls = new Map<string, string[]>([
+            ["alpha", ["beta"]],
+            ["beta", []],
+            ["gamma", ["*"]],
+        ]);
+        const instances = {
+            get: (name: string) => {
+                const remoteAcl = acls.get(name);
+                return remoteAcl === undefined ? undefined : { config: { remoteAcl } };
+            },
+        } as unknown as Parameters<typeof isEntryInstanceAllowedTarget>[0];
+
+        const workerAlpha = new Endpoint({ host: "alpha-worker" });
+        const workerBeta = new Endpoint({ host: "beta-worker" });
+        const workerGamma = new Endpoint({ host: "gamma-worker" });
+        const audit: PeerAuditEvent[] = [];
+        const coordinator = new PeerCoordinator({
+            onAudit: (event) => audit.push(event),
+            policy: (input) => {
+                const base = defaultPeerPolicy(input);
+                if (!base.allowed) return base;
+                if (input.initiator.kind === "worker") {
+                    if (
+                        input.initiator.instance === undefined ||
+                        input.target.instance === undefined ||
+                        !isEntryInstanceAllowedTarget(instances, input.initiator.instance, input.target.instance)
+                    ) {
+                        return {
+                            allowed: false,
+                            reason: `Instance ${input.target.instance ?? input.target.host} is not accessible from ${input.initiator.instance ?? input.initiator.host}.`,
+                        };
+                    }
+                }
+                return base;
+            },
+            canDiscover: (input) => {
+                if (!defaultPeerVisibility(input)) return false;
+                if (input.isLocalAdmin) return true;
+                if (input.caller?.kind === "worker") {
+                    if (input.caller.host === input.target.host) return true;
+                    return (
+                        input.target.kind === "worker" &&
+                        input.caller.instance !== undefined &&
+                        input.target.instance !== undefined &&
+                        isEntryInstanceAllowedTarget(instances, input.caller.instance, input.target.instance)
+                    );
+                }
+                return true;
+            },
+        });
+        for (const [host, instance, ep] of [
+            ["alpha-worker", "alpha", workerAlpha],
+            ["beta-worker", "beta", workerBeta],
+            ["gamma-worker", "gamma", workerGamma],
+        ] as const) {
+            let authKey = "";
+            coordinator.registerNode({
+                host,
+                kind: "worker",
+                instance,
+                capabilities: ["peer_direct"],
+                configureTrust: async (key) => { authKey = key; return ep.securePublicKey(); },
+                installCredential: async (credential) => ep.installPeerCredential({ authorityKey: authKey, credential }),
+                acceptOffer: async () => ({ answerSdp: "v=0\r\nanswer" }),
+            });
+        }
+        coordinator.registerNode({ host: "tui-1", kind: "tui", capabilities: ["peer_direct"] });
+        coordinator.registerNode({ host: "web-1", kind: "web", capabilities: ["peer_direct"] });
+
+        const peerMod = createPeerRouteModule(coordinator);
+        const op = (name: string) => peerMod.operations.find((o) => o.name === name)!.handle;
+        const makeCtx = (
+            sourceHost: string,
+            peer: "tui" | "cli" | "web" = "cli",
+            subject?: { readonly id: string; readonly kind: "local-owner" | "remote-client" },
+        ) => ({
+            connectionId: `conn-${sourceHost}`,
+            host: "@control",
+            peer,
+            requestId: `req-${sourceHost}`,
+            sourceHost,
+            signal: new AbortController().signal,
+            afterReply: () => undefined,
+            ...(subject === undefined ? {} : { subject }),
+        });
+
+        // Worker alpha can only discover self + beta (not gamma, not clients).
+        const alphaDiscoverBeta = (await op("discover")(
+            { id: "d1", name: "discover", payload: { targetHost: "beta-worker" } },
+            makeCtx("alpha-worker"),
+        )) as { online: boolean; peerDirect: boolean };
+        assert.equal(alphaDiscoverBeta.online, true);
+        assert.equal(alphaDiscoverBeta.peerDirect, true);
+
+        const alphaDiscoverGamma = (await op("discover")(
+            { id: "d2", name: "discover", payload: { targetHost: "gamma-worker" } },
+            makeCtx("alpha-worker"),
+        )) as { online: boolean; peerDirect: boolean; kind?: string };
+        assert.deepEqual(alphaDiscoverGamma, { host: "gamma-worker", online: false, peerDirect: false });
+
+        const alphaList = (await op("list")(
+            { id: "l1", name: "list", payload: {} },
+            makeCtx("alpha-worker"),
+        )) as { nodes: Array<{ host: string }> };
+        assert.deepEqual(alphaList.nodes.map((n) => n.host).sort(), ["alpha-worker", "beta-worker"]);
+
+        // Non-admin web client cannot enumerate sibling clients, but local-owner admin can.
+        const webList = (await op("list")(
+            { id: "l2", name: "list", payload: {} },
+            makeCtx("web-1", "web"),
+        )) as { nodes: Array<{ host: string }> };
+        assert.equal(webList.nodes.some((n) => n.host === "tui-1"), false);
+        assert.equal(webList.nodes.some((n) => n.host === "web-1"), true);
+
+        const adminList = (await op("list")(
+            { id: "l3", name: "list", payload: {} },
+            makeCtx("tui-1", "tui", { id: "local", kind: "local-owner" }),
+        )) as { nodes: Array<{ host: string }> };
+        assert.equal(adminList.nodes.some((n) => n.host === "web-1"), true);
+
+        // Unauthorized worker-to-worker offer & authorize are rejected.
+        await assert.rejects(
+            () => coordinator.exchangeOffer({
+                initiatorHost: "alpha-worker",
+                targetHost: "gamma-worker",
+                allowedPorts: ["artifact"],
+                offerSdp: "v=0\r\noffer",
+            }),
+            /not accessible from alpha/i,
+        );
+        assert.equal(audit.at(-1)?.event, "peer.grant.denied");
+
+        await assert.rejects(
+            () => coordinator.authorizeCredential({
+                initiatorHost: "alpha-worker",
+                targetHost: "gamma-worker",
+                allowedPorts: ["artifact"],
+            }),
+            /not accessible from alpha/i,
+        );
+
+        // Authorized alpha -> beta succeeds, then fails renewal when ACL is narrowed.
+        const lease = await coordinator.authorizeCredential({
+            initiatorHost: "alpha-worker",
+            targetHost: "beta-worker",
+            allowedPorts: ["artifact"],
+        });
+        acls.set("alpha", []);
+        await assert.rejects(
+            () => coordinator.renewCredential("alpha-worker", lease.grantId),
+            /no longer authorized/i,
+        );
+
+        coordinator.close();
+        workerAlpha.close();
+        workerBeta.close();
+        workerGamma.close();
     });
 });

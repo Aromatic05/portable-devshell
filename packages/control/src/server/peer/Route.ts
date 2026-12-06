@@ -51,13 +51,19 @@ export function createPeerRouteModule(
     coordinator: PeerCoordinator,
 ): ControlPortDefinition {
     return routeModule(PEER_CONTROL_PORT, {
-        discover: (request) => {
+        discover: (request, context) => {
             const payload = readRecord(request.payload);
             const targetHost = readRequiredString(payload.targetHost, "targetHost");
-            return coordinator.discover(targetHost) as unknown as JsonValue;
+            return coordinator.discover(targetHost, {
+                host: context.sourceHost,
+                isLocalAdmin: isLocalOwnerAdmin(context),
+            }) as unknown as JsonValue;
         },
-        list: () => ({
-            nodes: coordinator.listNodes(),
+        list: (_request, context) => ({
+            nodes: coordinator.listNodes({
+                host: context.sourceHost,
+                isLocalAdmin: isLocalOwnerAdmin(context),
+            }),
         }) as unknown as JsonValue,
         authorize: async (request, context) => {
             const payload = readRecord(request.payload);
