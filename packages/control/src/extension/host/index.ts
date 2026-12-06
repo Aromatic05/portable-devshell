@@ -133,8 +133,21 @@ export class ExtensionHost {
             }
             for (const id of plan.order) {
                 const entry = entryById.get(id);
+                const preloadedGeneration = readableGenerations.get(id);
+                const preloadedManifest = readableManifests.get(id);
                 if (entry === undefined || !entry.enabled) continue;
-                await this.#catalogEntry(id, entry).catch((error: unknown) => {
+                await this.#catalogEntry(
+                    id,
+                    entry,
+                    false,
+                    preloadedGeneration !== undefined &&
+                        preloadedManifest !== undefined
+                        ? {
+                              generation: preloadedGeneration,
+                              manifest: preloadedManifest,
+                          }
+                        : undefined,
+                ).catch((error: unknown) => {
                     this.#recordFailure(id, entry.selectedGeneration, error);
                 });
             }
@@ -797,10 +810,12 @@ export class ExtensionHost {
         id: string,
         entry: ExtensionRegistryEntry,
         throwOnFailure = false,
+        preloaded?: { generation: string; manifest: ExtensionManifest },
     ): Promise<void> {
         const candidates = [
             ...new Set(
                 [
+                    ...(preloaded === undefined ? [] : [preloaded.generation]),
                     entry.selectedGeneration,
                     entry.lastKnownGoodGeneration,
                 ].filter((value): value is string => value !== undefined),
@@ -818,7 +833,11 @@ export class ExtensionHost {
         for (const generation of candidates) {
             let manifest: ExtensionManifest;
             try {
-                manifest = await this.#loader.readManifest(id, generation);
+                manifest =
+                    preloaded !== undefined &&
+                    preloaded.generation === generation
+                        ? preloaded.manifest
+                        : await this.#loader.readManifest(id, generation);
                 this.#catalog.assertCanReplace(id, generation, manifest);
                 this.#config.assertCanReplace(id, generation, manifest);
                 this.#assertDependencyGraphAllows(id, manifest);

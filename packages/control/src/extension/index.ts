@@ -41,18 +41,20 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
     readonly #installer: ExtensionInstallService;
     readonly #paths: ExtensionPathLayout;
 
-    constructor(options: ExtensionRuntimeOptions) {
+    constructor(
+        options: ExtensionRuntimeOptions,
+        hostBox: { current?: ExtensionHost },
+    ) {
         const { configRegistry, onPurgeExtension, pathOptions, ...loaderOptions } =
             options;
         const paths = new ExtensionPathLayout(pathOptions);
         const changes = new ExtensionChangeHub();
-        let hostRef: ExtensionHost | undefined;
         const loader = new ExtensionLoader({
             servicesFactory: ({ allowed, extensionId, manifest }) =>
                 new ExtensionServiceCapabilityControl({
                     allowed,
                     callerExtensionId: extensionId,
-                    host: () => hostRef,
+                    host: () => hostBox.current,
                     manifest,
                 }),
             ...loaderOptions,
@@ -68,7 +70,6 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
                 id !== "access" ||
                 (await hasEnabledAccessEndpoints(paths.stateDirectory(id))),
         });
-        hostRef = this;
         this.changes = changes;
         this.#paths = paths;
         this.#installer = new ExtensionInstallService({
@@ -101,7 +102,10 @@ class ExtensionRuntimeState extends ExtensionHost implements ExtensionRuntime {
 export function createExtensionRuntime(
     options: ExtensionRuntimeOptions,
 ): ExtensionRuntime {
-    return new ExtensionRuntimeState(options);
+    const hostBox: { current?: ExtensionHost } = {};
+    const runtime = new ExtensionRuntimeState(options, hostBox);
+    hostBox.current = runtime;
+    return runtime;
 }
 
 /**
