@@ -4,10 +4,22 @@ import {
     generateOAuth2ApprovalToken,
     type ConfigMcpPatch,
     type ConfigView,
+    type DoctorCheck,
+    type DoctorSummary,
+    type InstanceCreateDraft,
     type InstanceSnapshot,
 } from "@portable-devshell/shared";
 
 import type { CliDispatchContext } from "./Dispatch.js";
+import { resolveWorkerBinaryPath } from "./doctor/ChecksHost.js";
+import { probeLocalHostSandbox } from "./doctor/ChecksSandbox.js";
+import { runDoctorReport } from "./doctor/Command.js";
+import {
+    buildClientSnippet,
+    renderClientSnippet,
+    type ClientSnippet,
+} from "./init/ClientSnippet.js";
+import type { InitPreset } from "./init/Parse.js";
 import type { CliParsedCommand } from "./Parse.js";
 import { readCommandLine } from "./Input.js";
 
@@ -16,13 +28,19 @@ const defaultInitialInstanceName = "local-pc";
 interface CliInitResult {
     approval: "token" | "tui";
     approvalToken?: string;
+    clientSnippet?: ClientSnippet;
     controlRunning: boolean;
+    doctor?: DoctorSummary;
+    doctorAlerts?: readonly Pick<DoctorCheck, "hint" | "id" | "severity" | "summary">[];
     endpoint?: string;
     instance: string;
     instanceCreated: boolean;
     instanceEnabled: boolean;
     instanceReady: boolean;
     mcpEnabled: boolean;
+    preset?: InitPreset;
+    sandboxEnabled?: boolean;
+    sandboxNote?: string;
 }
 
 export async function executeInit(
@@ -67,8 +85,11 @@ export async function executeInit(
         (instance) => instance.provider === "local",
     );
     let localInstanceName: string;
+    let sandboxEnabled: boolean | undefined;
+    let sandboxNote: string | undefined;
     if (existingLocal !== undefined) {
         localInstanceName = existingLocal.name;
+        sandboxEnabled = existingLocal.execution?.sandbox !== undefined;
     } else {
         const collision = config.instances.find(
             (instance) => instance.name === defaultInitialInstanceName,
@@ -84,7 +105,7 @@ export async function executeInit(
                 retryable: false,
             });
         }
-        await context.clients.instance.createInstance({
+        const draft: InstanceCreateDraft = {
             mcp: {
                 auth: "oauth2",
                 oauth2: {
@@ -94,7 +115,30 @@ export async function executeInit(
             },
             name: defaultInitialInstanceName,
             provider: "local",
-        });
+        };
+        const wantSandbox =
+            command.sandbox === "auto" ||
+            (command.preset === "local-coding" && command.sandbox !== "off");
+        if (wantSandbox) {
+            const sandboxResolution = await resolveInitSandbox(
+                context.homeDirectory,
+            );
+            if (sandboxResolution.supported) {
+                draft.execution = {
+                    sandbox: {
+                        content: { profile: "workspace-write" },
+                        name: "auto",
+                        phase: "process",
+                    },
+                };
+                sandboxEnabled = true;
+                sandboxNote = sandboxResolution.note;
+            } else {
+                sandboxEnabled = false;
+                sandboxNote = sandboxResolution.note;
+            }
+        }
+        await context.clients.instance.createInstance(draft);
         instanceCreated = true;
         localInstanceName = defaultInitialInstanceName;
         config = await readConfig(context);
@@ -118,19 +162,62 @@ export async function executeInit(
         config.mcp.enabled && localInstance.mcp.enabled && config.mcp.publicBaseUrl !== undefined
             ? joinEndpoint(config.mcp.publicBaseUrl, localInstance.mcp.path)
             : undefined;
+    const clientSnippet =
+        command.client !== undefined && endpoint !== undefined
+            ? buildClientSnippet(command.client, endpoint, localInstance.name)
+            : undefined;
+
+    let doctor: DoctorSummary | undefined;
+    let doctorAlerts:
+        | readonly Pick<DoctorCheck, "hint" | "id" | "severity" | "summary">[]
+        | undefined;
+    if (!command.noDoctor && typeof context.version === "function") {
+        try {
+            const report = await runDoctorReport(
+                { instance: localInstance.name, quick: true },
+                { ...context, controlNegotiated: true },
+            );
+            doctor = report.summary;
+            const alerts = report.checks
+                .filter((c) => c.severity === "fail" || c.severity === "warn")
+                .map((c) => ({
+                    ...(c.hint === undefined ? {} : { hint: c.hint }),
+                    id: c.id,
+                    severity: c.severity,
+                    summary: c.summary,
+                }));
+            if (alerts.length > 0) doctorAlerts = alerts;
+        } catch {
+            // Quick self-check is best-effort and must not fail init.
+        }
+    }
+
     const result: CliInitResult = {
         approval: config.mcp.oauth2.approval,
         ...(approvalToken === undefined ? {} : { approvalToken }),
+        ...(clientSnippet === undefined ? {} : { clientSnippet }),
         controlRunning: true,
+        ...(doctor === undefined ? {} : { doctor }),
+        ...(doctorAlerts === undefined ? {} : { doctorAlerts }),
         ...(endpoint === undefined ? {} : { endpoint }),
         instance: localInstance.name,
         instanceCreated,
         instanceEnabled: localInstance.enabled,
         instanceReady: snapshot?.ready ?? false,
         mcpEnabled: config.mcp.enabled && localInstance.mcp.enabled,
+        ...(command.preset === undefined ? {} : { preset: command.preset }),
+        ...(sandboxEnabled === undefined ? {} : { sandboxEnabled }),
+        ...(sandboxNote === undefined ? {} : { sandboxNote }),
     };
     context.writeValue(result, renderInitResult(result));
-    if (freshLike && isInteractive(context) && (await hasAccessCommand(context)))
+    const shouldOfferRemoteAccess =
+        !command.yes &&
+        command.preset !== "minimal" &&
+        command.preset !== "local-coding" &&
+        (freshLike || command.preset === "remote-mcp") &&
+        isInteractive(context) &&
+        (await hasAccessCommand(context));
+    if (shouldOfferRemoteAccess)
         await offerRemoteAccess(context, localInstance.mcp.path);
     return true;
 }
@@ -148,10 +235,20 @@ function renderInitResult(result: CliInitResult): string {
     const lines = [
         "DevShell is initialized.",
         "",
-        `Instance: ${result.instance}${result.instanceReady ? " (ready)" : result.instanceEnabled ? " (started)" : " (disabled)"}`,
+        `Instance: ${result.instance}${result.instanceReady ? " (ready)" : result.instanceEnabled ? " (started)" : " (disabled)"}${result.preset === undefined ? "" : ` [preset: ${result.preset}]`}`,
     ];
+    if (result.sandboxEnabled === true) {
+        lines.push(
+            `Sandbox: enabled (auto / workspace-write${result.sandboxNote === undefined ? "" : ` — ${result.sandboxNote}`})`,
+        );
+    } else if (result.sandboxNote !== undefined) {
+        lines.push(`Sandbox: skipped (${result.sandboxNote})`);
+    }
     if (result.endpoint !== undefined) {
         lines.push("", ...renderMcpEndpoints(result.endpoint));
+        if (result.clientSnippet !== undefined) {
+            lines.push("", ...renderClientSnippet(result.clientSnippet));
+        }
     } else if (result.mcpEnabled) {
         lines.push("", "MCP", "  enabled (public URL not configured)");
     } else {
@@ -165,8 +262,57 @@ function renderInitResult(result: CliInitResult): string {
     } else {
         lines.push("  token configured");
     }
+    if (result.doctor !== undefined) {
+        const { pass, warn, fail } = result.doctor;
+        lines.push(
+            "",
+            "First-start self-check",
+            `  ${pass} passed, ${warn} warning${warn === 1 ? "" : "s"}, ${fail} failed (run \`devshell doctor\` for full details)`,
+        );
+        for (const alert of result.doctorAlerts ?? []) {
+            lines.push(`  [${alert.severity.toUpperCase()}] ${alert.summary}`);
+            if (alert.hint !== undefined) {
+                lines.push(`         hint: ${alert.hint}`);
+            }
+        }
+    }
     lines.push("", "Open DevShell", "  devshell tui", "");
     return lines.join("\n");
+}
+
+async function resolveInitSandbox(
+    homeDirectory?: string,
+): Promise<{ note: string; supported: boolean }> {
+    const workerBin = await resolveWorkerBinaryPath(homeDirectory);
+    if (workerBin === undefined) {
+        return {
+            note: "devshell-worker binary not found for sandbox probe",
+            supported: false,
+        };
+    }
+    const probe = probeLocalHostSandbox(workerBin);
+    if (probe === undefined) {
+        return {
+            note: "worker binary does not support probe-sandbox",
+            supported: false,
+        };
+    }
+    if (probe.landlock.supported) {
+        return {
+            note: `Linux Landlock ABI v${probe.landlock.abiVersion ?? 1}`,
+            supported: true,
+        };
+    }
+    if (probe.seatbelt.supported) {
+        return {
+            note: "macOS Seatbelt",
+            supported: true,
+        };
+    }
+    return {
+        note: `OS process sandbox unavailable on ${probe.os}`,
+        supported: false,
+    };
 }
 
 function renderMcpEndpoints(endpoint: string): string[] {

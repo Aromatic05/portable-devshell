@@ -26,21 +26,27 @@ const QUICK_SECTIONS: readonly DoctorSection[] = [
     "instances",
 ];
 
-export async function executeDoctorCommand(
-    command: CliParsedCommand,
-    context: CliDispatchContext,
-): Promise<boolean> {
-    if (command.kind !== "doctor") return false;
+export interface RunDoctorReportOptions {
+    fix?: boolean;
+    instance?: string;
+    quick?: boolean;
+    sections?: readonly DoctorSection[];
+}
 
+export async function runDoctorReport(
+    options: RunDoctorReportOptions,
+    context: CliDispatchContext,
+): Promise<DoctorReport> {
+    const quick = options.quick === true;
+    const fix = options.fix === true;
     const sections: readonly DoctorSection[] =
-        command.sections ??
-        (command.quick ? QUICK_SECTIONS : DOCTOR_SECTIONS);
+        options.sections ?? (quick ? QUICK_SECTIONS : DOCTOR_SECTIONS);
     const want = new Set(sections);
     const checks: DoctorCheck[] = [];
 
     const hostResult = await runHostAndConfigChecks({
         appVersion: context.version(),
-        fix: command.fix && want.has("host"),
+        fix: fix && want.has("host"),
         homeDirectory: context.homeDirectory,
         includeConfig: want.has("config") || want.has("sandbox"),
         includeHost: want.has("host"),
@@ -77,8 +83,8 @@ export async function executeDoctorCommand(
         clients: context.clients,
         controlOnline,
         diskConfig: hostResult.diskConfig?.config,
-        instanceFilter: command.instance,
-        quick: command.quick,
+        instanceFilter: options.instance,
+        quick,
         sections,
     });
     checks.push(...controlResult.checks);
@@ -88,21 +94,42 @@ export async function executeDoctorCommand(
             ...runSandboxChecks({
                 config:
                     controlResult.onlineConfig ?? hostResult.diskConfig?.config,
-                instanceFilter: command.instance,
+                instanceFilter: options.instance,
                 workerBinaryPath,
             }),
         );
     }
 
-    const report: DoctorReport = {
+    return {
         checks,
         controlOnline,
         generatedAt: new Date().toISOString(),
-        quick: command.quick,
+        quick,
         sections,
         summary: summarizeDoctorChecks(checks),
         version: context.version(),
     };
+}
+
+export async function executeDoctorCommand(
+    command: CliParsedCommand,
+    context: CliDispatchContext,
+): Promise<boolean> {
+    if (command.kind !== "doctor") return false;
+
+    const report = await runDoctorReport(
+        {
+            fix: command.fix,
+            ...(command.instance === undefined
+                ? {}
+                : { instance: command.instance }),
+            quick: command.quick,
+            ...(command.sections === undefined
+                ? {}
+                : { sections: command.sections }),
+        },
+        context,
+    );
 
     context.writeValue(report, renderDoctorReport(report));
     if (doctorReportHasFailure(report, command.strict)) {

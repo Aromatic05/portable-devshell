@@ -5,6 +5,7 @@ import { parseOAuthCommand } from "./control/OAuth.js";
 import { parseContextCommand } from "./context/Lifecycle.js";
 import { parseDebugCommand } from "./context/Debug.js";
 import { parseDoctorCommand, type CliDoctorCommand } from "./doctor/Parse.js";
+import { parseInitCommand, type CliInitCommand } from "./init/Parse.js";
 import {
     parseExtensionCliCommand,
     parseExtensionCommand,
@@ -21,7 +22,7 @@ export type CliParsedCommand =
     | { command?: string; kind: "help"; topic?: CliHelpTopic }
     | { kind: "version" }
     | { kind: "overview" }
-    | { kind: "init" }
+    | CliInitCommand
     | { kind: "migrate" }
     | { kind: "update"; version?: string }
     | { kind: "config.get" }
@@ -151,7 +152,7 @@ export class CliParser {
             case "overview":
                 return expectNoExtra(argv, { kind: "overview" });
             case "init":
-                return expectNoExtra(argv, { kind: "init" });
+                return parseInitCommand(argv.slice(1));
             case "doctor":
                 return parseDoctorCommand(argv.slice(1));
             case "migrate":
@@ -215,6 +216,7 @@ function trailingHelp(argv: readonly string[]): CliParsedCommand | undefined {
         case "context":
         case "debug":
         case "doctor":
+        case "init":
         case "terminal":
         case "tool": {
             const command = argv.slice(1, -1).join(" ");
@@ -230,7 +232,6 @@ function trailingHelp(argv: readonly string[]): CliParsedCommand | undefined {
         case "status":
         case "logs":
         case "overview":
-        case "init":
         case "migrate":
         case "update":
         case "tui":

@@ -19,7 +19,7 @@ export function runSandboxChecks(options: SandboxCheckOptions): DoctorCheck[] {
         options.probeOverride ??
         (options.workerBinaryPath === undefined
             ? undefined
-            : invokeWorkerSandboxProbe(options.workerBinaryPath));
+            : probeLocalHostSandbox(options.workerBinaryPath));
 
     if (probe === undefined) {
         checks.push({
@@ -48,7 +48,7 @@ export function runSandboxChecks(options: SandboxCheckOptions): DoctorCheck[] {
     return checks;
 }
 
-function invokeWorkerSandboxProbe(
+export function probeLocalHostSandbox(
     workerBinaryPath: string,
 ): SandboxProbeReport | undefined {
     const result = spawnSync(workerBinaryPath, ["probe-sandbox"], {
