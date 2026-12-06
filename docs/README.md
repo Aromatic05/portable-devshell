@@ -1,67 +1,48 @@
-# portable-devshell 文档
+# portable-devshell 文档中心
 
-这套文档以 1.1.0 源码及其现行运行模型为基线；已发布版本和资产以 GitHub Release 为准。Beta/RC 缺陷报告、测试矩阵、历史验收记录和旧 Release Note 保留原始版本与日期，不能代替当前 HEAD 的验收结论。历史工具名、旧 Workspace 生命周期、旧 MCP session 假设和旧 tmux handoff 时长不作为现行契约。
+面向 `1.2.x` 运行模型整理的使用指南与参考文档。已发布版本与二进制资产以 GitHub Release 为准。
 
-## 从这里开始
+## 1. 快速上手
 
-- [安装与升级](getting-started/installation.md)：Release 安装、源码安装、升级、PATH 和卸载。
-- [快速开始](getting-started/quickstart.md)：启动 Control、创建 instance、验证 worker 与 MCP。
-- [客户端接入](getting-started/clients.md)：Codex、Claude Code、ChatGPT、Gemini Web、agy 等 MCP Host 的接入边界。
-- [Agent 接入](getting-started/agent.md)：Pi 原生工具投影、Code Mode、约束解码与通用 MCP Shim。
+- [安装与升级](getting-started/installation.md)：Release 一键安装、源码安装、版本升级与卸载。
+- [快速开始](getting-started/quickstart.md)：`devshell init` 预设、首次启动自检、打开 TUI 与验证 Worker。
+- [客户端接入](getting-started/clients.md)：Claude Code、Cursor、Codex、Gemini Web、ChatGPT 与 agy 的复制即用配置。
+- [Agent 接入](getting-started/agent.md)：Pi 原生工具投影、Code Mode 与通用 MCP Shim。
 
-## 核心概念
+## 2. 核心工具与扩展
 
-- [系统架构](concepts/architecture.md)：Control、Core、Worker、provider 与 HTTP host 的职责边界。
-- [MCP](concepts/mcp.md)：endpoint、transport、认证、工具 catalog、兼容策略和长调用 transport。
-- [Context](concepts/context.md)：内部 Context、external binding、workspace attachment 与生命周期。
-- [Workspace](concepts/workspace.md)：MCP App、Goal、Agent Memory、Comment、Wait、Approval 和模型 re-entry。
+- [文件工具](tools/file.md)：读取视图、搜索与有序补丁编辑（`file_read` / `file_edit` / `file_glob` / `file_grep`）。
+- [进程与终端工具](tools/process.md)：自研 Pipe / PTY 托管、持久终端、人机接管与 durable Wait。
+- [Code Mode](tools/code.md)：基于 QuickJS-NG 的 `devshell code` / `code_eval` 程序化组合调用。
+- [Browser Use](tools/browser.md)：真实 Chrome/Edge 与无头 Chromium 控制、Screencast 与 WebUI 人机接管。
+- [Computer Use](tools/computer.md)：跨平台图形桌面操作（Linux X11 / Wayland 含 niri、macOS ScreenCaptureKit、Windows），无障碍优先 + 截屏回退。
+- [Artifact](tools/artifacts.md)：文件/目录级只读 Artifact、图片查看、分享与跨实例传输。
+- [Agent Skills](tools/skills.md)：分层 Skills 目录、同步与按需加载。
+- [运行时 Debug Patch](tools/debug.md)：本地 owner-only、可回滚的运行时调试补丁。
 
-## 工具
+## 3. 安全、运维与排障
 
-- [文件工具](tools/file.md)：读取视图、搜索、隐式快照和有序 change set 编辑。
-- [Process 与终端工具](tools/process.md)：统一 Pipe / PTY task、持久终端、人机接管、阻塞等待和 durable handoff。
-- [Code Mode](tools/code.md)：QuickJS-NG、CLI、模型入口、对象发现与程序化编排。
-- [Browser Use](tools/browser.md)：独立浏览器扩展、runtime、profile、Screencast 和人机操作。
-- [Computer Use](tools/computer.md)：独立图形桌面操作扩展（Linux X11 / Wayland），AT-SPI2 无障碍优先、Screenshot 回退与 WebUI 人机接管。
-- [Artifact](tools/artifacts.md)：Artifact 读取、图片、分享与跨实例传输。
-- [运行时 Debug Patch](tools/debug.md)：本地 owner-only、Context-scoped、可回滚运行时补丁。
-- [Agent Skills](tools/skills.md)：project / managed / global 三层 catalog 与 lazy loading。
+- [故障排查 (`devshell doctor`)](operations/troubleshooting.md)：离线/在线分层诊断与高频问题一步定位。
+- [安全、审批与 OS 沙箱](operations/security.md)：Tool Approval、Workspace 边界、跨机 ACL、Secret Vault 与内置进程沙箱（Landlock / Seatbelt）。
+- [Control 管理面](operations/control-plane.md)：CLI / TUI / WebUI、overview、watch、审计与实例管理。
+- [配置与运行目录](operations/configuration.md)：`config.toml`、`instances/*.toml`、运行目录与 Worker 目标。
+- [OAuth 与公网暴露](operations/oauth.md)：OAuth2（CIMD）、审批码与反向代理要求。
+- [公网隧道示例](operations/chatgpt-tunnels.md)：Cloudflare Tunnel / Nginx / FRP 配置示例。
+- [Reverse Worker](operations/reverse-connections.md)：反向注册、单端口 TLS 复用、局域网直连升级与重连。
+- [Windows 平台说明](operations/windows.md)：Windows 客户端/Worker 能力及 WSL2 沙箱说明。
 
-## 运维与部署
+## 4. 核心概念
 
-- [Control 管理面](operations/control-plane.md)：CLI/TUI/Web、overview、watch、audit、Goal 与 instance 管理。
-- [配置与运行目录](operations/configuration.md)：Control/instance 配置、路径、CLI 管理面和 worker target。
-- [安全、审批与 Secret 扫描](operations/security.md)：ToolCall Review/Rewrite、workspace security、Secret 输入展开/输出 masking 与扫描。
-- [OAuth 与公网暴露](operations/oauth.md)：OAuth 资源服务器、审批和代理要求。
-- [ChatGPT 公网隧道](operations/chatgpt-tunnels.md)：FRP / Nginx / Cloudflare Tunnel 示例。
-- [Reverse Worker](operations/reverse-connections.md)：反向注册、WSS、SSE+POST 回退与重连。
-- [Windows](operations/windows.md)：Windows client/worker 能力和平台差异。
+- [系统架构](concepts/architecture.md)：Control、Core、Worker、Provider 与扩展边界。
+- [MCP 协议与路由](concepts/mcp.md)：Endpoint 模式、工具目录、认证与长调用 SSE keepalive。
+- [Context](concepts/context.md)：上下文绑定、跨实例附着（`environ_remote`）与生命周期。
+- [Workspace](concepts/workspace.md)：MCP App、Goal、Agent Memory、Wait 与审批协作。
+- [Extensions 扩展体系](concepts/extensions.md)：扩展安装、依赖 DAG 与类型化服务（`services.provides`）。
 
-## 开发与验收
+## 5. 贡献者与内部架构设计
 
-- [功能与测试矩阵](development/feature-test-matrix.md)：八条主链路、30 组核心能力、12 个 Extension Points、11 个 Extensions 及验收证据。
-- [Beta 缺陷与最小复现](development/beta-bug-findings.md)：第三轮负例、独立红测、已修复问题和待 E2E 确认的风险。
-- [Testspace](development/testspace.md)：完整本地 DevShell + MCP connector 测试环境。
-- [验收与发布门禁](development/acceptance.md)：测试入口、发布前检查与 CI 约束。
-- [RC 前收口状态](development/rc-preflight.md)：区分历史提交和当前工作树的功能链证据、交互修复与未解除的发布门禁。
-- [1.1.0 Release Note](releases/v1.1.0.md)：相对 1.0.0 的功能、兼容性与发行边界。
-- [1.0.0 Release Note](releases/v1.0.0.md)：上一正式稳定版的历史发行说明。
-- [Version 与 Compatibility Lifecycle](development/compatibility.md)：产品版本、Protocol、Extension API、persistent schema、update 与 migrate 的独立版本和兼容边界。
-- [Extension 架构与 ABI 设计](development/extension-design.md)：Capability、Extension Point、generation ownership，以及各 domain 的 public Extension API 边界。
-- [Extension Database Capability](development/extension-database.md)：由 Host 持有的 SQLite 连接、事务租约、数据库路径隔离与 Generation 退役。
-- [DevShell Code Mode 设计与实施方案](development/code-mode-design.md)：基于 QuickJS-NG 的统一程序化交互接口（`devshell code`）、对象模型、`code.objects` Extension Point 与历史实施阶段。
-- [Extension Code Mode 统一 ABI 设计](development/extension-code-mode-unified-design.md)：统一扩展 `code.objects` 声明与调用 ABI、callable handle 与动态 `devshell.*` island Lark CFG。
-- [Computer Use 设计方案](development/computer-use-design.md)：跨平台桌面操作扩展架构、AT-SPI2 + Screenshot 观测循环、控制权仲裁与 `devshell-computer-helper`。
-- [端点 Remote 支持、多租户 ACL 与默认 Code Mode 设计方案](development/endpoint-remote-design.md)：`environ_info`/`environ_remote` 成对契约、跨 Instance ACL（`security.remote`）、自动端点远程默认 `homeDirectory`、Control 底层透传分层与 Pi `file_edit` Freeform 首行 `instance:` 规范。
-- [Secret 传输与 Context 作用域管理设计方案](development/secret-transfer-design.md)：`ctxId` 内存账本、字面量/Base64 展开与转义、受管 Instance `0600` 文件传输、无 Worker 内网 SSH 传输与 Audit 明文偏差收口。
-- [Transport 通信协议](development/transport-protocol.md)：当前 Provider / Carrier → Channel → Frame `envelope` service → Endpoint/Route → Envelope → Rpc/Event/Stream Packet、流控与 Reverse 边界。
+维护者设计方案、通信协议规范、版本兼容策略与历史验收/发布记录已集中收口在：
 
-## 文档约定
-
-1. **CLI 输出和运行时 schema 是命令参考的最终来源。** 文档解释语义，不复制容易漂移的完整 `--help`。
-2. **Context 与 MCP transport session 是不同概念。** 2026-07-28 MCP 不依赖 protocol session；portable-devshell 的 Context 是应用状态。
-3. **workspace 不属于 instance 配置。** 它属于一次操作或一个 Context 在某个 instance 上的 environment attachment。
-4. **长任务与长 HTTP 请求分离。** `bash_run(waitMs >= 180000)` 可以同步等待一段时间，超过产品同步窗口后由 durable Wait/Workspace 接管，但 task 本身继续运行。
-5. **旧名称不代表现行协议支持。** MCP endpoint 拒绝 legacy 协议；少量隐藏 stale-recipient 转换不重新进入 catalog。当前 catalog 包含 Worker、Control primitive 与 Extension `mcp.tools`，shell command ACL 是另一条边界。
-6. **fresh 默认与旧配置默认分开。** fresh init 使用 OAuth token 审批和 `openai-session`；通用 client 应显式配置 `explicit`。
-7. **信任边界按实际部署定义。** Execute、发布与 Audit 不是统一 Commit；Secret 在可信本地运行时和本地 Audit 中出现不自动构成泄漏。跨越本地可信边界的授权与传输仍需审查，见 [安全说明](operations/security.md)和 [RC 收口记录](development/rc-preflight.md)。
+- [开发与架构设计索引](development/README.md)
+- [贡献指南](../CONTRIBUTING.md)
+- [安全策略](../SECURITY.md)
