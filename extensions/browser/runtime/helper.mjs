@@ -49,6 +49,7 @@ async function dispatch({ id, op, args }) {
             case "open": result = await browser.open(args); break;
             case "cli": result = await browser.cli(args); break;
             case "state": result = await browser.state(); break;
+            case "render-extract": result = await browser.renderExtract(args); break;
             case "input": result = await browser.input(args); break;
             case "cast": result = await browser.cast(args); break;
             case "close": await browser.close(); result = null; break;

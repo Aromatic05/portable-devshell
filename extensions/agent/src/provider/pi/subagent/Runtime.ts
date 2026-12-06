@@ -397,11 +397,43 @@ export class PiSubagentRuntime {
     }
 }
 
+const READ_ONLY_BLOCKED_TOOLS = new Set([
+    "bash_run",
+    "file_delete",
+    "file_edit",
+    "file_mkdir",
+    "file_move",
+    "file_write",
+]);
+
+function isMutatingToolForReadOnlyProfile(toolName: string): boolean {
+    if (READ_ONLY_BLOCKED_TOOLS.has(toolName)) return true;
+    return (
+        toolName.startsWith("terminal_") ||
+        toolName.startsWith("process_") ||
+        toolName.startsWith("task_") ||
+        toolName.startsWith("computer_")
+    );
+}
+
+function scopeToolsForProfile(
+    tools: DevshellPiToolSession,
+    profile: PiAgentProfile | undefined,
+): DevshellPiToolSession {
+    if (profile?.readOnly !== true) return tools;
+    return {
+        ...tools,
+        modelTools: tools.modelTools.filter(
+            (definition) => !isMutatingToolForReadOnlyProfile(definition.name),
+        ),
+    };
+}
+
 function profiledExtension(
     tools: DevshellPiToolSession,
     profile: PiAgentProfile | undefined,
 ): (pi: PiExtensionApiLike) => Promise<void> {
-    const base = createDevshellPiExtension(tools, {
+    const base = createDevshellPiExtension(scopeToolsForProfile(tools, profile), {
         closeSessionOnShutdown: false,
     });
     return async (pi) => {

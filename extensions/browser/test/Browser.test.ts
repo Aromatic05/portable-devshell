@@ -14,6 +14,7 @@ import type {
 import { modelCommands, nativeCommands } from "@portable-devshell/extension/cli";
 import { objects as codeObjects, type CodeObjectBinding } from "@portable-devshell/extension/code";
 import { routes, streams } from "@portable-devshell/extension/control";
+import { provides as serviceProvides, type ExtensionServiceBinding } from "@portable-devshell/extension/service";
 import type {
     ExtensionDatabaseConnection,
     ExtensionSqlRow,
@@ -440,6 +441,70 @@ describe("Browser extension index.ts handlers", () => {
         await assert.rejects(
             Promise.resolve(binding.invokeHandle?.(handleId, "source", {}, baseCtx)),
             /is not open\./u,
+        );
+    });
+
+    it("registers browser.render-extract@1 typed service and dispatches render-extract to the helper", async () => {
+        const dataDir = await mkdtemp(join(tmpdir(), "devshell-browser-svc-"));
+        tempDirs.push(dataDir);
+        const conn = createSqliteConnection();
+        const store = new BrowserStore(conn);
+        await store.initialize();
+        await store.setRuntime({ executable: "bin/node", generation: "gen-1", instance: "local" });
+
+        const ops: string[] = [];
+        const { context, getBinding } = createMockContext(dataDir, {
+            database: { open: async () => conn },
+            workerProcesses: {
+                start: async () =>
+                    new FakeHelperProcess((message, reply) => {
+                        ops.push(message.op);
+                        if (message.op === "open") {
+                            reply({ id: message.id, result: { active: 0, tabs: [] } });
+                            return;
+                        }
+                        if (message.op === "render-extract") {
+                            reply({
+                                id: message.id,
+                                result: {
+                                    finalUrl: "https://example.com/rendered",
+                                    html: "<html><body><h1>Rendered</h1></body></html>",
+                                    status: 200,
+                                    text: "Rendered",
+                                    title: "Example Rendered",
+                                },
+                            });
+                            return;
+                        }
+                        reply({ id: message.id, result: null });
+                    }),
+            },
+        });
+        await activate(context);
+        const binding = getBinding<ExtensionServiceBinding>(serviceProvides, "browser.render-extract@1");
+
+        const rendered = await binding.invoke(
+            "renderExtract",
+            { url: "https://example.com/" },
+            { callerExtensionId: "web", instance: "local", signal: new AbortController().signal },
+        );
+        assert.deepEqual(rendered, {
+            finalUrl: "https://example.com/rendered",
+            html: "<html><body><h1>Rendered</h1></body></html>",
+            status: 200,
+            text: "Rendered",
+            title: "Example Rendered",
+        });
+        assert.deepEqual(ops, ["open", "render-extract"]);
+
+        await assert.rejects(
+            () =>
+                binding.invoke(
+                    "renderExtract",
+                    { url: "file:///etc/passwd" },
+                    { callerExtensionId: "web", instance: "local", signal: new AbortController().signal },
+                ),
+            /http\(s\) URL/u,
         );
     });
 });
