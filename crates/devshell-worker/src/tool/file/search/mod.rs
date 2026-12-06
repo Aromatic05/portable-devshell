@@ -173,7 +173,9 @@ fn prepare_glob(
     max_depth: Option<usize>,
 ) -> Result<DiscoverySource, ToolError> {
     let requested = requested_path(call, spec)?;
-    authorize(call, requested.namespace, false)?;
+    if requested.namespace != crate::instance::sandbox::path::PathNamespace::Absolute {
+        authorize(call, requested.namespace, false)?;
+    }
     let wildcard = spec
         .find(['*', '?', '['])
         .ok_or_else(|| ToolError::new("file.invalidPattern", "glob has no wildcard"))?;

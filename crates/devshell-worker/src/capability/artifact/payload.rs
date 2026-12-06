@@ -165,6 +165,30 @@ impl ArtifactPayloadStore {
         Ok(reference)
     }
 
+    pub fn bundles_dir(&self) -> &Path {
+        self.artifacts.bundles_dir()
+    }
+
+    pub fn commit_directory(
+        &self,
+        input: crate::capability::artifact::bundle::ArtifactDirectoryCommitInput,
+    ) -> Result<crate::capability::artifact::bundle::ArtifactDirectoryRecord, ToolError> {
+        self.artifacts.bundles().commit(input)
+    }
+
+    pub fn inspect_directory(
+        &self,
+        artifact_id: &str,
+    ) -> Result<Option<crate::capability::artifact::bundle::ArtifactDirectoryRecord>, ToolError> {
+        self.artifacts.bundles().inspect(artifact_id)
+    }
+
+    pub fn list_directories(
+        &self,
+    ) -> Result<Vec<crate::capability::artifact::bundle::ArtifactDirectoryRecord>, ToolError> {
+        self.artifacts.bundles().list()
+    }
+
     pub fn new(root: PathBuf, artifacts: Arc<ArtifactStore>) -> Result<Arc<Self>, ToolError> {
         let temp_dir = root.join("tmp");
         fs::create_dir_all(&temp_dir)
@@ -189,6 +213,7 @@ impl ArtifactPayloadStore {
             thread::sleep(Duration::from_secs(1));
             if let Some(store) = store.upgrade() {
                 let _ = store.collect_stale();
+                let _ = store.artifacts.bundles().cleanup_expired();
             }
         });
     }
@@ -301,11 +326,12 @@ impl ArtifactPayloadStore {
             PathNamespace::Workspace => FilesystemCapability::WorkspaceRead,
             PathNamespace::Absolute => FilesystemCapability::AbsoluteRead,
         };
-        policy
-            .check_capability(capability)
-            .map_err(ToolError::from)?;
+        let policy_error = policy.check_capability(capability).err();
         let requested_path = requested.path(workspace);
         let requested_metadata = fs::symlink_metadata(&requested_path).map_err(|error| {
+            if let Some(denied) = policy_error.as_ref() {
+                return ToolError::from(denied.clone());
+            }
             ToolError::new(
                 if error.kind() == std::io::ErrorKind::NotFound {
                     "file.notFound"
@@ -316,12 +342,20 @@ impl ArtifactPayloadStore {
             )
         })?;
         if requested_metadata.file_type().is_symlink() {
+            if let Some(denied) = policy_error {
+                return Err(ToolError::from(denied));
+            }
             return Err(ToolError::new(
                 "artifact.directoryUnsafe",
                 "artifact source path must not be a symbolic link",
             ));
         }
         let resolved = resolve_existing_target(workspace, &requested)?;
+        if let Some(denied) = policy_error
+            && !policy.is_read_only_allowed_path(&resolved.canonical)
+        {
+            return Err(ToolError::from(denied));
+        }
         self.open_resolved_path_cancellable(&resolved, expires_at_ms, cancellation)
     }
 

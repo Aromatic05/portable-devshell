@@ -134,6 +134,16 @@ impl ResolvedSandboxPolicy {
             write_set.insert(tmp_str);
         }
 
+        // Worker-managed immutable real directory Artifacts are explicitly read-only accessible.
+        if let Some(instance_root) = ctx.private_tmp_parent {
+            let bundles_dir = instance_root.join("artifacts").join("bundles");
+            if bundles_dir.exists() {
+                let canonical =
+                    std::fs::canonicalize(&bundles_dir).unwrap_or(bundles_dir);
+                read_set.insert(canonical.to_string_lossy().into_owned());
+            }
+        }
+
         // Allow only the exact model-cli socket file and bin directory (never the entire parent
         // runtime directory where sibling daemon state/tokens may reside).
         if let Some(env_map) = ctx.env {

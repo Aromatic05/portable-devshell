@@ -130,7 +130,19 @@ pub fn register_control_handlers(
     );
     handlers.insert(
         "artifact.result.retainText".to_string(),
-        artifact::retain_text(payloads),
+        artifact::retain_text(Arc::clone(&payloads)),
+    );
+    handlers.insert(
+        "artifact.bundle.commit".to_string(),
+        artifact::bundle_commit(Arc::clone(&payloads)),
+    );
+    handlers.insert(
+        "artifact.bundle.inspect".to_string(),
+        artifact::bundle_inspect(Arc::clone(&payloads)),
+    );
+    handlers.insert(
+        "artifact.bundle.list".to_string(),
+        artifact::bundle_list(payloads),
     );
     handlers.insert(
         "secret.file.read".to_string(),

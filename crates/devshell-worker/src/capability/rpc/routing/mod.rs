@@ -24,7 +24,9 @@ use crate::capability::rpc::response::RpcResponse;
 use crate::capability::terminal::TerminalManager;
 use crate::daemon::process::WorkerRuntimeContext;
 use crate::instance::{InstanceName, WorkerConfig};
-use crate::instance::sandbox::{SecurityPolicy, build_security_policy};
+use crate::instance::sandbox::{
+    SecurityPolicy, build_security_policy_with_read_only_roots,
+};
 use crate::instance::storage::{ExtensionResourceStore, InstancePaths};
 use crate::instance::workspace::alert::AlertService;
 use crate::tool::{ToolCall, ToolCancellation, ToolName, ToolRegistry};
@@ -54,7 +56,10 @@ impl RpcRouter {
     ) -> Self {
         let active_tool_calls = Arc::new(ActiveToolCallRegistry::new());
         let shutdown_requested = Arc::new(AtomicBool::new(false));
-        let policy = build_security_policy(runtime.security_mode.clone());
+        let policy = build_security_policy_with_read_only_roots(
+            runtime.security_mode.clone(),
+            vec![payloads.bundles_dir().to_path_buf()],
+        );
         let notifications = Arc::new(WorkerNotificationQueue::new(DEFAULT_MAX_NOTIFICATION_BYTES));
         let reverse_reconnect_requested = Arc::new(AtomicBool::new(false));
         let terminals = TerminalManager::with_policy_notifications(
