@@ -38,6 +38,7 @@ import { OperationalOverviewInstanceCollector } from "../overview/Public.js";
 import { ControlRouteRegistry } from "./Route.js";
 import {
     PeerCoordinator,
+    defaultPeerLinkPolicy,
     defaultPeerPolicy,
     defaultPeerVisibility,
 } from "./peer/index.js";
@@ -124,29 +125,38 @@ export class ControlServer {
         this.#reverseCredentials = options.reverse.credentials;
         this.#reverseDirectHost = options.reverse.directHost;
         this.#reverseIngress = options.reverse.ingress;
+        const checkWorkerTargetAcl = (
+            initiator: { readonly kind: string; readonly host: string; readonly instance?: string },
+            target: { readonly host: string; readonly instance?: string },
+        ): string | undefined => {
+            if (initiator.kind !== "worker") return undefined;
+            const entryInstance = initiator.instance;
+            const targetInstance = target.instance;
+            if (
+                entryInstance === undefined ||
+                targetInstance === undefined ||
+                !isEntryInstanceAllowedTarget(
+                    options.instances,
+                    entryInstance,
+                    targetInstance,
+                )
+            ) {
+                return `Instance ${targetInstance ?? target.host} is not accessible from ${entryInstance ?? initiator.host}.`;
+            }
+            return undefined;
+        };
         this.#peer = new PeerCoordinator({
+            linkPolicy: (input) => {
+                const base = defaultPeerLinkPolicy(input);
+                if (!base.allowed) return base;
+                const denial = checkWorkerTargetAcl(input.initiator, input.target);
+                return denial === undefined ? base : { allowed: false, reason: denial };
+            },
             policy: (input) => {
                 const base = defaultPeerPolicy(input);
                 if (!base.allowed) return base;
-                if (input.initiator.kind === "worker") {
-                    const entryInstance = input.initiator.instance;
-                    const targetInstance = input.target.instance;
-                    if (
-                        entryInstance === undefined ||
-                        targetInstance === undefined ||
-                        !isEntryInstanceAllowedTarget(
-                            options.instances,
-                            entryInstance,
-                            targetInstance,
-                        )
-                    ) {
-                        return {
-                            allowed: false,
-                            reason: `Instance ${targetInstance ?? input.target.host} is not accessible from ${entryInstance ?? input.initiator.host}.`,
-                        };
-                    }
-                }
-                return base;
+                const denial = checkWorkerTargetAcl(input.initiator, input.target);
+                return denial === undefined ? base : { allowed: false, reason: denial };
             },
             canDiscover: (input) => {
                 if (!defaultPeerVisibility(input)) return false;

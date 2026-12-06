@@ -56,6 +56,21 @@ export interface PeerNodeEntry {
     revokeGrant?(grantId: string, reason: string): Promise<void> | void;
 }
 
+export type PeerLinkPolicyDecision =
+    | {
+          readonly allowed: true;
+          readonly ttlMs?: number;
+      }
+    | {
+          readonly allowed: false;
+          readonly reason: string;
+      };
+
+export type PeerLinkPolicyEvaluator = (input: {
+    readonly initiator: PeerNodeEntry;
+    readonly target: PeerNodeEntry;
+}) => Promise<PeerLinkPolicyDecision> | PeerLinkPolicyDecision;
+
 export type PeerPolicyDecision =
     | {
           readonly allowed: true;
@@ -91,9 +106,7 @@ export interface PeerAuditEvent {
 export interface PeerOfferRequest {
     readonly initiatorHost: Host;
     readonly targetHost: Host;
-    readonly allowedPorts: readonly PortName[];
     readonly offerSdp: string;
-    readonly metadata?: Readonly<Record<string, unknown>>;
     readonly signal?: AbortSignal;
 }
 
@@ -123,6 +136,7 @@ export type PeerVisibilityEvaluator = (input: {
 
 export interface PeerCoordinatorOptions {
     readonly defaultTtlMs?: number;
+    readonly linkPolicy?: PeerLinkPolicyEvaluator;
     readonly policy?: PeerPolicyEvaluator;
     readonly canDiscover?: PeerVisibilityEvaluator;
     readonly onAudit?: (event: PeerAuditEvent) => void;
@@ -138,6 +152,19 @@ const WORKER_ALLOWED_DIRECT_PORTS = new Set<PortName>([
     "terminal",
     "network",
 ]);
+
+export function defaultPeerLinkPolicy(input: {
+    readonly initiator: PeerNodeEntry;
+    readonly target: PeerNodeEntry;
+}): PeerLinkPolicyDecision {
+    if (input.target.kind !== "worker") {
+        return {
+            allowed: false,
+            reason: `Direct peer target ${input.target.host} (${input.target.kind}) is not a worker.`,
+        };
+    }
+    return { allowed: true };
+}
 
 export function defaultPeerPolicy(input: {
     readonly initiator: PeerNodeEntry;
@@ -203,6 +230,7 @@ export class PeerCoordinator {
     readonly #inflightPairs = new Map<string, Host>();
     readonly #audit: PeerAuditEvent[] = [];
     readonly #defaultTtlMs: number;
+    readonly #linkPolicy: PeerLinkPolicyEvaluator;
     readonly #policy: PeerPolicyEvaluator;
     readonly #canDiscover: PeerVisibilityEvaluator;
     readonly #onAudit?: (event: PeerAuditEvent) => void;
@@ -210,6 +238,7 @@ export class PeerCoordinator {
 
     constructor(options: PeerCoordinatorOptions = {}) {
         this.#defaultTtlMs = options.defaultTtlMs ?? DEFAULT_GRANT_TTL_MS;
+        this.#linkPolicy = options.linkPolicy ?? defaultPeerLinkPolicy;
         this.#policy = options.policy ?? defaultPeerPolicy;
         this.#canDiscover = options.canDiscover ?? defaultPeerVisibility;
         this.#onAudit = options.onAudit;
@@ -364,7 +393,6 @@ export class PeerCoordinator {
                 event: "peer.grant.denied",
                 initiatorHost: request.initiatorHost,
                 targetHost: request.targetHost,
-                ports: request.allowedPorts,
                 reason: `Initiator ${request.initiatorHost} is offline or not registered.`,
             });
             throw new Error(`Initiator host ${request.initiatorHost} is offline or not registered.`);
@@ -375,7 +403,6 @@ export class PeerCoordinator {
                 event: "peer.grant.denied",
                 initiatorHost: request.initiatorHost,
                 targetHost: request.targetHost,
-                ports: request.allowedPorts,
                 reason: `Target ${request.targetHost} is offline.`,
             });
             throw new Error(`Target host ${request.targetHost} is offline.`);
@@ -388,7 +415,6 @@ export class PeerCoordinator {
                 event: "peer.grant.denied",
                 initiatorHost: request.initiatorHost,
                 targetHost: request.targetHost,
-                ports: request.allowedPorts,
                 reason: `Target ${request.targetHost} does not support peer_direct.`,
             });
             throw new Error(
@@ -396,18 +422,15 @@ export class PeerCoordinator {
             );
         }
 
-        const decision = await this.#policy({
+        const decision = await this.#linkPolicy({
             initiator,
             target,
-            requestedPorts: request.allowedPorts,
-            metadata: request.metadata,
         });
         if (!decision.allowed) {
             this.#recordAudit({
                 event: "peer.grant.denied",
                 initiatorHost: request.initiatorHost,
                 targetHost: request.targetHost,
-                ports: request.allowedPorts,
                 reason: decision.reason,
             });
             throw new Error(decision.reason);
@@ -442,10 +465,8 @@ export class PeerCoordinator {
                 grantId,
                 initiatorHost: request.initiatorHost,
                 targetHost: request.targetHost,
-                allowedPorts: [...decision.allowedPorts],
                 expiresAt: this.#now() + (decision.ttlMs ?? this.#defaultTtlMs),
                 sessionSecret: randomBytes(32).toString("base64url"),
-
             };
             this.#grants.set(grantId, { status: "pending", grant });
             const accepted = await target.acceptOffer(
@@ -484,7 +505,6 @@ export class PeerCoordinator {
                 grantId: grant.grantId,
                 initiatorHost: grant.initiatorHost,
                 targetHost: grant.targetHost,
-                ports: grant.allowedPorts,
             });
             return { grant, answerSdp: accepted.answerSdp };
         } finally {
@@ -793,7 +813,7 @@ export class PeerCoordinator {
     async connectPeers(input: {
         readonly initiatorHost: Host;
         readonly targetHost: Host;
-        readonly allowedPorts: readonly PortName[];
+        readonly allowedPorts?: readonly PortName[];
         readonly stunServers?: readonly string[];
         readonly metadata?: Readonly<Record<string, unknown>>;
         readonly signal?: AbortSignal;
@@ -809,7 +829,15 @@ export class PeerCoordinator {
                 `Initiator host ${input.initiatorHost} does not support active peer dialing.`,
             );
         }
-        if (initiator.configureTrust) await this.authorizeCredential(input);
+        if (initiator.configureTrust && input.allowedPorts !== undefined && input.allowedPorts.length > 0) {
+            await this.authorizeCredential({
+                initiatorHost: input.initiatorHost,
+                targetHost: input.targetHost,
+                allowedPorts: input.allowedPorts,
+                metadata: input.metadata,
+                signal: input.signal,
+            });
+        }
         const { dialId, offerSdp } = await initiator.dialOffer(
             input.stunServers,
             input.signal,
@@ -819,9 +847,7 @@ export class PeerCoordinator {
             exchanged = await this.exchangeOffer({
                 initiatorHost: input.initiatorHost,
                 targetHost: input.targetHost,
-                allowedPorts: input.allowedPorts,
                 offerSdp,
-                metadata: input.metadata,
                 signal: input.signal,
             });
         } catch (error) {
@@ -856,7 +882,6 @@ export class PeerCoordinator {
             grantId: grant.grantId,
             initiatorHost: grant.initiatorHost,
             targetHost: grant.targetHost,
-            ports: grant.allowedPorts,
             reason,
         });
         for (const host of [grant.initiatorHost, grant.targetHost]) {

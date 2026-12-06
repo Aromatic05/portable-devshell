@@ -1,7 +1,7 @@
 import type { EnvelopeCodec } from "../envelope/Codec.js";
 import type { FrameProtocol } from "../frame/Protocol.js";
 import { Rpc } from "../packet/Rpc.js";
-import type { Host, PortName } from "./Address.js";
+import type { Host } from "./Address.js";
 import type { Channel } from "./channel/Channel.js";
 import type { Endpoint } from "./Endpoint.js";
 import { authenticatePeerChannel } from "./PeerAuth.js";
@@ -52,9 +52,7 @@ export interface PeerDirectDialer {
 
 export interface PeerOfferExchangeInput {
     readonly targetHost: Host;
-    readonly allowedPorts: readonly PortName[];
     readonly offerSdp: string;
-    readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface PeerOfferExchangeResult {
@@ -86,8 +84,6 @@ export interface PeerLinkManagerOptions extends PeerLinkPolicyOptions {
 }
 
 export interface EnsurePeerOptions {
-    readonly allowedPorts: readonly PortName[];
-    readonly metadata?: Readonly<Record<string, unknown>>;
     readonly stunServers?: readonly string[];
     readonly force?: boolean;
     readonly signal?: AbortSignal;
@@ -210,7 +206,7 @@ export class PeerLinkManager {
 
     async ensurePeer(
         targetHost: Host,
-        options: EnsurePeerOptions,
+        options: EnsurePeerOptions = {},
     ): Promise<PeerLinkStatus> {
         if (this.#closed) {
             return this.#setTerminal(targetHost, "fallback", "PeerLinkManager is closed.");
@@ -394,9 +390,7 @@ export class PeerLinkManager {
                 const exchanged = await this.#signaler!.exchangeOffer(
                     {
                         targetHost,
-                        allowedPorts: options.allowedPorts,
                         offerSdp: dialSession.offerSdp,
-                        metadata: options.metadata,
                     },
                     signal,
                 );

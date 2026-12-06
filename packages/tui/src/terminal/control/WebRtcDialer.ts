@@ -502,7 +502,6 @@ export function createPeerRoutedTerminalDialer(
             let directReady = false;
             try {
                 const status = await options.peerManager.ensurePeer(targetHost, {
-                    allowedPorts: ["terminal"],
                     stunServers: options.stunServers,
                     signal: input.signal,
                 });

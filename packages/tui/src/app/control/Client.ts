@@ -118,11 +118,7 @@ export class TuiDomainSession {
                         "offer",
                         {
                             targetHost: input.targetHost,
-                            allowedPorts: input.allowedPorts,
                             offerSdp: input.offerSdp,
-                            ...(input.metadata === undefined
-                                ? {}
-                                : { metadata: input.metadata }),
                         },
                         signal,
                     )) as unknown as PeerOfferExchangeResult,

@@ -217,7 +217,6 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
             grantId: "g-weak",
             initiatorHost: "worker-a",
             targetHost: "worker-b",
-            allowedPorts: ["terminal"],
             expiresAt: Date.now() + 60_000,
             sessionSecret: "",
         };
@@ -271,12 +270,11 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
             return { via };
         });
 
-        // Establish terminal-only direct peer link.
+        // Establish direct peer link (port scope is enforced solely by PeerCredential).
         const grant: PeerGrant = {
             grantId: "grant-scoped-1",
             initiatorHost: "tui-a",
             targetHost: "worker-b",
-            allowedPorts: ["terminal"],
             expiresAt: Date.now() + 60_000,
             sessionSecret: generatePeerNonce() + generatePeerNonce(),
         };
@@ -342,7 +340,6 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
             grantId: "grant-liveness-1",
             initiatorHost: "tui-a",
             targetHost: "worker-b",
-            allowedPorts: ["terminal"],
             expiresAt: Date.now() + 60_000,
             sessionSecret: generatePeerNonce() + generatePeerNonce(),
         };
@@ -427,7 +424,6 @@ describe("Peer Routing Formal Verification & Adversarial Invariants", () => {
             grantId: "grant-toctou-1",
             initiatorHost: "tui-a",
             targetHost: "worker-b",
-            allowedPorts: ["terminal"],
             expiresAt: Date.now() + 60_000,
             sessionSecret: generatePeerNonce() + generatePeerNonce(),
         };

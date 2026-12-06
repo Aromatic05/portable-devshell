@@ -55,7 +55,6 @@ function makeGrant(overrides: Partial<PeerGrant> = {}): PeerGrant {
         grantId: "grant-1",
         initiatorHost: "tui-a",
         targetHost: "worker-b",
-        allowedPorts: ["terminal"],
         expiresAt: Date.now() + 60_000,
         sessionSecret: generatePeerNonce() + generatePeerNonce(),
         ...overrides,
@@ -171,7 +170,7 @@ describe("Peer Routing & PeerLinkManager", () => {
         workerCoreStream.onOpen(() => undefined);
 
         await authorizeEndpoints(tui, worker, ["terminal"]);
-        const grant = makeGrant({ allowedPorts: ["core"] });
+        const grant = makeGrant();
         const [directTui, directWorker] = memoryChannelPair();
         const tuiMgr = new PeerLinkManager({ endpoint: tui, pingIntervalMs: 0 });
         const workerMgr = new PeerLinkManager({ endpoint: worker, pingIntervalMs: 0 });
@@ -328,21 +327,21 @@ describe("Peer Routing & PeerLinkManager", () => {
         });
         mgr.onStatusChange("worker-b", (s) => statuses.push(s));
 
-        const first = await mgr.ensurePeer("worker-b", { allowedPorts: ["terminal"] });
+        const first = await mgr.ensurePeer("worker-b");
         assert.equal(first.state, "fallback");
         assert.equal(first.mode, "relay");
         assert.equal(offerCalls, 1);
         assert.equal(mgr.inCooldown("worker-b"), true);
 
         // Second call during cooldown skips dialing and immediately stays in fallback.
-        const second = await mgr.ensurePeer("worker-b", { allowedPorts: ["terminal"] });
+        const second = await mgr.ensurePeer("worker-b");
         assert.equal(second.state, "fallback");
         assert.equal(offerCalls, 1);
 
         // After cooldown expires, retry proceeds.
         now += 10_001;
         assert.equal(mgr.inCooldown("worker-b"), false);
-        await mgr.ensurePeer("worker-b", { allowedPorts: ["terminal"] });
+        await mgr.ensurePeer("worker-b");
         assert.equal(offerCalls, 2);
 
         mgr.close();
@@ -405,16 +404,13 @@ describe("Peer Routing & PeerLinkManager", () => {
             pingIntervalMs: 0,
         });
 
-        const outgoingPromise = mgr.ensurePeer("worker-b", {
-            allowedPorts: ["artifact"],
-        });
+        const outgoingPromise = mgr.ensurePeer("worker-b");
         await new Promise((r) => setTimeout(r, 10));
         await mgr.handleIncomingOffer(
             makeGrant({
                 grantId: "g-incoming-supersede",
                 initiatorHost: "worker-b",
                 targetHost: "worker-a",
-                allowedPorts: ["artifact"],
             }),
             "v=0-in-offer",
         );

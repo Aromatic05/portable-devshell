@@ -25,19 +25,17 @@ export interface PeerScope {
 }
 
 /**
- * Control-issued physical link admission token used for mutual HMAC-SHA256
- * handshake (`transport.peer.auth`). `allowedPorts` records policy-admission
- * intent for signaling and audit; business-plane port and resource enforcement
- * lives exclusively in signed `PeerCredential` leases (`SecurePeer`).
+ * Control-issued physical link admission token used exclusively for the mutual
+ * HMAC-SHA256 handshake (`transport.peer.auth`). Business-plane port and
+ * resource enforcement lives exclusively in signed `PeerCredential` leases
+ * (`SecurePeer`).
  */
 export interface PeerGrant {
     readonly grantId: string;
     readonly initiatorHost: Host;
     readonly targetHost: Host;
-    readonly allowedPorts: readonly PortName[];
     readonly expiresAt: number;
     readonly sessionSecret: string;
-    readonly metadata?: Readonly<Record<string, unknown>>;
 }
 
 export interface PeerLinkStatus {

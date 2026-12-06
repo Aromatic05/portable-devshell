@@ -147,9 +147,7 @@ test(
                 await coordinator.exchangeOffer({
                     initiatorHost: tui.host,
                     targetHost: input.targetHost,
-                    allowedPorts: input.allowedPorts,
                     offerSdp: input.offerSdp,
-                    metadata: input.metadata,
                     signal,
                 }),
         };
@@ -197,8 +195,6 @@ test(
         // 2. Upgrade to direct Peer Route via Control + real UDP/DTLS + mutual HMAC auth.
         const dialAbort = new AbortController();
         const status = await tuiPeerMgr.ensurePeer("alpha-worker", {
-            allowedPorts: ["terminal"],
-            metadata: { terminalId: "t-1" },
             signal: dialAbort.signal,
         });
         assert.equal(status.state, "active", `expected active, got ${JSON.stringify(status)}`);

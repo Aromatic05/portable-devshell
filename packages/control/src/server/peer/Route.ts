@@ -86,22 +86,13 @@ export function createPeerRouteModule(
             const payload = readRecord(request.payload);
             const targetHost = readRequiredString(payload.targetHost, "targetHost");
             const offerSdp = readRequiredString(payload.offerSdp, "offerSdp");
-            const allowedPorts = readStringArray(payload.allowedPorts, "allowedPorts");
             // Never trust a caller-supplied initiatorHost; bind strictly to
             // the authenticated Envelope routing host verified on this session.
             const initiatorHost = context.sourceHost;
-            const metadata =
-                typeof payload.metadata === "object" &&
-                payload.metadata !== null &&
-                !Array.isArray(payload.metadata)
-                    ? (payload.metadata as Record<string, unknown>)
-                    : undefined;
             const result = await coordinator.exchangeOffer({
                 initiatorHost,
                 targetHost,
-                allowedPorts,
                 offerSdp,
-                metadata,
                 signal: context.signal,
             });
             return result as unknown as JsonValue;
@@ -113,7 +104,10 @@ export function createPeerRouteModule(
                 "initiatorHost",
             );
             const targetHost = readRequiredString(payload.targetHost, "targetHost");
-            const allowedPorts = readStringArray(payload.allowedPorts, "allowedPorts");
+            const allowedPorts =
+                payload.allowedPorts === undefined
+                    ? undefined
+                    : readStringArray(payload.allowedPorts, "allowedPorts");
             // Only the initiator itself OR an authenticated local admin subject
             // may orchestrate an active Worker-to-Worker peer connection.
             const isSelfInitiator = context.sourceHost === initiatorHost;
@@ -139,7 +133,7 @@ export function createPeerRouteModule(
             const result = await coordinator.connectPeers({
                 initiatorHost,
                 targetHost,
-                allowedPorts,
+                ...(allowedPorts === undefined ? {} : { allowedPorts }),
                 stunServers,
                 signal: context.signal,
             });
@@ -148,7 +142,6 @@ export function createPeerRouteModule(
                 grantId: result.grant.grantId,
                 initiatorHost: result.grant.initiatorHost,
                 targetHost: result.grant.targetHost,
-                allowedPorts: result.grant.allowedPorts,
                 expiresAt: result.grant.expiresAt,
             } as unknown as JsonValue;
         },
@@ -225,9 +218,7 @@ export function createPeerRouteModule(
                         grantId: g.grantId,
                         initiatorHost: g.initiatorHost,
                         targetHost: g.targetHost,
-                        allowedPorts: g.allowedPorts,
                         expiresAt: g.expiresAt,
-                        ...(g.metadata === undefined ? {} : { metadata: g.metadata }),
                     })),
                     ...coordinator.activeCredentials(scopeHost).map((c) => ({
                         kind: "credential" as const,

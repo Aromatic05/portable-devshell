@@ -79,7 +79,7 @@ try {
     }
     for (const size of [64, 4096]) await measure(false, size);
     const grant: PeerGrant = { grantId: "benchmark-route", initiatorHost: a.host, targetHost: b.host,
-        allowedPorts: ["artifact"], expiresAt: Date.now() + 600_000,
+        expiresAt: Date.now() + 600_000,
         sessionSecret: generatePeerNonce() + generatePeerNonce() };
     const [directA, directB] = pair();
     const statuses = await Promise.all([aMgr.attachVerifiedChannel(grant, directA, "opener"),

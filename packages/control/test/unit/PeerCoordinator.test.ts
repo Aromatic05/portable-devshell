@@ -15,6 +15,7 @@ import {
 } from "@portable-devshell/shared";
 import {
     createPeerRouteModule,
+    defaultPeerLinkPolicy,
     defaultPeerPolicy,
     defaultPeerVisibility,
     PeerCoordinator,
@@ -93,28 +94,32 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             peerDirect: false,
         });
 
-        // TUI requesting privileged `core` port must be denied.
+        // Physical link offers targeting non-worker peers must be denied by linkPolicy.
+        coordinator.registerNode({
+            host: "tui-2",
+            kind: "tui",
+            capabilities: ["peer_direct"],
+            acceptOffer: async () => ({ answerSdp: "unused" }),
+        });
         await assert.rejects(
             () =>
                 coordinator.exchangeOffer({
                     initiatorHost: "tui-1",
-                    targetHost: "worker-a",
-                    allowedPorts: ["core"],
+                    targetHost: "tui-2",
                     offerSdp: "v=0-offer",
                 }),
-            /denies port\(s\) \[core\]/i,
+            /is not a worker/i,
         );
 
-        // TUI requesting `terminal` port is approved with a scoped grant.
+        // TUI requesting a physical link to worker-a receives a pure physical grant.
         const issued = await coordinator.exchangeOffer({
             initiatorHost: "tui-1",
             targetHost: "worker-a",
-            allowedPorts: ["terminal"],
             offerSdp: "v=0-offer-term",
-            metadata: { terminalId: "term-1" },
         });
         assert.equal(issued.answerSdp, "answer-for:v=0-offer-term");
-        assert.deepEqual(issued.grant.allowedPorts, ["terminal"]);
+        assert.equal("allowedPorts" in issued.grant, false);
+        assert.equal("metadata" in issued.grant, false);
         assert.equal(issued.grant.initiatorHost, "tui-1");
         assert.equal(issued.grant.targetHost, "worker-a");
         assert.equal(coordinator.activeGrants("tui-1").length, 1);
@@ -159,7 +164,6 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         const offerFromA = coordinator.exchangeOffer({
             initiatorHost: "worker-a",
             targetHost: "worker-b",
-            allowedPorts: ["artifact"],
             offerSdp: "offer-a",
         });
 
@@ -168,7 +172,6 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                 coordinator.exchangeOffer({
                     initiatorHost: "worker-b",
                     targetHost: "worker-a",
-                    allowedPorts: ["artifact"],
                     offerSdp: "offer-b",
                 }),
             /glare conflict/i,
@@ -196,7 +199,6 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         const offerFromB = coordinator.exchangeOffer({
             initiatorHost: "worker-b",
             targetHost: "worker-a",
-            allowedPorts: ["artifact"],
             offerSdp: "offer-b-2",
         });
         await assert.rejects(
@@ -204,7 +206,6 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                 coordinator.exchangeOffer({
                     initiatorHost: "worker-a",
                     targetHost: "worker-b",
-                    allowedPorts: ["artifact"],
                     offerSdp: "offer-a-2",
                 }),
             /glare conflict/i,
@@ -372,23 +373,10 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             },
         });
 
-        // P0-2: Worker-to-Worker must NOT be granted management port `peer`.
-        await assert.rejects(
-            () =>
-                coordinator.exchangeOffer({
-                    initiatorHost: "worker-a",
-                    targetHost: "worker-b",
-                    allowedPorts: ["peer"],
-                    offerSdp: "offer-mgmt",
-                }),
-            /denies port\(s\) \[peer\]/i,
-        );
-
         // P1-5: Disconnect initiator while target.acceptOffer is in flight.
         const pendingOffer = coordinator.exchangeOffer({
             initiatorHost: "worker-a",
             targetHost: "worker-b",
-            allowedPorts: ["artifact"],
             offerSdp: "offer-race",
         });
         // Wait a microtask so exchangeOffer enters target.acceptOffer.
@@ -915,7 +903,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                 };
             },
             acceptOffer: async (grant) => ({
-                answerSdp: `ans:${(grant.metadata as { seqOffset?: number })?.seqOffset}`,
+                answerSdp: `ans:${grant.grantId}`,
             }),
         });
 
@@ -932,8 +920,13 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         assert.deepEqual(issued.terminalScope, expected);
         await tui.installPeerCredential(issued);
         assert.deepEqual(coordinator.activeCredentials("tui-1")[0].metadata?.terminalScope, expected);
-        const exchanged = await coordinator.exchangeOffer({ ...input, offerSdp: "offer-1" });
-        assert.equal(exchanged.grant.metadata, undefined);
+        const exchanged = await coordinator.exchangeOffer({
+            initiatorHost: input.initiatorHost,
+            targetHost: input.targetHost,
+            offerSdp: "offer-1",
+        });
+        assert.equal("metadata" in exchanged.grant, false);
+        assert.equal("allowedPorts" in exchanged.grant, false);
 
         currentOffset = 25;
         assert.deepEqual((await coordinator.authorizeCredential(input)).terminalScope, { ...expected, seqOffset: 25 });
@@ -1016,7 +1009,6 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         const exchanged = await coordinator.exchangeOffer({
             initiatorHost: "worker-a",
             targetHost: "worker-b",
-            allowedPorts: ["artifact"],
             offerSdp: "offer-1",
         });
 
@@ -1228,6 +1220,23 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
         const audit: PeerAuditEvent[] = [];
         const coordinator = new PeerCoordinator({
             onAudit: (event) => audit.push(event),
+            linkPolicy: (input) => {
+                const base = defaultPeerLinkPolicy(input);
+                if (!base.allowed) return base;
+                if (input.initiator.kind === "worker") {
+                    if (
+                        input.initiator.instance === undefined ||
+                        input.target.instance === undefined ||
+                        !isEntryInstanceAllowedTarget(instances, input.initiator.instance, input.target.instance)
+                    ) {
+                        return {
+                            allowed: false,
+                            reason: `Instance ${input.target.instance ?? input.target.host} is not accessible from ${input.initiator.instance ?? input.initiator.host}.`,
+                        };
+                    }
+                }
+                return base;
+            },
             policy: (input) => {
                 const base = defaultPeerPolicy(input);
                 if (!base.allowed) return base;
@@ -1335,7 +1344,6 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             () => coordinator.exchangeOffer({
                 initiatorHost: "alpha-worker",
                 targetHost: "gamma-worker",
-                allowedPorts: ["artifact"],
                 offerSdp: "v=0\r\noffer",
             }),
             /not accessible from alpha/i,
@@ -1349,6 +1357,15 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                 allowedPorts: ["artifact"],
             }),
             /not accessible from alpha/i,
+        );
+        // Management port `peer` is always denied on logical credentials.
+        await assert.rejects(
+            () => coordinator.authorizeCredential({
+                initiatorHost: "alpha-worker",
+                targetHost: "beta-worker",
+                allowedPorts: ["peer"],
+            }),
+            /denies port\(s\) \[peer\]/i,
         );
 
         // Authorized alpha -> beta succeeds, then fails renewal when ACL is narrowed.
