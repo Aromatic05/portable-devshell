@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 import type { JsonValue } from "@portable-devshell/shared";
@@ -332,10 +333,15 @@ async function readCliJsonSource(
 }
 
 async function readCliStdin(stdin: NodeJS.ReadableStream): Promise<string> {
+    const decoder = new StringDecoder("utf8");
     let text = "";
-    for await (const chunk of stdin as AsyncIterable<string | Buffer>)
-        text += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    return text;
+    for await (const chunk of stdin as AsyncIterable<string | Buffer>) {
+        // Preserve partial UTF-8 characters across binary chunks. Flush before
+        // already-decoded strings so a partial character cannot cross them.
+        if (typeof chunk === "string") text += decoder.end() + chunk;
+        else text += decoder.write(chunk);
+    }
+    return text + decoder.end();
 }
 
 const builtinCliCommands = [
