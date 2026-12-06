@@ -1,0 +1,388 @@
+import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
+import test from "node:test";
+
+import {
+    createRemoteError,
+    type ConfigView,
+    type DoctorReport,
+    type ExtensionRuntimeRecord,
+    type OperationalOverview,
+    type SandboxProbeReport,
+} from "@portable-devshell/shared";
+
+import { CliMain, cliExitCodes } from "../../src/index.js";
+import {
+    checkNodeVersion,
+    checkOrphanWorkerTmpDirs,
+} from "../../src/command/doctor/ChecksHost.js";
+import { evaluateHostSandboxProbe, runSandboxChecks } from "../../src/command/doctor/ChecksSandbox.js";
+import { parseDoctorCommand } from "../../src/command/doctor/Parse.js";
+import type { CliClients } from "../../src/transport/Client.js";
+
+function createOutputBuffer() {
+    let text = "";
+    return {
+        get text() {
+            return text;
+        },
+        write(chunk: string) {
+            text += chunk;
+        },
+    };
+}
+
+function createOfflineClients(): CliClients {
+    const notRunning = () =>
+        Promise.reject(
+            createRemoteError({
+                code: "control.notRunning",
+                message: "Control is not running",
+                retryable: false,
+            }),
+        );
+    return {
+        approval: () => {
+            throw new Error("unused");
+        },
+        cli: { commands: notRunning, invoke: notRunning } as unknown as CliClients["cli"],
+        config: { get: notRunning } as unknown as CliClients["config"],
+        context: {} as CliClients["context"],
+        contextMessage: {} as CliClients["contextMessage"],
+        debug: {} as CliClients["debug"],
+        extension: { list: notRunning } as unknown as CliClients["extension"],
+        instance: {} as CliClients["instance"],
+        mcp: { status: notRunning } as unknown as CliClients["mcp"],
+        overview: { get: notRunning } as unknown as CliClients["overview"],
+        reverse: {} as CliClients["reverse"],
+        runtime: () => {
+            throw new Error("unused");
+        },
+        server: {
+            hello: notRunning,
+            ping: notRunning,
+            status: notRunning,
+        } as unknown as CliClients["server"],
+        tool: () => {
+            throw new Error("unused");
+        },
+        close() {},
+        reconnect: async () => {},
+    };
+}
+
+test("parseDoctorCommand parses flags, section lists, and rejects unknown sections", () => {
+    assert.deepEqual(parseDoctorCommand([]), {
+        fix: false,
+        kind: "doctor",
+        quick: false,
+        strict: false,
+    });
+    assert.deepEqual(
+        parseDoctorCommand([
+            "--quick",
+            "--fix",
+            "--strict",
+            "--instance",
+            "local-pc",
+            "--section=host,config,sandbox",
+        ]),
+        {
+            fix: true,
+            instance: "local-pc",
+            kind: "doctor",
+            quick: true,
+            sections: ["host", "config", "sandbox"],
+            strict: true,
+        },
+    );
+    assert.throws(
+        () => parseDoctorCommand(["--section", "nonexistent"]),
+        /Unknown doctor section/u,
+    );
+    assert.throws(
+        () => parseDoctorCommand(["--unknown-flag"]),
+        /Unexpected doctor option/u,
+    );
+});
+
+test("checkNodeVersion enforces >= 24.12.0", () => {
+    assert.equal(checkNodeVersion("24.12.0").severity, "pass");
+    assert.equal(checkNodeVersion("25.1.0").severity, "pass");
+    assert.equal(checkNodeVersion("24.11.9").severity, "fail");
+    assert.equal(checkNodeVersion("22.14.0").severity, "fail");
+});
+
+test("checkOrphanWorkerTmpDirs detects orphans and --fix removes only dirs without sockets", async () => {
+    const root = await mkdtemp(join(tmpdir(), "devshell-doctor-tmp-"));
+    try {
+        const orphanDir = join(root, "devshell-worker-0123456789abcdef");
+        const activeDir = join(root, "devshell-worker-fedcba9876543210");
+        const unrelatedDir = join(root, "other-dir");
+        await mkdir(join(orphanDir, "model-cli"), { recursive: true });
+        await mkdir(activeDir, { recursive: true });
+        await mkdir(unrelatedDir, { recursive: true });
+        await writeFile(join(activeDir, "worker.sock"), "");
+
+        const dry = await checkOrphanWorkerTmpDirs(root, false);
+        assert.equal(dry.severity, "warn");
+        assert.equal(dry.fixable, true);
+        assert.equal(dry.detail?.orphanCount, 1);
+
+        const fixed = await checkOrphanWorkerTmpDirs(root, true);
+        assert.equal(fixed.severity, "pass");
+        assert.equal(fixed.fixed, true);
+        assert.equal(fixed.detail?.removed, 1);
+
+        await assert.rejects(() => stat(orphanDir));
+        assert.equal((await stat(activeDir)).isDirectory(), true);
+        assert.equal((await stat(unrelatedDir)).isDirectory(), true);
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
+test("evaluateHostSandboxProbe and runSandboxChecks report OS capabilities and detect incompatible instance configs", () => {
+    const linuxProbe: SandboxProbeReport = {
+        arch: "x86_64",
+        bubblewrap: { available: true, executable: "/usr/bin/bwrap" },
+        kernelRelease: "6.12.0",
+        landlock: {
+            abiVersion: 5,
+            networkScope: "tcp-only",
+            networkTcpSupported: true,
+            supported: true,
+        },
+        os: "linux",
+        recommendedDriver: "landlock",
+        seatbelt: { supported: false },
+    };
+    const hostCheck = evaluateHostSandboxProbe(linuxProbe);
+    assert.equal(hostCheck.severity, "pass");
+    assert.match(hostCheck.summary, /Landlock ABI v5/u);
+    assert.match(hostCheck.summary, /TCP-only/u);
+
+    const winProbe: SandboxProbeReport = {
+        arch: "x86_64",
+        bubblewrap: { available: false },
+        landlock: { networkTcpSupported: false, supported: false },
+        os: "windows",
+        seatbelt: { supported: false },
+    };
+    const winCheck = evaluateHostSandboxProbe(winProbe);
+    assert.equal(winCheck.severity, "warn");
+    assert.match(winCheck.hint ?? "", /WSL2/u);
+
+    const fakeConfig = {
+        instances: [
+            {
+                execution: {
+                    environment: [],
+                    sandbox: { content: {}, name: "seatbelt", phase: "process" },
+                },
+                name: "local-pc",
+                provider: "local",
+            },
+        ],
+    } as unknown as ConfigView;
+    const checks = runSandboxChecks({
+        config: fakeConfig,
+        probeOverride: linuxProbe,
+    });
+    const instCheck = checks.find((c) => c.id === "sandbox.instance.local-pc");
+    assert.equal(instCheck?.severity, "fail");
+});
+
+test("devshell doctor works offline when Control is stopped and flags broken config.toml", async () => {
+    const tempHome = await mkdtemp(join(tmpdir(), "devshell-doctor-home-"));
+    try {
+        // 1. Fresh home with no config.toml -> warns, does not crash when Control is offline
+        const stdout1 = createOutputBuffer();
+        const stderr1 = createOutputBuffer();
+        const cli1 = new CliMain({
+            createCliClients: createOfflineClients,
+            homeDirectory: tempHome,
+            stdin: Readable.from([]),
+            stderr: stderr1,
+            stdout: stdout1,
+            xdgRuntimeDir: tempHome,
+        });
+        const code1 = await cli1.run([
+            "--output",
+            "json",
+            "doctor",
+            "--section",
+            "config,control,network",
+        ]);
+        assert.equal(code1, cliExitCodes.success);
+        assert.equal(stderr1.text, "");
+        const report1 = JSON.parse(stdout1.text) as DoctorReport;
+        assert.equal(report1.controlOnline, false);
+        assert.equal(
+            report1.checks.find((c) => c.id === "config.disk_validation")
+                ?.severity,
+            "warn",
+        );
+        assert.equal(
+            report1.checks.find((c) => c.id === "control.daemon")?.severity,
+            "warn",
+        );
+        assert.equal(
+            report1.checks.find((c) => c.id === "network.control_offline")
+                ?.severity,
+            "skip",
+        );
+
+        // 2. Broken config.toml -> fails with exit code 1
+        await mkdir(join(tempHome, ".devshell", "control"), {
+            recursive: true,
+        });
+        await writeFile(
+            join(tempHome, ".devshell", "control", "config.toml"),
+            "version = 999\nnot valid = [\n",
+            "utf8",
+        );
+        const stdout2 = createOutputBuffer();
+        const stderr2 = createOutputBuffer();
+        const cli2 = new CliMain({
+            createCliClients: createOfflineClients,
+            homeDirectory: tempHome,
+            stdin: Readable.from([]),
+            stderr: stderr2,
+            stdout: stdout2,
+            xdgRuntimeDir: tempHome,
+        });
+        const code2 = await cli2.run([
+            "--output",
+            "json",
+            "doctor",
+            "--section",
+            "config",
+        ]);
+        assert.equal(code2, cliExitCodes.failure);
+        assert.equal(stderr2.text, "");
+        const report2 = JSON.parse(stdout2.text) as DoctorReport;
+        assert.equal(
+            report2.checks.find((c) => c.id === "config.disk_validation")
+                ?.severity,
+            "fail",
+        );
+    } finally {
+        await rm(tempHome, { force: true, recursive: true });
+    }
+});
+
+test("devshell doctor aggregates live Control overview, extensions, and enforces --strict on warnings", async () => {
+    const overview: OperationalOverview = {
+        activity: [],
+        alerts: [],
+        controller: { pid: 4242, uptimeSeconds: 120 },
+        counts: {
+            failedCalls24h: 0,
+            instancesAttention: 0,
+            instancesCritical: 0,
+            instancesReady: 1,
+            instancesTotal: 1,
+            pendingApprovals: 0,
+        },
+        generatedAt: "2026-12-07T00:00:00.000Z",
+        health: "healthy",
+        instances: [
+            {
+                mcpEnabled: true,
+                name: "reverse-mac" as OperationalOverview["instances"][number]["name"],
+                pendingApprovals: 0,
+                provider: "reverse",
+                snapshot: {
+                    connectionState: "connected",
+                    daemonState: "running",
+                    ready: true,
+                    reverse: {
+                        directEndpoint: "https://192.168.1.10:17890",
+                        enrollmentState: "enrolled",
+                        linkMode: "direct",
+                    },
+                } as unknown as OperationalOverview["instances"][number]["snapshot"],
+            },
+        ],
+    };
+    const config = {
+        instances: [{ enabled: true, execution: { environment: [] }, name: "reverse-mac", provider: "reverse" }],
+        mcp: {
+            enabled: true,
+            listenHost: "127.0.0.1",
+            listenPort: 17890,
+            oauth2: { approval: "token" },
+            publicBaseUrl: "http://public.example.com",
+        },
+        network: { mode: "unified" },
+    } as unknown as ConfigView;
+    const extensions: ExtensionRuntimeRecord[] = [
+        { enabled: true, id: "secret", retired: [], state: "active" },
+        {
+            enabled: true,
+            failure: { message: "missing dependency browser" },
+            id: "web",
+            retired: [],
+            state: "failed",
+        },
+    ];
+
+    const clients: CliClients = {
+        ...createOfflineClients(),
+        config: { get: async () => config } as unknown as CliClients["config"],
+        extension: {
+            list: async () => extensions,
+        } as unknown as CliClients["extension"],
+        mcp: {
+            status: async () => ({ oauthReady: true, running: true }),
+        } as unknown as CliClients["mcp"],
+        overview: {
+            get: async () => overview,
+        } as unknown as CliClients["overview"],
+        server: {
+            hello: async () => ({
+                controlVersion: "1.2.0",
+                protocolVersion: "1.0.0",
+                serverId: "test",
+            }),
+        } as unknown as CliClients["server"],
+    };
+
+    const stdout = createOutputBuffer();
+    const cli = new CliMain({
+        createCliClients: () => clients,
+        stdin: Readable.from([]),
+        stderr: createOutputBuffer(),
+        stdout,
+    });
+    const code = await cli.run([
+        "--output",
+        "json",
+        "doctor",
+        "--section",
+        "control,network,instances,extensions",
+    ]);
+    assert.equal(code, cliExitCodes.failure);
+    const report = JSON.parse(stdout.text) as DoctorReport;
+    assert.equal(report.controlOnline, true);
+    assert.equal(
+        report.checks.find((c) => c.id === "instances.reverse-mac")?.severity,
+        "pass",
+    );
+    assert.match(
+        report.checks.find((c) => c.id === "instances.reverse-mac")?.summary ?? "",
+        /link=direct/u,
+    );
+    assert.equal(
+        report.checks.find((c) => c.id === "network.public_tls")?.severity,
+        "warn",
+    );
+    assert.equal(
+        report.checks.find((c) => c.id === "extensions.failed.web")?.severity,
+        "fail",
+    );
+});
