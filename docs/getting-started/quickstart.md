@@ -11,8 +11,11 @@ devshell init
 也支持按场景预设、自动开启本机 OS 沙箱、以及直接输出客户端接入片段：
 
 ```bash
-# 本机开发推荐：探测到 Linux Landlock / macOS Seatbelt 时自动启用 workspace-write 沙箱，并输出 Claude Code 接入命令
+# 本机开发推荐：跳过公网向导并直接输出 Claude Code 接入命令（默认不开启沙箱）
 devshell init --preset local-coding --client claude
+
+# 如需显式开启本机进程沙箱（opt-in，支持 Linux Landlock / macOS Seatbelt）
+devshell init --preset local-coding --sandbox auto --client claude
 
 # 非交互最小初始化（跳过公网向导）
 devshell init --preset minimal --yes

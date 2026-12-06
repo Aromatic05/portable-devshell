@@ -116,9 +116,8 @@ export async function executeInit(
             name: defaultInitialInstanceName,
             provider: "local",
         };
-        const wantSandbox =
-            command.sandbox === "auto" ||
-            (command.preset === "local-coding" && command.sandbox !== "off");
+        // OS process sandbox stays strictly opt-in; never enable it by default.
+        const wantSandbox = command.sandbox === "auto";
         if (wantSandbox) {
             const sandboxResolution = await resolveInitSandbox(
                 context.homeDirectory,

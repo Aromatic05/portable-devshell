@@ -563,6 +563,50 @@ test("init renders copy-paste client setup snippets for claude, cursor, codex, g
     );
 });
 
+test("init --preset local-coding keeps OS sandbox disabled by default unless --sandbox auto is passed", async () => {
+    let view = configView({ enabled: false, instances: [], token: undefined });
+    let createdDraft: Record<string, unknown> | undefined;
+    const context = {
+        clients: {
+            config: {
+                async get() {
+                    return view;
+                },
+                async update() {
+                    view = configView({ enabled: true, instances: view.instances, token: "********" });
+                    return {};
+                },
+            },
+            instance: {
+                async createInstance(draft: Record<string, unknown>) {
+                    createdDraft = draft;
+                    view = configView({ token: "********" });
+                    return { enabled: true, name: "local-pc" };
+                },
+            },
+            runtime(instance: string) {
+                return {
+                    async start() {
+                        return readySnapshot(instance);
+                    },
+                };
+            },
+        },
+        controlNegotiated: true,
+        stderr: { write() {} },
+        writeValue() {},
+    } as unknown as CliDispatchContext;
+
+    assert.equal(
+        await executeInit(
+            { kind: "init", noDoctor: true, preset: "local-coding" },
+            context,
+        ),
+        true,
+    );
+    assert.equal(createdDraft?.execution, undefined);
+});
+
 function configView(input?: {
     enabled?: boolean;
     instances?: ConfigView["instances"];
