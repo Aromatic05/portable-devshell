@@ -182,9 +182,10 @@ test(
             PEER_CONTROL_PORT,
         );
         const allGrants = (await cliPeerPort.request("grants", {})) as {
-            grants: unknown[];
+            grants: Array<{ kind: "link" | "credential"; grantId: string }>;
         };
         assert.ok(Array.isArray(allGrants.grants));
+        assert.ok(allGrants.grants.some((g) => g.kind === "credential"));
         const hostRevoke = (await cliPeerPort.request("revoke", {
             host: workerHost,
             reason: "admin cleanup",

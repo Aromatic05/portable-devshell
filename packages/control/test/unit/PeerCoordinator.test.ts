@@ -1056,12 +1056,13 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             /not authorized to revoke grants for host/i,
         );
 
-        // Local admin can inspect worker-a's grants and revoke by host.
+        // Local admin can inspect worker-a's grants (tagged by kind) and revoke by host.
         const inspected = (await grantsOp(
             { id: "g-2", name: "grants", payload: { host: "worker-a" } },
             localCtx,
-        )) as { grants: Array<{ grantId: string }> };
+        )) as { grants: Array<{ kind: "link" | "credential"; grantId: string }> };
         assert.equal(inspected.grants.length, 1);
+        assert.equal(inspected.grants[0]!.kind, "link");
         assert.equal(inspected.grants[0]!.grantId, exchanged.grant.grantId);
 
         const revoked = (await revokeOp(

@@ -219,14 +219,26 @@ export function createPeerRouteModule(
             // non-local callers are strictly confined to their own sourceHost.
             const scopeHost = isLocalAdmin ? requestedHost : context.sourceHost;
             return {
-                grants: [...coordinator.activeGrants(scopeHost), ...coordinator.activeCredentials(scopeHost)].map((g) => ({
-                    grantId: g.grantId,
-                    initiatorHost: g.initiatorHost,
-                    targetHost: g.targetHost,
-                    allowedPorts: g.allowedPorts,
-                    expiresAt: g.expiresAt,
-                    ...(g.metadata === undefined ? {} : { metadata: g.metadata }),
-                })),
+                grants: [
+                    ...coordinator.activeGrants(scopeHost).map((g) => ({
+                        kind: "link" as const,
+                        grantId: g.grantId,
+                        initiatorHost: g.initiatorHost,
+                        targetHost: g.targetHost,
+                        allowedPorts: g.allowedPorts,
+                        expiresAt: g.expiresAt,
+                        ...(g.metadata === undefined ? {} : { metadata: g.metadata }),
+                    })),
+                    ...coordinator.activeCredentials(scopeHost).map((c) => ({
+                        kind: "credential" as const,
+                        grantId: c.grantId,
+                        initiatorHost: c.initiatorHost,
+                        targetHost: c.targetHost,
+                        allowedPorts: c.allowedPorts,
+                        expiresAt: c.expiresAt,
+                        ...(c.metadata === undefined ? {} : { metadata: c.metadata }),
+                    })),
+                ],
             } as unknown as JsonValue;
         },
     });

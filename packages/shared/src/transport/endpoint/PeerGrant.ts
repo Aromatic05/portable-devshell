@@ -24,6 +24,12 @@ export interface PeerScope {
     readonly expiresAt: number;
 }
 
+/**
+ * Control-issued physical link admission token used for mutual HMAC-SHA256
+ * handshake (`transport.peer.auth`). `allowedPorts` records policy-admission
+ * intent for signaling and audit; business-plane port and resource enforcement
+ * lives exclusively in signed `PeerCredential` leases (`SecurePeer`).
+ */
 export interface PeerGrant {
     readonly grantId: string;
     readonly initiatorHost: Host;
