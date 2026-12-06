@@ -33,7 +33,10 @@ test("CliParser accepts explicit no-sandbox launch mode only for start and resta
 test("CliParser parses init as a built-in first-run command", () => {
     const parser = new CliParser();
     assert.deepEqual(parser.parse(["init"]), { kind: "init" });
-    assert.deepEqual(parser.parse(["init", "--help"]), { kind: "help" });
+    assert.deepEqual(parser.parse(["init", "--help"]), {
+        kind: "help",
+        topic: "init",
+    });
 });
 
 test("CliParser parses migrate as a local built-in command", () => {
