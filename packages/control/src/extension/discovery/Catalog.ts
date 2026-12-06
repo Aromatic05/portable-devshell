@@ -2,6 +2,7 @@ import { routes, streams, type ControlRouteDeclaration } from "@portable-devshel
 import type {
     ExtensionManifest,
     ExtensionPointDeclaration,
+    ExtensionSecretSlotDeclaration,
 } from "@portable-devshell/extension";
 
 import { ExtensionPointRegistry } from "../registration/PointRegistry.js";
@@ -46,6 +47,24 @@ export class ExtensionCatalog {
                     left.id.localeCompare(right.id) ||
                     left.extensionId.localeCompare(right.extensionId),
             );
+    }
+
+    listSecretSlots(): readonly {
+        readonly extensionId: string;
+        readonly slots: readonly ExtensionSecretSlotDeclaration[];
+    }[] {
+        const out: {
+            readonly extensionId: string;
+            readonly slots: readonly ExtensionSecretSlotDeclaration[];
+        }[] = [];
+        for (const [extensionId, entry] of this.#extensions) {
+            const slots = entry.manifest.secrets?.slots;
+            if (slots !== undefined && slots.length > 0) {
+                out.push({ extensionId, slots });
+            }
+        }
+        out.sort((left, right) => left.extensionId.localeCompare(right.extensionId));
+        return out;
     }
 
     remove(extensionId: string): void {

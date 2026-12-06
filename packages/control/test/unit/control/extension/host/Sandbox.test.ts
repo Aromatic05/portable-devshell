@@ -2041,6 +2041,27 @@ function createSandbox(options: {
 
 function fakeArtifacts(calls: string[]): ExtensionArtifactCapability {
     return {
+        async commitDirectory(input) {
+            calls.push(`artifacts.commitDirectory:${input.instance}:${input.kind ?? ""}`);
+            return {
+                artifactId: "dir-test",
+                blake3: "b3",
+                bytes: 10,
+                createdAtMs: 1,
+                expiresAtMs: 12345,
+                fileCount: input.entries?.length ?? 0,
+                ...(input.kind === undefined ? {} : { kind: input.kind }),
+                path: "/tmp/artifacts/bundles/dir-test",
+            };
+        },
+        async inspectDirectory(instance, artifactId) {
+            calls.push(`artifacts.inspectDirectory:${instance}:${artifactId}`);
+            return undefined;
+        },
+        async listDirectories(instance) {
+            calls.push(`artifacts.listDirectories:${instance}`);
+            return [];
+        },
         async retainText(instance, text) {
             calls.push(`artifacts.retainText:${instance}:${text}`);
             return { path: "/.devshell/tool-results/test/stdout", sourceBytes: Buffer.byteLength(text), expiresAtMs: 12345 };

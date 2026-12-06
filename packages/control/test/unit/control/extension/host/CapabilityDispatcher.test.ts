@@ -51,6 +51,10 @@ function createHarness() {
             record("artifacts.cancelTransfer", transferId);
             return {} as never;
         },
+        commitDirectory: async (input) => {
+            record("artifacts.commitDirectory", input);
+            return {} as never;
+        },
         createShare: async (input) => {
             record("artifacts.createShare", input);
             return {} as never;
@@ -58,6 +62,14 @@ function createHarness() {
         getTransfer: async (transferId) => {
             record("artifacts.getTransfer", transferId);
             return {} as never;
+        },
+        inspectDirectory: async (instance, artifactId) => {
+            record("artifacts.inspectDirectory", instance, artifactId);
+            return undefined;
+        },
+        listDirectories: async (instance) => {
+            record("artifacts.listDirectories", instance);
+            return [];
         },
         listShares: async () => [],
         listTransfers: async () => [],

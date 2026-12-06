@@ -213,6 +213,7 @@ export class ExtensionGenerationActivator {
                 ...(this.#sandboxResourceLimits === undefined
                     ? {}
                     : { resourceLimits: this.#sandboxResourceLimits }),
+                secrets: input.capabilities.secrets,
                 toolCallHistory: input.capabilities.toolCallHistory,
                 workerDelegate: input.capabilities.workerDelegate,
                 workerExecute: input.capabilities.workerExecute,

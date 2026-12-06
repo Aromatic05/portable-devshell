@@ -13,6 +13,7 @@ import type {
     SecretSshLocation,
     SecretSshTransport,
 } from "./Api.js";
+import { validateSecretVisibility } from "./PersistentSecretStore.js";
 
 export function createSecretRouteModule(
     service: SecretServiceApi,
@@ -30,6 +31,80 @@ export function createSecretRouteModule(
             const value = readRecord(request.payload, "secret.list");
             const ctxId = readString(value.ctxId, "ctxId");
             return { secrets: service.list(ctxId) } as unknown as JsonValue;
+        },
+        persistentDelete: (request, context) => {
+            requireAuthorizedSecretPeer(context);
+            if (service.deletePersistent === undefined) {
+                throw createRemoteError({
+                    code: "secret.persistentUnavailable",
+                    message: "Control persistent secret vault is unavailable.",
+                    retryable: false,
+                });
+            }
+            const value = readRecord(request.payload, "secret.persistentDelete");
+            const scope = readString(value.scope, "scope");
+            const key = readString(value.key, "key");
+            return service.deletePersistent(scope, key) as unknown as JsonValue;
+        },
+        persistentList: (request, context) => {
+            requireAuthorizedSecretPeer(context);
+            const value =
+                request.payload === undefined
+                    ? {}
+                    : readRecord(request.payload, "secret.persistentList");
+            const scope = readOptionalString(value.scope);
+            return {
+                secrets:
+                    service.listPersistent?.({
+                        ...(scope === undefined ? {} : { scope }),
+                    }) ?? [],
+            } as unknown as JsonValue;
+        },
+        persistentSet: (request, context) => {
+            requireAuthorizedSecretPeer(context);
+            if (service.setPersistent === undefined) {
+                throw createRemoteError({
+                    code: "secret.persistentUnavailable",
+                    message: "Control persistent secret vault is unavailable.",
+                    retryable: false,
+                });
+            }
+            const value = readRecord(request.payload, "secret.persistentSet");
+            const bytesBase64 = readString(value.bytesBase64, "bytesBase64");
+            const decoded = Buffer.from(bytesBase64, "base64");
+            const ttlSec = readOptionalNumber(value.ttlSec);
+            const source = readSource(value.source, context);
+            const visibility =
+                value.visibility === undefined
+                    ? undefined
+                    : validateSecretVisibility(value.visibility);
+            try {
+                return service.setPersistent({
+                    bytes: new Uint8Array(
+                        decoded.buffer,
+                        decoded.byteOffset,
+                        decoded.byteLength,
+                    ),
+                    key: readString(value.key, "key"),
+                    scope: readString(value.scope, "scope"),
+                    source,
+                    ...(ttlSec === undefined ? {} : { ttlSec }),
+                    ...(visibility === undefined ? {} : { visibility }),
+                }) as unknown as JsonValue;
+            } finally {
+                decoded.fill(0);
+            }
+        },
+        slots: (request, context) => {
+            requireAuthorizedSecretPeer(context);
+            const value =
+                request.payload === undefined
+                    ? {}
+                    : readRecord(request.payload, "secret.slots");
+            const extensionId = readOptionalString(value.extensionId);
+            return {
+                slots: service.listDeclaredSlots?.(extensionId) ?? [],
+            } as unknown as JsonValue;
         },
         putToFile: async (request, context) => {
             requireAuthorizedSecretPeer(context);

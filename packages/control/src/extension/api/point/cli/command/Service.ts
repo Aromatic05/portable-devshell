@@ -82,6 +82,11 @@ export class CliExtensionCommandService {
                                   this.#secretService!,
                                   request,
                                   context.signal,
+                                  {
+                                      localOwner:
+                                          (context as CliNativeCommandInvocationContext)
+                                              .localOwner === true,
+                                  },
                               )) as ExtensionJsonValue
                         : undefined;
                 return await (registration.binding as CliNativeCommandBinding)(
@@ -100,6 +105,7 @@ export class CliExtensionCommandService {
                               this.#secretService!,
                               request,
                               context.signal,
+                              { localOwner: false },
                           )) as ExtensionJsonValue
                     : undefined;
             return await (registration.binding as CliModelCommandBinding)(

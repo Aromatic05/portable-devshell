@@ -139,6 +139,7 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
                                   service,
                                   request,
                                   context.signal,
+                                  { localOwner: context.localOwner === true },
                               )) as ExtensionJsonValue,
                       });
             return (await binding.invoke(

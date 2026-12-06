@@ -60,6 +60,7 @@ export interface ExtensionInstallHost {
 export interface ExtensionInstallServiceOptions {
     host: ExtensionInstallHost;
     limits?: Partial<ExtensionInstallLimits>;
+    onPurgeExtension?: (id: string) => void | Promise<void>;
     paths: ExtensionPathLayout;
 }
 
@@ -71,10 +72,12 @@ export class ExtensionInstallService {
     >();
     readonly #host: ExtensionInstallHost;
     readonly #limits: ExtensionInstallLimits;
+    readonly #onPurgeExtension?: (id: string) => void | Promise<void>;
     readonly #paths: ExtensionPathLayout;
 
     constructor(options: ExtensionInstallServiceOptions) {
         this.#host = options.host;
+        this.#onPurgeExtension = options.onPurgeExtension;
         this.#paths = options.paths;
         this.#limits = resolveExtensionInstallLimits(options.limits);
     }
@@ -325,6 +328,11 @@ export class ExtensionInstallService {
                 force: true,
                 recursive: true,
             }).catch((error) => failures.push(error));
+            if (this.#onPurgeExtension !== undefined) {
+                await Promise.resolve(this.#onPurgeExtension(id)).catch(
+                    (error) => failures.push(error),
+                );
+            }
         }
         if (failures.length === 1) throw failures[0];
         if (failures.length > 1) {
