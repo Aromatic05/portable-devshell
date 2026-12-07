@@ -427,6 +427,30 @@ test("CliMain materializes JSON arguments from stdin and @file at execution time
     assert.equal(stderr.flush(), "");
 });
 
+test("CliMain preserves multibyte JSON text split across stdin buffers", async () => {
+    const expected = { label: "网关🚀" };
+    const bytes = Buffer.from(JSON.stringify(expected));
+    const chunks = Array.from(bytes, (byte) => Buffer.from([byte]));
+    let received: unknown;
+    const stderr = createBuffer();
+    const cli = new CliMain({
+        createCliClients: () =>
+            testClients({
+                async validateConfig(draft: unknown) {
+                    received = draft;
+                    return draft;
+                },
+            }) as never,
+        stderr,
+        stdin: Readable.from(chunks),
+        stdout: createBuffer(),
+    });
+
+    assert.equal(await cli.run(["config", "validate", "-"]), 0);
+    assert.deepEqual(received, expected);
+    assert.equal(stderr.flush(), "");
+});
+
 test("CliMain reports the concrete JSON input name on parse failures", async () => {
     const stderr = createBuffer();
     const stdout = createBuffer();

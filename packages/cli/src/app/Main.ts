@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
-import { migrateControlState } from "@portable-devshell/control";
 import type { JsonValue } from "@portable-devshell/shared";
 import { CliParser, type CliParsedCommand } from "../command/Parse.js";
 import {
@@ -15,7 +15,6 @@ import {
 } from "../command/Dispatch.js";
 import { renderCliUsage } from "../command/Usage.js";
 import type { CliLifecycleManagerLike } from "../command/control/server/Lifecycle.js";
-import { cliBuiltinExtensionSources } from "../command/extension/Builtin.js";
 import {
     createCliClients,
     negotiateCliControl,
@@ -107,12 +106,16 @@ export class CliMain {
                 stdout: this.#stdout,
                 xdgRuntimeDir: this.#xdgRuntimeDir,
                 lifecycle: async () => await this.#lifecycle(),
-                migrate: async () =>
-                    await migrateControlState({
+                migrate: async () => {
+                    const { migrateControlState } = await import(
+                        "@portable-devshell/control"
+                    );
+                    return await migrateControlState({
                         ...(this.#homeDirectory === undefined
                             ? {}
                             : { homeDirectory: this.#homeDirectory }),
-                    }),
+                    });
+                },
                 negotiate: async () => await negotiateCliControl(this.#clients),
                 readJson: async (source, label) =>
                     await readCliJsonSource(source, label, this.#stdin),
@@ -241,10 +244,12 @@ export class CliMain {
     async #lifecycle(): Promise<CliLifecycleManagerLike> {
         if (this.#createLifecycleManager !== undefined)
             return await this.#createLifecycleManager();
-        const [lifecycle, control] = await Promise.all([
-            import("@portable-devshell/shared"),
-            import("@portable-devshell/control"),
-        ]);
+        const [lifecycle, control, { cliBuiltinExtensionSources }] =
+            await Promise.all([
+                import("@portable-devshell/shared"),
+                import("@portable-devshell/control"),
+                import("../command/extension/Builtin.js"),
+            ]);
         return new lifecycle.ControlLifecycleManager({
             daemonModulePath: control.controlDaemonModulePath(),
             env: {
@@ -328,10 +333,15 @@ async function readCliJsonSource(
 }
 
 async function readCliStdin(stdin: NodeJS.ReadableStream): Promise<string> {
+    const decoder = new StringDecoder("utf8");
     let text = "";
-    for await (const chunk of stdin as AsyncIterable<string | Buffer>)
-        text += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    return text;
+    for await (const chunk of stdin as AsyncIterable<string | Buffer>) {
+        // Preserve partial UTF-8 characters across binary chunks. Flush before
+        // already-decoded strings so a partial character cannot cross them.
+        if (typeof chunk === "string") text += decoder.end() + chunk;
+        else text += decoder.write(chunk);
+    }
+    return text + decoder.end();
 }
 
 const builtinCliCommands = [
