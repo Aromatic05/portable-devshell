@@ -3789,6 +3789,35 @@ fn file_read_raw_view_returns_unnumbered_content_and_establishes_edit_coverage()
 }
 
 #[test]
+fn file_read_raw_preserves_leading_blank_lines() {
+    let env = TestEnv::new();
+    let instance = "file-read-raw-blank-lines";
+    fs::write(env.workspace().join("leading.txt"), "\n\nhello").unwrap();
+    fs::write(env.workspace().join("sliced.txt"), "header\n\nhello").unwrap();
+    start(&env, instance);
+
+    let read = call(
+        &env,
+        instance,
+        "1",
+        "ctx-a",
+        "file_read",
+        json!({ "files": [
+            { "path": "leading.txt", "view": "raw" },
+            { "path": "sliced.txt", "view": "raw", "selector": "2-3:raw" }
+        ] }),
+    );
+
+    assert_eq!(read["type"], "reply", "{read}");
+    assert_eq!(
+        read["message"]["files"][0]["content"], "\n\nhello",
+        "{read}"
+    );
+    assert_eq!(read["message"]["files"][1]["content"], "\nhello", "{read}");
+    env.json_command(&["stop", "--instance", instance]);
+}
+
+#[test]
 fn file_edit_noop_patch_and_rewrite_do_not_rewrite_file_on_disk() {
     let env = TestEnv::new();
     let instance = "aromatic-file-edit-noop-skip-publish";
