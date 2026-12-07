@@ -43,23 +43,27 @@ async function startInteractive(
     relay?: CliClientRuntimeTerminalRelay,
 ): Promise<InstanceSnapshot> {
     const protocol = new Stream(await endpoint.connect(instance, PROCESS_PORT));
-    const stream = await protocol.open("start");
-    const restoreTerminal =
-        relay === undefined ? () => undefined : enableRawRelayMode(relay.input);
-    const input = relay === undefined ? undefined : attachRelayInput(relay.input, stream);
-    const offData = stream.onData((message) => {
-        const event = message as ControlStreamMessage;
-        if (event.name !== "output" || relay === undefined) return;
-        const payload = event.payload;
-        if (
-            typeof payload === "object" &&
-            payload !== null &&
-            !Array.isArray(payload) &&
-            typeof payload.chunk === "string"
-        )
-            relay.output.write(payload.chunk);
-    });
+    let restoreTerminal: (() => void) | undefined;
+    let input: ReturnType<typeof attachRelayInput> | undefined;
+    let offData: (() => void) | undefined;
     try {
+        const stream = await protocol.open("start");
+        if (relay !== undefined) {
+            restoreTerminal = enableRawRelayMode(relay.input);
+            input = attachRelayInput(relay.input, stream);
+        }
+        offData = stream.onData((message) => {
+            const event = message as ControlStreamMessage;
+            if (event.name !== "output" || relay === undefined) return;
+            const payload = event.payload;
+            if (
+                typeof payload === "object" &&
+                payload !== null &&
+                !Array.isArray(payload) &&
+                typeof payload.chunk === "string"
+            )
+                relay.output.write(payload.chunk);
+        });
         const completed = terminal(stream);
         return readInstanceSnapshot(
             (input === undefined
@@ -67,10 +71,19 @@ async function startInteractive(
                 : await Promise.race([completed, input.failure])) as never,
         );
     } finally {
-        offData();
-        input?.cleanup();
-        restoreTerminal();
-        protocol.close();
+        try {
+            try {
+                offData?.();
+            } finally {
+                input?.cleanup();
+            }
+        } finally {
+            try {
+                restoreTerminal?.();
+            } finally {
+                protocol.close();
+            }
+        }
     }
 }
 
@@ -89,15 +102,18 @@ function attachRelayInput(
         send("input", { data: value.toString("base64") });
     };
     const onEnd = () => send("eof");
-    input.on("data", onData);
-    input.once("end", onEnd);
-    return {
-        cleanup() {
-            input.off("data", onData);
-            input.off("end", onEnd);
-        },
-        failure,
+    const cleanup = () => {
+        input.off("data", onData);
+        input.off("end", onEnd);
     };
+    try {
+        input.on("data", onData);
+        input.once("end", onEnd);
+    } catch (error) {
+        cleanup();
+        throw error;
+    }
+    return { cleanup, failure };
 }
 
 function terminal(stream: MessageStream): Promise<unknown> {
