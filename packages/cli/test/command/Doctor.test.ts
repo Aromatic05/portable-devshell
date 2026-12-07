@@ -150,6 +150,32 @@ test("checkOrphanWorkerTmpDirs detects orphans and --fix removes only dirs witho
     }
 });
 
+test("checkOrphanWorkerTmpDirs scans past buffered entries without deleting active workers", async () => {
+    const root = await mkdtemp(join(tmpdir(), "devshell-doctor-many-"));
+    try {
+        const active = join(root, "devshell-worker-0000111122223333");
+        const orphan = join(root, "devshell-worker-1111222233334444");
+        await mkdir(active);
+        await mkdir(orphan);
+        for (let index = 0; index < 180; index += 1) {
+            await writeFile(join(root, `unrelated-${index}`), "");
+            await writeFile(join(active, `log-${index}`), "");
+        }
+        await writeFile(join(active, "worker.sock"), "");
+
+        const fixed = await checkOrphanWorkerTmpDirs(root, true, 0);
+        assert.deepEqual(fixed.detail, { orphanCount: 1, removed: 1, tmpRoot: root });
+        assert.equal((await stat(join(active, "worker.sock"))).isFile(), true);
+        assert.equal((await stat(join(root, "unrelated-179"))).isFile(), true);
+        assert.equal(
+            (await checkOrphanWorkerTmpDirs(join(root, "missing"), true, 0)).severity,
+            "skip",
+        );
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
 test("evaluateHostSandboxProbe and runSandboxChecks report OS capabilities and detect incompatible instance configs", () => {
     const linuxProbe: SandboxProbeReport = {
         arch: "x86_64",
