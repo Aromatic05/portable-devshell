@@ -10,7 +10,7 @@ Computer Extension（`extensions/computer`）为 `portable-devshell` 提供独�
 
 ## 安装与分发边界
 
-Computer Extension 与平台 runtime 独立分发，不随 Core Release 自动包含或启用。
+Computer Extension 与平台 runtime 独立分发，不随 Core App 自动启用；预编译的 6 平台 runtime 压缩包（`portable-devshell-computer-runtime-<target>.tar.gz`）随 GitHub Release 附带发布，也可从源码自行构建。
 
 从源码构建并准备目标平台 runtime：
 

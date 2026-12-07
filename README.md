@@ -105,6 +105,6 @@ devshell tui       # 打开全屏终端管理界面
 ## 文档导航
 
 - **入门**：[安装与升级](docs/getting-started/installation.md) · [快速开始](docs/getting-started/quickstart.md) · [客户端接入](docs/getting-started/clients.md) · [Agent 接入](docs/getting-started/agent.md)
-- **核心工具**：[文件工具](docs/tools/file.md) · [终端与进程](docs/tools/process.md) · [Code Mode](docs/tools/code.md) · [Browser Use](docs/tools/browser.md) · [Computer Use](docs/tools/computer.md) · [Agent Skills](docs/tools/skills.md)
+- **核心工具**：[文件工具](docs/tools/file.md) · [终端与进程](docs/tools/process.md) · [Code Mode](docs/tools/code.md) · [Browser Use](docs/tools/browser.md) · [Computer Use](docs/tools/computer.md) · [Web Research](docs/tools/web.md) · [Agent Skills](docs/tools/skills.md)
 - **运维与排障**：[故障排查 (`devshell doctor`)](docs/operations/troubleshooting.md) · [安全与沙箱](docs/operations/security.md) · [OAuth 与公网隧道](docs/operations/oauth.md) · [Reverse Worker](docs/operations/reverse-connections.md)
 - **全部索引与架构设计**：[docs/README.md](docs/README.md) · [贡献指南](CONTRIBUTING.md)

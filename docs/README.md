@@ -16,6 +16,7 @@
 - [Code Mode](tools/code.md)：基于 QuickJS-NG 的 `devshell code` / `code_eval` 程序化组合调用。
 - [Browser Use](tools/browser.md)：真实 Chrome/Edge 与无头 Chromium 控制、Screencast 与 WebUI 人机接管。
 - [Computer Use](tools/computer.md)：跨平台图形桌面操作（Linux X11 / Wayland 含 niri、macOS ScreenCaptureKit、Windows），无障碍优先 + 截屏回退。
+- [Web Research](tools/web.md)：Worker 侧网络抓取、SSRF 防护、搜索降级链、HTML/PDF/arXiv 解析与目录型 Artifact 落盘。
 - [Artifact](tools/artifacts.md)：文件/目录级只读 Artifact、图片查看、分享与跨实例传输。
 - [Agent Skills](tools/skills.md)：分层 Skills 目录、同步与按需加载。
 - [运行时 Debug Patch](tools/debug.md)：本地 owner-only、可回滚的运行时调试补丁。

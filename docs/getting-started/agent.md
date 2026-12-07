@@ -1,6 +1,6 @@
 # Agent 接入
 
-Agent Extension 独立于 Core Release 安装，负责 Provider 管理与模型交互适配。1.1.0 的 Pi adapter 基于 Pi 1.7.0 的接口开发；Provider runtime 由客户端单独安装和更新，实际安装版本以 provider 状态为准。
+Agent Extension 独立于 Core Release 安装，负责 Provider 管理与模型交互适配。当前 Pi adapter 基于 Pi 1.7.0 的接口开发；Provider runtime 由客户端单独安装和更新，实际安装版本以 provider 状态为准。
 
 ## Pi 原生接入
 
