@@ -76,7 +76,10 @@ fn process_running(pid: u32) -> bool {
             !matches!(state, b'Z' | b'X')
         }
         Err(error) => {
-            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            // The process can be reaped between opening and reading its stat file.
+            let process_gone = error.kind() == std::io::ErrorKind::NotFound
+                || error.raw_os_error() == Some(libc::ESRCH);
+            assert!(process_gone, "failed to read /proc/{pid}/stat: {error}");
             false
         }
     }
