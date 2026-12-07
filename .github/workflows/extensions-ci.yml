@@ -93,7 +93,9 @@ jobs:
             - run: pnpm install --frozen-lockfile
             - name: 运行 Computer Extension TypeScript 测试
               if: matrix.target == 'linux-x64'
-              run: pnpm --filter @portable-devshell/computer-extension test
+              run: |
+                  pnpm --filter @portable-devshell/extension build
+                  pnpm --filter @portable-devshell/computer-extension test
             - name: 运行 Computer Helper Rust 单元测试
               if: matrix.run_rust_tests
               run: cargo test --locked --manifest-path extensions/computer/runtime/Cargo.toml -p devshell-computer-helper
@@ -150,7 +152,7 @@ jobs:
             - name: 检查 Browser Extension 类型与产品打包
               run: |
                   pnpm --filter @portable-devshell/browser-extension typecheck
-                  pnpm --filter @portable-devshell/browser-extension package-product
+                  pnpm --filter @portable-devshell/browser-extension package-product "${{ runner.temp }}/browser-product"
 
     web-extension:
         if: inputs.extension == 'all' || inputs.extension == 'web'
@@ -171,4 +173,4 @@ jobs:
               run: |
                   pnpm --filter @portable-devshell/web-extension typecheck
                   pnpm --filter @portable-devshell/web-extension test
-                  pnpm --filter @portable-devshell/web-extension package-product
+                  pnpm --filter @portable-devshell/web-extension package-product "${{ runner.temp }}/web-product"
