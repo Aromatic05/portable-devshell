@@ -11,6 +11,7 @@ import {
     UpstreamMcpRpcError,
     extractContextIdFromToolResult,
     parseMcpBridgeCliArgs,
+    resolveWorkspaceFromMcpRoots,
     startExplicitMcpShimHttp,
     type ExplicitMcpClientLike,
     type UpstreamMcpCallResult,
@@ -521,4 +522,77 @@ test("ExplicitMcpShim HTTP transport rejects spoofed Host/Origin headers and han
     } finally {
         await ipv6Handle?.close();
     }
+});
+
+test("resolveWorkspaceFromMcpRoots extracts first valid file:// path and ignores invalid entries", () => {
+    assert.equal(
+        resolveWorkspaceFromMcpRoots([
+            { uri: "https://example.com/repo" },
+            { uri: "file:///tmp/project-alpha" },
+            { uri: "file:///tmp/project-beta" },
+        ]),
+        "/tmp/project-alpha",
+    );
+    assert.equal(
+        resolveWorkspaceFromMcpRoots([{ uri: "http://localhost:3000" }]),
+        undefined,
+    );
+});
+
+test("ExplicitMcpShim rebinds workspace from MCP roots when implicit, but preserves explicit workspace", async () => {
+    const boundWorkspaces: string[] = [];
+    let ctxCounter = 0;
+    const makeClient = (): ExplicitMcpClientLike => ({
+        async initialize() {},
+        async listTools() {
+            return fakeUpstreamTools();
+        },
+        async callTool(name, args) {
+            if (name === "environ_info") {
+                ctxCounter += 1;
+                boundWorkspaces.push(String(args.workspace));
+                return {
+                    content: [{ text: `ctxId=ctx-${ctxCounter}`, type: "text" }],
+                };
+            }
+            return { content: [{ text: `called:${String(args.ctxId)}`, type: "text" }] };
+        },
+    });
+
+    // 1. Implicit workspace (only cwd fallback) -> syncWorkspaceFromRoots rebinds workspace & ctxId
+    const implicitShim = await ExplicitMcpShim.createForClient(makeClient(), {
+        cwd: "/tmp/initial-cwd",
+    });
+    assert.equal(implicitShim.workspaceExplicit, false);
+    assert.equal(implicitShim.workspace, "/tmp/initial-cwd");
+    assert.equal(implicitShim.ctxId, "ctx-1");
+
+    const rebound = await implicitShim.syncWorkspaceFromRoots([
+        { name: "proj", uri: "file:///tmp/from-mcp-roots" },
+    ]);
+    assert.equal(rebound, true);
+    assert.equal(implicitShim.workspace, "/tmp/from-mcp-roots");
+    assert.equal(implicitShim.ctxId, "ctx-2");
+    assert.deepEqual(boundWorkspaces, [
+        "/tmp/initial-cwd",
+        "/tmp/from-mcp-roots",
+    ]);
+
+    // Same root again is a no-op
+    const noop = await implicitShim.syncWorkspaceFromRoots([
+        { uri: "file:///tmp/from-mcp-roots" },
+    ]);
+    assert.equal(noop, false);
+    assert.equal(implicitShim.ctxId, "ctx-2");
+
+    // 2. Explicit workspace -> never overridden by roots/list
+    const explicitShim = await ExplicitMcpShim.createForClient(makeClient(), {
+        workspace: "/tmp/explicit-workspace",
+    });
+    assert.equal(explicitShim.workspaceExplicit, true);
+    const ignored = await explicitShim.syncWorkspaceFromRoots([
+        { uri: "file:///tmp/other-root" },
+    ]);
+    assert.equal(ignored, false);
+    assert.equal(explicitShim.workspace, "/tmp/explicit-workspace");
 });

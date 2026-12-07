@@ -59,6 +59,10 @@ export interface ControlWorkerSession {
     readonly remoteManagement: boolean;
     readonly tools: readonly AgentToolDefinitionLike[];
     readonly workspace: string;
+    rebindWorkspace?(
+        workspace: string,
+        signal?: AbortSignal,
+    ): Promise<string>;
     tool(instance: string): ToolTransport;
     close(): Promise<void>;
 }
@@ -136,44 +140,49 @@ export async function openControlWorkerSession(
         }));
         const context = createContextTransport(endpoint);
         const cliCommands = createCliCommandTransport(endpoint);
-        const autoSession = new AutoContextSession({
-            ensureContext: async (signal) => {
-                if (context.ensureAutoSession === undefined) {
-                    return undefined;
-                }
-                const ensured = await context.ensureAutoSession(
-                    {
-                        autoRemote: remoteManagement,
-                        instance: selectedInstance,
-                        workspace: opened.workspace,
-                    },
-                    signal,
-                );
-                return ensured.ctxId;
-            },
-            primaryInstance: selectedInstance,
-            primaryWorkspace: opened.workspace,
-            remoteEnabled: remoteManagement,
-            resolveRemoteWorkspace: async (
-                ctxId,
-                entryInstance,
-                targetInstance,
-                signal,
-            ) =>
-                await resolveAutoRemoteWorkspace(
-                    context,
+        const createAutoSession = (boundWorkspace: string): AutoContextSession =>
+            new AutoContextSession({
+                ensureContext: async (signal) => {
+                    if (context.ensureAutoSession === undefined) {
+                        return undefined;
+                    }
+                    const ensured = await context.ensureAutoSession(
+                        {
+                            autoRemote: remoteManagement,
+                            instance: selectedInstance,
+                            workspace: boundWorkspace,
+                        },
+                        signal,
+                    );
+                    return ensured.ctxId;
+                },
+                primaryInstance: selectedInstance,
+                primaryWorkspace: boundWorkspace,
+                remoteEnabled: remoteManagement,
+                resolveRemoteWorkspace: async (
                     ctxId,
                     entryInstance,
                     targetInstance,
                     signal,
-                ),
-        });
+                ) =>
+                    await resolveAutoRemoteWorkspace(
+                        context,
+                        ctxId,
+                        entryInstance,
+                        targetInstance,
+                        signal,
+                    ),
+            });
+        let currentWorkspace = opened.workspace;
+        let currentAutoSession = createAutoSession(currentWorkspace);
 
         return {
             ...(entryConfig?.extensions.model === undefined
                 ? {}
                 : { allowedExtensions: [...entryConfig.extensions.model] }),
-            autoSession,
+            get autoSession() {
+                return currentAutoSession;
+            },
             cliCommands,
             context,
             ...(entryConfig === undefined ? {} : { entryConfig }),
@@ -184,7 +193,17 @@ export async function openControlWorkerSession(
             primaryTool,
             remoteManagement,
             tools,
-            workspace: opened.workspace,
+            get workspace() {
+                return currentWorkspace;
+            },
+            async rebindWorkspace(nextWorkspace, signal) {
+                if (nextWorkspace === currentWorkspace) return currentWorkspace;
+                const reopened = await primaryTool.openSession(nextWorkspace);
+                currentWorkspace = reopened.workspace;
+                currentAutoSession = createAutoSession(currentWorkspace);
+                await currentAutoSession.ensureContext(signal);
+                return currentWorkspace;
+            },
             tool: (instanceName) => createToolTransport(endpoint, instanceName),
             async close() {
                 if (closed) return;

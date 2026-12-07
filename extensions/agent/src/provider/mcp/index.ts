@@ -12,6 +12,7 @@ export {
     ExplicitMcpShim,
     isAgentRemoteManagementEnabled,
     parseShimTarget,
+    resolveWorkspaceFromMcpRoots,
     startExplicitMcpShimHttp,
     startExplicitMcpShimStdio,
     type ExplicitMcpShimHandle,
