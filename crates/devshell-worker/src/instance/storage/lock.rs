@@ -1,10 +1,10 @@
 use std::path::Path;
 
 #[cfg(unix)]
-#[path = "unix.rs"]
+#[path = "lock/unix.rs"]
 mod platform;
 #[cfg(windows)]
-#[path = "windows.rs"]
+#[path = "lock/windows.rs"]
 mod platform;
 
 use platform::PlatformInstanceLock;

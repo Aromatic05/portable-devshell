@@ -1,8 +1,8 @@
 #[cfg(unix)]
-#[path = "unix.rs"]
+#[path = "pipe/unix.rs"]
 mod platform;
 #[cfg(windows)]
-#[path = "windows.rs"]
+#[path = "pipe/windows.rs"]
 mod platform;
 
 pub use platform::spawn_shell;
