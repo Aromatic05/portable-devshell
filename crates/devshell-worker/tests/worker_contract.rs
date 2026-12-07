@@ -4,6 +4,8 @@ mod support;
 
 use std::fs;
 use std::io::Read;
+#[cfg(windows)]
+use std::process::Command;
 use std::process::Stdio;
 use std::sync::mpsc;
 use std::thread;

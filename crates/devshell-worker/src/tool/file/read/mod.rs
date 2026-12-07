@@ -161,7 +161,6 @@ impl FileReadTool {
             FileReadView::Content | FileReadView::Auto | FileReadView::Raw => self.read_content(
                 call,
                 &resolved,
-                &resolved.canonical,
                 &metadata,
                 input,
                 resolved_view == FileReadView::Raw,
@@ -311,12 +310,10 @@ impl FileReadTool {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn read_content(
         &self,
         call: &ToolCall,
         resolved: &ResolvedPath,
-        canonical_path: &std::path::Path,
         metadata: &TextMetadata,
         input: &FileReadRequest,
         raw_view: bool,
@@ -397,7 +394,7 @@ impl FileReadTool {
             }
             self.state.context_snapshots.lock().unwrap().remember_full(
                 &call.ctx_id,
-                canonical_path,
+                &resolved.canonical,
                 &text,
                 seen.clone(),
                 ordinal,
@@ -409,7 +406,7 @@ impl FileReadTool {
                 .unwrap()
                 .remember_sparse(
                     &call.ctx_id,
-                    canonical_path,
+                    &resolved.canonical,
                     metadata,
                     seen.clone(),
                     ordinal,
