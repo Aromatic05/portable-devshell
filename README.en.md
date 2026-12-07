@@ -54,12 +54,13 @@ Supported `--client` values: `claude`, `cursor`, `codex`, `gemini`, `openai`. Ad
 
 ## Which MCP endpoint should I use?
 
-| Client | Endpoint (`local-pc`) | Notes |
+| Scenario / Client | Recommended mode or endpoint (`local-pc`) | Notes |
 | :--- | :--- | :--- |
-| **Claude Code / Cursor / Codex / Gemini Web** | `/local-pc/mcp/explicit` | Recommended for general MCP clients |
+| **Local clients (Claude Code / Cursor / Codex)** | **MCP Shim** (Agent Extension) or `/local-pc/mcp/stateless` | Connects over local IPC (no HTTP/OAuth needed), auto-detects workspace via `roots/list` (fallback to `cwd`), includes `code_eval` & short task handles |
+| **Cloud / remote generic MCP (Gemini Web, etc.)** | **`/local-pc/mcp/stateless`** (recommended) | Zero `environ_info` / `ctxId` overhead; direct absolute-path access to the 8 core tools |
+| **Remote HTTP needing `code_eval` / Context / Wait** | `/local-pc/mcp/explicit` | Explicit `ctxId` for Code Mode & full Workspace features |
 | **ChatGPT / OpenAI** | `/local-pc/mcp` | Preserves OpenAI session & MCP App contract |
-| **agy** | `/local-pc/mcp/agy-session` | Managed agy session mode |
-| **Stateless tools only** | `/local-pc/mcp/stateless` | Direct absolute-path access to the 8 core tools without `environ_info` |
+| **agy** | `/local-pc/mcp/agy-session` (or `/stateless`) | Managed agy session mode |
 
 ## Safety Defaults & Hard Rules
 

@@ -6,27 +6,28 @@
 devshell init --preset local-coding --client claude   # 支持 claude | cursor | codex | gemini | openai
 ```
 
-## 先选对 URL
+## 先选对接入方式
 
-以实例 `local-pc` 为例（本机开发使用 `http://127.0.0.1:17890`，远程/云端客户端请替换为你的 HTTPS `publicBaseUrl`）：
+以实例 `local-pc` 为例（本机 HTTP 使用 `http://127.0.0.1:17890`，远程/云端客户端请替换为你的 HTTPS `publicBaseUrl`）：
 
-| 客户端 | 推荐路径 | 适用场景 |
+| 客户端 / 场景 | 推荐方式或路径 | 适用场景 |
 | :--- | :--- | :--- |
-| **Claude Code / Cursor / Codex / Gemini Web** | `/local-pc/mcp/explicit` | 通用 MCP 客户端首选，显式维护上下文与工作区 |
+| **本机客户端（Claude Code / Cursor / Codex）** | **MCP Shim**（装 Agent Extension）；未装扩展时用 `/local-pc/mcp/stateless` | 直连本机 Control IPC，免 HTTP/OAuth，自动通过 MCP `roots/list`（回退 `cwd`）识别工作区，自带 `code_eval` 与短任务 handle |
+| **云端 / 远程通用 MCP（Gemini Web 等）** | **`/local-pc/mcp/stateless`**（首选） | 无需 `environ_info` 和 `ctxId`，直接传绝对路径调用 8 个基础工具，最稳且省 Token |
+| **远程 HTTP 且需要 `code_eval` / Context / Wait** | `/local-pc/mcp/explicit` | 显式维护 `ctxId` 换取完整 Code Mode 与 Workspace 能力 |
 | **ChatGPT / OpenAI** | `/local-pc/mcp`（或 `/openai-session`） | OpenAI 会话模式，支持 MCP App |
-| **agy** | `/local-pc/mcp/agy-session` | agy 自动会话模式 |
-| **无状态直调** | `/local-pc/mcp/stateless` | 无需 `environ_info`，直接传绝对路径调用 8 个基础工具 |
+| **agy** | `/local-pc/mcp/agy-session`（或 `/stateless`） | agy 自动会话模式 |
 
-> Pi 原生接入及自动管理 `ctxId` 的 MCP Shim 见 [Agent 接入](agent.md)。
+> Pi 原生接入及 MCP Shim 完整说明见 [Agent 接入](agent.md)。
 
 ## Claude Code
 
-本机接入：
+本机接入（优先推荐通过 Agent Extension 的 **MCP Shim** 直连本机 Control IPC；不装 Agent Extension 时可直接连 `/stateless`）：
 
 ```bash
 claude mcp add --transport http \
   devshell-local-pc \
-  http://127.0.0.1:17890/local-pc/mcp/explicit
+  http://127.0.0.1:17890/local-pc/mcp/stateless
 ```
 
 跨项目复用（远程 HTTPS）：
@@ -34,7 +35,7 @@ claude mcp add --transport http \
 ```bash
 claude mcp add --transport http --scope user \
   devshell-local-pc \
-  https://devshell.example.com/local-pc/mcp/explicit
+  https://devshell.example.com/local-pc/mcp/stateless
 ```
 
 常用管理命令：
@@ -49,13 +50,13 @@ OAuth 远程端点通过 Claude Code 的 `/mcp` 交互入口完成浏览器授�
 
 ## Cursor
 
-在项目根目录 `.cursor/mcp.json`（或全局 Cursor MCP 设置）中加入：
+在项目根目录 `.cursor/mcp.json`（或全局 Cursor MCP 设置）中加入（本机推荐用 stdio **MCP Shim**，远程或零扩展用 `/stateless`）：
 
 ```json
 {
   "mcpServers": {
     "devshell-local-pc": {
-      "url": "http://127.0.0.1:17890/local-pc/mcp/explicit"
+      "url": "http://127.0.0.1:17890/local-pc/mcp/stateless"
     }
   }
 }
@@ -65,17 +66,17 @@ OAuth 远程端点通过 Claude Code 的 `/mcp` 交互入口完成浏览器授�
 
 ## Codex
 
-使用 CLI 添加或写入 `config.toml`：
+本机推荐使用 stdio **MCP Shim**，或使用 HTTP `/stateless`：
 
 ```bash
-codex mcp add devshell-local-pc --url http://127.0.0.1:17890/local-pc/mcp/explicit
+codex mcp add devshell-local-pc --url http://127.0.0.1:17890/local-pc/mcp/stateless
 ```
 
 对应 `config.toml`：
 
 ```toml
 [mcp_servers.devshell_local_pc]
-url = "http://127.0.0.1:17890/local-pc/mcp/explicit"
+url = "http://127.0.0.1:17890/local-pc/mcp/stateless"
 ```
 
 本机 Codex 可直接连 loopback，不需要为了本机开发暴露公网端口。
@@ -83,7 +84,7 @@ url = "http://127.0.0.1:17890/local-pc/mcp/explicit"
 ## Gemini Web
 
 1. 先通过 [公网隧道](../operations/chatgpt-tunnels.md) 或反向代理提供公网 HTTPS `publicBaseUrl`；
-2. 在 Gemini Web 的 MCP 连接器中填写 `https://<your-domain>/local-pc/mcp/explicit`；
+2. 在 Gemini Web 的 MCP 连接器中优先填写 `https://<your-domain>/local-pc/mcp/stateless`（零 `ctxId` 负担、开箱即用；仅在需要 `code_eval` 或 Workspace Context 时改用 `/explicit`）；
 3. 按提示完成 OAuth 浏览器授权，并输入 `devshell init` 输出的 approval token（若配置了 `approval = "tui"`，则在 `devshell tui` 或 `devshell oauth list` 中批准）。
 
 ## ChatGPT
