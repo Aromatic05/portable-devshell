@@ -565,13 +565,16 @@ fn search_stream(
         if buffer.contains(&0) {
             return Err(ToolError::new("file.notText", "file contains NUL bytes"));
         }
-        line_no += 1;
         let had_newline = buffer.last() == Some(&b'\n');
         let mut content = buffer.as_slice();
         if first && content.starts_with(&[0xEF, 0xBB, 0xBF]) {
             content = &content[3..];
         }
         first = false;
+        if content.is_empty() {
+            continue;
+        }
+        line_no += 1;
         let without_lf = content.strip_suffix(b"\n").unwrap_or(content);
         let without_eol = without_lf.strip_suffix(b"\r").unwrap_or(without_lf);
         let line = std::str::from_utf8(without_eol)
