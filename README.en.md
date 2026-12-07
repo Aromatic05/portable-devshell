@@ -57,8 +57,8 @@ Supported `--client` values: `claude`, `cursor`, `codex`, `gemini`, `openai`. Ad
 | Scenario / Client | Recommended mode or endpoint (`local-pc`) | Notes |
 | :--- | :--- | :--- |
 | **Local clients (Claude Code / Cursor / Codex)** | **MCP Shim** (Agent Extension) or `/local-pc/mcp/stateless` | Connects over local IPC (no HTTP/OAuth needed), auto-detects workspace via `roots/list` (fallback to `cwd`), includes `code_eval` & short task handles |
-| **Cloud / remote generic MCP (Gemini Web, etc.)** | **`/local-pc/mcp/stateless`** (recommended) | Zero `environ_info` / `ctxId` overhead; direct absolute-path access to the 8 core tools |
-| **Remote HTTP needing `code_eval` / Context / Wait** | `/local-pc/mcp/explicit` | Explicit `ctxId` for Code Mode & full Workspace features |
+| **Cloud / remote generic MCP (Gemini Web, etc.)** | **`/local-pc/mcp/stateless`** (recommended) | Zero `environ_info` / `ctxId` overhead; direct access to the 8 core tools + stateless `code_eval` (Code Mode) |
+| **Remote HTTP needing persistent Context / Wait / Goal** | `/local-pc/mcp/explicit` | Explicit `ctxId` for stateful Workspace features |
 | **ChatGPT / OpenAI** | `/local-pc/mcp` | Preserves OpenAI session & MCP App contract |
 | **agy** | `/local-pc/mcp/agy-session` (or `/stateless`) | Managed agy session mode |
 

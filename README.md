@@ -84,8 +84,8 @@ devshell tui       # 打开全屏终端管理界面
 | 场景 / 客户端 | 推荐方式或 URL | 说明 |
 | :--- | :--- | :--- |
 | **本机客户端（Claude Code / Cursor / Codex）** | **MCP Shim**（需 Agent Extension）或 `/local-pc/mcp/stateless` | MCP Shim 直连本地 IPC（免 HTTP/OAuth），自动通过 `roots/list`（回退 `cwd`）识别工作区，自带 `code_eval` 与短任务 handle |
-| **云端 / 远程通用 MCP（Gemini Web 等）** | **`/local-pc/mcp/stateless`**（首选） | 零 `environ_info` / `ctxId` 负担，直接传绝对路径调用 8 个基础工具，最稳且省上下文 |
-| **远程 HTTP 且需要 `code_eval` / Context / Wait** | `/local-pc/mcp/explicit` | 显式维护 `ctxId` 换取完整 Code Mode 与 Workspace 能力 |
+| **云端 / 远程通用 MCP（Gemini Web 等）** | **`/local-pc/mcp/stateless`**（首选） | 零 `environ_info` / `ctxId` 负担，直接传绝对路径调用 8 个基础工具 + 无状态 `code_eval`（Code Mode），最稳且省上下文 |
+| **远程 HTTP 且需要持久 Context / Wait / Goal** | `/local-pc/mcp/explicit` | 显式维护 `ctxId` 换取跨调用会话状态与 Workspace 能力 |
 | **ChatGPT / OpenAI** | `https://<your-domain>/local-pc/mcp` | 保留 OpenAI 会话与 MCP App 契约 |
 | **agy** | `/local-pc/mcp/agy-session`（或 `/stateless`） | agy 自动会话模式 |
 

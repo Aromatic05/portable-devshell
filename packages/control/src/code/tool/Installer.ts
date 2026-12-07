@@ -1,6 +1,7 @@
 import {
     controlErrorCodes,
     createRemoteError,
+    hasRemoteInstanceAccess,
     type JsonValue,
 } from "@portable-devshell/shared";
 
@@ -70,11 +71,15 @@ export function installCodeTools(
         codeEvalToolName,
         async (callId, rawInput, value, signal) => {
             signal?.throwIfAborted();
-            const parsed = readCodeEvalToolInput(rawInput);
+            const isStateless = value.context.contextMode === "stateless";
+            const parsed = readCodeEvalToolInput(rawInput, {
+                allowWorkspace: isStateless,
+            });
             const instanceName = value.context.instance;
             const descriptor = instances.get(instanceName);
             const allowedExtensions = descriptor?.config.modelExtensions ?? [];
             const controlCtxId =
+                !isStateless &&
                 value.context.ctxId !== undefined &&
                 (value.context.source !== "cli" ||
                     value.context.autoRemote === true ||
@@ -94,8 +99,20 @@ export function installCodeTools(
                     // downstream Context resolution remains authoritative.
                 }
             }
-            const autoRemote =
-                contextAutoRemote ?? (value.context.autoRemote === true);
+            const autoRemote = isStateless
+                ? hasRemoteInstanceAccess(descriptor?.config.remoteAcl)
+                : (contextAutoRemote ?? (value.context.autoRemote === true));
+            const effectiveWorkspace =
+                parsed.workspace ?? value.context.workspace;
+            if (
+                isStateless &&
+                parsed.source !== undefined &&
+                effectiveWorkspace === undefined
+            ) {
+                throw invalid(
+                    'code_eval in stateless mode requires an absolute "workspace" path when evaluating source.',
+                );
+            }
             const toolCtxId = value.context.ctxId;
             const principal: CodeExecutionPrincipal = Object.freeze({
                 allowedExtensions,
@@ -108,9 +125,9 @@ export function installCodeTools(
                 localOwner: false,
                 requestId: callId,
                 ...(toolCtxId === undefined ? {} : { toolCtxId }),
-                ...(value.context.workspace === undefined
+                ...(effectiveWorkspace === undefined
                     ? {}
-                    : { workspace: value.context.workspace }),
+                    : { workspace: effectiveWorkspace }),
             });
 
             if (parsed.describe !== undefined) {
@@ -163,20 +180,39 @@ export function installCodeTools(
     };
 }
 
-function readCodeEvalToolInput(input: JsonValue): {
+function readCodeEvalToolInput(
+    input: JsonValue,
+    options: { readonly allowWorkspace?: boolean } = {},
+): {
     describe?: string;
     filter?: string;
     source?: string;
     timeoutMs?: number;
+    workspace?: string;
 } {
     if (typeof input !== "object" || input === null || Array.isArray(input)) {
         throw invalid("code_eval input must be an object.");
     }
-    const allowed = new Set(["describe", "filter", "source", "timeoutMs"]);
+    const allowed = new Set([
+        "describe",
+        "filter",
+        "source",
+        "timeoutMs",
+        ...(options.allowWorkspace ? ["workspace"] : []),
+    ]);
     for (const key of Object.keys(input)) {
         if (!allowed.has(key)) {
             throw invalid(`code_eval received unknown field "${key}".`);
         }
+    }
+    const rawWorkspace =
+        options.allowWorkspace &&
+        input.workspace !== undefined &&
+        input.workspace !== null
+            ? expectString(input.workspace, "workspace").trim()
+            : undefined;
+    if (options.allowWorkspace && input.workspace !== undefined && input.workspace !== null && rawWorkspace === "") {
+        throw invalid("code_eval workspace must be a non-empty string.");
     }
     const rawDescribe =
         input.describe === undefined || input.describe === null
@@ -207,6 +243,7 @@ function readCodeEvalToolInput(input: JsonValue): {
         return {
             source: rawSource,
             ...(timeoutMs === undefined ? {} : { timeoutMs }),
+            ...(rawWorkspace === undefined ? {} : { workspace: rawWorkspace }),
         };
     }
 
@@ -214,6 +251,7 @@ function readCodeEvalToolInput(input: JsonValue): {
         return {
             describe: rawDescribe.trim(),
             ...(filter === undefined ? {} : { filter }),
+            ...(rawWorkspace === undefined ? {} : { workspace: rawWorkspace }),
         };
     }
 

@@ -96,6 +96,17 @@ export function withStatelessCwd(tool: ToolDefinition): ToolDefinition {
     }, true);
 }
 
+export const statelessWorkspaceHint =
+    "Required absolute workspace directory on the Worker when evaluating `source` (optional when using `describe`).";
+
+export function withStatelessWorkspace(tool: ToolDefinition): ToolDefinition {
+    return withInputProperty(tool, "workspace", {
+        description: statelessWorkspaceHint,
+        minLength: 1,
+        type: "string",
+    });
+}
+
 export function readMcpRoutedInput(
     input: JsonValue,
     instanceRoutingEnabled: boolean,

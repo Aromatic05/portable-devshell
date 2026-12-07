@@ -13,8 +13,8 @@ devshell init --preset local-coding --client claude   # 支持 claude | cursor |
 | 客户端 / 场景 | 推荐方式或路径 | 适用场景 |
 | :--- | :--- | :--- |
 | **本机客户端（Claude Code / Cursor / Codex）** | **MCP Shim**（装 Agent Extension）；未装扩展时用 `/local-pc/mcp/stateless` | 直连本机 Control IPC，免 HTTP/OAuth，自动通过 MCP `roots/list`（回退 `cwd`）识别工作区，自带 `code_eval` 与短任务 handle |
-| **云端 / 远程通用 MCP（Gemini Web 等）** | **`/local-pc/mcp/stateless`**（首选） | 无需 `environ_info` 和 `ctxId`，直接传绝对路径调用 8 个基础工具，最稳且省 Token |
-| **远程 HTTP 且需要 `code_eval` / Context / Wait** | `/local-pc/mcp/explicit` | 显式维护 `ctxId` 换取完整 Code Mode 与 Workspace 能力 |
+| **云端 / 远程通用 MCP（Gemini Web 等）** | **`/local-pc/mcp/stateless`**（首选） | 无需 `environ_info` 和 `ctxId`，直接传绝对路径调用 8 个基础工具 + 无状态 `code_eval`（Code Mode），最稳且省 Token |
+| **远程 HTTP 且需要持久 Context / Wait / Goal** | `/local-pc/mcp/explicit` | 显式维护 `ctxId` 换取跨调用会话状态与 Workspace 能力 |
 | **ChatGPT / OpenAI** | `/local-pc/mcp`（或 `/openai-session`） | OpenAI 会话模式，支持 MCP App |
 | **agy** | `/local-pc/mcp/agy-session`（或 `/stateless`） | agy 自动会话模式 |
 
@@ -84,7 +84,7 @@ url = "http://127.0.0.1:17890/local-pc/mcp/stateless"
 ## Gemini Web
 
 1. 先通过 [公网隧道](../operations/chatgpt-tunnels.md) 或反向代理提供公网 HTTPS `publicBaseUrl`；
-2. 在 Gemini Web 的 MCP 连接器中优先填写 `https://<your-domain>/local-pc/mcp/stateless`（零 `ctxId` 负担、开箱即用；仅在需要 `code_eval` 或 Workspace Context 时改用 `/explicit`）；
+2. 在 Gemini Web 的 MCP 连接器中优先填写 `https://<your-domain>/local-pc/mcp/stateless`（零 `ctxId` 负担、开箱即用，且已包含 `code_eval`；仅在需要持久 Workspace Context / Goal / Wait 时改用 `/explicit`）；
 3. 按提示完成 OAuth 浏览器授权，并输入 `devshell init` 输出的 approval token（若配置了 `approval = "tui"`，则在 `devshell tui` 或 `devshell oauth list` 中批准）。
 
 ## ChatGPT
@@ -100,8 +100,8 @@ ChatGPT 无法直连 `127.0.0.1`，需使用公网 HTTPS（Cloudflare Tunnel / N
 
 `/local-pc/mcp/stateless` 适合只需要基础文件/终端能力、不希望维护会话的客户端：
 
-- 隐藏 `environ_info`、`environ_remote` 和 `code_eval`；
-- 直接暴露 8 个 Bash / File / Task / Terminal 基础工具，路径和 `cwd` 必须传 Worker 绝对路径；
+- 隐藏 `environ_info` 与 `environ_remote`，无需维护 `ctxId`；
+- 直接暴露 8 个 Bash / File / Task / Terminal 基础工具以及无状态 `code_eval`（执行 `source` 时需传绝对路径 `workspace`，查 `describe` 时可省略）；
 - 当入口 `[security].remote` 允许时，可通过可选 `instance` 参数跨机路由到其他 Instance。
 
 ## OAuth 认证说明
