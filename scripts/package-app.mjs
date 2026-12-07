@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
     chmod,
@@ -18,6 +17,7 @@ import {
     writePortableApplicationManifest,
 } from "./application-layout.mjs";
 import { resolvePnpmCommand } from "./PnpmCommand.mjs";
+import { sha256File } from "./sha256-file.mjs";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const args = process.argv.slice(2);
@@ -82,9 +82,7 @@ try {
     );
 
     run("tar", ["--dereference", "-czf", assetPath, "-C", appDirectory, "."]);
-    const sha256 = createHash("sha256")
-        .update(await readFile(assetPath))
-        .digest("hex");
+    const sha256 = await sha256File(assetPath);
     await writeFile(`${assetPath}.sha256`, `${sha256}  ${assetName}\n`, "utf8");
     process.stdout.write(`${assetPath}\n${assetPath}.sha256\n`);
 } finally {
