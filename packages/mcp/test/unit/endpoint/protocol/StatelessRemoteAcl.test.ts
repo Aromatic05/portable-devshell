@@ -89,13 +89,21 @@ test("stateless MCP endpoint supports ACL-governed remote instance routing", asy
         const listed = endpoint.listTools();
         assert.deepEqual(
             listed.map((tool) => tool.name),
-            ["bash_run"],
+            ["bash_run", "code_eval"],
         );
         const bashProps = (
             listed[0]!.inputSchema as { properties?: Record<string, unknown> }
         ).properties!;
         assert.notEqual(bashProps.instance, undefined);
         assert.notEqual(bashProps.cwd, undefined);
+
+        const codeEvalProps = (
+            listed[1]!.inputSchema as { properties?: Record<string, unknown> }
+        ).properties!;
+        assert.notEqual(codeEvalProps.workspace, undefined);
+        assert.equal(codeEvalProps.ctxId, undefined);
+        assert.equal(codeEvalProps.instance, undefined);
+        assert.match(listed[1]!.description ?? "", /stateless `workspace`/u);
 
         // Allowed remote target dispatches cleanly in stateless mode.
         const ok = await endpoint.callTool(
