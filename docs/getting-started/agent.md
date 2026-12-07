@@ -84,7 +84,12 @@ Worker JSON 入口还支持普通原文，不能因此省略 Pi grammar 要求�
 
 ## 通用 MCP Shim
 
-不能直接加载 Pi 原生 adapter 的 MCP Host，可以使用 Agent Extension 中的自动管理 MCP Shim。它直接通过 Control 通道接入本地或远端 Control（自动托管本地与远程 `homeDirectory` Context 并校验入口 `[security].remote` ACL，即使未启用 HTTP MCP 也可使用），成对隐藏 `environ_info` 与 `environ_remote`，默认开启 `code_eval` 与跨 Instance 路由，提供共享的精简 Schema 与结果投影。它不是 stateless：上游仍具有 Context。
+本地 AI 客户端（Claude Code、Cursor、Codex 等）推荐使用 Agent Extension 提供的自动管理 **MCP Shim**。它直接通过 Control 通道接入本地或远端 Control（自动托管本地与远程 `homeDirectory` Context 并校验入口 `[security].remote` ACL，即使未启用 HTTP MCP 或 OAuth 也可使用），成对隐藏 `environ_info` 与 `environ_remote`，默认开启 `code_eval` 与跨 Instance 路由，并提供短任务 handle 与精简结果投影。
+
+工作区解析采用渐进降级策略：
+1. 若显式传入 `--workspace` / `--target` / `PORTABLE_DEVSHELL_WORKSPACE`，始终优先使用显式工作区；
+2. 未显式指定时，若下游客户端在 MCP `initialize` 中声明了 `capabilities.roots`，Shim 会在握手完成后自动调用 `roots/list` 绑定首个 `file://` 工作区，并监听 `notifications/roots/list_changed` 动态切换（兼容桌面端与多项目 IDE）；
+3. 若客户端不支持 `roots`（如 `agy` 或部分精简客户端），无缝回退到子进程启动时的 `process.cwd()`。
 
 源码构建环境中，完成 [源码安装所需依赖](installation.md#从源码安装) 和 `pnpm build` 后，可使用 CLI entrypoint：
 

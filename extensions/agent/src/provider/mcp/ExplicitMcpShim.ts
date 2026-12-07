@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 import {
     ProtocolError,
@@ -70,6 +71,7 @@ interface ShimBackend {
     readonly upstreamUrl: string;
     readonly workspace: string;
     ensureContext(signal?: AbortSignal): Promise<string>;
+    rebindWorkspace(workspace: string, signal?: AbortSignal): Promise<string>;
     listUpstreamTools(
         signal?: AbortSignal,
     ): Promise<readonly AgentToolDefinitionLike[]>;
@@ -115,7 +117,6 @@ export function parseShimTarget(value: string): {
  * forwarded tool call (auto-renewing if the Context expires).
  */
 export class ExplicitMcpShim {
-    readonly workspace: string;
     readonly codeMode: boolean;
     readonly remoteManagement: boolean;
     readonly upstreamUrl: string;
@@ -123,6 +124,7 @@ export class ExplicitMcpShim {
     readonly #name: string;
     readonly #taskHandles: AgentTaskHandleRegistry;
     readonly #version: string;
+    readonly #workspaceExplicit: boolean;
     #cachedTools?: readonly AgentModelToolDefinitionLike[];
 
     private constructor(options: {
@@ -131,6 +133,7 @@ export class ExplicitMcpShim {
         name: string;
         taskHandles: AgentTaskHandleRegistry;
         version: string;
+        workspaceExplicit: boolean;
     }) {
         this.#backend = options.backend;
         this.codeMode = options.codeMode;
@@ -139,7 +142,15 @@ export class ExplicitMcpShim {
         this.#taskHandles = options.taskHandles;
         this.upstreamUrl = options.backend.upstreamUrl;
         this.#version = options.version;
-        this.workspace = options.backend.workspace;
+        this.#workspaceExplicit = options.workspaceExplicit;
+    }
+
+    get workspace(): string {
+        return this.#backend.workspace;
+    }
+
+    get workspaceExplicit(): boolean {
+        return this.#workspaceExplicit;
     }
 
     static async create(
@@ -197,6 +208,7 @@ export class ExplicitMcpShim {
             name: resolved.name,
             taskHandles: resolved.taskHandles,
             version: resolved.version,
+            workspaceExplicit: resolved.workspaceExplicit,
         });
         try {
             await shim.ensureContext();
@@ -219,6 +231,20 @@ export class ExplicitMcpShim {
 
     async ensureContext(signal?: AbortSignal): Promise<string> {
         return await this.#backend.ensureContext(signal);
+    }
+
+    async syncWorkspaceFromRoots(
+        roots: readonly { readonly name?: string; readonly uri: string }[],
+        signal?: AbortSignal,
+    ): Promise<boolean> {
+        if (this.#workspaceExplicit) return false;
+        const candidate = resolveWorkspaceFromMcpRoots(roots);
+        if (candidate === undefined || candidate === this.workspace) {
+            return false;
+        }
+        await this.#backend.rebindWorkspace(candidate, signal);
+        this.#taskHandles.clear();
+        return true;
     }
 
     async listProjectedTools(
@@ -308,12 +334,44 @@ export class ExplicitMcpShim {
             { capabilities: { tools: {} }, instructions },
         );
 
+        let pendingRootSync: Promise<void> | undefined;
+        const triggerRootSync = (): void => {
+            if (this.#workspaceExplicit) return;
+            if (server.getClientCapabilities()?.roots === undefined) return;
+            const task = (async () => {
+                try {
+                    const response = await server.listRoots();
+                    await this.syncWorkspaceFromRoots(response.roots);
+                } catch {
+                    // Progressive enhancement: fall back to current workspace on any client error.
+                }
+            })();
+            pendingRootSync = task;
+            void task.finally(() => {
+                if (pendingRootSync === task) pendingRootSync = undefined;
+            });
+        };
+
+        server.oninitialized = () => {
+            triggerRootSync();
+        };
+
+        server.setNotificationHandler(
+            "notifications/roots/list_changed",
+            async () => {
+                triggerRootSync();
+            },
+        );
+
         server.setRequestHandler("tools/list", async (_request, ctx) => {
             const tools = await this.listProjectedTools(ctx.mcpReq.signal);
             return { tools: tools.map(toProtocolTool) };
         });
 
         server.setRequestHandler("tools/call", async (request, ctx) => {
+            if (pendingRootSync !== undefined) {
+                await pendingRootSync;
+            }
             const rawArgs =
                 typeof request.params.arguments === "object" &&
                 request.params.arguments !== null &&
@@ -360,6 +418,7 @@ interface ResolvedCommonShimOptions {
     readonly taskHandles: AgentTaskHandleRegistry;
     readonly version: string;
     readonly workspace: string;
+    readonly workspaceExplicit: boolean;
 }
 
 function resolveCommonShimOptions(
@@ -373,6 +432,10 @@ function resolveCommonShimOptions(
               ? parseShimTarget(environment.DEVSHELL_AGENT_TARGET)
               : undefined;
     const defaultInstance = options.instance ?? parsedTarget?.instance;
+    const workspaceExplicit =
+        options.workspace !== undefined ||
+        parsedTarget?.workspace !== undefined ||
+        environment.PORTABLE_DEVSHELL_WORKSPACE !== undefined;
     const workspace =
         options.workspace ??
         parsedTarget?.workspace ??
@@ -390,7 +453,25 @@ function resolveCommonShimOptions(
         taskHandles: options.taskHandles ?? new AgentTaskHandleRegistry(),
         version: options.version ?? DEFAULT_SHIM_VERSION,
         workspace,
+        workspaceExplicit,
     };
+}
+
+export function resolveWorkspaceFromMcpRoots(
+    roots: readonly { readonly name?: string; readonly uri: string }[],
+): string | undefined {
+    for (const root of roots) {
+        if (typeof root.uri !== "string" || !root.uri.startsWith("file://")) {
+            continue;
+        }
+        try {
+            const resolved = fileURLToPath(root.uri);
+            if (resolved.length > 0) return resolved;
+        } catch {
+            // Ignore malformed file:// URIs and try the next root.
+        }
+    }
+    return undefined;
 }
 
 async function createControlShimBackend(options: {
@@ -425,7 +506,9 @@ async function createControlShimBackend(options: {
         defaultInstance: session.instance,
         remoteManagement: session.remoteManagement,
         upstreamUrl: `control://${session.instance}`,
-        workspace: session.workspace,
+        get workspace() {
+            return session.workspace;
+        },
         async ensureContext(signal) {
             const ctxId = await session.autoSession.ensureContext(signal);
             if (ctxId === undefined) {
@@ -434,6 +517,10 @@ async function createControlShimBackend(options: {
                 );
             }
             return ctxId;
+        },
+        async rebindWorkspace(nextWorkspace, signal) {
+            if (session.rebindWorkspace === undefined) return session.workspace;
+            return await session.rebindWorkspace(nextWorkspace, signal);
         },
         async listUpstreamTools() {
             return session.tools;
@@ -498,13 +585,14 @@ function createClientShimBackend(options: {
     readonly remoteManagement: boolean;
     readonly workspace: string;
 }): ShimBackend {
+    let currentWorkspace = options.workspace;
     let currentCtxId: string | undefined;
     let contextPromise: Promise<string> | undefined;
 
     const openContext = async (signal?: AbortSignal): Promise<string> => {
         const result = await options.client.callTool(
             "environ_info",
-            { workspace: options.workspace },
+            { workspace: currentWorkspace },
             signal,
         );
         if (result.isError === true) {
@@ -515,7 +603,7 @@ function createClientShimBackend(options: {
                 .filter(Boolean)
                 .join("\n");
             throw new Error(
-                `Failed to initialize DevShell Context for workspace ${options.workspace}: ${detail || "unknown error"}`,
+                `Failed to initialize DevShell Context for workspace ${currentWorkspace}: ${detail || "unknown error"}`,
             );
         }
         const ctxId = extractContextIdFromToolResult(result);
@@ -549,8 +637,18 @@ function createClientShimBackend(options: {
             : { defaultInstance: options.defaultInstance }),
         remoteManagement: options.remoteManagement,
         upstreamUrl: "custom-client",
-        workspace: options.workspace,
+        get workspace() {
+            return currentWorkspace;
+        },
         ensureContext,
+        async rebindWorkspace(nextWorkspace, signal) {
+            if (nextWorkspace === currentWorkspace) return currentWorkspace;
+            currentWorkspace = nextWorkspace;
+            currentCtxId = undefined;
+            contextPromise = undefined;
+            await ensureContext(signal);
+            return currentWorkspace;
+        },
         async listUpstreamTools(signal) {
             const upstream = await options.client.listTools(signal);
             return upstream.map((tool) => ({
