@@ -1,7 +1,7 @@
 name: extensions-ci
 
 # Opt-in verification and cross-platform packaging for heavy optional extensions
-# (Computer Use runtime, Browser Use, Agent). Keeps core PR CI fast and balanced;
+# (Computer Use runtime, Browser Use, Web Research, Agent). Keeps core PR CI fast and balanced;
 # release.yml still packages all release extension assets on v* tags.
 on:
     workflow_dispatch:
@@ -15,6 +15,7 @@ on:
                     - all
                     - computer
                     - browser
+                    - web
                     - agent
 
 permissions:
@@ -150,3 +151,24 @@ jobs:
               run: |
                   pnpm --filter @portable-devshell/browser-extension typecheck
                   pnpm --filter @portable-devshell/browser-extension package-product
+
+    web-extension:
+        if: inputs.extension == 'all' || inputs.extension == 'web'
+        name: web-extension
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v5
+            - uses: pnpm/action-setup@v5
+              with:
+                  version: 10.13.1
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: 24
+                  cache: pnpm
+            - run: pnpm install --frozen-lockfile
+            - run: pnpm build
+            - name: 检查 Web Extension 类型、测试与产品打包
+              run: |
+                  pnpm --filter @portable-devshell/web-extension typecheck
+                  pnpm --filter @portable-devshell/web-extension test
+                  pnpm --filter @portable-devshell/web-extension package-product

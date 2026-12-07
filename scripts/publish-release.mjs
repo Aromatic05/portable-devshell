@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { sha256File } from "./sha256-file.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 
@@ -19,12 +20,15 @@ export function expectedReleaseAssetNames() {
     const assets = [];
     for (const target of TARGETS) {
         const application = `portable-devshell-app-${target}.tar.gz`;
+        const computerRuntime = `portable-devshell-computer-runtime-${target}.tar.gz`;
         const worker = target.startsWith("windows-")
             ? `devshell-worker-${target}.exe`
             : `devshell-worker-${target}`;
         assets.push(
             application,
             `${application}.sha256`,
+            computerRuntime,
+            `${computerRuntime}.sha256`,
             worker,
             `${worker}.sha256`,
         );
@@ -63,9 +67,7 @@ export async function verifyReleaseAssets(assetDirectory) {
             await readFile(resolve(directory, checksumName), "utf8"),
             checksumName,
         );
-        const actual = createHash("sha256")
-            .update(await readFile(resolve(directory, assetName)))
-            .digest("hex");
+        const actual = await sha256File(resolve(directory, assetName));
         if (actual !== expected) {
             throw new Error(
                 `release checksum mismatch for ${assetName}: expected ${expected}, received ${actual}`,

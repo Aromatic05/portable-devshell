@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { sha256File } from "./sha256-file.mjs";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const prepareScript = resolve(repoRoot, "extensions/computer/scripts/prepare-runtime.mjs");
@@ -30,8 +31,7 @@ function readOption(args, name) {
 }
 
 async function writeSha256(filePath) {
-    const content = await readFile(filePath);
-    const digest = createHash("sha256").update(content).digest("hex");
+    const digest = await sha256File(filePath);
     await writeFile(`${filePath}.sha256`, `${digest}  ${basename(filePath)}\n`, "utf8");
 }
 

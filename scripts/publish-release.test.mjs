@@ -71,6 +71,7 @@ test("Core release assets include the platform-neutral Agent Extension and no Pr
         "windows-arm64",
     ]) {
         const application = `portable-devshell-app-${target}.tar.gz`;
+        const computerRuntime = `portable-devshell-computer-runtime-${target}.tar.gz`;
         const worker = target.startsWith("windows-")
             ? `devshell-worker-${target}.exe`
             : `devshell-worker-${target}`;
@@ -79,6 +80,12 @@ test("Core release assets include the platform-neutral Agent Extension and no Pr
             names.includes(`${application}.sha256`),
             true,
             `${application}.sha256`,
+        );
+        assert.equal(names.includes(computerRuntime), true, computerRuntime);
+        assert.equal(
+            names.includes(`${computerRuntime}.sha256`),
+            true,
+            `${computerRuntime}.sha256`,
         );
         assert.equal(names.includes(worker), true, worker);
         assert.equal(names.includes(`${worker}.sha256`), true, `${worker}.sha256`);
