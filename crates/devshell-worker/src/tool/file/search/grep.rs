@@ -236,6 +236,14 @@ impl ToolHandler for FileGrepTool {
                 )
             };
 
+        // Reserve a UUID for the continuation cursor even on the final page.
+        let empty_page = FileGrepOutput {
+            files: Vec::new(),
+            next_cursor: Some(uuid::Uuid::nil().to_string()),
+        };
+        let mut page_bytes = serde_json::to_vec(&empty_page)
+            .map_err(|error| ToolError::new("tool.internalError", error.to_string()))?
+            .len();
         let mut page = Vec::<MatchedFile>::new();
         while page.len() < FILES_PER_PAGE {
             call.check_cancelled()?;
@@ -243,18 +251,11 @@ impl ToolHandler for FileGrepTool {
             let Some(file) = matched else {
                 break;
             };
-            let candidate = page
-                .iter()
-                .map(|matched| matched.output.clone())
-                .chain(std::iter::once(file.output.clone()))
-                .collect();
-            let probe = FileGrepOutput {
-                files: candidate,
-                next_cursor: Some("00000000-0000-0000-0000-000000000000".to_string()),
-            };
-            let serialized = serde_json::to_vec(&probe)
-                .map_err(|error| ToolError::new("tool.internalError", error.to_string()))?;
-            if serialized.len() > MAX_SERIALIZED_OUTPUT_BYTES {
+            let item_bytes = serde_json::to_vec(&file.output)
+                .map_err(|error| ToolError::new("tool.internalError", error.to_string()))?
+                .len();
+            let candidate_bytes = page_bytes + usize::from(!page.is_empty()) + item_bytes;
+            if candidate_bytes > MAX_SERIALIZED_OUTPUT_BYTES {
                 if page.is_empty() {
                     return Err(ToolError::new(
                         "file.outputTooLarge",
@@ -264,6 +265,7 @@ impl ToolHandler for FileGrepTool {
                 continuation.pending = Some(pending_file(file));
                 break;
             }
+            page_bytes = candidate_bytes;
             page.push(file);
         }
 
