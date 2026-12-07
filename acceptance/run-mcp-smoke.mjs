@@ -21,15 +21,20 @@ try {
     assert.equal(statelessList.headers.get("mcp-session-id"), null);
     const statelessTools = statelessList.body.result?.tools;
     assert.deepEqual(statelessTools?.map(({ name }) => name).sort(), [
-        "bash_run", "file_edit", "file_glob", "file_grep", "file_read",
+        "bash_run", "code_eval", "file_edit", "file_glob", "file_grep", "file_read",
         "task_input", "task_inspect", "task_manage",
     ]);
     for (const tool of statelessTools) {
         assert.equal(Object.hasOwn(tool.inputSchema.properties, "ctxId"), false);
-        assert.equal(Object.hasOwn(tool.inputSchema.properties, "instance"), true);
+        assert.equal(
+            Object.hasOwn(tool.inputSchema.properties, "instance"),
+            tool.name !== "code_eval",
+        );
         assert.equal((tool.inputSchema.required ?? []).includes("instance"), false);
         assert.equal(tool._meta?.ui, undefined);
     }
+    const statelessCodeEval = statelessTools.find(({ name }) => name === "code_eval");
+    assert.equal(Object.hasOwn(statelessCodeEval.inputSchema.properties, "workspace"), true);
     const statelessBash = statelessTools.find(({ name }) => name === "bash_run");
     assert.ok(statelessBash.inputSchema.required.includes("cwd"));
     const statelessManage = statelessTools.find(({ name }) => name === "task_manage");
@@ -59,6 +64,17 @@ try {
     assert.equal(absoluteCwd.error, undefined, JSON.stringify(absoluteCwd));
     assert.equal(absoluteCwd.result?.structuredContent, undefined);
     assert.match(responseText(absoluteCwd), new RegExp(escapeRegExp(fixture.workspace), "u"));
+
+    const statelessCodeEvalMissingWs = await statelessCall("code-missing-ws", "code_eval", {
+        source: "1 + 1",
+    });
+    assert.notEqual(statelessCodeEvalMissingWs.error, undefined);
+    const statelessCodeEvalOk = await statelessCall("code-eval-ok", "code_eval", {
+        source: "await devshell.bash.run({ command: 'pwd' })",
+        workspace: fixture.workspace,
+    });
+    assert.equal(statelessCodeEvalOk.error, undefined, JSON.stringify(statelessCodeEvalOk));
+    assert.match(responseText(statelessCodeEvalOk), new RegExp(escapeRegExp(fixture.workspace), "u"));
 
     const statelessFile = join(fixture.workspace, "README.md");
     const changes = (path) => `*** Begin Patch\n*** Update File: ${path}\n@@\n-portable-devshell acceptance workspace\n+patched without a prior read\n*** End Patch`;
