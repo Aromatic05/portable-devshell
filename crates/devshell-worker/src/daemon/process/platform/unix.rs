@@ -155,26 +155,38 @@ fn group_contains_only_exited_processes(pid: i32) -> bool {
     // The sizing call covers all processes, including zombies. A full list
     // is required; never interpret an empty or failed enumeration as success.
     let capacity = unsafe { libc::proc_listpgrppids(pid, std::ptr::null_mut(), 0) };
-    if capacity <= 0 { return false; }
+    if capacity <= 0 {
+        return false;
+    }
     let mut members = vec![0 as libc::pid_t; (capacity as usize).saturating_add(32)];
     let list = |members: &mut [libc::pid_t]| {
         let count = unsafe {
             libc::proc_listpgrppids(
-                pid, members.as_mut_ptr().cast(), std::mem::size_of_val(members) as libc::c_int,
+                pid,
+                members.as_mut_ptr().cast(),
+                std::mem::size_of_val(members) as libc::c_int,
             )
         };
         (count > 0 && (count as usize) < members.len()).then_some(count as usize)
     };
-    let Some(count) = list(&mut members) else { return false; };
-    let exited: Vec<_> = members[..count].iter().copied().filter(|member| {
-        *member == pid || macos_process_has_exited(*member as u32) == Some(true)
-    }).collect();
+    let Some(count) = list(&mut members) else {
+        return false;
+    };
+    let exited: Vec<_> = members[..count]
+        .iter()
+        .copied()
+        .filter(|member| *member == pid || macos_process_has_exited(*member as u32) == Some(true))
+        .collect();
     // Members can be reaped during inspection. Re-read the group and require
     // every remaining member to have positive exit evidence. A new/live
     // member or failed query retains the original permission error.
-    let Some(count) = list(&mut members) else { return false; };
+    let Some(count) = list(&mut members) else {
+        return false;
+    };
     members[..count].contains(&pid)
-        && members[..count].iter().all(|member| exited.contains(member))
+        && members[..count]
+            .iter()
+            .all(|member| exited.contains(member))
 }
 
 pub fn configure_daemon_command(command: &mut Command) {
@@ -190,7 +202,9 @@ pub const SYSTEMD_SCOPE_ENV: &str = "DEVSHELL_SYSTEMD_SCOPE";
 
 fn is_systemd_scope_disabled(value: Option<&str>) -> bool {
     matches!(
-        value.map(|entry| entry.trim().to_ascii_lowercase()).as_deref(),
+        value
+            .map(|entry| entry.trim().to_ascii_lowercase())
+            .as_deref(),
         Some("0" | "false" | "no" | "off")
     )
 }
@@ -326,7 +340,9 @@ pub fn isolate_daemon_in_systemd_scope(pid: u32, role: &str, instance: &str) -> 
         let settle_deadline = Instant::now() + Duration::from_millis(250);
         while Instant::now() < settle_deadline {
             match std::fs::read_to_string(&cgroup_path) {
-                Ok(cgroup) if cgroup.split(['/', '\n']).any(|part| part == unit_name) => return true,
+                Ok(cgroup) if cgroup.split(['/', '\n']).any(|part| part == unit_name) => {
+                    return true;
+                }
                 Ok(_) => std::thread::sleep(Duration::from_millis(5)),
                 Err(_) => return false,
             }

@@ -145,7 +145,10 @@ fn resolve_create_paths(
             .canonicalize()
             .map_err(|error| format!("invalid cwd {}: {error}", raw_cwd.display()))?;
         if !canonical_cwd.is_dir() {
-            return Err(format!("cwd is not a directory: {}", canonical_cwd.display()));
+            return Err(format!(
+                "cwd is not a directory: {}",
+                canonical_cwd.display()
+            ));
         }
         return Ok((None, canonical_cwd));
     }
@@ -177,7 +180,10 @@ fn resolve_create_paths(
         .canonicalize()
         .map_err(|error| format!("invalid cwd {}: {error}", raw_cwd.display()))?;
     if !canonical_cwd.is_dir() {
-        return Err(format!("cwd is not a directory: {}", canonical_cwd.display()));
+        return Err(format!(
+            "cwd is not a directory: {}",
+            canonical_cwd.display()
+        ));
     }
     Ok((Some(canonical_workspace), canonical_cwd))
 }
@@ -342,6 +348,9 @@ mod tests {
             workspace_relative_cwd(Some(root), Path::new("/var/other")),
             "/var/other"
         );
-        assert_eq!(workspace_relative_cwd(None, Path::new("/tmp/ws")), "/tmp/ws");
+        assert_eq!(
+            workspace_relative_cwd(None, Path::new("/tmp/ws")),
+            "/tmp/ws"
+        );
     }
 }

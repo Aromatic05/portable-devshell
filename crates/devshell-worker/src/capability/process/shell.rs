@@ -300,9 +300,17 @@ mod tests {
             BTreeMap::from([("TERM".to_string(), Some("dumb".to_string()))]),
             BTreeMap::from([("TERM".to_string(), Some("DUMB".to_string()))]),
         ] {
-            let prepared =
-                ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), None, None, None, &initial, None, true)
-                    .expect("prepare tty program");
+            let prepared = ShellCommand::prepare_program(
+                PathBuf::from("/bin/sh"),
+                Vec::new(),
+                None,
+                None,
+                None,
+                &initial,
+                None,
+                true,
+            )
+            .expect("prepare tty program");
             assert_eq!(
                 prepared.env.get("TERM"),
                 Some(&Some("xterm-256color".to_string()))
@@ -317,15 +325,37 @@ mod tests {
     #[test]
     fn tty_preserves_explicit_non_dumb_term_and_pipe_leaves_dumb_untouched() {
         let custom = BTreeMap::from([("TERM".to_string(), Some("vt100".to_string()))]);
-        let prepared_tty =
-            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), None, None, None, &custom, None, true)
-                .expect("prepare tty program");
-        assert_eq!(prepared_tty.env.get("TERM"), Some(&Some("vt100".to_string())));
+        let prepared_tty = ShellCommand::prepare_program(
+            PathBuf::from("/bin/sh"),
+            Vec::new(),
+            None,
+            None,
+            None,
+            &custom,
+            None,
+            true,
+        )
+        .expect("prepare tty program");
+        assert_eq!(
+            prepared_tty.env.get("TERM"),
+            Some(&Some("vt100".to_string()))
+        );
 
         let dumb = BTreeMap::from([("TERM".to_string(), Some("dumb".to_string()))]);
-        let prepared_pipe =
-            ShellCommand::prepare_program(PathBuf::from("/bin/sh"), Vec::new(), None, None, None, &dumb, None, false)
-                .expect("prepare pipe program");
-        assert_eq!(prepared_pipe.env.get("TERM"), Some(&Some("dumb".to_string())));
+        let prepared_pipe = ShellCommand::prepare_program(
+            PathBuf::from("/bin/sh"),
+            Vec::new(),
+            None,
+            None,
+            None,
+            &dumb,
+            None,
+            false,
+        )
+        .expect("prepare pipe program");
+        assert_eq!(
+            prepared_pipe.env.get("TERM"),
+            Some(&Some("dumb".to_string()))
+        );
     }
 }

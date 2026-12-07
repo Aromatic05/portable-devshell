@@ -10,9 +10,7 @@ use crate::tool::bash::model::{BashRunOutput, BashRunParams, BashTermination};
 #[cfg(unix)]
 use crate::tool::file::observation::{CommandReadPlan, MAX_OUTPUT_BYTES};
 use crate::tool::file::{FileToolState, requested_path};
-use crate::tool::{
-    ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName,
-};
+use crate::tool::{ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName};
 
 const DEFAULT_MAX_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_WAIT_MS: u64 = 3_600_000;

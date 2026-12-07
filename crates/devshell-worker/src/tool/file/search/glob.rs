@@ -60,60 +60,65 @@ impl ToolHandler for FileGlobTool {
     fn call(&self, call: ToolCall) -> Result<serde_json::Value, ToolError> {
         call.check_cancelled()?;
         if call.stateless {
-            crate::tool::file::authorize(&call, crate::instance::sandbox::path::PathNamespace::Absolute, false)?;
+            crate::tool::file::authorize(
+                &call,
+                crate::instance::sandbox::path::PathNamespace::Absolute,
+                false,
+            )?;
         }
         let input: FileGlobInput = call.parse_params()?;
         let (mut continuation, source_cursor) =
             if let Some(cursor) = input.cursor.filter(|cursor| !cursor.is_empty()) {
-            if input.patterns.is_some()
-                || input.entry_type.is_some()
-                || input.hidden.is_some()
-                || input.gitignore.is_some()
-                || input.max_depth.is_some()
-            {
-                return Err(ToolError::new(
-                    "tool.invalidArguments",
-                    "cursor must be provided alone when continuing file_glob",
-                ));
-            }
-            let continuation = self
-                .state
-                .glob_cursors
-                .lock()
-                .unwrap()
-                .resolve(&call, &cursor)?;
-            (continuation, Some(cursor))
-        } else {
-            let patterns = input.patterns.ok_or_else(|| {
-                ToolError::new(
-                    "tool.invalidArguments",
-                    "patterns is required when starting file_glob",
+                if input.patterns.is_some()
+                    || input.entry_type.is_some()
+                    || input.hidden.is_some()
+                    || input.gitignore.is_some()
+                    || input.max_depth.is_some()
+                {
+                    return Err(ToolError::new(
+                        "tool.invalidArguments",
+                        "cursor must be provided alone when continuing file_glob",
+                    ));
+                }
+                let continuation = self
+                    .state
+                    .glob_cursors
+                    .lock()
+                    .unwrap()
+                    .resolve(&call, &cursor)?;
+                (continuation, Some(cursor))
+            } else {
+                let patterns = input.patterns.ok_or_else(|| {
+                    ToolError::new(
+                        "tool.invalidArguments",
+                        "patterns is required when starting file_glob",
+                    )
+                })?;
+                if patterns.is_empty() {
+                    return Err(ToolError::new(
+                        "tool.invalidArguments",
+                        "patterns cannot be empty",
+                    ));
+                }
+                (
+                    GlobContinuation {
+                        discovery: DiscoveryCursor::bounded(
+                            &call,
+                            &patterns,
+                            input.hidden.unwrap_or(true),
+                            input.gitignore.unwrap_or(true),
+                            input.max_depth,
+                        )?,
+                        pending: None,
+                        kind: input.entry_type.unwrap_or(GlobType::Any),
+                    },
+                    None,
                 )
-            })?;
-            if patterns.is_empty() {
-                return Err(ToolError::new(
-                    "tool.invalidArguments",
-                    "patterns cannot be empty",
-                ));
-            }
-            (
-                GlobContinuation {
-                    discovery: DiscoveryCursor::bounded(
-                        &call,
-                        &patterns,
-                        input.hidden.unwrap_or(true),
-                        input.gitignore.unwrap_or(true),
-                        input.max_depth,
-                    )?,
-                    pending: None,
-                    kind: input.entry_type.unwrap_or(GlobType::Any),
-                },
-                None,
-            )
-        };
+            };
 
         let mut entries = Vec::with_capacity(PAGE_SIZE);
-        let mut serialized_bytes = br#"{"entries":[],"nextCursor":"00000000-0000-0000-0000-000000000000"}"#.len();
+        let mut serialized_bytes =
+            br#"{"entries":[],"nextCursor":"00000000-0000-0000-0000-000000000000"}"#.len();
         while entries.len() < PAGE_SIZE {
             call.check_cancelled()?;
             let Some(entry) = next_matching(&call, &mut continuation)? else {
@@ -122,7 +127,8 @@ impl ToolHandler for FileGlobTool {
             let rendered = render_entry(entry.clone());
             let item_bytes = serde_json::to_vec(&rendered)
                 .map_err(|error| ToolError::new("tool.internalError", error.to_string()))?
-                .len() + usize::from(!entries.is_empty());
+                .len()
+                + usize::from(!entries.is_empty());
             if !entries.is_empty() && serialized_bytes.saturating_add(item_bytes) > PAGE_BYTES {
                 continuation.pending = Some(entry);
                 break;

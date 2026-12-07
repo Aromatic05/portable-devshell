@@ -3,6 +3,7 @@ pub mod handshake {
 
     use serde_json::json;
 
+    use crate::capability::process::shell::ShellRuntime;
     use crate::capability::rpc::codec::PROTOCOL_VERSION;
     use crate::capability::rpc::error::RpcError;
     use crate::capability::rpc::path::protocol_path;
@@ -11,7 +12,6 @@ pub mod handshake {
     use crate::host::environment::detect_environment;
     use crate::host::home::user_home_directory;
     use crate::instance::WorkerConfig;
-    use crate::capability::process::shell::ShellRuntime;
 
     pub fn handler(config: WorkerConfig, runtime: WorkerRuntimeContext) -> Arc<dyn ControlHandler> {
         control_handler(move |request| {

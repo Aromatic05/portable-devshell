@@ -201,7 +201,12 @@ impl ManagedProcess {
                     observed.changed.notify_all();
                     Some((generation, next_rx))
                 } else {
-                    observed.state.lock().expect("process state lock poisoned").input.take();
+                    observed
+                        .state
+                        .lock()
+                        .expect("process state lock poisoned")
+                        .input
+                        .take();
                     None
                 };
                 // Publish terminal status (or respawn) only after output streams have
@@ -266,10 +271,8 @@ impl ManagedProcess {
                                 let new_control = Arc::new(Control::Pty(terminal.child));
                                 // Preserve state -> control lock order used by resize/kill.
                                 let closed_during_spawn = {
-                                    let mut state = observed
-                                        .state
-                                        .lock()
-                                        .expect("process state lock poisoned");
+                                    let mut state =
+                                        observed.state.lock().expect("process state lock poisoned");
                                     let mut control_guard = observed
                                         .control
                                         .lock()
@@ -304,10 +307,8 @@ impl ManagedProcess {
                                     let _ = new_control.wait();
                                     drop(terminal.writer);
                                     drop(terminal.reader);
-                                    let mut state = observed
-                                        .state
-                                        .lock()
-                                        .expect("process state lock poisoned");
+                                    let mut state =
+                                        observed.state.lock().expect("process state lock poisoned");
                                     state.completion = Some(match failure {
                                         Some(error) => Err(ProcessFailure::io(error)),
                                         None => exit,
@@ -316,7 +317,8 @@ impl ManagedProcess {
                                     observed.changed.notify_all();
                                     return;
                                 }
-                                let (generation, input_rx) = next_input.expect("respawn input queue");
+                                let (generation, input_rx) =
+                                    next_input.expect("respawn input queue");
                                 spawn_writer_thread(terminal.writer, input_rx);
                                 current_readers = vec![spawn_reader_thread(
                                     Arc::clone(&observed),
@@ -329,10 +331,8 @@ impl ManagedProcess {
                                 continue;
                             }
                             Err(error) => {
-                                let mut state = observed
-                                    .state
-                                    .lock()
-                                    .expect("process state lock poisoned");
+                                let mut state =
+                                    observed.state.lock().expect("process state lock poisoned");
                                 state.input.take();
                                 state.completion = Some(Err(ProcessFailure::io(error.message)));
                                 state.version += 1;
@@ -358,14 +358,13 @@ impl ManagedProcess {
         if let Some(timeout_ms) = spec.timeout_ms {
             let target = Arc::downgrade(&process);
             std::thread::spawn(move || {
-                if let Some(target) = target.upgrade() {
-                    if target
+                if let Some(target) = target.upgrade()
+                    && target
                         .wait_done(Duration::from_millis(timeout_ms))
                         .is_ok_and(|done| !done)
-                    {
-                        target.timed_out.store(true, Ordering::Release);
-                        let _ = target.kill();
-                    }
+                {
+                    target.timed_out.store(true, Ordering::Release);
+                    let _ = target.kill();
                 }
             });
         }
@@ -396,11 +395,16 @@ impl State {
     }
 
     fn record_output(&mut self, generation: u64, channel: OutputChannel, bytes: &[u8]) {
-        let replies = self.screen.as_mut().map_or_else(Vec::new, |screen| screen.process(bytes));
+        let replies = self
+            .screen
+            .as_mut()
+            .map_or_else(Vec::new, |screen| screen.process(bytes));
         // An old reader may drain after a fresh queue was published. Its
         // bytes remain in the transcript, but its replies belong to the old shell.
-        if generation == self.shell_generation && self.active_controller().is_none()
-            && !replies.is_empty() && let Some(input) = &self.input
+        if generation == self.shell_generation
+            && self.active_controller().is_none()
+            && !replies.is_empty()
+            && let Some(input) = &self.input
         {
             let _ = input.try_send(replies);
         }
@@ -478,13 +482,19 @@ mod generation_tests {
             completion: None,
         };
         assert_eq!(state.advance_shell(new_tx), 1);
-        assert!(matches!(old_rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+        assert!(matches!(
+            old_rx.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
         let query = b"\x1b[5n";
         state.record_output(0, OutputChannel::Terminal, query);
         assert!(matches!(new_rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
         assert_eq!(state.captures.snapshot().stdout.source_bytes, query.len());
         state.record_output(1, OutputChannel::Terminal, query);
         assert_eq!(new_rx.try_recv().unwrap(), b"\x1b[0n");
-        assert_eq!(state.captures.snapshot().stdout.source_bytes, query.len() * 2);
+        assert_eq!(
+            state.captures.snapshot().stdout.source_bytes,
+            query.len() * 2
+        );
     }
 }

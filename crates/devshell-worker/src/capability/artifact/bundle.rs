@@ -145,7 +145,10 @@ impl ArtifactBundleStore {
         &self.canonical_root
     }
 
-    pub fn commit(&self, input: ArtifactDirectoryCommitInput) -> Result<ArtifactDirectoryRecord, ToolError> {
+    pub fn commit(
+        &self,
+        input: ArtifactDirectoryCommitInput,
+    ) -> Result<ArtifactDirectoryRecord, ToolError> {
         let _lock = self
             .guard
             .lock()
@@ -157,7 +160,9 @@ impl ArtifactBundleStore {
         }
         let ttl = resolve_ttl(input.ttl_seconds, self.policy)?;
         let artifact_id = format!("dir-{}", Uuid::new_v4().simple());
-        let staging_dir = self.tmp_dir.join(format!("stage-{}", Uuid::new_v4().simple()));
+        let staging_dir = self
+            .tmp_dir
+            .join(format!("stage-{}", Uuid::new_v4().simple()));
         fs::create_dir_all(&staging_dir)
             .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
 
@@ -293,7 +298,10 @@ impl ArtifactBundleStore {
                 } else {
                     "artifact.readFailed"
                 },
-                format!("failed to inspect stagingPath {}: {error}", source_root.display()),
+                format!(
+                    "failed to inspect stagingPath {}: {error}",
+                    source_root.display()
+                ),
             )
         })?;
         if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
@@ -329,8 +337,8 @@ impl ArtifactBundleStore {
         let entries = fs::read_dir(current_dir)
             .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
         for entry in entries {
-            let entry = entry
-                .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
+            let entry =
+                entry.map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
             let path = entry.path();
             let meta = fs::symlink_metadata(&path)
                 .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
@@ -338,18 +346,20 @@ impl ArtifactBundleStore {
             if file_type.is_symlink() {
                 return Err(ToolError::new(
                     "artifact.directoryUnsafe",
-                    format!("artifact directory must not contain symlink: {}", path.display()),
+                    format!(
+                        "artifact directory must not contain symlink: {}",
+                        path.display()
+                    ),
                 ));
             }
-            let rel = path.strip_prefix(source_root).map_err(|error| {
-                ToolError::new("artifact.directoryUnsafe", error.to_string())
-            })?;
+            let rel = path
+                .strip_prefix(source_root)
+                .map_err(|error| ToolError::new("artifact.directoryUnsafe", error.to_string()))?;
             let rel_posix = to_safe_posix_rel(rel)?;
             let target = dest_root.join(rel);
             if file_type.is_dir() {
-                fs::create_dir_all(&target).map_err(|error| {
-                    ToolError::new("artifact.storageFailed", error.to_string())
-                })?;
+                fs::create_dir_all(&target)
+                    .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
                 dirs.insert(rel_posix);
                 self.copy_dir_recursive(
                     source_root,
@@ -394,7 +404,8 @@ impl ArtifactBundleStore {
                         ToolError::new("artifact.storageFailed", error.to_string())
                     })?;
                 }
-                let (copied, hash) = copy_and_hash_file(&path, &target, self.policy.max_file_bytes)?;
+                let (copied, hash) =
+                    copy_and_hash_file(&path, &target, self.policy.max_file_bytes)?;
                 *total_bytes = total_bytes.saturating_add(copied);
                 if *total_bytes > self.policy.max_bundle_bytes {
                     return Err(ToolError::new(
@@ -462,9 +473,7 @@ impl ArtifactBundleStore {
                 _ => {
                     return Err(ToolError::new(
                         "artifact.invalidParams",
-                        format!(
-                            "entry {rel_posix} must specify exactly one of utf8 or base64"
-                        ),
+                        format!("entry {rel_posix} must specify exactly one of utf8 or base64"),
                     ));
                 }
             };
@@ -490,19 +499,18 @@ impl ArtifactBundleStore {
             }
 
             let target = dest_root.join(&rel_posix);
-            if let Some(parent) = target.parent() {
-                if parent != dest_root {
-                    if let Ok(rel_parent) = parent.strip_prefix(dest_root) {
-                        let mut acc = PathBuf::new();
-                        for comp in rel_parent.components() {
-                            acc.push(comp);
-                            dirs.insert(acc.to_string_lossy().replace('\\', "/"));
-                        }
+            if let Some(parent) = target.parent()
+                && parent != dest_root
+            {
+                if let Ok(rel_parent) = parent.strip_prefix(dest_root) {
+                    let mut acc = PathBuf::new();
+                    for comp in rel_parent.components() {
+                        acc.push(comp);
+                        dirs.insert(acc.to_string_lossy().replace('\\', "/"));
                     }
-                    fs::create_dir_all(parent).map_err(|error| {
-                        ToolError::new("artifact.storageFailed", error.to_string())
-                    })?;
                 }
+                fs::create_dir_all(parent)
+                    .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
             }
             if target.is_dir() {
                 return Err(ToolError::new(
@@ -510,12 +518,10 @@ impl ArtifactBundleStore {
                     format!("entry {rel_posix} conflicts with an existing directory"),
                 ));
             }
-            let mut file = File::create(&target).map_err(|error| {
-                ToolError::new("artifact.storageFailed", error.to_string())
-            })?;
-            file.write_all(&raw_bytes).map_err(|error| {
-                ToolError::new("artifact.storageFailed", error.to_string())
-            })?;
+            let mut file = File::create(&target)
+                .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
+            file.write_all(&raw_bytes)
+                .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
             let hash = blake3::hash(&raw_bytes).to_hex().to_string();
             manifest.insert(rel_posix, (size, hash));
         }
@@ -616,7 +622,10 @@ fn read_metadata(path: &Path) -> Result<ArtifactBundleMetadata, ToolError> {
         .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))
 }
 
-fn resolve_ttl(ttl_seconds: Option<u64>, policy: ArtifactBundlePolicy) -> Result<Duration, ToolError> {
+fn resolve_ttl(
+    ttl_seconds: Option<u64>,
+    policy: ArtifactBundlePolicy,
+) -> Result<Duration, ToolError> {
     let Some(secs) = ttl_seconds else {
         return Ok(policy.default_ttl);
     };
@@ -710,7 +719,11 @@ fn to_safe_posix_rel(rel: &Path) -> Result<String, ToolError> {
     Ok(parts.join("/"))
 }
 
-fn copy_and_hash_file(source: &Path, dest: &Path, max_bytes: u64) -> Result<(u64, String), ToolError> {
+fn copy_and_hash_file(
+    source: &Path,
+    dest: &Path,
+    max_bytes: u64,
+) -> Result<(u64, String), ToolError> {
     let mut input = File::open(source)
         .map_err(|error| ToolError::new("artifact.readFailed", error.to_string()))?;
     let mut output = File::create(dest)
@@ -778,8 +791,8 @@ fn collect_and_lock_files(dir: &Path, dirs: &mut Vec<PathBuf>) -> Result<(), Too
     let entries = fs::read_dir(dir)
         .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
     for entry in entries {
-        let entry = entry
-            .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
+        let entry =
+            entry.map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
         let path = entry.path();
         let meta = fs::symlink_metadata(&path)
             .map_err(|error| ToolError::new("artifact.storageFailed", error.to_string()))?;
@@ -916,13 +929,14 @@ mod tests {
             fs::read_to_string(root.join("index.md")).unwrap(),
             "# Index\n"
         );
-        assert_eq!(
-            fs::read(root.join("source/raw.bin")).unwrap(),
-            b"%PDF-1.7"
-        );
+        assert_eq!(fs::read(root.join("source/raw.bin")).unwrap(), b"%PDF-1.7");
         #[cfg(unix)]
         {
-            let mode = fs::metadata(root.join("index.md")).unwrap().permissions().mode() & 0o777;
+            let mode = fs::metadata(root.join("index.md"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o444);
             let dir_mode = fs::metadata(&root).unwrap().permissions().mode() & 0o777;
             assert_eq!(dir_mode, 0o555);

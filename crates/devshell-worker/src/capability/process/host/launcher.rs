@@ -17,7 +17,12 @@ pub(in crate::capability::process) fn spawn(
     };
     #[cfg(unix)]
     {
-        return spawn_command(std::process::Command::new(executable), instance, paths, mode);
+        spawn_command(
+            std::process::Command::new(executable),
+            instance,
+            paths,
+            mode,
+        )
     }
     #[cfg(windows)]
     {
@@ -45,7 +50,6 @@ pub(in crate::capability::process) fn spawn(
     Ok(())
 }
 
-
 #[cfg(unix)]
 pub(in crate::capability::process) fn spawn_command(
     mut command: std::process::Command,
@@ -54,14 +58,20 @@ pub(in crate::capability::process) fn spawn_command(
     mode: &SecurityMode,
 ) -> Result<(), String> {
     use std::process::Stdio;
-    command.args(["_process-host", "--instance", instance.as_str()])
+    command
+        .args(["_process-host", "--instance", instance.as_str()])
         .env_remove(crate::instance::runtime::INTERNAL_INSTANCE_ENV)
-        .env(crate::instance::runtime::INTERNAL_SECURITY_MODE_ENV, match mode {
-            SecurityMode::Disabled => "disabled",
-            SecurityMode::Workspace => "workspace",
-        })
+        .env(
+            crate::instance::runtime::INTERNAL_SECURITY_MODE_ENV,
+            match mode {
+                SecurityMode::Disabled => "disabled",
+                SecurityMode::Workspace => "workspace",
+            },
+        )
         .current_dir(&paths.instance_root)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     crate::daemon::process::platform::configure_daemon_command(&mut command);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     crate::daemon::process::platform::isolate_daemon_in_systemd_scope(
@@ -69,6 +79,8 @@ pub(in crate::capability::process) fn spawn_command(
         "process-host",
         instance.as_str(),
     );
-    std::thread::spawn(move || { let _ = child.wait(); });
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }

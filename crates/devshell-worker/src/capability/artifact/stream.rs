@@ -50,8 +50,8 @@ impl ArtifactStreamFactory {
             payload_id: String,
         }
 
-        let input: Input =
-            serde_json::from_value(message).map_err(|error| EndpointError::from(error.to_string()))?;
+        let input: Input = serde_json::from_value(message)
+            .map_err(|error| EndpointError::from(error.to_string()))?;
         let reader = self
             .payloads
             .open_reader(&input.payload_id, input.offset_bytes, input.max_bytes)
@@ -78,8 +78,8 @@ impl ArtifactStreamFactory {
             receive_id: String,
         }
 
-        let input: Input =
-            serde_json::from_value(message).map_err(|error| EndpointError::from(error.to_string()))?;
+        let input: Input = serde_json::from_value(message)
+            .map_err(|error| EndpointError::from(error.to_string()))?;
         Ok(Box::new(ArtifactReceiveWriteService {
             finished: false,
             offset_bytes: Arc::new(AtomicU64::new(input.offset_bytes)),

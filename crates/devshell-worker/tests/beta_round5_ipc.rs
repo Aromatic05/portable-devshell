@@ -152,17 +152,26 @@ fn task_read_reports_exit_status_after_pty_exits() {
     let mut cursor = run["message"]["cursor"].clone();
     let deadline = Instant::now() + Duration::from_secs(4);
     let read = loop {
-        let read = call(&env, instance, "read", "task_input",
-            json!({"task":task, "cursor":cursor, "waitMs":100}));
+        let read = call(
+            &env,
+            instance,
+            "read",
+            "task_input",
+            json!({"task":task, "cursor":cursor, "waitMs":100}),
+        );
         assert_eq!(read["type"], "reply", "{read}");
         output.push_str(read["message"]["stdout"].as_str().unwrap());
         cursor = read["message"]["cursor"].clone();
-        if read["message"]["task"]["status"] != "running" { break read; }
+        if read["message"]["task"]["status"] != "running" {
+            break read;
+        }
         assert!(Instant::now() < deadline, "task never exited: {read}");
     };
     assert_eq!(read["message"]["exitCode"], 23, "{read}");
-    assert!(output.lines().any(|line| line == "PANE-CLOSED"), "{output:?}");
-
+    assert!(
+        output.lines().any(|line| line == "PANE-CLOSED"),
+        "{output:?}"
+    );
 }
 
 #[test]
@@ -182,7 +191,9 @@ fn bash_wait_returns_completed_pty_output_and_status() {
     assert_eq!(result["type"], "reply", "{result}");
     assert_eq!(result["message"]["task"]["status"], "0", "{result}");
     assert!(
-        result["message"]["stdout"].as_str().is_some_and(|output| output.lines().any(|line| line == "BLOCK-RESULT")),
+        result["message"]["stdout"]
+            .as_str()
+            .is_some_and(|output| output.lines().any(|line| line == "BLOCK-RESULT")),
         "{result}"
     );
 }

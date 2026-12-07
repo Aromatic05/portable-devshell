@@ -57,10 +57,14 @@ fn test_context(instance: &str) -> (tempfile::TempDir, EndpointContext) {
 // used by Control. Never disable endpoint authentication in a test.
 fn authorize(a: &EndpointRouter, b: &EndpointRouter, ports: &[&str]) -> String {
     use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-    use ring::{rand::SystemRandom, signature::{EcdsaKeyPair, ECDSA_P256_SHA256_FIXED_SIGNING, KeyPair}};
+    use ring::{
+        rand::SystemRandom,
+        signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
+    };
     let rng = SystemRandom::new();
     let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-    let signer = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, doc.as_ref(), &rng).unwrap();
+    let signer =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, doc.as_ref(), &rng).unwrap();
     let authority = URL_SAFE_NO_PAD.encode(signer.public_key().as_ref());
     let claims = json!({
         "grantId": uuid::Uuid::new_v4().to_string(),
@@ -70,9 +74,16 @@ fn authorize(a: &EndpointRouter, b: &EndpointRouter, ports: &[&str]) -> String {
         "allowedPorts": ports, "expiresAt": now_epoch_ms() + 60_000,
     });
     let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"ES256","typ":"devshell-peer-v1"}"#);
-    let signed = format!("{header}.{}", URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap()));
+    let signed = format!(
+        "{header}.{}",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap())
+    );
     let signature = signer.sign(&rng, signed.as_bytes()).unwrap();
-    a.install_credential(&format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature.as_ref()))).unwrap();
+    a.install_credential(&format!(
+        "{signed}.{}",
+        URL_SAFE_NO_PAD.encode(signature.as_ref())
+    ))
+    .unwrap();
     claims["grantId"].as_str().unwrap().to_string()
 }
 
@@ -103,7 +114,10 @@ fn route_outbound_prefers_peer_over_gateway_and_falls_back_on_revoke() {
     };
 
     let env = router.protect(env).unwrap();
-    assert_eq!(router.route_outbound(env.clone()).unwrap(), RouteTarget::Gateway);
+    assert_eq!(
+        router.route_outbound(env.clone()).unwrap(),
+        RouteTarget::Gateway
+    );
     assert!(gw_rx.try_recv().is_ok());
 
     let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -115,7 +129,6 @@ fn route_outbound_prefers_peer_over_gateway_and_falls_back_on_revoke() {
                 peer_host: "beta-worker".to_string(),
 
                 expires_at: now_epoch_ms() + 60_000,
-
             },
             peer_tx,
             Arc::new(move || closed_flag.store(true, Ordering::SeqCst)),
@@ -141,7 +154,17 @@ fn foreign_business_packets_never_downgrade_to_plaintext() {
     let router = EndpointRouter::new("alpha-worker");
     let (tx, rx) = mpsc::channel();
     router.set_gateway(tx, Arc::new(|| {}));
-    assert!(router.call_rpc("beta-worker", "artifact", "artifact.list", None, Duration::from_millis(10)).is_err());
+    assert!(
+        router
+            .call_rpc(
+                "beta-worker",
+                "artifact",
+                "artifact.list",
+                None,
+                Duration::from_millis(10)
+            )
+            .is_err()
+    );
     assert!(rx.try_recv().is_err());
 }
 
@@ -152,8 +175,13 @@ fn revoked_credential_cancels_pending_stream_without_closing_gateway() {
     let id = authorize(&ctx.peer_router, &remote, &["artifact"]);
     let (tx, rx) = mpsc::channel();
     ctx.peer_router.set_gateway(tx, Arc::new(|| {}));
-    let (_, stream) = ctx.peer_router.open_stream("beta-worker", "artifact", "pull", None).unwrap();
-    remote.open_secure(rx.recv_timeout(Duration::from_secs(1)).unwrap()).unwrap();
+    let (_, stream) = ctx
+        .peer_router
+        .open_stream("beta-worker", "artifact", "pull", None)
+        .unwrap();
+    remote
+        .open_secure(rx.recv_timeout(Duration::from_secs(1)).unwrap())
+        .unwrap();
     ctx.peer_router.revoke_credential(&id, None).unwrap();
     ctx.peer_router.reap_secure(&ctx.router);
     assert!(matches!(stream.recv(Duration::from_secs(1)).unwrap(),
@@ -172,7 +200,9 @@ fn gateway_rpc_reply_resolves_endpoint_router_pending_call() {
 
     let ctx_for_reply = ctx.clone();
     let responder = thread::spawn(move || {
-        let req = gw_rx.recv_timeout(Duration::from_secs(5)).expect("gateway req");
+        let req = gw_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("gateway req");
         let (req, _, _) = remote.open_secure(req).unwrap();
         let req = req.expect("inner rpc request");
         let req_id = match req.packet {
@@ -180,15 +210,31 @@ fn gateway_rpc_reply_resolves_endpoint_router_pending_call() {
             other => panic!("expected RPC request, got {other:?}"),
         };
         let (events_tx, _events_rx) = mpsc::channel();
-        let reply = remote.protect(Envelope {
-            source: req.dest, dest: req.source,
-            packet: Packet::Rpc(RpcPacket::Reply { id: req_id, message: Some(json!({ "via": "gateway-ok" })) }),
-        }).unwrap();
+        let reply = remote
+            .protect(Envelope {
+                source: req.dest,
+                dest: req.source,
+                packet: Packet::Rpc(RpcPacket::Reply {
+                    id: req_id,
+                    message: Some(json!({ "via": "gateway-ok" })),
+                }),
+            })
+            .unwrap();
         let (reply, _, _) = ctx_for_reply.peer_router.open_secure(reply).unwrap();
         let reply = reply.expect("inner rpc reply");
-        let Packet::Rpc(packet) = reply.packet else { panic!("expected RPC reply"); };
-        dispatch_rpc(reply.source, reply.dest, packet, &events_tx, &ctx_for_reply, gateway_link_id, None)
-            .expect("dispatch gateway reply");
+        let Packet::Rpc(packet) = reply.packet else {
+            panic!("expected RPC reply");
+        };
+        dispatch_rpc(
+            reply.source,
+            reply.dest,
+            packet,
+            &events_tx,
+            &ctx_for_reply,
+            gateway_link_id,
+            None,
+        )
+        .expect("dispatch gateway reply");
     });
 
     let (target, val) = ctx
@@ -240,7 +286,6 @@ fn worker_to_worker_real_udp_dtls_peer_route_auth_scope_management_isolation_and
 
         expires_at: now_epoch_ms() + 60_000,
         session_secret: secret,
-
     };
 
     let (ready_a_tx, ready_a_rx) = mpsc::channel();
@@ -382,7 +427,6 @@ fn revoke_during_handshake_prevents_zombie_peer_registration() {
                 peer_host: "alpha-box-worker".to_string(),
 
                 expires_at: now_epoch_ms() + 60_000,
-
             },
             tx,
             Arc::new(|| {}),
@@ -400,9 +444,7 @@ struct EchoMessageSession {
 
 impl crate::transport::endpoint::MessageStreamSession for EchoMessageSession {
     fn on_message(&mut self, message: serde_json::Value) {
-        let _ = self
-            .sender
-            .send_message(json!({ "echo": message }));
+        let _ = self.sender.send_message(json!({ "echo": message }));
     }
 }
 
@@ -442,9 +484,8 @@ fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
 
     let (offer_sdp, handle_a) =
         webrtc_bridge::dial_in_process(&[], &[], &[]).expect("dial_in_process");
-    let (answer_sdp, handle_b) =
-        webrtc_bridge::accept_offer_in_process(&offer_sdp, &[], &[], &[])
-            .expect("accept_offer_in_process");
+    let (answer_sdp, handle_b) = webrtc_bridge::accept_offer_in_process(&offer_sdp, &[], &[], &[])
+        .expect("accept_offer_in_process");
     handle_a
         .sender()
         .accept_answer(answer_sdp)
@@ -462,7 +503,6 @@ fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
 
         expires_at: now_epoch_ms() + 60_000,
         session_secret: secret,
-
     };
 
     let (ready_a_tx, ready_a_rx) = mpsc::channel();
@@ -472,28 +512,16 @@ fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
     let ca = ctx_a.clone();
     let ga = grant.clone();
     let th_a = std::thread::spawn(move || {
-        let _ = serve_direct_peer_channel(
-            ra,
-            ca,
-            ga,
-            FrameRole::Opener,
-            handle_a,
-            Some(ready_a_tx),
-        );
+        let _ =
+            serve_direct_peer_channel(ra, ca, ga, FrameRole::Opener, handle_a, Some(ready_a_tx));
     });
 
     let rb = Arc::clone(&router_b);
     let cb = ctx_b.clone();
     let gb = grant.clone();
     let th_b = std::thread::spawn(move || {
-        let _ = serve_direct_peer_channel(
-            rb,
-            cb,
-            gb,
-            FrameRole::Acceptor,
-            handle_b,
-            Some(ready_b_tx),
-        );
+        let _ =
+            serve_direct_peer_channel(rb, cb, gb, FrameRole::Acceptor, handle_b, Some(ready_b_tx));
     });
 
     ready_a_rx
@@ -556,7 +584,9 @@ fn worker_to_worker_open_stream_over_direct_peer_and_gateway_fallback() {
         .open_stream("beta-box-worker", "terminal", "attach", Some(json!({})))
         .expect("open_stream fallback to gateway");
     assert_eq!(gw_target, RouteTarget::Gateway);
-    let env = gw_rx.recv_timeout(Duration::from_secs(2)).expect("gateway envelope");
+    let env = gw_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("gateway envelope");
     assert_eq!(env.dest.host, "beta-box-worker");
     assert_eq!(env.dest.port, "secure");
     gw_stream.close();
@@ -622,8 +652,14 @@ fn rpc_reply_enforces_source_host_and_port_binding() {
     // Same logical address on a different link cannot complete the call.
     assert!(!router.resolve_rpc_reply(
         link_id + 1,
-        &Address { host: "beta-worker".into(), port: "artifact".into() },
-        &RpcPacket::Reply { id: req_id.clone(), message: Some(json!({"wrongLink": true})) },
+        &Address {
+            host: "beta-worker".into(),
+            port: "artifact".into()
+        },
+        &RpcPacket::Reply {
+            id: req_id.clone(),
+            message: Some(json!({"wrongLink": true}))
+        },
     ));
     // Exact (host, port) succeeds.
     assert!(router.resolve_rpc_reply(
@@ -660,7 +696,6 @@ fn peer_stream_handle_pins_to_link_and_cancels_on_teardown_without_gateway_leak(
         peer_host: "beta-worker".to_string(),
 
         expires_at: now_epoch_ms() + 60_000,
-
     };
     let link_id = router
         .register_peer(scope, peer_tx, Arc::new(|| {}))
@@ -675,16 +710,25 @@ fn peer_stream_handle_pins_to_link_and_cancels_on_teardown_without_gateway_leak(
             grant_id: "g-pin-1".to_string()
         }
     );
-    let _open_env = peer_rx.recv_timeout(Duration::from_secs(1)).expect("open env");
-    let source = Address { host: "beta-worker".into(), port: "artifact".into() };
+    let _open_env = peer_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("open env");
+    let source = Address {
+        host: "beta-worker".into(),
+        port: "artifact".into(),
+    };
     let data = crate::transport::packet::StreamPacket::Data {
-        id: stream.id().to_string(), seq: 1, message: Some(json!({"chunk": 1})), bytes: None,
+        id: stream.id().to_string(),
+        seq: 1,
+        message: Some(json!({"chunk": 1})),
+        bytes: None,
     };
     assert!(!router.resolve_stream_packet(gateway_id, &source, &data));
     assert!(router.resolve_stream_packet(link_id, &source, &data));
-    assert!(matches!(stream.recv(Duration::from_millis(500)).unwrap(),
-        crate::transport::packet::StreamPacket::Data { seq: 1, .. }));
-
+    assert!(matches!(
+        stream.recv(Duration::from_millis(500)).unwrap(),
+        crate::transport::packet::StreamPacket::Data { seq: 1, .. }
+    ));
 
     // Revoke peer while peer_rx is STILL alive: send_message must fail IMMEDIATELY
     // via is_link_active(link_id), and waiting receiver must receive Cancel.
@@ -700,7 +744,9 @@ fn peer_stream_handle_pins_to_link_and_cancels_on_teardown_without_gateway_leak(
         .recv(Duration::from_millis(500))
         .expect("cancel packet on link teardown");
     match packet {
-        crate::transport::packet::StreamPacket::Cancel { error: Some(err), .. } => {
+        crate::transport::packet::StreamPacket::Cancel {
+            error: Some(err), ..
+        } => {
             assert_eq!(err.code.as_deref(), Some("transport.linkClosed"));
         }
         other => panic!("expected Cancel on link teardown, got {other:?}"),
@@ -838,20 +884,22 @@ fn peer_accept_offer_synchronously_rejects_expired_wrong_host_and_revoked_grants
     );
 
     // 4. Liveness ping exemption requires both source.port and dest.port == "transport".
-    assert!(!crate::transport::endpoint::peer::is_peer_liveness_ping(&Envelope {
-        source: Address {
-            host: "tui-1".to_string(),
-            port: "core".to_string(),
-        },
-        dest: Address {
-            host: "gamma-box-worker".to_string(),
-            port: "transport".to_string(),
-        },
-        packet: Packet::Rpc(RpcPacket::Reply {
-            id: "r-1".to_string(),
-            message: None,
-        }),
-    }));
+    assert!(!crate::transport::endpoint::peer::is_peer_liveness_ping(
+        &Envelope {
+            source: Address {
+                host: "tui-1".to_string(),
+                port: "core".to_string(),
+            },
+            dest: Address {
+                host: "gamma-box-worker".to_string(),
+                port: "transport".to_string(),
+            },
+            packet: Packet::Rpc(RpcPacket::Reply {
+                id: "r-1".to_string(),
+                message: None,
+            }),
+        }
+    ));
 }
 
 #[test]

@@ -133,7 +133,8 @@ impl ToolHandler for TaskInputTool {
         let wrote_input = encoded_input.is_some();
         let input_generation = explicit_cursor.and_then(|cursor| cursor.generation);
 
-        let (client, mut descriptor, cursor, _lease) = if let Some(input) = encoded_input.as_deref() {
+        let (client, mut descriptor, cursor, _lease) = if let Some(input) = encoded_input.as_deref()
+        {
             require_execute(&call)?;
             if input.len() > MAX_INPUT_BYTES {
                 return Err(ToolError::new("tool.invalidArguments", "input too large"));
@@ -188,7 +189,12 @@ impl ToolHandler for TaskInputTool {
                     "untilExit cannot be used on running persistent interactive terminals because they automatically respawn on shell exit; omit untilExit to poll for output, or use bash_run for commands that exit",
                 ));
             }
-            (client, descriptor, explicit_cursor.unwrap_or_default(), lease)
+            (
+                client,
+                descriptor,
+                explicit_cursor.unwrap_or_default(),
+                lease,
+            )
         };
 
         if let Some(expected) = cursor.generation
@@ -216,9 +222,7 @@ impl ToolHandler for TaskInputTool {
             .as_deref()
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .filter(|text| until_output && (text.ends_with('\n') || text.ends_with('\r')));
-        let observation_generation = (!wrote_input)
-            .then_some(cursor.generation)
-            .flatten();
+        let observation_generation = (!wrote_input).then_some(cursor.generation).flatten();
         let progress = Arc::new(BashProgress::new(started, call.progress()));
         progress.emit_initial();
         let resume = resume_cursor(cursor, &descriptor);
@@ -277,17 +281,14 @@ impl ToolHandler for TaskInputTool {
             && result.stdout_bytes.saturating_add(result.stderr_bytes)
                 <= crate::tool::file::observation::MAX_OUTPUT_BYTES
             && !result.stdout.is_empty()
+            && let Ok(source) = rpc(&client, "process.v1.provenance", json!({"id": params.task}))
+            && let (Some(command), Some(cwd)) = (source["command"].as_str(), source["cwd"].as_str())
+            && let Some(plan) = crate::tool::file::observation::CommandReadPlan::analyze(
+                command,
+                std::path::Path::new(cwd),
+            )
         {
-            if let Ok(source) = rpc(&client, "process.v1.provenance", json!({"id": params.task}))
-                && let (Some(command), Some(cwd)) =
-                    (source["command"].as_str(), source["cwd"].as_str())
-                && let Some(plan) = crate::tool::file::observation::CommandReadPlan::analyze(
-                    command,
-                    std::path::Path::new(cwd),
-                )
-            {
-                plan.observe(&call, &self.files, &result.stdout);
-            }
+            plan.observe(&call, &self.files, &result.stdout);
         }
         serialize(result)
     }
@@ -296,7 +297,9 @@ impl ToolHandler for TaskInputTool {
 // Resume at the read boundary from before this call consumed any output.
 fn resume_cursor(cursor: TaskCursor, descriptor: &Value) -> TaskCursor {
     TaskCursor {
-        generation: cursor.generation.or_else(|| descriptor["shellGeneration"].as_u64()),
+        generation: cursor
+            .generation
+            .or_else(|| descriptor["shellGeneration"].as_u64()),
         ..cursor
     }
 }
@@ -311,7 +314,11 @@ fn format_input_error(mut failure: ToolError, descriptor: &Value) -> ToolError {
     failure
 }
 
-fn check_observation_cancelled(call: &ToolCall, task: &str, cursor: TaskCursor) -> Result<(), ToolError> {
+fn check_observation_cancelled(
+    call: &ToolCall,
+    task: &str,
+    cursor: TaskCursor,
+) -> Result<(), ToolError> {
     call.check_cancelled().map_err(|cancelled| {
         let mut details = json!({"taskId": task});
         if cursor.generation.is_some() {

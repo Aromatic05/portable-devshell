@@ -318,7 +318,9 @@ fn background_task_read_is_credited_to_context_that_consumes_the_output() {
     );
     assert_eq!(read["type"], "reply", "{read}");
     assert!(
-        read["message"]["stdout"].as_str().is_some_and(|output| output.lines().any(|line| line == "outcome")),
+        read["message"]["stdout"]
+            .as_str()
+            .is_some_and(|output| output.lines().any(|line| line == "outcome")),
         "{read}"
     );
     let wrong = call(

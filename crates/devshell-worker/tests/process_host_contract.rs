@@ -42,14 +42,14 @@ impl Fixture {
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Ok(response) = request(&fixture.socket, "process.handshake", json!({})) {
-                if response["ok"] == true {
-                    fixture.generation = response["result"]["generation"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned();
-                    break;
-                }
+            if let Ok(response) = request(&fixture.socket, "process.handshake", json!({}))
+                && response["ok"] == true
+            {
+                fixture.generation = response["result"]["generation"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                break;
             }
             assert!(
                 Instant::now() < deadline,
@@ -116,8 +116,11 @@ impl Drop for Fixture {
             let _ = self.child.kill();
         }
         if let Err(error) = support::wait_child(&mut self.child, Duration::from_secs(15)) {
-            if std::thread::panicking() { eprintln!("retire test Process Host: {error}"); }
-            else { panic!("retire test Process Host: {error}"); }
+            if std::thread::panicking() {
+                eprintln!("retire test Process Host: {error}");
+            } else {
+                panic!("retire test Process Host: {error}");
+            }
         }
     }
 }
@@ -126,7 +129,11 @@ fn request(socket: &Path, method: &str, params: Value) -> std::io::Result<Value>
     request_stream(socket, method, params).map(|(value, _)| value)
 }
 
-fn request_stream(socket: &Path, method: &str, params: Value) -> std::io::Result<(Value, UnixStream)> {
+fn request_stream(
+    socket: &Path,
+    method: &str,
+    params: Value,
+) -> std::io::Result<(Value, UnixStream)> {
     let mut stream = UnixStream::connect(socket)?;
     stream.set_read_timeout(Some(Duration::from_secs(15)))?;
     stream.set_write_timeout(Some(Duration::from_secs(15)))?;
@@ -196,15 +203,23 @@ fn finish(fixture: &Fixture, id: &str) -> Value {
 #[test]
 fn completed_tasks_remain_available_during_capture_and_durable_wait() {
     let fixture = Fixture::start();
-    let (created, mut lease) = request_stream(&fixture.socket, "process.v1.spawn", json!({
-        "generation": fixture.generation, "retain": true,
-        "command": "printf retained", "cwd": fixture.env.protocol_workspace(),
-    })).unwrap();
+    let (created, mut lease) = request_stream(
+        &fixture.socket,
+        "process.v1.spawn",
+        json!({
+            "generation": fixture.generation, "retain": true,
+            "command": "printf retained", "cwd": fixture.env.protocol_workspace(),
+        }),
+    )
+    .unwrap();
     assert_eq!(created["ok"], true, "{created}");
     let held = created["result"]["id"].as_str().unwrap();
     finish(&fixture, held);
     let waited = fixture.spawn("printf waited", false, None, false);
-    fixture.call("process.v1.pinWait", json!({"id": waited, "owner": "wait-call"}));
+    fixture.call(
+        "process.v1.pinWait",
+        json!({"id": waited, "owner": "wait-call"}),
+    );
     finish(&fixture, &waited);
     for _ in 0..62 {
         let id = fixture.spawn(":", false, None, false);
@@ -213,30 +228,54 @@ fn completed_tasks_remain_available_during_capture_and_durable_wait() {
     let new = fixture.spawn(":", false, None, false);
     finish(&fixture, &new);
     for (id, expected) in [(held, "retained"), (waited.as_str(), "waited")] {
-        let page = fixture.call("process.v1.capture", json!({
-            "id": id, "channel": "stdout", "offset": 0, "limit": 32,
-        }));
-        assert_eq!(STANDARD.decode(page["dataBase64"].as_str().unwrap()).unwrap(), expected.as_bytes());
+        let page = fixture.call(
+            "process.v1.capture",
+            json!({
+                "id": id, "channel": "stdout", "offset": 0, "limit": 32,
+            }),
+        );
+        assert_eq!(
+            STANDARD
+                .decode(page["dataBase64"].as_str().unwrap())
+                .unwrap(),
+            expected.as_bytes()
+        );
     }
-    assert_eq!(fixture.call("process.v1.confirmWait", json!({
-        "id": waited, "owner": "wait-call",
-    }))["retained"], true);
+    assert_eq!(
+        fixture.call(
+            "process.v1.confirmWait",
+            json!({
+                "id": waited, "owner": "wait-call",
+            })
+        )["retained"],
+        true
+    );
     // Close the lease and wait for the Host to drop its reference before
     // checking reclamation. This is a protocol boundary, not a timed race.
     lease.shutdown(std::net::Shutdown::Write).unwrap();
     assert_eq!(lease.read(&mut [0]).unwrap(), 0);
     let new = fixture.spawn(":", false, None, false);
     finish(&fixture, &new);
-    let missing = request(&fixture.socket, "process.v1.describe", json!({
-        "generation": fixture.generation, "id": held,
-    })).unwrap();
+    let missing = request(
+        &fixture.socket,
+        "process.v1.describe",
+        json!({
+            "generation": fixture.generation, "id": held,
+        }),
+    )
+    .unwrap();
     assert_eq!(missing["error"]["code"], "process.notFound", "{missing}");
     fixture.call("process.v1.reconcileWait", json!({"owners": []}));
     let new = fixture.spawn(":", false, None, false);
     finish(&fixture, &new);
-    let missing = request(&fixture.socket, "process.v1.describe", json!({
-        "generation": fixture.generation, "id": waited,
-    })).unwrap();
+    let missing = request(
+        &fixture.socket,
+        "process.v1.describe",
+        json!({
+            "generation": fixture.generation, "id": waited,
+        }),
+    )
+    .unwrap();
     assert_eq!(missing["error"]["code"], "process.notFound", "{missing}");
 }
 
@@ -253,17 +292,28 @@ fn dual_stream_capture_pages_use_one_journal_boundary() {
     let seq = boundary["latestSeq"].as_u64().unwrap();
 
     let capture = |channel, limit: Value| {
-        let page = fixture.call("process.v1.capture", json!({
-            "id": id, "channel": channel, "offset": 0, "limit": limit,
-        }));
-        STANDARD.decode(page["dataBase64"].as_str().unwrap()).unwrap()
+        let page = fixture.call(
+            "process.v1.capture",
+            json!({
+                "id": id, "channel": channel, "offset": 0, "limit": limit,
+            }),
+        );
+        STANDARD
+            .decode(page["dataBase64"].as_str().unwrap())
+            .unwrap()
     };
-    let stdout = capture("stdout", boundary["capture"]["stdout"]["storedBytes"].clone());
+    let stdout = capture(
+        "stdout",
+        boundary["capture"]["stdout"]["storedBytes"].clone(),
+    );
     // Publish both streams after stdout was read, but before stderr is paged.
     fixture.input(&id, b"next\n");
     wait_for_output(&fixture, &id, "stdout", "new-out");
     wait_for_output(&fixture, &id, "stderr", "new-err");
-    let stderr = capture("stderr", boundary["capture"]["stderr"]["storedBytes"].clone());
+    let stderr = capture(
+        "stderr",
+        boundary["capture"]["stderr"]["storedBytes"].clone(),
+    );
     assert_eq!(stdout, b"old-out");
     assert_eq!(stderr, b"old-err");
 
@@ -417,15 +467,17 @@ struct LocalAttach {
 
 impl LocalAttach {
     fn start(env: &TestEnv, task: &str) -> Self {
+        use nix::pty::{ForkptyResult, Winsize, forkpty};
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
-        use nix::pty::{ForkptyResult, Winsize, forkpty};
 
         let command = env.std_command();
         let executable = CString::new(command.get_program().as_bytes()).unwrap();
         let args = [
-            executable.clone(), CString::new("terminal").unwrap(),
-            CString::new("attach").unwrap(), CString::new(task).unwrap(),
+            executable.clone(),
+            CString::new("terminal").unwrap(),
+            CString::new("attach").unwrap(),
+            CString::new(task).unwrap(),
             CString::new("--takeover").unwrap(),
         ];
         let mut environment: std::collections::BTreeMap<_, _> = std::env::vars_os().collect();
@@ -436,19 +488,40 @@ impl LocalAttach {
                 environment.remove(key);
             }
         }
-        let environment: Vec<_> = environment.into_iter().map(|(key, value)| {
-            let mut bytes = key.as_bytes().to_vec();
-            bytes.push(b'=');
-            bytes.extend_from_slice(value.as_bytes());
-            CString::new(bytes).unwrap()
-        }).collect();
-        let argv: Vec<_> = args.iter().map(|arg| arg.as_ptr()).chain(std::iter::once(std::ptr::null())).collect();
-        let envp: Vec<_> = environment.iter().map(|value| value.as_ptr()).chain(std::iter::once(std::ptr::null())).collect();
+        let environment: Vec<_> = environment
+            .into_iter()
+            .map(|(key, value)| {
+                let mut bytes = key.as_bytes().to_vec();
+                bytes.push(b'=');
+                bytes.extend_from_slice(value.as_bytes());
+                CString::new(bytes).unwrap()
+            })
+            .collect();
+        let argv: Vec<_> = args
+            .iter()
+            .map(|arg| arg.as_ptr())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect();
+        let envp: Vec<_> = environment
+            .iter()
+            .map(|value| value.as_ptr())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect();
         // forkpty installs the controlling terminal before the child execs.
         // All arguments are prepared in the parent; the child only calls execve/_exit.
-        let (child, master) = match unsafe { forkpty(Some(&Winsize {
-            ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0,
-        }), None) }.unwrap() {
+        let (child, master) = match unsafe {
+            forkpty(
+                Some(&Winsize {
+                    ws_row: 24,
+                    ws_col: 80,
+                    ws_xpixel: 0,
+                    ws_ypixel: 0,
+                }),
+                None,
+            )
+        }
+        .unwrap()
+        {
             ForkptyResult::Parent { child, master } => (child, master),
             ForkptyResult::Child => unsafe {
                 nix::libc::execve(executable.as_ptr(), argv.as_ptr(), envp.as_ptr());
@@ -456,12 +529,25 @@ impl LocalAttach {
             },
         };
         let master = std::fs::File::from(master);
-        nix::fcntl::fcntl(&master, nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC)).unwrap();
+        nix::fcntl::fcntl(
+            &master,
+            nix::fcntl::FcntlArg::F_SETFD(nix::fcntl::FdFlag::FD_CLOEXEC),
+        )
+        .unwrap();
         let flags = nix::fcntl::fcntl(&master, nix::fcntl::FcntlArg::F_GETFL).unwrap();
-        nix::fcntl::fcntl(&master, nix::fcntl::FcntlArg::F_SETFL(
-            nix::fcntl::OFlag::from_bits_truncate(flags) | nix::fcntl::OFlag::O_NONBLOCK,
-        )).unwrap();
-        let mut attach = Self { child, reaped: false, master: Some(master), received: Vec::new() };
+        nix::fcntl::fcntl(
+            &master,
+            nix::fcntl::FcntlArg::F_SETFL(
+                nix::fcntl::OFlag::from_bits_truncate(flags) | nix::fcntl::OFlag::O_NONBLOCK,
+            ),
+        )
+        .unwrap();
+        let mut attach = Self {
+            child,
+            reaped: false,
+            master: Some(master),
+            received: Vec::new(),
+        };
         // The native CLI publishes this only after raw mode and control are active.
         attach.expect("[CONTROL]");
         attach
@@ -469,11 +555,16 @@ impl LocalAttach {
 
     fn try_wait(&mut self) -> Option<nix::sys::wait::WaitStatus> {
         use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
-        if self.reaped { return None; }
+        if self.reaped {
+            return None;
+        }
         loop {
             match waitpid(self.child, Some(WaitPidFlag::WNOHANG)) {
                 Ok(WaitStatus::StillAlive) => return None,
-                Ok(status) => { self.reaped = true; return Some(status); }
+                Ok(status) => {
+                    self.reaped = true;
+                    return Some(status);
+                }
                 Err(nix::errno::Errno::EINTR) => continue,
                 Err(error) => panic!("wait for native attach: {error}"),
             }
@@ -527,15 +618,21 @@ impl LocalAttach {
             match self.master.as_mut().unwrap().read(&mut buffer) {
                 Ok(n) => self.received.extend_from_slice(&buffer[..n]),
                 Err(error)
-                    if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted)
-                        || error.raw_os_error() == Some(nix::libc::EIO) => {}
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) || error.raw_os_error() == Some(nix::libc::EIO) => {}
                 Err(error) => panic!("read while detaching: {error}"),
             }
             if let Some(status) = self.try_wait() {
                 assert_eq!(status, nix::sys::wait::WaitStatus::Exited(self.child, 0));
                 return;
             }
-            assert!(Instant::now() < deadline, "attach did not detach: {}", String::from_utf8_lossy(&self.received));
+            assert!(
+                Instant::now() < deadline,
+                "attach did not detach: {}",
+                String::from_utf8_lossy(&self.received)
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -543,7 +640,9 @@ impl LocalAttach {
 
 impl Drop for LocalAttach {
     fn drop(&mut self) {
-        if self.reaped || self.try_wait().is_some() { return; }
+        if self.reaped || self.try_wait().is_some() {
+            return;
+        }
         // Release the PTY master before waiting for a killed terminal client.
         drop(self.master.take());
         let _ = nix::sys::signal::kill(self.child, nix::sys::signal::Signal::SIGKILL);
@@ -551,7 +650,9 @@ impl Drop for LocalAttach {
         while self.try_wait().is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        if !self.reaped { eprintln!("native attach did not exit after SIGKILL"); }
+        if !self.reaped {
+            eprintln!("native attach did not exit after SIGKILL");
+        }
     }
 }
 
@@ -756,7 +857,10 @@ fn persistent_terminal_auto_respawns_after_exit_and_closes_cleanly() {
     assert_eq!(summary["name"], "dev-shell", "{created}");
     assert_eq!(summary["command"], "/bin/sh", "{created}");
     assert!(summary["cwd"].as_str().is_some(), "{created}");
-    assert!(summary["createdAtMs"].as_u64().unwrap_or(0) > 0, "{created}");
+    assert!(
+        summary["createdAtMs"].as_u64().unwrap_or(0) > 0,
+        "{created}"
+    );
     let id = summary["id"].as_str().unwrap().to_owned();
 
     // Also start a non-persistent task to verify task_manage(list) distinguishes both kinds.
@@ -765,13 +869,19 @@ fn persistent_terminal_auto_respawns_after_exit_and_closes_cleanly() {
 
     let listed = fixture.tool("task_manage", json!({"command": "list"}));
     let tasks = listed["tasks"].as_array().unwrap();
-    let term_entry = tasks.iter().find(|entry| entry["id"] == id).expect("terminal in list");
+    let term_entry = tasks
+        .iter()
+        .find(|entry| entry["id"] == id)
+        .expect("terminal in list");
     assert_eq!(term_entry["kind"], "terminal");
     assert_eq!(term_entry["persistent"], true);
     assert_eq!(term_entry["name"], "dev-shell");
     assert_eq!(term_entry["command"], "/bin/sh");
     assert!(term_entry["cwd"].as_str().is_some());
-    let job_entry = tasks.iter().find(|entry| entry["id"] == job_id).expect("task in list");
+    let job_entry = tasks
+        .iter()
+        .find(|entry| entry["id"] == job_id)
+        .expect("task in list");
     assert_eq!(job_entry["kind"], "task");
     assert_eq!(job_entry["persistent"], false);
     assert_eq!(job_entry["command"], "printf listed-job");
@@ -867,7 +977,10 @@ fn persistent_terminal_auto_respawns_after_exit_and_closes_cleanly() {
                 break pid;
             }
         }
-        assert!(Instant::now() < deadline, "respawned shell did not respond: {reply}");
+        assert!(
+            Instant::now() < deadline,
+            "respawned shell did not respond: {reply}"
+        );
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_ne!(first_pid, second_pid, "respawned shell must have a new PID");
@@ -902,10 +1015,7 @@ fn persistent_terminal_auto_respawns_after_exit_and_closes_cleanly() {
         }),
     );
     assert_eq!(until_exit_denied["type"], "error", "{until_exit_denied}");
-    assert_eq!(
-        until_exit_denied["error"]["code"],
-        "tool.invalidArguments"
-    );
+    assert_eq!(until_exit_denied["error"]["code"], "tool.invalidArguments");
 
     // Writing input without cursor starts at the current tail, not from byte 0.
     let tail_only = fixture.tool(
@@ -971,11 +1081,11 @@ fn persistent_terminal_rejects_stale_cursor_after_shell_respawn() {
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut observed = first["stdout"].as_str().unwrap().to_owned();
     while !observed.contains("[shell restarted]") {
-        assert!(Instant::now() < deadline, "shell did not respawn: {observed:?}");
-        let reply = fixture.tool(
-            "task_input",
-            json!({"task": id, "waitMs": 500}),
+        assert!(
+            Instant::now() < deadline,
+            "shell did not respawn: {observed:?}"
         );
+        let reply = fixture.tool("task_input", json!({"task": id, "waitMs": 500}));
         assert_eq!(reply["termination"], "running", "{reply}");
         observed.push_str(reply["stdout"].as_str().unwrap());
     }
@@ -991,10 +1101,12 @@ fn persistent_terminal_rejects_stale_cursor_after_shell_respawn() {
         }
         let rejected = fixture.tool_raw("task_input", request);
         assert_eq!(rejected["type"], "error", "{rejected}");
-        assert_eq!(rejected["error"]["code"], "process.staleCursor", "{rejected}");
         assert_eq!(
-            rejected["error"]["message"],
-            "task cursor belongs to a previous shell instance",
+            rejected["error"]["code"], "process.staleCursor",
+            "{rejected}"
+        );
+        assert_eq!(
+            rejected["error"]["message"], "task cursor belongs to a previous shell instance",
             "{rejected}"
         );
     }
@@ -1056,14 +1168,20 @@ fn task_input_opaque_cursor_and_manage_validation() {
     combined.push_str(rest["stdout"].as_str().unwrap());
     assert_eq!(combined, "line-1\nline-2\n");
 
-    let other = fixture.tool("bash_run", json!({"command": "printf 12345678901234567890"}));
+    let other = fixture.tool(
+        "bash_run",
+        json!({"command": "printf 12345678901234567890"}),
+    );
     let mixed = fixture.tool_raw(
         "task_input",
         json!({"task": other["task"]["id"], "cursor": rest["cursor"], "waitMs": 0}),
     );
     assert_eq!(mixed["type"], "error", "{mixed}");
     assert_eq!(mixed["error"]["code"], "tool.invalidArguments", "{mixed}");
-    assert_eq!(mixed["error"]["message"], "task cursor does not belong to task", "{mixed}");
+    assert_eq!(
+        mixed["error"]["message"], "task cursor does not belong to task",
+        "{mixed}"
+    );
 
     // task_manage validation checks.
     for invalid in [
@@ -1109,7 +1227,10 @@ fn task_input_opaque_cursor_and_manage_validation() {
             "rows": 24
         }),
     );
-    assert_eq!(closed_with_extra["taskId"], terminal_id, "{closed_with_extra}");
+    assert_eq!(
+        closed_with_extra["taskId"], terminal_id,
+        "{closed_with_extra}"
+    );
 }
 
 #[test]
@@ -1143,11 +1264,17 @@ fn persistent_terminal_rapid_exit_breaks_respawn_loop() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
-    for input in [json!({"task": id, "waitMs": 0}), json!({"task": id, "input": "\n", "waitMs": 0})] {
+    for input in [
+        json!({"task": id, "waitMs": 0}),
+        json!({"task": id, "input": "\n", "waitMs": 0}),
+    ] {
         let reply = fixture.tool_raw("task_input", input);
         assert_eq!(reply["type"], "error", "{reply}");
         assert_eq!(reply["error"]["code"], "process.taskFailed", "{reply}");
-        assert_eq!(reply["error"]["message"], "persistent terminal shell exited repeatedly", "{reply}");
+        assert_eq!(
+            reply["error"]["message"], "persistent terminal shell exited repeatedly",
+            "{reply}"
+        );
     }
     let healthy = fixture.tool("bash_run", json!({"command": "printf healthy"}));
     assert_eq!(healthy["stdout"], "healthy", "{healthy}");
@@ -1195,7 +1322,10 @@ fn task_input_without_cursor_reports_timeout_when_no_new_output_follows_input() 
         }),
     );
     assert_eq!(done["termination"], "exited", "{done}");
-    assert!(done["stdout"].as_str().unwrap().contains("GOT:abc"), "{done}");
+    assert!(
+        done["stdout"].as_str().unwrap().contains("GOT:abc"),
+        "{done}"
+    );
 }
 
 #[test]
@@ -1523,7 +1653,10 @@ fn human_created_terminal_can_be_adopted_by_model_and_managed_by_name() {
         }),
     );
     assert!(
-        reply["stdout"].as_str().unwrap().contains("MODEL_ADOPTED_OK"),
+        reply["stdout"]
+            .as_str()
+            .unwrap()
+            .contains("MODEL_ADOPTED_OK"),
         "{reply}"
     );
 
@@ -1585,7 +1718,10 @@ fn native_attach_supports_live_takeover_toggle_and_name_lookup() {
         json!({"task": id, "input": "printf 'BLOCKED\\n'\r"}),
     );
     assert_eq!(rejected["type"], "error", "{rejected}");
-    assert_eq!(rejected["error"]["code"], "process.controlOwned", "{rejected}");
+    assert_eq!(
+        rejected["error"]["code"], "process.controlOwned",
+        "{rejected}"
+    );
 
     // Human presses Ctrl+] t to release control and switch to OBSERVE mode live.
     attach.input(&[0x1d, b't']);
@@ -1620,8 +1756,7 @@ fn native_attach_supports_live_takeover_toggle_and_name_lookup() {
     );
     assert_eq!(rejected_again["type"], "error", "{rejected_again}");
     assert_eq!(
-        rejected_again["error"]["code"],
-        "process.controlOwned",
+        rejected_again["error"]["code"], "process.controlOwned",
         "{rejected_again}"
     );
 
@@ -1693,9 +1828,10 @@ fn terminal_descriptor_metadata_inspect_and_release_restores_pre_takeover_size()
         if inspected["message"]["lines"]
             .as_array()
             .is_some_and(|lines| {
-                lines
-                    .iter()
-                    .any(|line| line.as_str().is_some_and(|s| s.contains("INSPECT_MARKER_42")))
+                lines.iter().any(|line| {
+                    line.as_str()
+                        .is_some_and(|s| s.contains("INSPECT_MARKER_42"))
+                })
             })
         {
             break inspected;
@@ -1709,30 +1845,37 @@ fn terminal_descriptor_metadata_inspect_and_release_restores_pre_takeover_size()
     assert_eq!(inspected["message"]["cols"], 120, "{inspected}");
     assert_eq!(inspected["message"]["rows"], 36, "{inspected}");
     assert_eq!(
-        inspected["message"]["session"]["name"],
-        "human-shell",
+        inspected["message"]["session"]["name"], "human-shell",
         "{inspected}"
     );
     let lines = inspected["message"]["lines"].as_array().unwrap();
     assert!(!lines.is_empty(), "{inspected}");
     assert!(
-        lines
-            .iter()
-            .any(|line| line.as_str().is_some_and(|s| s.contains("INSPECT_MARKER_42"))),
+        lines.iter().any(|line| line
+            .as_str()
+            .is_some_and(|s| s.contains("INSPECT_MARKER_42"))),
         "{inspected}"
     );
-    assert!(inspected["message"]["cursor"]["row"].is_u64(), "{inspected}");
-    assert!(inspected["message"]["cursor"]["col"].is_u64(), "{inspected}");
+    assert!(
+        inspected["message"]["cursor"]["row"].is_u64(),
+        "{inspected}"
+    );
+    assert!(
+        inspected["message"]["cursor"]["col"].is_u64(),
+        "{inspected}"
+    );
 
     let control = call(
         "terminal.control",
         json!({"terminalId": id, "generation": descriptor["generation"]}),
     );
     assert_eq!(control["type"], "reply", "{control}");
-    let controller = control["message"]["controller"].as_str().unwrap().to_owned();
+    let controller = control["message"]["controller"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(
-        control["message"]["session"]["humanControl"],
-        true,
+        control["message"]["session"]["humanControl"], true,
         "{control}"
     );
 
@@ -1770,14 +1913,11 @@ fn terminal_descriptor_metadata_inspect_and_release_restores_pre_takeover_size()
     assert_eq!(released["message"]["session"]["cols"], 120, "{released}");
     assert_eq!(released["message"]["session"]["rows"], 36, "{released}");
     assert_eq!(
-        released["message"]["session"]["humanControl"],
-        false,
+        released["message"]["session"]["humanControl"], false,
         "{released}"
     );
     assert!(
-        released["message"]["session"]["version"]
-            .as_u64()
-            .unwrap()
+        released["message"]["session"]["version"].as_u64().unwrap()
             > resized["message"]["version"].as_u64().unwrap(),
         "{released}"
     );
@@ -1791,8 +1931,7 @@ fn terminal_descriptor_metadata_inspect_and_release_restores_pre_takeover_size()
     assert_eq!(after["message"]["cols"], 120, "{after}");
     assert_eq!(after["message"]["rows"], 36, "{after}");
     assert_eq!(
-        after["message"]["session"]["humanControl"],
-        false,
+        after["message"]["session"]["humanControl"], false,
         "{after}"
     );
 
@@ -1858,11 +1997,11 @@ fn pipe_tasks_expose_observe_and_kill_via_terminal_rpc_and_open_accepts_shell() 
             .as_array()
             .unwrap()
             .iter()
-            .filter_map(|frame| {
+            .map(|frame| {
                 let bytes = STANDARD
                     .decode(frame["dataBase64"].as_str().unwrap())
                     .unwrap();
-                Some(String::from_utf8_lossy(&bytes).into_owned())
+                String::from_utf8_lossy(&bytes).into_owned()
             })
             .collect();
         if replay_text.contains("PIPE_READY") {
@@ -1881,8 +2020,7 @@ fn pipe_tasks_expose_observe_and_kill_via_terminal_rpc_and_open_accepts_shell() 
     );
     assert_eq!(control_err["type"], "error", "{control_err}");
     assert_eq!(
-        control_err["error"]["code"],
-        "process.notTerminal",
+        control_err["error"]["code"], "process.notTerminal",
         "{control_err}"
     );
 
@@ -1898,8 +2036,7 @@ fn pipe_tasks_expose_observe_and_kill_via_terminal_rpc_and_open_accepts_shell() 
     );
     assert_eq!(write_err["type"], "error", "{write_err}");
     assert_eq!(
-        write_err["error"]["code"],
-        "process.notTerminal",
+        write_err["error"]["code"], "process.notTerminal",
         "{write_err}"
     );
 
@@ -1909,8 +2046,7 @@ fn pipe_tasks_expose_observe_and_kill_via_terminal_rpc_and_open_accepts_shell() 
     );
     assert_eq!(inspect_err["type"], "error", "{inspect_err}");
     assert_eq!(
-        inspect_err["error"]["code"],
-        "process.notTerminal",
+        inspect_err["error"]["code"], "process.notTerminal",
         "{inspect_err}"
     );
 
@@ -1953,9 +2089,10 @@ fn pipe_tasks_expose_observe_and_kill_via_terminal_rpc_and_open_accepts_shell() 
         if inspected["message"]["lines"]
             .as_array()
             .is_some_and(|lines| {
-                lines
-                    .iter()
-                    .any(|line| line.as_str().is_some_and(|s| s.contains("SHELL_OVERRIDE_OK")))
+                lines.iter().any(|line| {
+                    line.as_str()
+                        .is_some_and(|s| s.contains("SHELL_OVERRIDE_OK"))
+                })
             })
         {
             break;

@@ -34,7 +34,9 @@ pub(in crate::capability::process) fn spawn_interactive(
     let is_powershell = std::path::Path::new(&program)
         .file_stem()
         .and_then(|stem| stem.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("powershell") || stem.eq_ignore_ascii_case("pwsh"));
+        .is_some_and(|stem| {
+            stem.eq_ignore_ascii_case("powershell") || stem.eq_ignore_ascii_case("pwsh")
+        });
     let args = if is_powershell {
         ["-NoLogo", "-NoProfile", "-NoExit"]
             .map(std::ffi::OsString::from)

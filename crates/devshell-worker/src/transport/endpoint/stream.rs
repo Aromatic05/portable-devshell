@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::process::{ChildStdin, ChildStdout};
-use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use serde_json::Value;
@@ -59,7 +59,11 @@ pub(super) struct StreamKey {
 
 impl StreamKey {
     pub(super) fn new(id: impl Into<String>, source: Address, dest: Address) -> Self {
-        Self { id: id.into(), source, dest }
+        Self {
+            id: id.into(),
+            source,
+            dest,
+        }
     }
 }
 
@@ -72,7 +76,10 @@ pub(super) struct StreamToken {
 
 impl StreamToken {
     pub(super) fn new(key: StreamKey) -> Self {
-        Self { key, generation: Arc::new(()) }
+        Self {
+            key,
+            generation: Arc::new(()),
+        }
     }
 }
 
@@ -82,7 +89,9 @@ pub(super) fn current_stream<'a>(
     streams: &'a mut ActiveStreams,
     token: &StreamToken,
 ) -> Option<&'a mut ActiveStream> {
-    streams.get_mut(&token.key).filter(|active| Arc::ptr_eq(&active.generation, &token.generation))
+    streams
+        .get_mut(&token.key)
+        .filter(|active| Arc::ptr_eq(&active.generation, &token.generation))
 }
 
 /// Outbound sender for JSON-message bidirectional streams (e.g. terminal:attach).
@@ -103,10 +112,12 @@ impl MessageStreamSender {
     }
 
     fn send_packet(&self, packet: StreamPacket) -> Result<(), String> {
-        self.events.send(EndpointEvent::MessageStreamPacket {
-            id: self.token.clone(),
-            packet,
-        }).map_err(|err| err.to_string())
+        self.events
+            .send(EndpointEvent::MessageStreamPacket {
+                id: self.token.clone(),
+                packet,
+            })
+            .map_err(|err| err.to_string())
     }
 
     pub fn send_message(&self, message: Value) -> Result<(), String> {
@@ -147,7 +158,10 @@ pub(super) fn message_stream_envelope(
     token: &StreamToken,
     packet: StreamPacket,
 ) -> Option<Envelope> {
-    let terminal = matches!(&packet, StreamPacket::Close { .. } | StreamPacket::Cancel { .. });
+    let terminal = matches!(
+        &packet,
+        StreamPacket::Close { .. } | StreamPacket::Cancel { .. }
+    );
     let active = current_stream(streams, token)?;
     let envelope = stream_envelope(active, packet);
     if terminal {
@@ -443,10 +457,7 @@ impl ActiveStream {
         })
     }
 
-    pub(super) fn message(
-        token: &StreamToken,
-        session: Box<dyn MessageStreamSession>,
-    ) -> Self {
+    pub(super) fn message(token: &StreamToken, session: Box<dyn MessageStreamSession>) -> Self {
         let (input_tx, _input_rx) = mpsc::channel();
         Self {
             credential_id: None,
@@ -483,9 +494,13 @@ pub(super) fn dispatch_stream(
             let open_payload = message.clone().unwrap_or(Value::Null);
             for factory in &context.message_stream_factories {
                 let sender = MessageStreamSender::new(token.clone(), events.clone());
-                if let Some(opened) =
-                    factory.open(&dest.port, &name, open_payload.clone(), sender, credential_metadata)
-                {
+                if let Some(opened) = factory.open(
+                    &dest.port,
+                    &name,
+                    open_payload.clone(),
+                    sender,
+                    credential_metadata,
+                ) {
                     match opened {
                         Ok(session) => {
                             streams.insert(key, ActiveStream::message(&token, session));
@@ -602,15 +617,18 @@ pub(super) fn dispatch_stream(
                 }
                 return Ok(());
             }
-            if let Some(bytes) = bytes {
-                if let Err(error) = active.input.send(StreamInputCommand::Data(bytes)) {
-                    events
-                        .send(EndpointEvent::StreamFailed {
-                            id: StreamToken { key: key.clone(), generation: Arc::clone(&active.generation) },
-                            error: EndpointError::from(error.to_string()),
-                        })
-                        .map_err(|error| error.to_string())?;
-                }
+            if let Some(bytes) = bytes
+                && let Err(error) = active.input.send(StreamInputCommand::Data(bytes))
+            {
+                events
+                    .send(EndpointEvent::StreamFailed {
+                        id: StreamToken {
+                            key: key.clone(),
+                            generation: Arc::clone(&active.generation),
+                        },
+                        error: EndpointError::from(error.to_string()),
+                    })
+                    .map_err(|error| error.to_string())?;
             }
         }
         StreamPacket::Fin { id } => {
@@ -623,7 +641,10 @@ pub(super) fn dispatch_stream(
                 if let Err(error) = active.input.send(StreamInputCommand::Finish) {
                     events
                         .send(EndpointEvent::StreamFailed {
-                            id: StreamToken { key, generation: Arc::clone(&active.generation) },
+                            id: StreamToken {
+                                key,
+                                generation: Arc::clone(&active.generation),
+                            },
                             error: EndpointError::from(error.to_string()),
                         })
                         .map_err(|error| error.to_string())?;
@@ -669,7 +690,10 @@ pub(super) fn complete_stream_open(
     });
     if let Err(error) = opened {
         events
-            .send(EndpointEvent::StreamFailed { id: id.clone(), error })
+            .send(EndpointEvent::StreamFailed {
+                id: id.clone(),
+                error,
+            })
             .map_err(|error| error.to_string())?;
     }
     Ok(())
@@ -684,15 +708,13 @@ pub(super) fn fail_stream(
     if current_stream(streams, &id).is_some() {
         let mut active = streams.remove(&id.key).expect("current stream exists");
         active.service.reset();
-        queue(
-            stream_envelope(
-                &active,
-                StreamPacket::Cancel {
-                    id: id.key.id,
-                    error: Some(error.into_stream_error()),
-                },
-            ),
-        )?;
+        queue(stream_envelope(
+            &active,
+            StreamPacket::Cancel {
+                id: id.key.id,
+                error: Some(error.into_stream_error()),
+            },
+        ))?;
     }
     Ok(())
 }
@@ -710,29 +732,25 @@ pub(super) fn finish_stream_if_ready(
         Ok(true) => {
             let active = streams.remove(id).expect("stream exists");
             let message = active.service.close_message();
-            queue(
-                stream_envelope(
-                    &active,
-                    StreamPacket::Close {
-                        id: id.id.clone(),
-                        message,
-                    },
-                ),
-            )?;
+            queue(stream_envelope(
+                &active,
+                StreamPacket::Close {
+                    id: id.id.clone(),
+                    message,
+                },
+            ))?;
         }
         Ok(false) => {}
         Err(error) => {
             let mut active = streams.remove(id).expect("stream exists");
             active.service.reset();
-            queue(
-                stream_envelope(
-                    &active,
-                    StreamPacket::Cancel {
-                        id: id.id.clone(),
-                        error: Some(error.into_stream_error()),
-                    },
-                ),
-            )?;
+            queue(stream_envelope(
+                &active,
+                StreamPacket::Cancel {
+                    id: id.id.clone(),
+                    error: Some(error.into_stream_error()),
+                },
+            ))?;
         }
     }
     Ok(())

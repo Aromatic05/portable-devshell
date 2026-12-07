@@ -5,6 +5,8 @@ use prost::Message;
 use serde_json::Value;
 
 mod wire {
+    #![allow(dead_code)]
+
     include!(concat!(env!("OUT_DIR"), "/devshell.transport.rs"));
 }
 

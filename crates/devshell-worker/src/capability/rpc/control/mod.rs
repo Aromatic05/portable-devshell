@@ -1,7 +1,7 @@
-mod process_wait;
 pub mod artifact;
 pub mod host;
 pub mod instance;
+mod process_wait;
 pub mod secret;
 pub mod terminal;
 pub mod tool;

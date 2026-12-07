@@ -264,7 +264,7 @@ impl ToolHandler for TerminalTool {
                                 .then_with(|| right.persistent.cmp(&left.persistent))
                                 .then_with(|| right.created_at_ms.cmp(&left.created_at_ms))
                         });
-                        completed.sort_by(|left, right| right.created_at_ms.cmp(&left.created_at_ms));
+                        completed.sort_by_key(|right| std::cmp::Reverse(right.created_at_ms));
                         completed.truncate(MAX_LISTED_COMPLETED_TASKS);
                         let mut tasks = active;
                         tasks.extend(completed);
@@ -287,8 +287,9 @@ impl ToolHandler for TerminalTool {
                             ..
                         } = params;
                         if let Some(name) = name.as_deref() {
-                            validate_terminal_name(name)
-                                .map_err(|message| ToolError::new("tool.invalidArguments", message))?;
+                            validate_terminal_name(name).map_err(|message| {
+                                ToolError::new("tool.invalidArguments", message)
+                            })?;
                         }
                         let effective_cols = cols.unwrap_or(DEFAULT_TERMINAL_COLS);
                         let effective_rows = rows.unwrap_or(DEFAULT_TERMINAL_ROWS);
@@ -335,7 +336,9 @@ impl ToolHandler for TerminalTool {
                         )?;
                         let result = summarize(&created).and_then(|task| {
                             if task.id != id {
-                                return Err(error("process descriptor task id does not match spawn request"));
+                                return Err(error(
+                                    "process descriptor task id does not match spawn request",
+                                ));
                             }
                             let initial_cursor = TaskCursor {
                                 generation: created["shellGeneration"].as_u64(),
@@ -360,7 +363,10 @@ impl ToolHandler for TerminalTool {
                             .task
                             .filter(|value| !value.trim().is_empty())
                             .ok_or_else(|| {
-                                ToolError::new("tool.invalidArguments", "task is required for close")
+                                ToolError::new(
+                                    "tool.invalidArguments",
+                                    "task is required for close",
+                                )
                             })?;
                         require_execute(&call)?;
                         let client = connect(&self.instance)?;

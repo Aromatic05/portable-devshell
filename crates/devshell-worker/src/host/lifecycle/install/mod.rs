@@ -25,7 +25,7 @@ pub fn install_current_binary() -> Result<PathBuf, String> {
 }
 
 pub fn install_from_path(source: &Path) -> Result<PathBuf, String> {
-    let bytes = fs::read(&source)
+    let bytes = fs::read(source)
         .map_err(|error| format!("failed to read {}: {error}", source.display()))?;
     let sha = hex(&Sha256::digest(&bytes));
     let home = devshell_home()?;

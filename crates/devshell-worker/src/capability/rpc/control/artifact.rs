@@ -233,7 +233,7 @@ mod tests {
     use crate::capability::artifact::payload::ArtifactPayloadType;
     use crate::capability::rpc::request::RpcRequest;
     use crate::instance::sandbox::path::FilesystemCapability;
-    use crate::instance::sandbox::policy::{SecurityError, DisabledSecurityPolicy};
+    use crate::instance::sandbox::policy::{DisabledSecurityPolicy, SecurityError};
     use crate::tool::ToolCancellation;
 
     struct CancelDuringBegin(ToolCancellation);

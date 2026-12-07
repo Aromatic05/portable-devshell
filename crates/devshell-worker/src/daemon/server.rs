@@ -8,13 +8,13 @@ use crate::capability::artifact::payload::ArtifactPayloadStore;
 use crate::capability::artifact::receive::ArtifactReceiveStore;
 use crate::capability::artifact::store::ArtifactStore;
 use crate::capability::artifact::stream::ArtifactStreamFactory;
-use crate::capability::terminal::TerminalStreamFactory;
 use crate::capability::rpc::codec::{
     decode_request_frame, read_frame, write_frame, write_response,
 };
 use crate::capability::rpc::error::RpcError;
 use crate::capability::rpc::response::RpcResponse;
 use crate::capability::rpc::router::RpcRouter;
+use crate::capability::terminal::TerminalStreamFactory;
 use crate::daemon::log::append_log;
 use crate::daemon::process;
 use crate::daemon::tools::builtin_registry;

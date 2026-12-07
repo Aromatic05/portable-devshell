@@ -56,7 +56,10 @@ impl FileToolState {
 pub fn requested_path(call: &ToolCall, raw: &str) -> Result<RequestedPath, ToolError> {
     if call.stateless {
         if !Path::new(raw).is_absolute() {
-            return Err(ToolError::new("file.invalidPath", "stateless mode requires an absolute Worker path"));
+            return Err(ToolError::new(
+                "file.invalidPath",
+                "stateless mode requires an absolute Worker path",
+            ));
         }
         return Ok(parse_requested_path(raw)?);
     }
@@ -240,7 +243,10 @@ mod tests {
         let index_str = index_path.to_string_lossy().into_owned();
         // Read inside real directory Artifact succeeds under workspace mode
         let (_, resolved) = super::resolve_existing(&call, &index_str, false).unwrap();
-        assert_eq!(resolved.canonical, std::fs::canonicalize(&index_path).unwrap());
+        assert_eq!(
+            resolved.canonical,
+            std::fs::canonicalize(&index_path).unwrap()
+        );
 
         // Write inside real directory Artifact is denied
         let write_err = super::resolve_existing(&call, &index_str, true).unwrap_err();

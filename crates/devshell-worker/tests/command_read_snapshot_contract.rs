@@ -341,7 +341,9 @@ fn task_read_uses_the_original_task_command_for_source_attribution() {
     );
     assert_eq!(read["type"], "reply", "{read}");
     assert!(
-        read["message"]["stdout"].as_str().is_some_and(|output| output.lines().any(|line| line == "tmux second")),
+        read["message"]["stdout"]
+            .as_str()
+            .is_some_and(|output| output.lines().any(|line| line == "tmux second")),
         "{read}"
     );
     let edited = patch(&env, instance, "3", "ctx-a", "tmux second", "tmux updated");

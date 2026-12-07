@@ -326,9 +326,7 @@ fn utf8_floor_boundary(bytes: &[u8], mut index: usize) -> usize {
     if index > 0 {
         // Ensure the prefix up to `index` does not end with an incomplete multi-byte sequence.
         let mut check_start = index;
-        while check_start > 0
-            && index - check_start < 3
-            && (bytes[check_start - 1] & 0xC0) == 0x80
+        while check_start > 0 && index - check_start < 3 && (bytes[check_start - 1] & 0xC0) == 0x80
         {
             check_start -= 1;
         }

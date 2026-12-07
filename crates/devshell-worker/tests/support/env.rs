@@ -186,9 +186,14 @@ impl TestEnv {
             (response, status)
         });
         let method = &packet["method"];
-        let status = status.unwrap_or_else(|error| panic!("{instance} {method}: transport child: {error}"));
-        assert!(status.success(), "{instance} {method}: transport child exited with {status}");
-        response.unwrap_or_else(|error| panic!("{instance} {method}: Endpoint RPC exchange: {error}"))
+        let status =
+            status.unwrap_or_else(|error| panic!("{instance} {method}: transport child: {error}"));
+        assert!(
+            status.success(),
+            "{instance} {method}: transport child exited with {status}"
+        );
+        response
+            .unwrap_or_else(|error| panic!("{instance} {method}: Endpoint RPC exchange: {error}"))
     }
 
     fn configure_command(&self, command: &mut Command) {
@@ -222,19 +227,26 @@ impl TestEnv {
     }
 
     fn cleanup_instance(&self, instance: &str) {
-        let actions: &[&str] = if self.instance_root(instance).join("state/process-host.lock").exists() {
+        let actions: &[&str] = if self
+            .instance_root(instance)
+            .join("state/process-host.lock")
+            .exists()
+        {
             &["stop", "retire"]
         } else {
             &["stop"]
         };
         for &action in actions {
-            let result = self.std_command()
+            let result = self
+                .std_command()
                 .args([action, "--instance", instance])
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .spawn()
                 .and_then(|mut child| wait_child(&mut child, Duration::from_secs(30)));
             match result {
-                Ok(status) if status.success() => {},
+                Ok(status) if status.success() => {}
                 other => {
                     let message = format!("{action} test instance {instance}: {other:?}");
                     eprintln!("{message}");
@@ -249,7 +261,9 @@ impl TestEnv {
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.join("state/worker.pid").is_file() && !path.join("state/process-host.lock").exists() {
+            if !path.join("state/worker.pid").is_file()
+                && !path.join("state/process-host.lock").exists()
+            {
                 continue;
             }
             let Some(instance) = entry.file_name().to_str().map(ToOwned::to_owned) else {
@@ -258,8 +272,6 @@ impl TestEnv {
             self.cleanup_instance(&instance);
         }
     }
-
-
 }
 
 impl Drop for TestEnv {
@@ -277,7 +289,10 @@ pub(crate) fn wait_child(child: &mut Child, timeout: Duration) -> std::io::Resul
         if Instant::now() >= deadline {
             child.kill()?;
             let _ = child.wait();
-            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "test child exceeded its deadline"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "test child exceeded its deadline",
+            ));
         }
         std::thread::sleep(Duration::from_millis(10));
     }

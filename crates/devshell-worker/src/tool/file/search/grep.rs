@@ -113,122 +113,128 @@ impl ToolHandler for FileGrepTool {
     fn call(&self, call: ToolCall) -> Result<serde_json::Value, ToolError> {
         call.check_cancelled()?;
         if call.stateless {
-            crate::tool::file::authorize(&call, crate::instance::sandbox::path::PathNamespace::Absolute, false)?;
+            crate::tool::file::authorize(
+                &call,
+                crate::instance::sandbox::path::PathNamespace::Absolute,
+                false,
+            )?;
         }
         let input: FileGrepInput = call.parse_params()?;
         let (mut continuation, source_cursor) =
             if let Some(cursor) = input.cursor.filter(|cursor| !cursor.is_empty()) {
-            if input.pattern.is_some()
-                || input.paths.is_some()
-                || input.syntax.is_some()
-                || input.case_sensitive.is_some()
-                || input.hidden.is_some()
-                || input.gitignore.is_some()
-                || input.context.is_some()
-                || input.start_line.is_some()
-            {
-                return Err(ToolError::new(
-                    "tool.invalidArguments",
-                    "cursor must be provided alone when continuing file_grep",
-                ));
-            }
-            let continuation = self
-                .state
-                .grep_cursors
-                .lock()
-                .unwrap()
-                .resolve(&call, &cursor)?;
-            (continuation, Some(cursor))
-        } else {
-            let pattern = input.pattern.ok_or_else(|| {
-                ToolError::new(
-                    "tool.invalidArguments",
-                    "pattern is required when starting file_grep",
-                )
-            })?;
-            if pattern.is_empty() {
-                return Err(ToolError::new(
-                    "tool.invalidArguments",
-                    "pattern cannot be empty",
-                ));
-            }
-            if call.stateless && input.paths.is_none() {
-                return Err(ToolError::new("tool.invalidArguments", "absolute paths are required when starting stateless file_grep"));
-            }
-            let paths = input.paths.unwrap_or_else(|| vec!["./".to_string()]);
-            if paths.is_empty() {
-                return Err(ToolError::new(
-                    "tool.invalidArguments",
-                    "paths must contain at least one path when provided",
-                ));
-            }
-            let case_sensitive = input.case_sensitive.unwrap_or(true);
-            let (expression, fallback_literal) = match input.syntax {
-                Some(SearchSyntax::Literal) => (regex::escape(&pattern), false),
-                Some(SearchSyntax::Regex) => (pattern.clone(), false),
-                None => (pattern.clone(), true),
-            };
-            let matcher = match RegexBuilder::new(&expression)
-                .case_insensitive(!case_sensitive)
-                .build()
-            {
-                Ok(matcher) => matcher,
-                Err(_) if fallback_literal => RegexBuilder::new(&regex::escape(&pattern))
+                if input.pattern.is_some()
+                    || input.paths.is_some()
+                    || input.syntax.is_some()
+                    || input.case_sensitive.is_some()
+                    || input.hidden.is_some()
+                    || input.gitignore.is_some()
+                    || input.context.is_some()
+                    || input.start_line.is_some()
+                {
+                    return Err(ToolError::new(
+                        "tool.invalidArguments",
+                        "cursor must be provided alone when continuing file_grep",
+                    ));
+                }
+                let continuation = self
+                    .state
+                    .grep_cursors
+                    .lock()
+                    .unwrap()
+                    .resolve(&call, &cursor)?;
+                (continuation, Some(cursor))
+            } else {
+                let pattern = input.pattern.ok_or_else(|| {
+                    ToolError::new(
+                        "tool.invalidArguments",
+                        "pattern is required when starting file_grep",
+                    )
+                })?;
+                if pattern.is_empty() {
+                    return Err(ToolError::new(
+                        "tool.invalidArguments",
+                        "pattern cannot be empty",
+                    ));
+                }
+                if call.stateless && input.paths.is_none() {
+                    return Err(ToolError::new(
+                        "tool.invalidArguments",
+                        "absolute paths are required when starting stateless file_grep",
+                    ));
+                }
+                let paths = input.paths.unwrap_or_else(|| vec!["./".to_string()]);
+                if paths.is_empty() {
+                    return Err(ToolError::new(
+                        "tool.invalidArguments",
+                        "paths must contain at least one path when provided",
+                    ));
+                }
+                let case_sensitive = input.case_sensitive.unwrap_or(true);
+                let (expression, fallback_literal) = match input.syntax {
+                    Some(SearchSyntax::Literal) => (regex::escape(&pattern), false),
+                    Some(SearchSyntax::Regex) => (pattern.clone(), false),
+                    None => (pattern.clone(), true),
+                };
+                let matcher = match RegexBuilder::new(&expression)
                     .case_insensitive(!case_sensitive)
                     .build()
-                    .map_err(|error| ToolError::new("file.invalidRegex", error.to_string()))?,
-                Err(error) => {
-                    return Err(ToolError::new("file.invalidRegex", error.to_string()));
+                {
+                    Ok(matcher) => matcher,
+                    Err(_) if fallback_literal => RegexBuilder::new(&regex::escape(&pattern))
+                        .case_insensitive(!case_sensitive)
+                        .build()
+                        .map_err(|error| ToolError::new("file.invalidRegex", error.to_string()))?,
+                    Err(error) => {
+                        return Err(ToolError::new("file.invalidRegex", error.to_string()));
+                    }
+                };
+                let hidden = input.hidden.unwrap_or(true);
+                let gitignore = input.gitignore.unwrap_or(true);
+                let context = input.context;
+                if context.is_some_and(|value| value > 20) {
+                    return Err(ToolError::new(
+                        "tool.invalidArguments",
+                        "context cannot exceed 20",
+                    ));
                 }
+                let single_exact_file = is_single_exact_file(&call, &paths)?;
+                let start_line = input.start_line.unwrap_or(1);
+                if start_line > 1 && !single_exact_file {
+                    return Err(ToolError::new(
+                        "tool.invalidArguments",
+                        "startLine is only valid when paths contains one exact file",
+                    ));
+                }
+                let groups = paths
+                    .iter()
+                    .map(|path| {
+                        DiscoveryCursor::new(&call, std::slice::from_ref(path), hidden, gitignore)
+                            .map(|discovery| SearchGroup {
+                                discovery,
+                                exhausted: false,
+                            })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let per_file = if single_exact_file {
+                    SINGLE_FILE_MATCHES
+                } else {
+                    MATCHES_PER_FILE
+                };
+                (
+                    GrepContinuation {
+                        groups,
+                        next_group: 0,
+                        seen_candidates: HashSet::new(),
+                        pending: None,
+                        strict_single_file: single_exact_file,
+                        per_file,
+                        matcher,
+                        context,
+                        start_line,
+                    },
+                    None,
+                )
             };
-            let hidden = input.hidden.unwrap_or(true);
-            let gitignore = input.gitignore.unwrap_or(true);
-            let context = input.context;
-            if context.is_some_and(|value| value > 20) {
-                return Err(ToolError::new(
-                    "tool.invalidArguments",
-                    "context cannot exceed 20",
-                ));
-            }
-            let single_exact_file = is_single_exact_file(&call, &paths)?;
-            let start_line = input.start_line.unwrap_or(1);
-            if start_line > 1 && !single_exact_file {
-                return Err(ToolError::new(
-                    "tool.invalidArguments",
-                    "startLine is only valid when paths contains one exact file",
-                ));
-            }
-            let groups = paths
-                .iter()
-                .map(|path| {
-                    DiscoveryCursor::new(&call, std::slice::from_ref(path), hidden, gitignore).map(
-                        |discovery| SearchGroup {
-                            discovery,
-                            exhausted: false,
-                        },
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            let per_file = if single_exact_file {
-                SINGLE_FILE_MATCHES
-            } else {
-                MATCHES_PER_FILE
-            };
-            (
-                GrepContinuation {
-                    groups,
-                    next_group: 0,
-                    seen_candidates: HashSet::new(),
-                    pending: None,
-                    strict_single_file: single_exact_file,
-                    per_file,
-                    matcher,
-                    context,
-                    start_line,
-                },
-                None,
-            )
-        };
 
         let mut page = Vec::<MatchedFile>::new();
         while page.len() < FILES_PER_PAGE {
@@ -403,7 +409,11 @@ fn refresh_pending_file(
         resolved: pending.resolved,
         metadata,
         seen,
-        ordinal: if call.stateless { 0 } else { state.next_snapshot_ordinal() },
+        ordinal: if call.stateless {
+            0
+        } else {
+            state.next_snapshot_ordinal()
+        },
     }))
 }
 

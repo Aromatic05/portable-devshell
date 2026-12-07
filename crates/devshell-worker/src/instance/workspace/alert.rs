@@ -366,8 +366,8 @@ fn workspace_temporary_bytes(workspace: &Path) -> Result<u64, String> {
 #[cfg(unix)]
 fn filesystem_used_bytes(path: &Path) -> Option<u64> {
     let status = nix::sys::statfs::statfs(path).ok()?;
-    let blocks: u64 = status.blocks().try_into().ok()?;
-    let free: u64 = status.blocks_free().try_into().ok()?;
+    let blocks: u64 = status.blocks();
+    let free: u64 = status.blocks_free();
     let block_size: u64 = status.block_size().try_into().ok()?;
     Some(blocks.saturating_sub(free).saturating_mul(block_size))
 }

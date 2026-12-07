@@ -83,7 +83,7 @@ impl DiscoveryCursor {
             call.check_cancelled()?;
             #[cfg(windows)]
             let spec = spec.replace('\\', "/");
-            let spec = normalize_requested_path(&spec)?;
+            let spec = normalize_requested_path(spec)?;
             requested_path(call, &spec)?;
             pending.push_back(prepare_source(call, &spec, hidden, gitignore, max_depth)?);
         }

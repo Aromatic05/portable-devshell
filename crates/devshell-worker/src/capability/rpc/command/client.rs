@@ -327,9 +327,7 @@ mod tests {
     #[test]
     fn cli_and_mcp_worker_shells_reject_installer_before_any_work() {
         use crate::instance::sandbox::policy::DisabledSecurityPolicy;
-        use crate::tool::{
-            ToolCall, ToolCancellation, ToolProgressEmitter,
-        };
+        use crate::tool::{ToolCall, ToolCancellation, ToolProgressEmitter};
         use std::sync::Arc;
         let root = crate::testing::temp_dir();
         let shim = super::ModelDevshellShim {
@@ -358,7 +356,10 @@ mod tests {
                 .arg("-c")
                 .arg(include_str!("../../../../../../scripts/install-release.sh"))
                 .env_clear()
-                .envs(environment.pairs())
+                .envs(
+                    env.into_iter()
+                        .filter_map(|(key, value)| value.map(|value| (key, value))),
+                )
                 .output()
                 .unwrap();
             assert_eq!(output.status.code(), Some(1));

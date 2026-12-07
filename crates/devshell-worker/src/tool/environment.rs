@@ -22,13 +22,6 @@ impl ToolCommandEnvironment {
             env.insert((*key).to_string(), None);
         }
     }
-
-    pub fn pairs(&self) -> Vec<(&'static str, &str)> {
-        self.values
-            .iter()
-            .map(|(key, value)| (*key, value.as_str()))
-            .collect()
-    }
 }
 
 /// Execution environment capability provided by the Worker composition root.

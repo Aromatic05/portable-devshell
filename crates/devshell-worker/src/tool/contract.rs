@@ -51,9 +51,17 @@ impl ToolCall {
     pub fn creation_task_id(&self) -> Result<String, ToolError> {
         match &self.task_creation_id {
             None => Ok(format!("process-{}", uuid::Uuid::new_v4())),
-            Some(id) if id.strip_prefix("process-")
-                .is_some_and(|uuid| uuid::Uuid::parse_str(uuid).is_ok()) => Ok(id.clone()),
-            Some(_) => Err(ToolError::new("tool.invalidArguments", "invalid task creation id")),
+            Some(id)
+                if id
+                    .strip_prefix("process-")
+                    .is_some_and(|uuid| uuid::Uuid::parse_str(uuid).is_ok()) =>
+            {
+                Ok(id.clone())
+            }
+            Some(_) => Err(ToolError::new(
+                "tool.invalidArguments",
+                "invalid task creation id",
+            )),
         }
     }
 
@@ -64,10 +72,6 @@ impl ToolCall {
     pub fn parse_params<T: DeserializeOwned>(&self) -> Result<T, ToolError> {
         serde_json::from_value(self.params.clone())
             .map_err(|error| ToolError::new("tool.invalidArguments", error.to_string()))
-    }
-
-    pub fn emit_progress(&self, value: serde_json::Value) {
-        self.progress.emit(value);
     }
 
     pub fn progress(&self) -> ToolProgressEmitter {

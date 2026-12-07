@@ -20,7 +20,10 @@ impl TaskCursor {
         let generation = self
             .generation
             .expect("encoded task cursors must identify a shell generation");
-        let payload = format!("{task}:{generation}:{}:{}:{}", self.seq, self.stdout, self.stderr);
+        let payload = format!(
+            "{task}:{generation}:{}:{}:{}",
+            self.seq, self.stdout, self.stderr
+        );
         format!("{CURSOR_PREFIX}{}", URL_SAFE_NO_PAD.encode(payload))
     }
 
@@ -30,7 +33,10 @@ impl TaskCursor {
         let bytes = URL_SAFE_NO_PAD.decode(encoded).map_err(|_| invalid())?;
         let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
         let mut parts = text.split(':');
-        let task = parts.next().filter(|task| !task.is_empty()).ok_or_else(invalid)?;
+        let task = parts
+            .next()
+            .filter(|task| !task.is_empty())
+            .ok_or_else(invalid)?;
         let generation = parts
             .next()
             .ok_or_else(invalid)?
@@ -175,7 +181,14 @@ mod tests {
         assert!(encoded.starts_with("tc3_"));
         assert_eq!(TaskCursor::decode_for(&encoded, task).unwrap(), cursor);
 
-        for invalid in ["", "tc3_", "tc2_MjoxOjI6Mw", "tc3_!!!", "tc3_cHJvY2Vzcy1leGFtcGxlOjE", "tc3_cHJvY2Vzcy1leGFtcGxlOjE6MjozOjQ6NQ"] {
+        for invalid in [
+            "",
+            "tc3_",
+            "tc2_MjoxOjI6Mw",
+            "tc3_!!!",
+            "tc3_cHJvY2Vzcy1leGFtcGxlOjE",
+            "tc3_cHJvY2Vzcy1leGFtcGxlOjE6MjozOjQ6NQ",
+        ] {
             let err = TaskCursor::decode_for(invalid, task).unwrap_err();
             assert_eq!(err.code, "tool.invalidArguments");
             assert_eq!(err.message, "invalid task cursor");

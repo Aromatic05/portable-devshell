@@ -179,7 +179,8 @@ impl ArtifactPayloadStore {
     pub fn inspect_directory(
         &self,
         artifact_id: &str,
-    ) -> Result<Option<crate::capability::artifact::bundle::ArtifactDirectoryRecord>, ToolError> {
+    ) -> Result<Option<crate::capability::artifact::bundle::ArtifactDirectoryRecord>, ToolError>
+    {
         self.artifacts.bundles().inspect(artifact_id)
     }
 
@@ -1299,7 +1300,12 @@ mod tests {
         let artifacts = ArtifactStore::new(root.path().join("artifacts")).unwrap();
         let payloads = ArtifactPayloadStore::new(root.path().join("payloads"), artifacts).unwrap();
         let opened = payloads
-            .open_path(&workspace, "result.png", &DisabledSecurityPolicy, expires_at_ms())
+            .open_path(
+                &workspace,
+                "result.png",
+                &DisabledSecurityPolicy,
+                expires_at_ms(),
+            )
             .unwrap();
         let chunk = payloads.read(&opened.payload_id, 0, 1024).unwrap();
         assert_eq!(STANDARD.decode(chunk.content).unwrap(), b"image bytes");

@@ -130,7 +130,11 @@ impl FileReadTool {
         if input.view == FileReadView::Metadata {
             return self.read_metadata(call, &input.path);
         }
-        let ordinal = if call.stateless { 0 } else { self.state.next_snapshot_ordinal() };
+        let ordinal = if call.stateless {
+            0
+        } else {
+            self.state.next_snapshot_ordinal()
+        };
         let (_, resolved) = resolve_existing(call, &input.path, false)?;
         if !resolved
             .metadata()
@@ -307,6 +311,7 @@ impl FileReadTool {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn read_content(
         &self,
         call: &ToolCall,

@@ -172,10 +172,7 @@ fn push_unique_value(values: &mut Vec<serde_json::Value>, candidate: serde_json:
     }
 }
 
-fn merge_discriminator_values(
-    existing: &mut serde_json::Value,
-    incoming: &serde_json::Value,
-) {
+fn merge_discriminator_values(existing: &mut serde_json::Value, incoming: &serde_json::Value) {
     let mut values = Vec::new();
     if let Some(value) = existing.get("const") {
         push_unique_value(&mut values, value.clone());

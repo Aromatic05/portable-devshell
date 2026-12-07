@@ -43,14 +43,11 @@ impl Host {
                 if input.wait_ms > MAX_WAIT_MS {
                     return Err(invalid("waitMs exceeds the host read window"));
                 }
-                serialize(
-                    self.require(&input.id)?
-                        .read(
-                            input.from_seq,
-                            Duration::from_millis(input.wait_ms),
-                            input.shell_generation,
-                        )?,
-                )
+                serialize(self.require(&input.id)?.read(
+                    input.from_seq,
+                    Duration::from_millis(input.wait_ms),
+                    input.shell_generation,
+                )?)
             }
             "process.v1.capture" => {
                 let input: CaptureInput = parse(request)?;
@@ -185,9 +182,12 @@ impl Host {
             // The response and the retained resource are acquired together.
             // The dedicated connection owns the reference until the client
             // closes it (also on Worker exit). Other RPCs use fresh connections.
-            let retained = request.params.as_object_mut()
+            let retained = request
+                .params
+                .as_object_mut()
                 .and_then(|params| params.remove("retain"))
-                .and_then(|value| value.as_bool()) == Some(true);
+                .and_then(|value| value.as_bool())
+                == Some(true);
             if retained {
                 let acquired = match request.method.as_str() {
                     "process.v1.spawn" => parse(&request).and_then(|input| self.spawn(input)),
@@ -199,12 +199,18 @@ impl Host {
                 };
                 return match acquired {
                     Ok((value, _lease)) => {
-                        codec::write_response(&mut channel, &RpcResponse::success(request.id, value))?;
+                        codec::write_response(
+                            &mut channel,
+                            &RpcResponse::success(request.id, value),
+                        )?;
                         let mut byte = [0];
                         let _ = channel.read(&mut byte);
                         Ok(())
                     }
-                    Err(error) => codec::write_response(&mut channel, &RpcResponse::failure(request.id, error)),
+                    Err(error) => codec::write_response(
+                        &mut channel,
+                        &RpcResponse::failure(request.id, error),
+                    ),
                 };
             }
             if request.method == "process.v1.subscribe" {

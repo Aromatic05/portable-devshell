@@ -1,9 +1,9 @@
 pub mod channel;
+mod output_budget;
 pub mod peer;
 pub mod router;
-mod secure;
-mod output_budget;
 mod rpc;
+mod secure;
 mod stream;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -33,7 +33,7 @@ use channel::LocalIpcStream;
 use output_budget::OutputCredit;
 use rpc::dispatch_rpc;
 use stream::{
-    ActiveStreams, StreamKey, ByteService, StreamInputCommand, StreamToken, complete_stream_open,
+    ActiveStreams, ByteService, StreamInputCommand, StreamKey, StreamToken, complete_stream_open,
     current_stream, dispatch_stream, fail_stream, finish_stream_if_ready, message_stream_envelope,
     stream_envelope,
 };
@@ -261,7 +261,13 @@ impl EndpointState {
     }
 
     fn dispatch_envelope(&mut self, envelope: Envelope) -> Result<(), String> {
-        dispatch_inbound(envelope, &self.context, self.link_id, &mut self.streams, &self.events_tx)
+        dispatch_inbound(
+            envelope,
+            &self.context,
+            self.link_id,
+            &mut self.streams,
+            &self.events_tx,
+        )
     }
 
     fn poll_ready_streams(&mut self) -> Result<(), String> {
@@ -363,10 +369,13 @@ where
     let mut state = EndpointState::new(events_tx, context, gw_link_id);
 
     loop {
-        let poll = if state.needs_completion_poll() { Some(POLL_INTERVAL) }
-            else if state.streams.values().any(|s| s.credential_id.is_some()) {
-                Some(Duration::from_secs(1))
-            } else { state.context.peer_router.next_secure_poll() };
+        let poll = if state.needs_completion_poll() {
+            Some(POLL_INTERVAL)
+        } else if state.streams.values().any(|s| s.credential_id.is_some()) {
+            Some(Duration::from_secs(1))
+        } else {
+            state.context.peer_router.next_secure_poll()
+        };
         let event = if let Some(poll) = poll {
             match events_rx.recv_timeout(poll) {
                 Ok(event) => Some(event),
@@ -443,27 +452,50 @@ fn dispatch_inbound(
         }
         (envelope, None)
     };
-    let Envelope { source, dest, packet } = envelope;
+    let Envelope {
+        source,
+        dest,
+        packet,
+    } = envelope;
     match packet {
         Packet::Rpc(packet) => {
             if dest.port == "peer" && source.host != context.management_host {
                 return Ok(());
             }
-            dispatch_rpc(source, dest, packet, events, context, link_id, credential.as_ref().map(|c| c.id.as_str()))
+            dispatch_rpc(
+                source,
+                dest,
+                packet,
+                events,
+                context,
+                link_id,
+                credential.as_ref().map(|c| c.id.as_str()),
+            )
         }
         Packet::Event(_) => Ok(()),
         Packet::Stream(packet) => {
-            if context.peer_router.resolve_stream_packet(link_id, &source, &packet) { return Ok(()); }
+            if context
+                .peer_router
+                .resolve_stream_packet(link_id, &source, &packet)
+            {
+                return Ok(());
+            }
             let key = match &packet {
-                StreamPacket::Open { id, .. } => Some(StreamKey::new(id.clone(), source.clone(), dest.clone())),
+                StreamPacket::Open { id, .. } => {
+                    Some(StreamKey::new(id.clone(), source.clone(), dest.clone()))
+                }
                 _ => None,
             };
             // Drop an invalidated old generation before a same-ID Open is
             // admitted under a new credential.
-            if let Some(key) = &key {
-                if streams.get(key).is_some_and(|s| s.credential_id.as_ref().is_some_and(|id| !context.peer_router.credential_active(id))) {
-                    streams.remove(key);
-                }
+            if let Some(key) = &key
+                && streams.get(key).is_some_and(|s| {
+                    s.credential_id
+                        .as_ref()
+                        .is_some_and(|id| !context.peer_router.credential_active(id))
+                })
+            {
+                streams.remove(key);
             }
             let fresh = key.as_ref().is_some_and(|key| !streams.contains_key(key));
             let is_secure = credential.is_some();
@@ -481,10 +513,8 @@ fn dispatch_inbound(
                 }
                 return Ok(());
             }
-            if fresh {
-                if let Some(active) = key.as_ref().and_then(|key| streams.get_mut(key)) {
-                    active.credential_id = credential.map(|c| c.id);
-                }
+            if fresh && let Some(active) = key.as_ref().and_then(|key| streams.get_mut(key)) {
+                active.credential_id = credential.map(|c| c.id);
             }
             Ok(())
         }
@@ -501,41 +531,29 @@ fn handle_endpoint_event(
     events_tx: &Sender<EndpointEvent>,
     context: &EndpointContext,
 ) -> Result<(), String> {
-    let mut queue = |envelope| {
-        match context.peer_router.protect(envelope) {
-            Ok(protected) => queue_envelope(pending, protected),
-            Err(_) => Ok(()),
-        }
+    let mut queue = |envelope| match context.peer_router.protect(envelope) {
+        Ok(protected) => queue_envelope(pending, protected),
+        Err(_) => Ok(()),
     };
     match event {
         EndpointEvent::Outbound(envelope) => {
             queue(envelope)?;
         }
-        EndpointEvent::StreamOpened {
-            id,
-            result,
-            input,
-        } => {
-            complete_stream_open(
-                &id,
-                result,
-                input,
-                streams,
-                events_tx,
-            )?;
+        EndpointEvent::StreamOpened { id, result, input } => {
+            complete_stream_open(&id, result, input, streams, events_tx)?;
         }
         EndpointEvent::StreamData { id, data, credit } => {
             if let Some(active) = current_stream(streams, &id) {
                 active.send_seq += 1;
                 let envelope = stream_envelope(
-                        active,
-                        StreamPacket::Data {
-                            id: id.key.id.clone(),
-                            seq: active.send_seq,
-                            message: None,
-                            bytes: Some(data),
-                        },
-                    );
+                    active,
+                    StreamPacket::Data {
+                        id: id.key.id.clone(),
+                        seq: active.send_seq,
+                        message: None,
+                        bytes: Some(data),
+                    },
+                );
                 match context.peer_router.protect(envelope) {
                     Ok(protected) => {
                         queue_envelope(pending, protected)?;
@@ -590,8 +608,12 @@ fn poll_ready_streams(
     context: &EndpointContext,
 ) -> Result<(), String> {
     context.peer_router.reap_secure(&context.router);
-    streams.retain(|_, active| active.credential_id.as_ref()
-        .is_none_or(|id| context.peer_router.credential_active(id)));
+    streams.retain(|_, active| {
+        active
+            .credential_id
+            .as_ref()
+            .is_none_or(|id| context.peer_router.credential_active(id))
+    });
     let ids = streams
         .iter()
         .filter_map(|(id, active)| active.output_eof.then_some(id.clone()))
@@ -697,7 +719,9 @@ fn flush_output<W: Write>(
     pending: &mut VecDeque<PendingOutput>,
     output: &mut W,
 ) -> Result<bool, String> {
-    flush_pending(frame, stream_id, pending, |frame| write_frame(output, frame))
+    flush_pending(frame, stream_id, pending, |frame| {
+        write_frame(output, frame)
+    })
 }
 
 fn flush_pending(

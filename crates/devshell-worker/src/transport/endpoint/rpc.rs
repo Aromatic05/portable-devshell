@@ -26,9 +26,14 @@ pub(super) fn dispatch_rpc(
     link_id: u64,
     credential_id: Option<&str>,
 ) -> Result<(), String> {
-    let owner = credential_id.map(|id| (
-        source.host.clone(), source.port.clone(), dest.port.clone(), id.to_string(),
-    ));
+    let owner = credential_id.map(|id| {
+        (
+            source.host.clone(),
+            source.port.clone(),
+            dest.port.clone(),
+            id.to_string(),
+        )
+    });
     match packet {
         RpcPacket::Request {
             id,
@@ -56,13 +61,23 @@ pub(super) fn dispatch_rpc(
             thread::spawn(move || {
                 let reply_source = dest;
                 let reply_dest = source;
-                let response = if owner.as_ref().is_some_and(|o| !context_clone.peer_router.credential_active(&o.3)) {
-                    RpcResponse::failure(id, WorkerRpcError::new("permission_denied", "Peer authorization invalidated."))
-                } else { match prepared_tool {
-                    Some(Ok((request, permit))) => router.dispatch_tool(request, permit),
-                    Some(Err(error)) => RpcResponse::failure(id, error),
-                    None => route_rpc(&context_clone, &router, &port, id, method, message, owner),
-                }};
+                let response = if owner
+                    .as_ref()
+                    .is_some_and(|o| !context_clone.peer_router.credential_active(&o.3))
+                {
+                    RpcResponse::failure(
+                        id,
+                        WorkerRpcError::new("permission_denied", "Peer authorization invalidated."),
+                    )
+                } else {
+                    match prepared_tool {
+                        Some(Ok((request, permit))) => router.dispatch_tool(request, permit),
+                        Some(Err(error)) => RpcResponse::failure(id, error),
+                        None => {
+                            route_rpc(&context_clone, &router, &port, id, method, message, owner)
+                        }
+                    }
+                };
                 let packet = rpc_response(response);
                 let _ = events.send(EndpointEvent::Outbound(Envelope {
                     source: reply_source,
@@ -78,7 +93,9 @@ pub(super) fn dispatch_rpc(
             .map(|_| ())
             .map_err(|error| error.message),
         RpcPacket::Reply { .. } | RpcPacket::Error { .. } => {
-            context.peer_router.resolve_rpc_reply(link_id, &source, &packet);
+            context
+                .peer_router
+                .resolve_rpc_reply(link_id, &source, &packet);
             Ok(())
         }
     }
@@ -117,12 +134,22 @@ fn route_rpc(
         if router.is_cancellable_control_method(&request.method) {
             return match router.acquire_control_permit(&request) {
                 Ok(permit) => {
-                    if request.owner.as_ref().is_some_and(|o| !context.peer_router.credential_active(&o.3)) {
-                        RpcResponse::failure(id, WorkerRpcError::new("permission_denied", "Peer authorization invalidated."))
+                    if request
+                        .owner
+                        .as_ref()
+                        .is_some_and(|o| !context.peer_router.credential_active(&o.3))
+                    {
+                        RpcResponse::failure(
+                            id,
+                            WorkerRpcError::new(
+                                "permission_denied",
+                                "Peer authorization invalidated.",
+                            ),
+                        )
                     } else {
                         router.dispatch_cancellable_control(request, permit)
                     }
-                },
+                }
                 Err(error) => RpcResponse::failure(id, error),
             };
         }
@@ -186,26 +213,38 @@ fn validate_link_grant(
     context: &EndpointContext,
     body: &Map<String, Value>,
 ) -> Result<(PeerGrant, PeerScope), WorkerRpcError> {
-    let value = body.get("grant").ok_or_else(||
-        WorkerRpcError::new("invalid_request", "Field 'grant' is required."))?;
-    let grant: PeerGrant = serde_json::from_value(value.clone()).map_err(|err|
-        WorkerRpcError::new("invalid_request", format!("Invalid peer grant: {err}")))?;
-    let scope = grant.scope_for(context.peer_router.local_host())
+    let value = body
+        .get("grant")
+        .ok_or_else(|| WorkerRpcError::new("invalid_request", "Field 'grant' is required."))?;
+    let grant: PeerGrant = serde_json::from_value(value.clone()).map_err(|err| {
+        WorkerRpcError::new("invalid_request", format!("Invalid peer grant: {err}"))
+    })?;
+    let scope = grant
+        .scope_for(context.peer_router.local_host())
         .map_err(|err| WorkerRpcError::new("peer.invalidGrant", err))?;
     if scope.is_expired(now_epoch_ms()) {
-        return Err(WorkerRpcError::new("peer.grantExpired",
-            format!("Peer grant {} has expired.", scope.grant_id)));
+        return Err(WorkerRpcError::new(
+            "peer.grantExpired",
+            format!("Peer grant {} has expired.", scope.grant_id),
+        ));
     }
     if context.peer_router.is_grant_revoked(&scope.grant_id) {
-        return Err(WorkerRpcError::new("peer.grantRevoked",
-            format!("Peer grant {} was already revoked.", scope.grant_id)));
+        return Err(WorkerRpcError::new(
+            "peer.grantRevoked",
+            format!("Peer grant {} was already revoked.", scope.grant_id),
+        ));
     }
     Ok((grant, scope))
 }
 
 fn read_stun_servers(body: &Map<String, Value>) -> Vec<String> {
-    body.get("stunServers").and_then(Value::as_array).into_iter().flatten()
-        .filter_map(Value::as_str).map(str::to_string).collect()
+    body.get("stunServers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
 }
 
 fn route_peer_rpc(
@@ -218,37 +257,46 @@ fn route_peer_rpc(
         "peer.trust" | "peer.installCredential" | "peer.revokeCredential" => {
             let body = packet::message_object(message);
             let result = match method {
-                "peer.trust" => body.get("authorityKey").and_then(Value::as_str)
+                "peer.trust" => body
+                    .get("authorityKey")
+                    .and_then(Value::as_str)
                     .ok_or_else(|| "Missing authority key.".to_string())
                     .and_then(|key| context.peer_router.configure_trust(key))
                     .map(|public_key| serde_json::json!({ "publicKey": public_key })),
-                "peer.installCredential" => body.get("credential").and_then(Value::as_str)
+                "peer.installCredential" => body
+                    .get("credential")
+                    .and_then(Value::as_str)
                     .ok_or_else(|| "Missing credential.".to_string())
                     .and_then(|token| context.peer_router.install_credential(token))
                     .map(|_| serde_json::json!({ "installed": true })),
-                _ => body.get("grantId").and_then(Value::as_str)
+                _ => body
+                    .get("grantId")
+                    .and_then(Value::as_str)
                     .ok_or_else(|| "Missing grant id.".to_string())
-                    .and_then(|id| context.peer_router.revoke_credential(id, body.get("expiresAt").and_then(Value::as_u64)))
+                    .and_then(|id| {
+                        context
+                            .peer_router
+                            .revoke_credential(id, body.get("expiresAt").and_then(Value::as_u64))
+                    })
                     .map(|_| serde_json::json!({ "revoked": true })),
             };
             match result {
                 Ok(value) => RpcResponse::success(id, value),
-                Err(error) => RpcResponse::failure(id, WorkerRpcError::new("peer.trustFailed", error)),
+                Err(error) => {
+                    RpcResponse::failure(id, WorkerRpcError::new("peer.trustFailed", error))
+                }
             }
         }
         "peer.dial" => {
             let body = packet::message_object(message);
             let stun_servers = read_stun_servers(&body);
-            let (offer_sdp, handle) =
-                match webrtc_bridge::dial_in_process(&stun_servers, &[], &[]) {
-                    Ok(pair) => pair,
-                    Err(err) => {
-                        return RpcResponse::failure(
-                            id,
-                            WorkerRpcError::new("peer.dialFailed", err),
-                        );
-                    }
-                };
+            let (offer_sdp, handle) = match webrtc_bridge::dial_in_process(&stun_servers, &[], &[])
+            {
+                Ok(pair) => pair,
+                Err(err) => {
+                    return RpcResponse::failure(id, WorkerRpcError::new("peer.dialFailed", err));
+                }
+            };
             let dial_id = match context.peer_router.store_pending_dial(handle) {
                 Ok(dial_id) => dial_id,
                 Err(err) => {
@@ -300,23 +348,17 @@ fn route_peer_rpc(
             };
             let pending_close = handle.sender();
             let timeout_close = pending_close.clone();
-            if let Err(err) = context.peer_router.begin_pending_grant(
-                &scope.grant_id,
-                Arc::new(move || pending_close.close()),
-            ) {
+            if let Err(err) = context
+                .peer_router
+                .begin_pending_grant(&scope.grant_id, Arc::new(move || pending_close.close()))
+            {
                 handle.close();
-                return RpcResponse::failure(
-                    id,
-                    WorkerRpcError::new("peer.grantRevoked", err),
-                );
+                return RpcResponse::failure(id, WorkerRpcError::new("peer.grantRevoked", err));
             }
             if let Err(err) = handle.sender().accept_answer(answer_sdp.to_string()) {
                 context.peer_router.clear_pending_grant(&scope.grant_id);
                 handle.close();
-                return RpcResponse::failure(
-                    id,
-                    WorkerRpcError::new("peer.answerFailed", err),
-                );
+                return RpcResponse::failure(id, WorkerRpcError::new("peer.answerFailed", err));
             }
             let wait_ready_ms = body
                 .get("waitReadyMs")
@@ -337,14 +379,10 @@ fn route_peer_rpc(
                 );
             });
             match ready_rx.recv_timeout(std::time::Duration::from_millis(wait_ready_ms)) {
-                Ok(Ok(())) => RpcResponse::success(
-                    id,
-                    serde_json::json!({ "state": "active" }),
-                ),
-                Ok(Err(err)) => RpcResponse::failure(
-                    id,
-                    WorkerRpcError::new("peer.handshakeFailed", err),
-                ),
+                Ok(Ok(())) => RpcResponse::success(id, serde_json::json!({ "state": "active" })),
+                Ok(Err(err)) => {
+                    RpcResponse::failure(id, WorkerRpcError::new("peer.handshakeFailed", err))
+                }
                 Err(_) => {
                     timeout_close.close();
                     context.peer_router.revoke_by_grant_id(&scope.grant_id);
@@ -398,10 +436,7 @@ fn route_peer_rpc(
                         "result": result,
                     }),
                 ),
-                Err(err) => RpcResponse::failure(
-                    id,
-                    WorkerRpcError::new("peer.callFailed", err),
-                ),
+                Err(err) => RpcResponse::failure(id, WorkerRpcError::new("peer.callFailed", err)),
             }
         }
         "peer.acceptOffer" => {
@@ -428,15 +463,12 @@ fn route_peer_rpc(
                     }
                 };
             let pending_close = handle.sender();
-            if let Err(err) = context.peer_router.begin_pending_grant(
-                &scope.grant_id,
-                Arc::new(move || pending_close.close()),
-            ) {
+            if let Err(err) = context
+                .peer_router
+                .begin_pending_grant(&scope.grant_id, Arc::new(move || pending_close.close()))
+            {
                 handle.close();
-                return RpcResponse::failure(
-                    id,
-                    WorkerRpcError::new("peer.grantRevoked", err),
-                );
+                return RpcResponse::failure(id, WorkerRpcError::new("peer.grantRevoked", err));
             }
             let peer_router = Arc::clone(&context.peer_router);
             let ctx = context.clone();

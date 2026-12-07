@@ -94,7 +94,9 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
     let previous_running = process::daemon_state(&paths, &socket_paths) == DaemonState::Running;
     require_runtime_replacement(previous_running, options.replace_running, instance.as_str())?;
     if previous_running {
-        eprintln!("Replacing running Worker {instance}: stopping the Worker and terminating its managed processes (--replace-running).");
+        eprintln!(
+            "Replacing running Worker {instance}: stopping the Worker and terminating its managed processes (--replace-running)."
+        );
     }
     eprintln!("[2/5] Credential accepted for {instance}; preparing worker binary...");
     // Finish fallible binary preparation before stopping a usable local
@@ -200,7 +202,11 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
     .map_err(|error| error.to_string())
 }
 
-fn require_runtime_replacement(running: bool, replace_running: bool, instance: &str) -> Result<(), String> {
+fn require_runtime_replacement(
+    running: bool,
+    replace_running: bool,
+    instance: &str,
+) -> Result<(), String> {
     if running && !replace_running {
         return Err(format!(
             "Worker {instance} is already running. Re-enrollment stops it and terminates its managed processes. For a normal reconnect, do not enroll again; inspect devshell-worker logs --instance {instance}. To intentionally replace it, generate a new Device Code (the submitted code has been consumed) and rerun enroll with --replace-running. The local Worker has not been stopped or reconfigured."

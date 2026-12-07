@@ -128,8 +128,12 @@ pub fn spawn_executable(
             };
             for (name, value) in &environment {
                 match value {
-                    Some(value) => { command.env(name, value); }
-                    None => { command.env_remove(name); }
+                    Some(value) => {
+                        command.env(name, value);
+                    }
+                    None => {
+                        command.env_remove(name);
+                    }
                 }
             }
             if let Ok(value) = std::env::var(crate::capability::execution::CONFIG_ENV) {
@@ -139,7 +143,9 @@ pub fn spawn_executable(
         };
         if sandbox.is_some() {
             crate::capability::process::client::ProcessHostClient::ensure_for_daemon(
-                instance, &runtime.security_mode, prepare(),
+                instance,
+                &runtime.security_mode,
+                prepare(),
             )?;
         }
         let mut command = prepare();
@@ -238,22 +244,6 @@ pub fn current_worker_sha256() -> Option<String> {
     .clone()
 }
 
-#[cfg(test)]
-mod content_identity_tests {
-    use sha2::{Digest, Sha256};
-
-    #[test]
-    fn streaming_identity_matches_full_executable_sha256() {
-        let executable = std::env::current_exe().unwrap();
-        let bytes = std::fs::read(executable).unwrap();
-        assert!(bytes.len() > 64 * 1024, "exercise multiple hash chunks");
-        assert_eq!(
-            super::current_worker_sha256(),
-            Some(format!("{:x}", Sha256::digest(&bytes)))
-        );
-    }
-}
-
 pub fn current_security_mode() -> SecurityMode {
     read_security_mode_from_env()
 }
@@ -346,4 +336,20 @@ pub fn remove_ipc_endpoint_if_exists(path: &Path) -> Result<(), String> {
         return Ok(());
     }
     remove_if_exists(path)
+}
+
+#[cfg(test)]
+mod content_identity_tests {
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn streaming_identity_matches_full_executable_sha256() {
+        let executable = std::env::current_exe().unwrap();
+        let bytes = std::fs::read(executable).unwrap();
+        assert!(bytes.len() > 64 * 1024, "exercise multiple hash chunks");
+        assert_eq!(
+            super::current_worker_sha256(),
+            Some(format!("{:x}", Sha256::digest(&bytes)))
+        );
+    }
 }

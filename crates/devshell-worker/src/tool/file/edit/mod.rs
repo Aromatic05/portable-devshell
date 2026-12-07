@@ -12,9 +12,7 @@ use crate::tool::file::edit::execute::EditExecutor;
 use crate::tool::file::edit::grammar::parse_change_set;
 use crate::tool::file::edit::output::{enforce_output_budget, failed_output, not_executed};
 use crate::tool::file::edit::plan::{preflight, validate_semantics};
-use crate::tool::file::model::{
-    FileChangeResultDetail, FileChangeSetInput, FileChangeSetOutput,
-};
+use crate::tool::file::model::{FileChangeResultDetail, FileChangeSetInput, FileChangeSetOutput};
 use crate::tool::{ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName};
 
 const MAX_CHANGE_OPERATIONS: usize = 256;

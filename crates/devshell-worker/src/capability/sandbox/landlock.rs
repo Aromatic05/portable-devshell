@@ -60,7 +60,9 @@ pub fn probe_landlock_abi() -> Result<i32, String> {
     };
     if abi < 0 {
         let err = std::io::Error::last_os_error();
-        return Err(format!("Linux Landlock is unavailable on this kernel: {err}"));
+        return Err(format!(
+            "Linux Landlock is unavailable on this kernel: {err}"
+        ));
     }
     Ok(abi as i32)
 }
@@ -142,7 +144,8 @@ impl PreparedLandlock {
         let read_access_dir = (FS_EXECUTE | FS_READ_FILE | FS_READ_DIR) & handled_fs;
         let read_access_file = (FS_EXECUTE | FS_READ_FILE) & handled_fs;
         let write_access_dir = handled_fs;
-        let write_access_file = (FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV) & handled_fs;
+        let write_access_file =
+            (FS_EXECUTE | FS_WRITE_FILE | FS_READ_FILE | FS_TRUNCATE | FS_IOCTL_DEV) & handled_fs;
 
         let mut path_rules = Vec::new();
         let mut push_rule = |path_str: &str, writable: bool| -> Result<(), String> {
@@ -211,10 +214,7 @@ impl PreparedLandlock {
         let apply_result = (|| -> std::io::Result<()> {
             for rule_spec in &self.path_rules {
                 let fd = unsafe {
-                    libc::open(
-                        rule_spec.c_path.as_ptr(),
-                        libc::O_PATH | libc::O_CLOEXEC,
-                    )
+                    libc::open(rule_spec.c_path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC)
                 };
                 if fd < 0 {
                     // Path disappeared between prepare() and fork(); skip cleanly.
@@ -292,10 +292,8 @@ mod tests {
         if probe_landlock_abi().is_err() {
             return;
         }
-        let base = std::env::temp_dir().join(format!(
-            "devshell-landlock-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("devshell-landlock-test-{}", std::process::id()));
         let ws = base.join("ws");
         let outside = base.join("outside");
         let _ = std::fs::remove_dir_all(&base);

@@ -23,12 +23,10 @@ use crate::capability::rpc::request::RpcRequest;
 use crate::capability::rpc::response::RpcResponse;
 use crate::capability::terminal::TerminalManager;
 use crate::daemon::process::WorkerRuntimeContext;
-use crate::instance::{InstanceName, WorkerConfig};
-use crate::instance::sandbox::{
-    SecurityPolicy, build_security_policy_with_read_only_roots,
-};
+use crate::instance::sandbox::{SecurityPolicy, build_security_policy_with_read_only_roots};
 use crate::instance::storage::{ExtensionResourceStore, InstancePaths};
 use crate::instance::workspace::alert::AlertService;
+use crate::instance::{InstanceName, WorkerConfig};
 use crate::tool::{ToolCall, ToolCancellation, ToolName, ToolRegistry};
 
 const STATELESS_CONTEXT_ID: &str = "57a7e1e5-5000-8000-8000-000000000000";
@@ -176,7 +174,11 @@ impl RpcRouter {
         self.notifications.push_json(&value).unwrap();
     }
 
-    pub fn cancel_request(&self, request_id: &str, owner: Option<&(String, String, String, String)>) -> Result<bool, RpcError> {
+    pub fn cancel_request(
+        &self,
+        request_id: &str,
+        owner: Option<&(String, String, String, String)>,
+    ) -> Result<bool, RpcError> {
         self.active_tool_calls.cancel_request(request_id, owner)
     }
 
@@ -190,18 +192,34 @@ impl RpcRouter {
         let tool = self.tools.find(&tool_name).map_err(RpcError::from)?;
         let context = request.context.as_ref();
         let ctx_id = context.and_then(|value| value.ctx_id.as_deref());
-        let stateless = context.is_some_and(|value| value.context_mode.as_deref() == Some("stateless"));
+        let stateless =
+            context.is_some_and(|value| value.context_mode.as_deref() == Some("stateless"));
         let supplied_workspace = context.and_then(|value| value.workspace.as_deref());
         let workspace = if stateless {
-            if ctx_id != Some(STATELESS_CONTEXT_ID) || supplied_workspace.is_some()
+            if ctx_id != Some(STATELESS_CONTEXT_ID)
+                || supplied_workspace.is_some()
                 || !context.is_some_and(|value| value.source.as_deref() == Some("mcp"))
             {
-                return Err(RpcError::new("rpc.invalidContext", "Invalid stateless tool context."));
+                return Err(RpcError::new(
+                    "rpc.invalidContext",
+                    "Invalid stateless tool context.",
+                ));
             }
-            if !matches!(request.method.as_str(),
-                "bash_run" | "file_read" | "file_edit" | "file_glob" | "file_grep"
-                | "task_input" | "task_inspect" | "task_manage") {
-                return Err(RpcError::new("rpc.methodNotFound", "Tool is not available in stateless mode."));
+            if !matches!(
+                request.method.as_str(),
+                "bash_run"
+                    | "file_read"
+                    | "file_edit"
+                    | "file_glob"
+                    | "file_grep"
+                    | "task_input"
+                    | "task_inspect"
+                    | "task_manage"
+            ) {
+                return Err(RpcError::new(
+                    "rpc.methodNotFound",
+                    "Tool is not available in stateless mode.",
+                ));
             }
             // The tools still share a Worker call type. The instance root is
             // only its internal workspace slot; accepted paths never use it.
@@ -210,16 +228,28 @@ impl RpcRouter {
                 .instance_root
         } else {
             let workspace = supplied_workspace.ok_or_else(|| {
-                RpcError::new("rpc.invalidContext", "tool calls require a workspace context")
+                RpcError::new(
+                    "rpc.invalidContext",
+                    "tool calls require a workspace context",
+                )
             })?;
             if !Path::new(workspace).is_absolute() {
-                return Err(RpcError::new("rpc.invalidContext", "tool workspace must be an absolute path"));
+                return Err(RpcError::new(
+                    "rpc.invalidContext",
+                    "tool workspace must be an absolute path",
+                ));
             }
             let workspace = PathBuf::from(workspace).canonicalize().map_err(|error| {
-                RpcError::new("rpc.invalidContext", format!("failed to resolve workspace {workspace}: {error}"))
+                RpcError::new(
+                    "rpc.invalidContext",
+                    format!("failed to resolve workspace {workspace}: {error}"),
+                )
             })?;
             if !workspace.is_dir() {
-                return Err(RpcError::new("rpc.invalidContext", format!("workspace is not a directory: {}", workspace.display())));
+                return Err(RpcError::new(
+                    "rpc.invalidContext",
+                    format!("workspace is not a directory: {}", workspace.display()),
+                ));
             }
             workspace
         };

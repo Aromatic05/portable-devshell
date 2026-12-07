@@ -55,7 +55,9 @@ impl ExecService {
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
-                use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+                use windows_sys::Win32::System::Threading::{
+                    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW,
+                };
                 command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
             }
         }
@@ -109,7 +111,10 @@ impl ExecService {
         self.stdin.take();
         if !self.finished {
             if self.owned {
-                let _ = crate::daemon::process::platform::terminate_process_group(self.child.id() as i32, true);
+                let _ = crate::daemon::process::platform::terminate_process_group(
+                    self.child.id() as i32,
+                    true,
+                );
             }
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -138,14 +143,27 @@ impl ExecService {
         if self.owned {
             use nix::libc;
             let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-            let observed = unsafe { libc::waitid(libc::P_PID, self.child.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) };
+            let observed = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.child.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
             if observed != 0 {
-                return Err(format!("process.exec wait failed: {}", std::io::Error::last_os_error()));
+                return Err(format!(
+                    "process.exec wait failed: {}",
+                    std::io::Error::last_os_error()
+                ));
             }
             if unsafe { info.si_pid() } == 0 {
                 return Ok(false);
             }
-            crate::daemon::process::platform::terminate_process_group(self.child.id() as i32, true)?;
+            crate::daemon::process::platform::terminate_process_group(
+                self.child.id() as i32,
+                true,
+            )?;
         }
         let Some(status) = self
             .child

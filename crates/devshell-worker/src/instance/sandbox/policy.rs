@@ -91,8 +91,8 @@ pub fn build_security_policy_with_read_only_roots(
 ) -> std::sync::Arc<dyn SecurityPolicy> {
     match mode {
         SecurityMode::Disabled => std::sync::Arc::new(DisabledSecurityPolicy),
-        SecurityMode::Workspace => {
-            std::sync::Arc::new(WorkspaceSecurityPolicy::with_read_only_roots(read_only_roots))
-        }
+        SecurityMode::Workspace => std::sync::Arc::new(
+            WorkspaceSecurityPolicy::with_read_only_roots(read_only_roots),
+        ),
     }
 }

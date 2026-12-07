@@ -33,14 +33,14 @@ pub(super) fn parse_change_set(input: &str) -> Result<Vec<ParsedOperation>, Tool
         _ => return Err(invalid_edit("change set must start with `*** Begin Patch`")),
     };
     // Preserve the existing Pi compatibility trailer without rewriting patch bodies.
-    if dialect == Dialect::Patch && lines[last].trim() == "*** End Edit" {
-        if let Some(index) = lines[..last]
+    if dialect == Dialect::Patch
+        && lines[last].trim() == "*** End Edit"
+        && let Some(index) = lines[..last]
             .iter()
             .rposition(|line| !line.trim().is_empty())
-            && lines[index].trim() == "*** End Patch"
-        {
-            last = index;
-        }
+        && lines[index].trim() == "*** End Patch"
+    {
+        last = index;
     }
     let end = match dialect {
         Dialect::Patch => "*** End Patch",
@@ -240,9 +240,8 @@ fn reject_mixed_patch_body(content: &str) -> Result<(), ToolError> {
         }
     }
     let mixed_plus = plus_prefixed > 0 && plus_prefixed * 2 >= total;
-    let mixed_diff = plus_prefixed > 0
-        && minus_prefixed > 0
-        && (plus_prefixed + minus_prefixed) * 2 >= total;
+    let mixed_diff =
+        plus_prefixed > 0 && minus_prefixed > 0 && (plus_prefixed + minus_prefixed) * 2 >= total;
     if mixed_plus || mixed_diff {
         return Err(invalid_edit(
             "Add File and Rewrite File body mixes `+`/`-` patch markers with raw text; either prefix every line with `+` or provide plain literal text",

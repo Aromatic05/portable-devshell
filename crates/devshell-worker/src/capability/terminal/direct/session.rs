@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 
 use crate::capability::rpc::codec as rpc_codec;
 use crate::capability::rpc::error::RpcError;
+use crate::transport::endpoint::channel::LocalIpcStream;
 use crate::transport::endpoint::{
     EndpointError, MessageStreamSender, MessageStreamServiceFactory, MessageStreamSession,
 };
-use crate::transport::endpoint::channel::LocalIpcStream;
 use crate::transport::envelope::{self, Address, Envelope, EnvelopeDecoder};
 use crate::transport::frame::FrameDecoder;
 use crate::transport::packet::{Packet, StreamError, StreamPacket};
@@ -284,10 +284,10 @@ impl TerminalMessageSession {
         self.cmd_tx.take();
         unregister_direct_sender(&self.scope.terminal_id, self.reg_id);
         self.flow.close();
-        if let Ok(mut guard) = self.sub_closer.lock() {
-            if let Some(stream) = guard.take() {
-                let _ = stream.shutdown_both();
-            }
+        if let Ok(mut guard) = self.sub_closer.lock()
+            && let Some(stream) = guard.take()
+        {
+            let _ = stream.shutdown_both();
         }
         if let Some(ctrl) = self.active_controller.stop_and_take() {
             let _ = self.manager.control(TerminalControlInput {
@@ -377,13 +377,13 @@ fn resolve_authorized_attach_scope(
                 ),
             )));
         }
-        if let Some(auth_generation) = auth.get("generation").and_then(Value::as_u64) {
-            if auth_generation != generation {
-                return Err(EndpointError::from(RpcError::new(
-                    "instance.conflict",
-                    "Direct peer grant terminal generation does not match.",
-                )));
-            }
+        if let Some(auth_generation) = auth.get("generation").and_then(Value::as_u64)
+            && auth_generation != generation
+        {
+            return Err(EndpointError::from(RpcError::new(
+                "instance.conflict",
+                "Direct peer grant terminal generation does not match.",
+            )));
         }
         let auth_allow_takeover = auth
             .get("allowTakeover")
@@ -395,10 +395,7 @@ fn resolve_authorized_attach_scope(
                 "Direct peer grant does not permit terminal takeover.",
             )));
         }
-        let auth_seq_offset = auth
-            .get("seqOffset")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
+        let auth_seq_offset = auth.get("seqOffset").and_then(Value::as_i64).unwrap_or(0);
         return Ok(AuthorizedDirectScope {
             terminal_id: terminal_id.to_string(),
             generation,
@@ -427,17 +424,11 @@ impl TerminalStreamFactory {
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
-                EndpointError::from(RpcError::new(
-                    "target.invalid",
-                    "terminalId is required.",
-                ))
+                EndpointError::from(RpcError::new("target.invalid", "terminalId is required."))
             })?
             .to_string();
         let generation = msg["generation"].as_u64().ok_or_else(|| {
-            EndpointError::from(RpcError::new(
-                "target.invalid",
-                "generation is required.",
-            ))
+            EndpointError::from(RpcError::new("target.invalid", "generation is required."))
         })?;
         let req_from_seq = msg["fromSeq"].as_u64().unwrap_or(0);
         let req_takeover = msg["takeover"].as_bool();
@@ -602,10 +593,10 @@ impl TerminalStreamFactory {
                     "Terminal direct session invalidated.",
                     &closer_stop,
                 );
-                if let Ok(mut guard) = closer_sub.lock() {
-                    if let Some(stream) = guard.take() {
-                        let _ = stream.shutdown_both();
-                    }
+                if let Ok(mut guard) = closer_sub.lock()
+                    && let Some(stream) = guard.take()
+                {
+                    let _ = stream.shutdown_both();
                 }
             }),
         );
@@ -671,7 +662,6 @@ impl TerminalStreamFactory {
         }))
     }
 }
-
 
 pub(super) fn serve_direct_channel(
     manager: TerminalManager,
@@ -930,10 +920,10 @@ pub(super) fn serve_direct_channel(
     unregister_direct_sender(&scope.terminal_id, reg_id);
     flow.close();
     framed.close();
-    if let Ok(mut guard) = sub_closer.lock() {
-        if let Some(stream) = guard.take() {
-            let _ = stream.shutdown_both();
-        }
+    if let Ok(mut guard) = sub_closer.lock()
+        && let Some(stream) = guard.take()
+    {
+        let _ = stream.shutdown_both();
     }
     if let Some(ctrl) = active_controller.stop_and_take() {
         let _ = manager.control(TerminalControlInput {
@@ -1204,36 +1194,34 @@ fn handle_client_stream_command(
             };
             match result {
                 Ok(val) => {
-                    if takeover {
-                        if let Some(ctrl) = val["controller"].as_str() {
-                            match active_controller.install(ctrl.to_string()) {
-                                Ok(should_spawn) => {
-                                    if should_spawn {
-                                        let renew_manager = manager.clone();
-                                        let renew_scope = scope.clone();
-                                        let renew_lease = Arc::clone(active_controller);
-                                        let renew_stop = Arc::clone(stop);
-                                        let renew_out = Arc::clone(out);
-                                        std::thread::spawn(move || {
-                                            renew_control_lease_loop(
-                                                renew_manager,
-                                                renew_scope,
-                                                renew_lease,
-                                                renew_stop,
-                                                renew_out,
-                                            );
-                                        });
-                                    }
-                                }
-                                Err(()) => {
-                                    let _ = manager.control(TerminalControlInput {
-                                        terminal_id: scope.terminal_id.clone(),
-                                        generation: scope.generation,
-                                        controller: Some(ctrl.to_string()),
-                                        renew: false,
+                    if takeover && let Some(ctrl) = val["controller"].as_str() {
+                        match active_controller.install(ctrl.to_string()) {
+                            Ok(should_spawn) => {
+                                if should_spawn {
+                                    let renew_manager = manager.clone();
+                                    let renew_scope = scope.clone();
+                                    let renew_lease = Arc::clone(active_controller);
+                                    let renew_stop = Arc::clone(stop);
+                                    let renew_out = Arc::clone(out);
+                                    std::thread::spawn(move || {
+                                        renew_control_lease_loop(
+                                            renew_manager,
+                                            renew_scope,
+                                            renew_lease,
+                                            renew_stop,
+                                            renew_out,
+                                        );
                                     });
-                                    return;
                                 }
+                            }
+                            Err(()) => {
+                                let _ = manager.control(TerminalControlInput {
+                                    terminal_id: scope.terminal_id.clone(),
+                                    generation: scope.generation,
+                                    controller: Some(ctrl.to_string()),
+                                    renew: false,
+                                });
+                                return;
                             }
                         }
                     }
@@ -1317,10 +1305,10 @@ fn pump_process_host_output(
         fail_direct("Failed to subscribe to Process Host terminal output.");
         return;
     };
-    if let Ok(cloned) = channel.try_clone() {
-        if let Ok(mut guard) = closer.lock() {
-            *guard = Some(cloned);
-        }
+    if let Ok(cloned) = channel.try_clone()
+        && let Ok(mut guard) = closer.lock()
+    {
+        *guard = Some(cloned);
     }
     if stop.load(Ordering::Acquire) {
         let _ = channel.shutdown_both();
@@ -1393,22 +1381,21 @@ fn pump_process_host_output(
         if last_human_control != Some(human_control) {
             let changed_from = last_human_control;
             last_human_control = Some(human_control);
-            if changed_from.is_some() {
-                if let Ok(latest) =
+            if changed_from.is_some()
+                && let Ok(latest) =
                     serde_json::from_value::<TerminalDescriptor>(process["terminal"].clone())
-                {
-                    let _ = out.send_data(
-                        json!({
-                            "name": "controlChanged",
-                            "payload": {
-                                "clientSeq": 0,
-                                "humanControl": human_control,
-                                "session": descriptor_to_session_json(&latest, &scope),
-                            }
-                        }),
-                        &stop,
-                    );
-                }
+            {
+                let _ = out.send_data(
+                    json!({
+                        "name": "controlChanged",
+                        "payload": {
+                            "clientSeq": 0,
+                            "humanControl": human_control,
+                            "session": descriptor_to_session_json(&latest, &scope),
+                        }
+                    }),
+                    &stop,
+                );
             }
         }
         if process["state"] != "running" {
@@ -1442,11 +1429,10 @@ fn pump_process_host_output(
                 }),
                 &stop,
             );
-            let close_session = serde_json::from_value::<TerminalDescriptor>(
-                process["terminal"].clone(),
-            )
-            .ok()
-            .map(|desc| descriptor_to_session_json(&desc, &scope));
+            let close_session =
+                serde_json::from_value::<TerminalDescriptor>(process["terminal"].clone())
+                    .ok()
+                    .map(|desc| descriptor_to_session_json(&desc, &scope));
             out.send_close(close_session, &stop);
             return;
         }
@@ -1535,29 +1521,55 @@ mod tests {
 
         // Wrong terminalId rejected.
         assert!(
-            resolve_authorized_attach_scope("alpha", "t-2", 2, Some(false), 0, true, Some(&credential_metadata))
-                .is_err()
+            resolve_authorized_attach_scope(
+                "alpha",
+                "t-2",
+                2,
+                Some(false),
+                0,
+                true,
+                Some(&credential_metadata)
+            )
+            .is_err()
         );
         // Wrong generation rejected.
         assert!(
-            resolve_authorized_attach_scope("alpha", "t-1", 3, Some(false), 0, true, Some(&credential_metadata))
-                .is_err()
+            resolve_authorized_attach_scope(
+                "alpha",
+                "t-1",
+                3,
+                Some(false),
+                0,
+                true,
+                Some(&credential_metadata)
+            )
+            .is_err()
         );
         // Takeover denied when allowTakeover is false.
         assert!(
-            resolve_authorized_attach_scope("alpha", "t-1", 2, Some(true), 0, true, Some(&credential_metadata))
-                .is_err()
+            resolve_authorized_attach_scope(
+                "alpha",
+                "t-1",
+                2,
+                Some(true),
+                0,
+                true,
+                Some(&credential_metadata)
+            )
+            .is_err()
         );
     }
 
     #[test]
     fn resolve_authorized_attach_scope_falls_back_when_no_terminal_scope_metadata() {
-        let resolved = resolve_authorized_attach_scope("alpha", "t-1", 1, Some(true), 5, true, None)
-            .expect("unscoped attach should succeed");
+        let resolved =
+            resolve_authorized_attach_scope("alpha", "t-1", 1, Some(true), 5, true, None)
+                .expect("unscoped attach should succeed");
         assert_eq!(resolved.seq_offset, 5);
         assert!(resolved.allow_takeover);
-        let read_only = resolve_authorized_attach_scope("alpha", "t-1", 1, Some(false), 5, true, None)
-            .expect("read-only gateway attach should succeed");
+        let read_only =
+            resolve_authorized_attach_scope("alpha", "t-1", 1, Some(false), 5, true, None)
+                .expect("read-only gateway attach should succeed");
         assert!(!read_only.allow_takeover);
         let default_scope = resolve_authorized_attach_scope("alpha", "t-1", 1, None, 5, true, None)
             .expect("omitted takeover retains the existing default");
@@ -1589,4 +1601,3 @@ mod tests {
         assert_eq!(lease.install("ctrl-4".to_string()), Err(()));
     }
 }
-

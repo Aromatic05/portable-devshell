@@ -153,8 +153,6 @@ impl WorkerNotificationQueue {
         }
         Ok(notification.map(|notification| notification.value))
     }
-
-
 }
 
 #[cfg(test)]

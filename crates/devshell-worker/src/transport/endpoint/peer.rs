@@ -2,8 +2,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use serde::{Deserialize, Serialize};
 use ring::hmac;
+use serde::{Deserialize, Serialize};
 
 use crate::transport::envelope::Envelope;
 use crate::transport::packet::{Packet, RpcPacket};
@@ -97,10 +97,18 @@ pub fn compute_peer_auth_proof(
     target_nonce: &str,
 ) -> Result<String, String> {
     let key = peer_auth_key(session_secret)?;
-    let message = peer_auth_message(grant_id, role, initiator_host, target_host, initiator_nonce, target_nonce);
+    let message = peer_auth_message(
+        grant_id,
+        role,
+        initiator_host,
+        target_host,
+        initiator_nonce,
+        target_nonce,
+    );
     Ok(URL_SAFE_NO_PAD.encode(hmac::sign(&key, message.as_bytes()).as_ref()))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn verify_peer_auth_proof(
     expected_proof: &str,
     session_secret: &str,
@@ -112,26 +120,44 @@ pub fn verify_peer_auth_proof(
     target_nonce: &str,
 ) -> Result<bool, String> {
     let key = peer_auth_key(session_secret)?;
-    let Ok(proof) = URL_SAFE_NO_PAD.decode(expected_proof) else { return Ok(false); };
-    let message = peer_auth_message(grant_id, role, initiator_host, target_host, initiator_nonce, target_nonce);
+    let Ok(proof) = URL_SAFE_NO_PAD.decode(expected_proof) else {
+        return Ok(false);
+    };
+    let message = peer_auth_message(
+        grant_id,
+        role,
+        initiator_host,
+        target_host,
+        initiator_nonce,
+        target_nonce,
+    );
     Ok(URL_SAFE_NO_PAD.encode(&proof) == expected_proof
         && hmac::verify(&key, message.as_bytes(), &proof).is_ok())
 }
 
 fn peer_auth_key(secret: &str) -> Result<hmac::Key, String> {
-    let bytes = URL_SAFE_NO_PAD.decode(secret)
+    let bytes = URL_SAFE_NO_PAD
+        .decode(secret)
         .map_err(|err| format!("invalid base64url sessionSecret: {err}"))?;
     if bytes.len() < MIN_SESSION_SECRET_BYTES {
-        return Err(format!("Peer sessionSecret must be at least {MIN_SESSION_SECRET_BYTES} bytes."));
+        return Err(format!(
+            "Peer sessionSecret must be at least {MIN_SESSION_SECRET_BYTES} bytes."
+        ));
     }
     Ok(hmac::Key::new(hmac::HMAC_SHA256, &bytes))
 }
 
 fn peer_auth_message(
-    grant_id: &str, role: &str, initiator_host: &str, target_host: &str,
-    initiator_nonce: &str, target_nonce: &str,
+    grant_id: &str,
+    role: &str,
+    initiator_host: &str,
+    target_host: &str,
+    initiator_nonce: &str,
+    target_nonce: &str,
 ) -> String {
-    format!("{PEER_AUTH_DOMAIN}\n{grant_id}\n{role}\n{initiator_host}\n{target_host}\n{initiator_nonce}\n{target_nonce}")
+    format!(
+        "{PEER_AUTH_DOMAIN}\n{grant_id}\n{role}\n{initiator_host}\n{target_host}\n{initiator_nonce}\n{target_nonce}"
+    )
 }
 
 pub fn is_peer_liveness_ping(envelope: &Envelope) -> bool {

@@ -260,13 +260,7 @@ impl<'a> EditExecutor<'a> {
             && matches!(base.content, SnapshotContent::Sparse)
             && self.detail == FileChangeResultDetail::Summary
         {
-            return self.execute_sparse_patch(
-                display,
-                path,
-                patch,
-                base.clone(),
-                &resolved,
-            );
+            return self.execute_sparse_patch(display, path, patch, base.clone(), &resolved);
         }
         if base.is_none()
             && (!patch_is_self_anchored(&patch)
@@ -543,11 +537,11 @@ impl<'a> EditExecutor<'a> {
         }
         atomic_move_no_replace_resolved(&source_target, &target_target)?;
         if !self.call.stateless {
-            self.state
-                .context_snapshots
-                .lock()
-                .unwrap()
-                .migrate_path(&self.call.ctx_id, &source, &target);
+            self.state.context_snapshots.lock().unwrap().migrate_path(
+                &self.call.ctx_id,
+                &source,
+                &target,
+            );
         }
         let mut moved_snapshot = base;
         moved_snapshot.canonical_path = target.display().to_string();

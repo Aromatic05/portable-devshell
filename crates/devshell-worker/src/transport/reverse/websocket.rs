@@ -257,7 +257,11 @@ impl ReverseConnector {
                 ),
             );
         }
-        let mode = if direct_info.is_some() { "direct" } else { "relay" };
+        let mode = if direct_info.is_some() {
+            "direct"
+        } else {
+            "relay"
+        };
         append_log(
             &self.paths,
             &format!(
@@ -348,19 +352,22 @@ impl ReverseConnector {
                 self.send_wss_with_bridge(&bridge, &mut socket, Message::Ping(token.into()))
                     .map_err(|error| error.to_string())?;
             }
-            self.flush_wss_responses_with_bridge(&bridge, &mut socket, acknowledged, &mut sent_through)?;
+            self.flush_wss_responses_with_bridge(
+                &bridge,
+                &mut socket,
+                acknowledged,
+                &mut sent_through,
+            )?;
             match socket.read() {
                 Ok(Message::Binary(frame)) => {
                     if let Some(response) = bridge.accept_inbound(&frame)? {
                         if acknowledged {
                             bridge.requeue_front(response)?;
-                        } else if let Err(error) =
-                            self.send_wss_with_bridge(
-                                &bridge,
-                                &mut socket,
-                                Message::Binary(response.clone().into()),
-                            )
-                        {
+                        } else if let Err(error) = self.send_wss_with_bridge(
+                            &bridge,
+                            &mut socket,
+                            Message::Binary(response.clone().into()),
+                        ) {
                             bridge.requeue_front(response)?;
                             return Err(error.to_string());
                         }
@@ -607,10 +614,15 @@ impl ReverseConnector {
                                 url: winner.candidate.url,
                             });
                             return;
-                        } else if text.starts_with("DSR2:state:") || text.starts_with("DSR2:ctrl:") {
+                        } else if text.starts_with("DSR2:state:") || text.starts_with("DSR2:ctrl:")
+                        {
                             // Ignore non-terminal state/ctrl during direct candidate promotion.
                         } else if connector
-                            .accept_wss_ack_with_bridge(&candidate_bridge, text.as_str(), sent_through)
+                            .accept_wss_ack_with_bridge(
+                                &candidate_bridge,
+                                text.as_str(),
+                                sent_through,
+                            )
                             .is_err()
                         {
                             candidate_bridge.close();
@@ -649,9 +661,11 @@ impl ReverseConnector {
     ) -> Result<(), String> {
         if !acknowledged {
             while let Some(response) = bridge.try_pop_outbound()? {
-                if let Err(error) =
-                    self.send_wss_with_bridge(bridge, socket, Message::Binary(response.clone().into()))
-                {
+                if let Err(error) = self.send_wss_with_bridge(
+                    bridge,
+                    socket,
+                    Message::Binary(response.clone().into()),
+                ) {
                     bridge.requeue_front(response)?;
                     return Err(error.to_string());
                 }
@@ -840,7 +854,7 @@ mod heartbeat_tests {
     fn matching_pong_resets_deadline_but_stale_pong_does_not() {
         let start = Instant::now();
         let mut liveness = WssHeartbeat::new(start);
-        let token = liveness.tick(start + HEARTBEAT_INTERVAL).unwrap().unwrap();
+        let _token = liveness.tick(start + HEARTBEAT_INTERVAL).unwrap().unwrap();
         liveness.pong(b"stale", start + HEARTBEAT_INTERVAL);
         assert!(
             liveness

@@ -195,7 +195,10 @@ mod unix {
         );
         assert_eq!(result["type"], "reply", "{result}");
         assert_eq!(result["message"]["exitCode"], 0, "{result}");
-        assert_eq!(result["message"]["stdout"], "final|original|absent", "{result}");
+        assert_eq!(
+            result["message"]["stdout"], "final|original|absent",
+            "{result}"
+        );
         env.json_command(&["stop", "--instance", instance]);
     }
 
@@ -224,7 +227,10 @@ mod unix {
             json!({ "command": "printf ran > command-ran", "waitMs": 10000 }),
         );
         assert_eq!(failed["type"], "error", "{failed}");
-        assert_eq!(failed["error"]["code"], "execution.providerFailed", "{failed}");
+        assert_eq!(
+            failed["error"]["code"], "execution.providerFailed",
+            "{failed}"
+        );
         assert_eq!(
             failed["error"]["message"],
             "required execution provider recoverable failed: patch unavailable",
@@ -232,7 +238,11 @@ mod unix {
         );
         assert!(!marker.exists());
 
-        fs::write(&patch, r#"{"EXECUTION_SESSION":"recovered","EXECUTION_TRANSIENT":"hook-value"}"#).unwrap();
+        fs::write(
+            &patch,
+            r#"{"EXECUTION_SESSION":"recovered","EXECUTION_TRANSIENT":"hook-value"}"#,
+        )
+        .unwrap();
         let recovered = bash_call(
             &env,
             instance,
@@ -244,7 +254,10 @@ mod unix {
         );
         assert_eq!(recovered["type"], "reply", "{recovered}");
         assert_eq!(recovered["message"]["exitCode"], 0, "{recovered}");
-        assert_eq!(recovered["message"]["stdout"], "recovered|request-value", "{recovered}");
+        assert_eq!(
+            recovered["message"]["stdout"], "recovered|request-value",
+            "{recovered}"
+        );
 
         fs::write(&patch, r#"{"EXECUTION_SESSION":"next-call"}"#).unwrap();
         let isolated = bash_call(
@@ -257,7 +270,10 @@ mod unix {
         );
         assert_eq!(isolated["type"], "reply", "{isolated}");
         assert_eq!(isolated["message"]["exitCode"], 0, "{isolated}");
-        assert_eq!(isolated["message"]["stdout"], "next-call|absent", "{isolated}");
+        assert_eq!(
+            isolated["message"]["stdout"], "next-call|absent",
+            "{isolated}"
+        );
         env.json_command(&["stop", "--instance", instance]);
     }
 
@@ -297,7 +313,9 @@ mod unix {
         assert_eq!(run["type"], "reply", "{run}");
         assert_eq!(run["message"]["task"]["status"], "0", "{run}");
         assert!(
-            run["message"]["stdout"].as_str().is_some_and(|output| output.lines().any(|line| line == "second|missing")),
+            run["message"]["stdout"]
+                .as_str()
+                .is_some_and(|output| output.lines().any(|line| line == "second|missing")),
             "{run}"
         );
         env.json_command(&["stop", "--instance", instance]);
@@ -341,21 +359,27 @@ mod unix {
             }),
         );
         assert_eq!(bash["message"]["stdout"], "sandbox-bash", "{bash}");
-        let task = env.rpc(instance, "tool", &json!({
-            "protocol": "rpc", "type": "request", "id": "sandbox-pty-run",
-            "method": "bash_run",
-            "message": {
-                "input": { "command": "printf 'sandbox-task\\n'", "waitMs": 3000, "pty": true },
-                "context": {
-                    "workspace": env.workspace(), "source": "mcp",
-                    "ctxId": "ctx-sandbox", "requestId": "sandbox-pty-run"
+        let task = env.rpc(
+            instance,
+            "tool",
+            &json!({
+                "protocol": "rpc", "type": "request", "id": "sandbox-pty-run",
+                "method": "bash_run",
+                "message": {
+                    "input": { "command": "printf 'sandbox-task\\n'", "waitMs": 3000, "pty": true },
+                    "context": {
+                        "workspace": env.workspace(), "source": "mcp",
+                        "ctxId": "ctx-sandbox", "requestId": "sandbox-pty-run"
+                    }
                 }
-            }
-        }));
+            }),
+        );
         assert_eq!(task["type"], "reply", "{task}");
         assert_eq!(task["message"]["task"]["status"], "0", "{task}");
         assert!(
-            task["message"]["stdout"].as_str().is_some_and(|output| output.lines().any(|line| line == "sandbox-task")),
+            task["message"]["stdout"]
+                .as_str()
+                .is_some_and(|output| output.lines().any(|line| line == "sandbox-task")),
             "{task}"
         );
         env.json_command(&["stop", "--instance", instance]);

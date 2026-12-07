@@ -190,20 +190,21 @@ impl ActiveToolCallRegistry {
         Ok(true)
     }
 
-    pub fn cancel_request(&self, rpc_request_id: &str, owner: Option<&(String, String, String, String)>) -> Result<bool, RpcError> {
+    pub fn cancel_request(
+        &self,
+        rpc_request_id: &str,
+        owner: Option<&(String, String, String, String)>,
+    ) -> Result<bool, RpcError> {
         let state = self.state.lock().map_err(|_| {
             RpcError::new(
                 "worker.toolSchedulerFailed",
                 "Active tool call registry lock poisoned.",
             )
         })?;
-        let Some(cancellation) = state
-            .calls
-            .iter()
-            .find_map(|(key, cancellation)| {
-                (key.rpc_request_id == rpc_request_id && key.owner.as_ref() == owner).then_some(cancellation)
-            })
-        else {
+        let Some(cancellation) = state.calls.iter().find_map(|(key, cancellation)| {
+            (key.rpc_request_id == rpc_request_id && key.owner.as_ref() == owner)
+                .then_some(cancellation)
+        }) else {
             return Ok(false);
         };
         cancellation.cancel();
@@ -529,9 +530,15 @@ mod tests {
     #[test]
     fn request_cancellation_is_bound_to_logical_source() {
         let registry = Arc::new(ActiveToolCallRegistry::new());
-        let mut request = RpcRequest::request("same", "artifact.payload.open", serde_json::json!({}));
+        let mut request =
+            RpcRequest::request("same", "artifact.payload.open", serde_json::json!({}));
         let management = registry.acquire_control(&request).unwrap();
-        let owner = ("peer-a".to_string(), "artifact".to_string(), "artifact".to_string(), "grant-a".to_string());
+        let owner = (
+            "peer-a".to_string(),
+            "artifact".to_string(),
+            "artifact".to_string(),
+            "grant-a".to_string(),
+        );
         request.owner = Some(owner.clone());
         let peer = registry.acquire_control(&request).unwrap();
         assert!(registry.cancel_request("same", Some(&owner)).unwrap());

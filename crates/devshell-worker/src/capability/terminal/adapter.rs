@@ -46,11 +46,9 @@ impl TerminalManager {
             while !shutdown.load(Ordering::Acquire) {
                 match manager.connect() {
                     Ok(Some(client)) => {
-                        if let Ok(resources) = client.call_rpc(
-                            "process.v1.list",
-                            json!({}),
-                            Duration::from_secs(2),
-                        ) && let Some(resources) = resources.as_array()
+                        if let Ok(resources) =
+                            client.call_rpc("process.v1.list", json!({}), Duration::from_secs(2))
+                            && let Some(resources) = resources.as_array()
                         {
                             let mut next = HashMap::new();
                             for resource in resources {
@@ -60,8 +58,7 @@ impl TerminalManager {
                                 else {
                                     continue;
                                 };
-                                let Ok(descriptor) =
-                                    decode::<TerminalDescriptor>(terminal.clone())
+                                let Ok(descriptor) = decode::<TerminalDescriptor>(terminal.clone())
                                 else {
                                     continue;
                                 };
@@ -73,8 +70,7 @@ impl TerminalManager {
                                     && !descriptor.human_control
                                     && !manager.bridge.is_subscribed(&descriptor.terminal_id)
                                 {
-                                    let _ =
-                                        manager.bridge.push_control_notification(&descriptor);
+                                    let _ = manager.bridge.push_control_notification(&descriptor);
                                 }
                                 next.insert(descriptor.terminal_id, descriptor.human_control);
                             }

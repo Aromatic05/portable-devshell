@@ -422,14 +422,17 @@ fn attach_nearest_hint(
         }
         snippet.push_str(&rendered);
     }
-    if !snippet.is_empty() {
-        if let Some(details) = error.details.as_mut().and_then(|value| value.as_object_mut()) {
-            details.insert("nearestLine".to_string(), serde_json::json!(best_pos + 1));
-            details.insert(
-                "actualSnippet".to_string(),
-                serde_json::json!(snippet.trim_end_matches('\n')),
-            );
-        }
+    if !snippet.is_empty()
+        && let Some(details) = error
+            .details
+            .as_mut()
+            .and_then(|value| value.as_object_mut())
+    {
+        details.insert("nearestLine".to_string(), serde_json::json!(best_pos + 1));
+        details.insert(
+            "actualSnippet".to_string(),
+            serde_json::json!(snippet.trim_end_matches('\n')),
+        );
     }
     error
 }

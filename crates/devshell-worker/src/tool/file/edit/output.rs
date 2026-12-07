@@ -245,9 +245,12 @@ mod tests {
                 .iter()
                 .map(|op| serialized_item_len(op).unwrap())
                 .sum();
-            let estimated =
-                total_serialized_len(ops_bytes, output.operations.len(), output.omitted_operations)
-                    .unwrap();
+            let estimated = total_serialized_len(
+                ops_bytes,
+                output.operations.len(),
+                output.omitted_operations,
+            )
+            .unwrap();
             let actual = serde_json::to_vec(&output).unwrap().len();
             assert_eq!(estimated, actual);
         }

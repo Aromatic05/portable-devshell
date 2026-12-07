@@ -304,21 +304,8 @@ mod tests {
     #[test]
     fn preserves_case_sensitivity_and_non_key_literals() {
         for literal in [
-            "enter",
-            "end",
-            "up",
-            "down",
-            "tab",
-            "space",
-            "echo End",
-            "C-style",
-            "M-100",
-            "C-3PO",
-            "C-1",
-            "C-C-a",
-            "C-",
-            "M-",
-            "S-",
+            "enter", "end", "up", "down", "tab", "space", "echo End", "C-style", "M-100", "C-3PO",
+            "C-1", "C-C-a", "C-", "M-", "S-",
         ] {
             assert_eq!(encode_key(literal), None, "should stay literal: {literal}");
         }
@@ -331,7 +318,10 @@ mod tests {
             b"echo 'a b'\r"
         );
         assert_eq!(
-            encode_tokens(&tokens(&["i", "line 1\nline 2", "Escape", ":wq", "Enter"]), false),
+            encode_tokens(
+                &tokens(&["i", "line 1\nline 2", "Escape", ":wq", "Enter"]),
+                false
+            ),
             b"iline 1\nline 2\x1b:wq\r"
         );
         assert_eq!(

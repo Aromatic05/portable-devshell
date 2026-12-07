@@ -139,8 +139,7 @@ impl ResolvedSandboxPolicy {
         if let Some(instance_root) = ctx.private_tmp_parent {
             let bundles_dir = instance_root.join("artifacts").join("bundles");
             if bundles_dir.exists() {
-                let canonical =
-                    std::fs::canonicalize(&bundles_dir).unwrap_or(bundles_dir);
+                let canonical = std::fs::canonicalize(&bundles_dir).unwrap_or(bundles_dir);
                 read_set.insert(canonical.to_string_lossy().into_owned());
             }
         }
@@ -358,7 +357,12 @@ fn ensure_private_sandbox_tmp(parent: Option<&Path>) -> Result<PathBuf, String> 
             .recursive(true)
             .mode(0o700)
             .create(&dir)
-            .map_err(|e| format!("failed to create private sandbox tmpdir {}: {e}", dir.display()))?;
+            .map_err(|e| {
+                format!(
+                    "failed to create private sandbox tmpdir {}: {e}",
+                    dir.display()
+                )
+            })?;
     }
     let meta = std::fs::symlink_metadata(&dir)
         .map_err(|e| format!("failed to inspect sandbox tmpdir {}: {e}", dir.display()))?;
@@ -569,10 +573,8 @@ mod tests {
 
     #[test]
     fn discovers_linked_git_worktree_and_common_git_dir() {
-        let base = std::env::temp_dir().join(format!(
-            "devshell-worktree-discover-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("devshell-worktree-discover-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let common_git = base.join("main-repo/.git");
         let worktree_git = common_git.join("worktrees/feat");

@@ -549,9 +549,7 @@ impl ArtifactReceiveStore {
         if metadata.backup_path.is_some() {
             let backup = target
                 .sibling(&format!(".devshell-receive-{}.backup", metadata.receive_id))
-                .map_err(|error| {
-                    ToolError::new("artifact.recoveryFailed", error.to_string())
-                })?;
+                .map_err(|error| ToolError::new("artifact.recoveryFailed", error.to_string()))?;
             let target_exists = target
                 .metadata(false)
                 .map_err(|error| ToolError::new("artifact.recoveryFailed", error.to_string()))?
@@ -573,12 +571,10 @@ impl ArtifactReceiveStore {
         if metadata.staged_path.is_some() {
             let staged = target
                 .sibling(&receive_staged_name(metadata))
-                .map_err(|error| {
-                    ToolError::new("artifact.recoveryFailed", error.to_string())
-                })?;
-            staged.remove().map_err(|error| {
-                ToolError::new("artifact.recoveryFailed", error.to_string())
-            })?;
+                .map_err(|error| ToolError::new("artifact.recoveryFailed", error.to_string()))?;
+            staged
+                .remove()
+                .map_err(|error| ToolError::new("artifact.recoveryFailed", error.to_string()))?;
         }
         let _ = fs::remove_file(&metadata.temporary_path);
         let _ = fs::remove_file(self.metadata_path(&metadata.receive_id));

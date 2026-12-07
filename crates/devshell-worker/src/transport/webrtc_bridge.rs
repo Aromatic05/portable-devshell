@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -235,7 +235,8 @@ pub fn accept_offer_in_process(
         ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
         return Err("maximum concurrent direct WebRTC sessions reached".to_string());
     }
-    let prepared = prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces);
+    let prepared =
+        prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces);
     let (mut rtc, bound_sockets) = match prepared {
         Ok(pair) => pair,
         Err(err) => {
@@ -268,7 +269,13 @@ pub fn accept_offer_in_process(
         ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
         sink.on_closed(reason);
     });
-    Ok((answer_sdp, DirectChannelHandle { sender, rx: event_rx }))
+    Ok((
+        answer_sdp,
+        DirectChannelHandle {
+            sender,
+            rx: event_rx,
+        },
+    ))
 }
 
 pub fn dial_in_process(
@@ -281,7 +288,8 @@ pub fn dial_in_process(
         ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
         return Err("maximum concurrent direct WebRTC sessions reached".to_string());
     }
-    let prepared = prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces);
+    let prepared =
+        prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces);
     let (mut rtc, bound_sockets) = match prepared {
         Ok(pair) => pair,
         Err(err) => {
@@ -309,7 +317,13 @@ pub fn dial_in_process(
         ACTIVE_IN_PROCESS_SESSIONS.fetch_sub(1, Ordering::AcqRel);
         sink.on_closed(reason);
     });
-    Ok((offer_sdp, DirectChannelHandle { sender, rx: event_rx }))
+    Ok((
+        offer_sdp,
+        DirectChannelHandle {
+            sender,
+            rx: event_rx,
+        },
+    ))
 }
 
 struct SessionHandle {
@@ -364,8 +378,7 @@ impl FrameWriter {
 
 pub fn run_stdio() -> Result<String, String> {
     let writer = Arc::new(FrameWriter::new(Box::new(io::stdout())));
-    let sessions: Arc<Mutex<HashMap<String, SessionHandle>>> =
-        Arc::new(Mutex::new(HashMap::new()));
+    let sessions: Arc<Mutex<HashMap<String, SessionHandle>>> = Arc::new(Mutex::new(HashMap::new()));
     let next_generation = Arc::new(AtomicU64::new(1));
 
     let mut reader = BufReader::new(io::stdin());
@@ -551,12 +564,11 @@ fn prepare_rtc_with_candidates(
             rtc.add_local_candidate(candidate);
         }
     }
-    if !stun_servers.is_empty() {
-        if let Some((srflx, base_addr)) = discover_stun_reflexive(&bound_sockets, stun_servers) {
-            if let Ok(candidate) = Candidate::server_reflexive(srflx, base_addr, Protocol::Udp) {
-                rtc.add_local_candidate(candidate);
-            }
-        }
+    if !stun_servers.is_empty()
+        && let Some((srflx, base_addr)) = discover_stun_reflexive(&bound_sockets, stun_servers)
+        && let Ok(candidate) = Candidate::server_reflexive(srflx, base_addr, Protocol::Udp)
+    {
+        rtc.add_local_candidate(candidate);
     }
     for bound in &bound_sockets {
         let _ = bound.socket.set_read_timeout(Some(UDP_READ_TIMEOUT));
@@ -852,11 +864,11 @@ fn run_rtc_session(
             }
         }
 
-        if let Some(since) = disconnected_since {
-            if since.elapsed() >= ICE_DISCONNECT_GRACE {
-                close_reason = Some("WebRTC ICE connection disconnected.".to_string());
-                break 'session;
-            }
+        if let Some(since) = disconnected_since
+            && since.elapsed() >= ICE_DISCONNECT_GRACE
+        {
+            close_reason = Some("WebRTC ICE connection disconnected.".to_string());
+            break 'session;
         }
 
         // Never starve str0m's SCTP/ICE timers when inbound packets or outbound
@@ -939,9 +951,9 @@ fn run_rtc_session(
                                     .iter()
                                     .find(|entry| entry.local_addr == transmit.source)
                                     .or_else(|| {
-                                        bound_sockets
-                                            .iter()
-                                            .find(|entry| entry.local_addr.ip() == transmit.source.ip())
+                                        bound_sockets.iter().find(|entry| {
+                                            entry.local_addr.ip() == transmit.source.ip()
+                                        })
                                     })
                                     .or_else(|| bound_sockets.first())
                                 {
@@ -989,13 +1001,13 @@ fn bind_local_udp_sockets(
 
     let mut bound = Vec::new();
     for ip in ips {
-        if let Ok(socket) = UdpSocket::bind(SocketAddr::new(IpAddr::V4(ip), 0)) {
-            if let Ok(local_addr) = socket.local_addr() {
-                bound.push(BoundSocket {
-                    local_addr,
-                    socket: Arc::new(socket),
-                });
-            }
+        if let Ok(socket) = UdpSocket::bind(SocketAddr::new(IpAddr::V4(ip), 0))
+            && let Ok(local_addr) = socket.local_addr()
+        {
+            bound.push(BoundSocket {
+                local_addr,
+                socket: Arc::new(socket),
+            });
         }
     }
 
@@ -1033,24 +1045,22 @@ fn collect_local_ipv4s(
     #[cfg(unix)]
     collect_unix_ipv4s(include_interfaces, exclude_interfaces, &mut push);
     #[cfg(not(unix))]
-    let _ = (include_interfaces, exclude_interfaces);
-    drop(push);
+    let _ = (include_interfaces, exclude_interfaces, &mut push);
 
     if out.is_empty() {
         for probe_target in ["8.8.8.8:80", "192.168.0.1:80", "10.0.0.1:80"] {
-            if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-                if sock.connect(probe_target).is_ok() {
-                    if let Ok(SocketAddr::V4(v4)) = sock.local_addr() {
-                        let ip = *v4.ip();
-                        if !ip.is_loopback()
-                            && !ip.is_link_local()
-                            && !ip.is_unspecified()
-                            && !ip.is_multicast()
-                            && !out.contains(&ip)
-                        {
-                            out.push(ip);
-                        }
-                    }
+            if let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
+                && sock.connect(probe_target).is_ok()
+                && let Ok(SocketAddr::V4(v4)) = sock.local_addr()
+            {
+                let ip = *v4.ip();
+                if !ip.is_loopback()
+                    && !ip.is_link_local()
+                    && !ip.is_unspecified()
+                    && !ip.is_multicast()
+                    && !out.contains(&ip)
+                {
+                    out.push(ip);
                 }
             }
         }
@@ -1140,21 +1150,18 @@ fn generate_stun_transaction_id() -> [u8; 12] {
     tx_id
 }
 
-fn select_socket_for_target<'a>(
-    bound_sockets: &'a [BoundSocket],
+fn select_socket_for_target(
+    bound_sockets: &[BoundSocket],
     target: SocketAddr,
-) -> Option<&'a BoundSocket> {
-    if let Ok(probe) = UdpSocket::bind("0.0.0.0:0") {
-        if probe.connect(target).is_ok() {
-            if let Ok(local) = probe.local_addr() {
-                if let Some(matched) = bound_sockets
-                    .iter()
-                    .find(|entry| entry.local_addr.ip() == local.ip())
-                {
-                    return Some(matched);
-                }
-            }
-        }
+) -> Option<&BoundSocket> {
+    if let Ok(probe) = UdpSocket::bind("0.0.0.0:0")
+        && probe.connect(target).is_ok()
+        && let Ok(local) = probe.local_addr()
+        && let Some(matched) = bound_sockets
+            .iter()
+            .find(|entry| entry.local_addr.ip() == local.ip())
+    {
+        return Some(matched);
     }
     bound_sockets
         .iter()
@@ -1195,10 +1202,7 @@ fn discover_stun_reflexive(
         }
         let deadline = Instant::now() + STUN_TIMEOUT;
         let mut resp = [0u8; 256];
-        loop {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                break;
-            };
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
             let _ = bound.socket.set_read_timeout(Some(remaining));
             let Ok((n, _)) = bound.socket.recv_from(&mut resp) else {
                 break;
@@ -1238,6 +1242,7 @@ fn parse_stun_xor_mapped(buf: &[u8], tx_id: &[u8]) -> Option<SocketAddr> {
     }
     None
 }
+const MAX_IN_PROCESS_SESSIONS: usize = 16;
 
 #[cfg(test)]
 mod tests {
@@ -1396,4 +1401,3 @@ mod tests {
         assert_eq!(client_received, s2c_payload);
     }
 }
-const MAX_IN_PROCESS_SESSIONS: usize = 16;

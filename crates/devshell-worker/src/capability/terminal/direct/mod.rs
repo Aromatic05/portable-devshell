@@ -22,8 +22,8 @@ use crate::transport::webrtc_bridge::{self, DirectChannelSender};
 use super::adapter::TerminalManager;
 use super::model::{TerminalDescriptor, TerminalDirectOfferInput, TerminalDirectOfferResult};
 
-use session::serve_direct_channel;
 pub use session::TerminalStreamFactory;
+use session::serve_direct_channel;
 
 pub fn accept_direct_offer(
     manager: &TerminalManager,
@@ -97,15 +97,13 @@ impl AuthorizedDirectScope {
     }
 }
 
-
 type DirectCloser = Arc<dyn Fn() + Send + Sync>;
+type DirectRegistry = Mutex<HashMap<String, Vec<(u64, DirectCloser)>>>;
 
-static ACTIVE_DIRECT_SENDERS: OnceLock<Mutex<HashMap<String, Vec<(u64, DirectCloser)>>>> =
-    OnceLock::new();
-static NEXT_DIRECT_REGISTRATION_ID: AtomicU64 =
-    AtomicU64::new(1);
+static ACTIVE_DIRECT_SENDERS: OnceLock<DirectRegistry> = OnceLock::new();
+static NEXT_DIRECT_REGISTRATION_ID: AtomicU64 = AtomicU64::new(1);
 
-fn active_direct_registry() -> &'static Mutex<HashMap<String, Vec<(u64, DirectCloser)>>> {
+fn active_direct_registry() -> &'static DirectRegistry {
     ACTIVE_DIRECT_SENDERS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -125,12 +123,12 @@ pub(super) fn register_direct_sender(terminal_id: &str, sender: DirectChannelSen
 }
 
 pub(super) fn unregister_direct_sender(terminal_id: &str, id: u64) {
-    if let Ok(mut guard) = active_direct_registry().lock() {
-        if let Some(entries) = guard.get_mut(terminal_id) {
-            entries.retain(|(entry_id, _)| *entry_id != id);
-            if entries.is_empty() {
-                guard.remove(terminal_id);
-            }
+    if let Ok(mut guard) = active_direct_registry().lock()
+        && let Some(entries) = guard.get_mut(terminal_id)
+    {
+        entries.retain(|(entry_id, _)| *entry_id != id);
+        if entries.is_empty() {
+            guard.remove(terminal_id);
         }
     }
 }

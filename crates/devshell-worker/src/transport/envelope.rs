@@ -24,7 +24,9 @@ pub struct EnvelopeDecoder {
 }
 
 impl EnvelopeDecoder {
-    pub fn is_empty(&self) -> bool { self.buffer.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        self.buffer.is_empty()
+    }
 
     pub fn push(&mut self, data: &[u8]) -> Result<Vec<Envelope>, String> {
         self.buffer.extend_from_slice(data);
@@ -96,21 +98,26 @@ fn to_wire_packet(packet: &Packet) -> Result<wire::Packet, String> {
         Packet::Secure(packet) => wire::packet::Value::Secure(wire::SecurePacket {
             hops: packet.hops,
             body: Some(match &packet.body {
-                SecureBody::Init { session_id, sender_key, encapsulated_key, ciphertext } => {
-                    wire::secure_packet::Body::Init(wire::SecureInit {
-                        session_id: session_id.clone(),
-                        sender_key: sender_key.clone(),
-                        encapsulated_key: encapsulated_key.clone(),
-                        ciphertext: ciphertext.clone(),
-                    })
-                }
-                SecureBody::Record { session_id, sequence, ciphertext } => {
-                    wire::secure_packet::Body::Record(wire::SecureRecord {
-                        session_id: session_id.clone(),
-                        sequence: *sequence,
-                        ciphertext: ciphertext.clone(),
-                    })
-                }
+                SecureBody::Init {
+                    session_id,
+                    sender_key,
+                    encapsulated_key,
+                    ciphertext,
+                } => wire::secure_packet::Body::Init(wire::SecureInit {
+                    session_id: session_id.clone(),
+                    sender_key: sender_key.clone(),
+                    encapsulated_key: encapsulated_key.clone(),
+                    ciphertext: ciphertext.clone(),
+                }),
+                SecureBody::Record {
+                    session_id,
+                    sequence,
+                    ciphertext,
+                } => wire::secure_packet::Body::Record(wire::SecureRecord {
+                    session_id: session_id.clone(),
+                    sequence: *sequence,
+                    ciphertext: ciphertext.clone(),
+                }),
             }),
         }),
         Packet::Stream(StreamPacket::Data {
@@ -157,7 +164,10 @@ fn from_wire_packet(packet: wire::Packet) -> Result<Packet, String> {
                     ciphertext: record.ciphertext,
                 },
             };
-            Ok(Packet::Secure(SecurePacket { hops: value.hops, body }))
+            Ok(Packet::Secure(SecurePacket {
+                hops: value.hops,
+                body,
+            }))
         }
         wire::packet::Value::Json(value) => {
             let value = serde_json::from_slice(&value).map_err(|error| error.to_string())?;

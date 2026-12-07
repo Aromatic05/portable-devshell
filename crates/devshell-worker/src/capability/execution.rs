@@ -221,7 +221,11 @@ fn apply_json_driver_command(
             serde_json::Value::Null => {
                 env.insert(key.clone(), None);
             }
-            _ => return Err(format!("environment value for {key} is not a string or null")),
+            _ => {
+                return Err(format!(
+                    "environment value for {key} is not a string or null"
+                ));
+            }
         }
     }
     Ok(())

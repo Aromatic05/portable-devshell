@@ -14,8 +14,10 @@ use crate::transport::frame::{FrameDecoder, encode_frame};
 const OUTPUT_QUEUE_CAPACITY: usize = 64;
 const MAX_UNACKNOWLEDGED_WSS_FRAMES: usize = 64;
 
+type FrameReceiver = Receiver<Result<Vec<u8>, String>>;
+
 pub(super) struct ReverseBridge {
-    output: Mutex<Option<Receiver<Result<Vec<u8>, String>>>>,
+    output: Mutex<Option<FrameReceiver>>,
     pending: Mutex<VecDeque<Vec<u8>>>,
     wss_inflight: Mutex<VecDeque<(u64, Vec<u8>)>>,
     wss_session: Mutex<[u8; 16]>,
@@ -42,7 +44,8 @@ impl ReverseBridge {
     }
 
     pub(super) fn touch_activity(&self) {
-        self.last_activity_ms.store(now_epoch_ms(), Ordering::Relaxed);
+        self.last_activity_ms
+            .store(now_epoch_ms(), Ordering::Relaxed);
     }
 
     pub(super) fn quiet_for(&self, window: Duration) -> bool {
@@ -280,17 +283,17 @@ impl ReverseBridge {
         {
             let _ = writer.shutdown_both();
         }
-        if let Ok(mut output) = self.output.lock() {
-            if let Some(receiver) = output.take() {
-                // Output already read from the Worker bridge belongs to the
-                // completed call, even if the network transport disappeared.
-                // Drain the old bounded channel before dropping its receiver.
-                let buffered = drain_buffered_output(receiver);
-                if !buffered.is_empty()
-                    && let Ok(mut pending) = self.pending.lock()
-                {
-                    pending.extend(buffered);
-                }
+        if let Ok(mut output) = self.output.lock()
+            && let Some(receiver) = output.take()
+        {
+            // Output already read from the Worker bridge belongs to the
+            // completed call, even if the network transport disappeared.
+            // Drain the old bounded channel before dropping its receiver.
+            let buffered = drain_buffered_output(receiver);
+            if !buffered.is_empty()
+                && let Ok(mut pending) = self.pending.lock()
+            {
+                pending.extend(buffered);
             }
         }
     }
@@ -320,15 +323,18 @@ fn retire_acknowledged_frames(inflight: &mut VecDeque<(u64, Vec<u8>)>, seq: u64)
     }
 }
 
-fn drain_buffered_output(receiver: Receiver<Result<Vec<u8>, String>>) -> VecDeque<Vec<u8>> {
+fn drain_buffered_output(receiver: FrameReceiver) -> VecDeque<Vec<u8>> {
     let mut buffered = VecDeque::new();
-    loop {
-        match receiver.recv_timeout(Duration::from_millis(20)) {
-            Ok(Ok(frame)) => buffered.push_back(frame),
-            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => break,
-        }
+    while let Ok(Ok(frame)) = receiver.recv_timeout(Duration::from_millis(20)) {
+        buffered.push_back(frame);
     }
     buffered
+}
+
+impl Drop for ReverseBridge {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 #[cfg(test)]
@@ -357,11 +363,5 @@ mod tests {
             drain_buffered_output(recv).into_iter().collect::<Vec<_>>(),
             vec![vec![1, 2, 3], vec![4, 5]]
         );
-    }
-}
-
-impl Drop for ReverseBridge {
-    fn drop(&mut self) {
-        self.close();
     }
 }

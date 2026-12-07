@@ -8,8 +8,8 @@ mod websocket;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, mpsc};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -139,7 +139,8 @@ impl ReverseConnector {
                                 lifetime.as_millis()
                             ),
                         );
-                        let _ = state::write(&self.paths, "reconnecting", Some("wss"), Some(&error));
+                        let _ =
+                            state::write(&self.paths, "reconnecting", Some("wss"), Some(&error));
                         wss_failures = 0;
                         backoff = Duration::from_secs(1);
                         if !self.bridge.is_stopping() {
@@ -269,15 +270,16 @@ impl ReverseConnector {
                     );
                     let _ =
                         state::write(&self.paths, "reconnecting", Some(transport), Some(&error));
-                    if transport == "wss"
-                        && (!established
+                    if transport == "wss" {
+                        if !established
                             || attempt_started.elapsed() < Duration::from_secs(5)
                             || error.contains(websocket::HEARTBEAT_TIMEOUT_ERROR)
-                            || error == "reverse Ready timed out")
-                    {
-                        wss_failures = wss_failures.saturating_add(1);
-                    } else if transport == "wss" {
-                        wss_failures = 0;
+                            || error == "reverse Ready timed out"
+                        {
+                            wss_failures = wss_failures.saturating_add(1);
+                        } else {
+                            wss_failures = 0;
+                        }
                     } else if transport == "sse" {
                         wss_failures = 0;
                     }
@@ -539,11 +541,12 @@ mod tests {
                     !connector.is_finished(),
                     "connector exited after initialization failure"
                 );
-                if let Some(status) = state::read(&paths) {
-                    if status.generation > baseline && status.state == expected {
-                        assert_eq!(status.pid, std::process::id());
-                        return status;
-                    }
+                if let Some(status) = state::read(&paths)
+                    && status.generation > baseline
+                    && status.state == expected
+                {
+                    assert_eq!(status.pid, std::process::id());
+                    return status;
                 }
                 assert!(
                     Instant::now() < deadline,

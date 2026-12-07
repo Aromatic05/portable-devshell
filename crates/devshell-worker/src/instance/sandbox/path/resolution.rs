@@ -45,10 +45,6 @@ pub struct ResolvedMetadata {
     modified_at_millis: Option<u128>,
     #[cfg(unix)]
     mode: u32,
-    #[cfg(unix)]
-    device: u64,
-    #[cfg(unix)]
-    inode: u64,
 }
 
 impl ResolvedMetadata {
@@ -81,11 +77,6 @@ impl ResolvedMetadata {
         self.modified_at_millis
     }
 
-    #[cfg(unix)]
-    pub fn device_and_inode(&self) -> (u64, u64) {
-        (self.device, self.inode)
-    }
-
     fn from_std(metadata: Metadata) -> Self {
         let file_type = metadata.file_type();
         let (modified_at_seconds, modified_at_millis) = system_time_values(metadata.modified());
@@ -98,10 +89,6 @@ impl ResolvedMetadata {
             modified_at_millis,
             #[cfg(unix)]
             mode: metadata.mode(),
-            #[cfg(unix)]
-            device: metadata.dev(),
-            #[cfg(unix)]
-            inode: metadata.ino(),
         }
     }
 
@@ -118,10 +105,6 @@ impl ResolvedMetadata {
             modified_at_millis,
             #[cfg(unix)]
             mode: metadata.mode(),
-            #[cfg(unix)]
-            device: metadata.dev(),
-            #[cfg(unix)]
-            inode: metadata.ino(),
         }
     }
 }

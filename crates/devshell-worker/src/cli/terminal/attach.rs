@@ -1,7 +1,7 @@
 //! Attach does not own the child. Closing this client only closes its stream.
-use std::io::{self, IsTerminal, Write};
 #[cfg(windows)]
 use std::io::Read;
+use std::io::{self, IsTerminal, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -348,7 +348,10 @@ pub(super) fn run(
                             break;
                         }
                         Ok(n) => {
-                            if input_tx.send(InputEvent::Bytes(buffer[..n].to_vec())).is_err() {
+                            if input_tx
+                                .send(InputEvent::Bytes(buffer[..n].to_vec()))
+                                .is_err()
+                            {
                                 break;
                             }
                         }
@@ -377,7 +380,9 @@ pub(super) fn run(
                 let input_event = poll_terminal_input();
                 #[cfg(windows)]
                 let input_event = input_rx.try_recv().ok();
-                let Some(input_event) = input_event else { break };
+                let Some(input_event) = input_event else {
+                    break;
+                };
                 match input_event {
                     InputEvent::Bytes(bytes) => {
                         let active = sub.as_ref().expect("active subscription");
@@ -742,7 +747,10 @@ mod tests {
         assert_eq!(control.action, LoopAction::Continue);
         assert_eq!(control.status, None);
         assert!(!control.observe_blocked);
-        assert_eq!(parser.poll_timeout(now + CHORD_TIMEOUT), LoopAction::Continue);
+        assert_eq!(
+            parser.poll_timeout(now + CHORD_TIMEOUT),
+            LoopAction::Continue
+        );
 
         let observe = parser.feed(b"ls -la\r", false, now);
         assert!(observe.forward.is_empty());

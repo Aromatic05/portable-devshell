@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use std::thread;
 
 use crate::instance::InstanceName;
-use crate::transport::endpoint::channel::{LocalIpcStream, EndpointPaths};
+use crate::transport::endpoint::channel::{EndpointPaths, LocalIpcStream};
 
 pub mod endpoint;
 pub mod envelope;

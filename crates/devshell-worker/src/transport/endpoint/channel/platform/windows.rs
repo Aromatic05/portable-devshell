@@ -14,8 +14,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY,
-    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, INVALID_HANDLE_VALUE,
+    ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    ERROR_PIPE_NOT_CONNECTED, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
 use windows_sys::Win32::System::Pipes::{
@@ -110,7 +110,12 @@ impl LocalIpcStream {
         let deadline = Instant::now() + timeout;
         loop {
             match OpenOptions::new().read(true).write(true).open(path) {
-                Ok(inner) => return Ok(Self { inner, read_timeout_ms: AtomicU64::new(0) }),
+                Ok(inner) => {
+                    return Ok(Self {
+                        inner,
+                        read_timeout_ms: AtomicU64::new(0),
+                    });
+                }
                 Err(error)
                     if matches!(
                         error.raw_os_error(),
@@ -138,7 +143,10 @@ impl LocalIpcStream {
     }
 
     pub fn set_request_timeout(&self, timeout: Duration) -> IoResult<()> {
-        self.read_timeout_ms.store(timeout.as_millis().clamp(1, u64::MAX as u128) as u64, Ordering::Relaxed);
+        self.read_timeout_ms.store(
+            timeout.as_millis().clamp(1, u64::MAX as u128) as u64,
+            Ordering::Relaxed,
+        );
         Ok(())
     }
 
@@ -182,8 +190,6 @@ impl LocalIpcStream {
     pub fn shutdown_both(&self) -> IoResult<()> {
         Ok(())
     }
-
-
 }
 
 impl Read for LocalIpcStream {

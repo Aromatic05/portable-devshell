@@ -11,7 +11,8 @@ pub const FRAME_MAX_DATA_SIZE: usize = 64 * 1024;
 pub const FRAME_MAX_METADATA_SIZE: usize = 64 * 1024;
 pub const FRAME_MAX_SERVICE_SIZE: usize = 256;
 pub const FRAME_MAX_ERROR_SIZE: usize = 64 * 1024;
-const FRAME_MAX_BODY_SIZE: usize = FRAME_HEADER_SIZE + OPEN_FIXED_SIZE + FRAME_MAX_SERVICE_SIZE + FRAME_MAX_METADATA_SIZE;
+const FRAME_MAX_BODY_SIZE: usize =
+    FRAME_HEADER_SIZE + OPEN_FIXED_SIZE + FRAME_MAX_SERVICE_SIZE + FRAME_MAX_METADATA_SIZE;
 
 pub const RESET_UNSUPPORTED_SERVICE: u16 = 1;
 #[cfg(test)]
@@ -92,7 +93,9 @@ impl FrameDecoder {
             }
             let body_len = read_u32(&self.buffer, self.start)? as usize;
             if body_len > FRAME_MAX_BODY_SIZE {
-                return Err(format!("Frame payload exceeds {FRAME_MAX_BODY_SIZE} bytes."));
+                return Err(format!(
+                    "Frame payload exceeds {FRAME_MAX_BODY_SIZE} bytes."
+                ));
             }
             let packet_len = PACKET_HEADER_SIZE
                 .checked_add(body_len)
@@ -184,7 +187,9 @@ pub fn encode_frame(frame: &Frame) -> Result<Vec<u8>, String> {
             }
             let message = message.as_bytes();
             if message.len() > FRAME_MAX_ERROR_SIZE {
-                return Err(format!("RESET message exceeds {FRAME_MAX_ERROR_SIZE} bytes."));
+                return Err(format!(
+                    "RESET message exceeds {FRAME_MAX_ERROR_SIZE} bytes."
+                ));
             }
             let mut payload = Vec::with_capacity(RESET_CODE_SIZE + message.len());
             payload.extend_from_slice(&code.to_be_bytes());
@@ -197,7 +202,9 @@ pub fn encode_frame(frame: &Frame) -> Result<Vec<u8>, String> {
         .checked_add(payload.len())
         .ok_or_else(|| "Frame body length overflow.".to_string())?;
     if body_len > FRAME_MAX_BODY_SIZE {
-        return Err(format!("Frame payload exceeds {FRAME_MAX_BODY_SIZE} bytes."));
+        return Err(format!(
+            "Frame payload exceeds {FRAME_MAX_BODY_SIZE} bytes."
+        ));
     }
     let body_len_u32 =
         u32::try_from(body_len).map_err(|_| "Frame body exceeds u32 length.".to_string())?;
@@ -216,7 +223,9 @@ pub fn decode_frame(packet: &[u8]) -> Result<Frame, String> {
     }
     let body_len = read_u32(packet, 0)? as usize;
     if body_len > FRAME_MAX_BODY_SIZE {
-        return Err(format!("Frame payload exceeds {FRAME_MAX_BODY_SIZE} bytes."));
+        return Err(format!(
+            "Frame payload exceeds {FRAME_MAX_BODY_SIZE} bytes."
+        ));
     }
     if packet.len() != PACKET_HEADER_SIZE + body_len {
         return Err("Frame packet length does not match payload length.".to_string());
@@ -276,7 +285,9 @@ pub fn decode_frame(packet: &[u8]) -> Result<Frame, String> {
             }
             let message_bytes = &payload[RESET_CODE_SIZE..];
             if message_bytes.len() > FRAME_MAX_ERROR_SIZE {
-                return Err(format!("RESET message exceeds {FRAME_MAX_ERROR_SIZE} bytes."));
+                return Err(format!(
+                    "RESET message exceeds {FRAME_MAX_ERROR_SIZE} bytes."
+                ));
             }
             let message = String::from_utf8(message_bytes.to_vec())
                 .map_err(|_| "RESET message must be valid UTF-8.".to_string())?;
@@ -424,8 +435,7 @@ mod tests {
             .is_err()
         );
 
-        let mut payload =
-            Vec::with_capacity(OPEN_FIXED_SIZE + 1 + FRAME_MAX_METADATA_SIZE + 1);
+        let mut payload = Vec::with_capacity(OPEN_FIXED_SIZE + 1 + FRAME_MAX_METADATA_SIZE + 1);
         payload.extend_from_slice(&8u32.to_be_bytes());
         payload.extend_from_slice(&1u16.to_be_bytes());
         payload.push(b'x');

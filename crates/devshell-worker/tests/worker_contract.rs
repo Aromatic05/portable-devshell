@@ -1,19 +1,19 @@
-mod support;
 #[path = "support/endpoint.rs"]
 mod endpoint;
+mod support;
 
 use std::fs;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 
+use endpoint::{TransportEndpointReader, TransportEndpointWriter};
 use serde_json::Value;
 use support::TestEnv;
-use endpoint::{TransportEndpointReader, TransportEndpointWriter};
 
 #[test]
 fn start_is_workspace_neutral_and_keeps_config_minimal() {
@@ -384,10 +384,16 @@ fn handshake_tools_and_bash_run_flow_work_over_framed_rpc() {
         bash_schema["inputSchema"]["properties"]["waitMs"]["maximum"],
         3_600_000
     );
-    assert!(bash_schema["inputSchema"]["properties"].get("pty").is_some());
+    assert!(
+        bash_schema["inputSchema"]["properties"]
+            .get("pty")
+            .is_some()
+    );
     for removed in ["timeoutMs", "maxCaptureBytes", "stdin", "keepStdin", "tty"] {
         assert!(
-            bash_schema["inputSchema"]["properties"].get(removed).is_none(),
+            bash_schema["inputSchema"]["properties"]
+                .get(removed)
+                .is_none(),
             "bash_run should not expose {removed}"
         );
     }
@@ -402,35 +408,103 @@ fn handshake_tools_and_bash_run_flow_work_over_framed_rpc() {
         1
     );
     assert!(catalog.iter().all(|tool| tool["name"] != "task_read"));
-    let task_input = catalog.iter().find(|tool| tool["name"] == "task_input").unwrap();
-    assert_eq!(task_input["inputSchema"]["required"], serde_json::json!(["task"]));
+    let task_input = catalog
+        .iter()
+        .find(|tool| tool["name"] == "task_input")
+        .unwrap();
+    assert_eq!(
+        task_input["inputSchema"]["required"],
+        serde_json::json!(["task"])
+    );
     for field in ["task", "input", "literal", "cursor", "waitMs", "untilExit"] {
-        assert!(task_input["inputSchema"]["properties"].get(field).is_some(), "task_input missing {field}");
+        assert!(
+            task_input["inputSchema"]["properties"].get(field).is_some(),
+            "task_input missing {field}"
+        );
     }
     assert_eq!(
         task_input["inputSchema"]["properties"]["input"]["items"]["type"],
         "string"
     );
     assert!(task_input["inputSchema"]["properties"].get("eof").is_none());
-    for field in ["task", "cursor", "waitReason", "stdout", "stderr", "untilExit"] {
-        assert!(task_input["outputSchema"]["properties"].get(field).is_some(), "task_input output missing {field}");
+    for field in [
+        "task",
+        "cursor",
+        "waitReason",
+        "stdout",
+        "stderr",
+        "untilExit",
+    ] {
+        assert!(
+            task_input["outputSchema"]["properties"]
+                .get(field)
+                .is_some(),
+            "task_input output missing {field}"
+        );
     }
-    let task_inspect = catalog.iter().find(|tool| tool["name"] == "task_inspect").unwrap();
-    assert_eq!(task_inspect["inputSchema"]["required"], serde_json::json!(["task"]));
-    assert!(task_inspect["inputSchema"]["properties"].get("terminal").is_none());
-    for field in ["task", "state", "humanControl", "seq", "rows", "cols", "cursorRow", "cursorCol", "alternateScreen", "text"] {
-        assert!(task_inspect["outputSchema"]["properties"].get(field).is_some(), "task_inspect output missing {field}");
+    let task_inspect = catalog
+        .iter()
+        .find(|tool| tool["name"] == "task_inspect")
+        .unwrap();
+    assert_eq!(
+        task_inspect["inputSchema"]["required"],
+        serde_json::json!(["task"])
+    );
+    assert!(
+        task_inspect["inputSchema"]["properties"]
+            .get("terminal")
+            .is_none()
+    );
+    for field in [
+        "task",
+        "state",
+        "humanControl",
+        "seq",
+        "rows",
+        "cols",
+        "cursorRow",
+        "cursorCol",
+        "alternateScreen",
+        "text",
+    ] {
+        assert!(
+            task_inspect["outputSchema"]["properties"]
+                .get(field)
+                .is_some(),
+            "task_inspect output missing {field}"
+        );
     }
     for omitted in ["formatted", "restore"] {
-        assert!(task_inspect["outputSchema"]["properties"].get(omitted).is_none(), "task_inspect should omit {omitted}");
+        assert!(
+            task_inspect["outputSchema"]["properties"]
+                .get(omitted)
+                .is_none(),
+            "task_inspect should omit {omitted}"
+        );
     }
-    let task_manage = catalog.iter().find(|tool| tool["name"] == "task_manage").unwrap();
-    assert_eq!(task_manage["inputSchema"]["required"], serde_json::json!(["command"]));
+    let task_manage = catalog
+        .iter()
+        .find(|tool| tool["name"] == "task_manage")
+        .unwrap();
+    assert_eq!(
+        task_manage["inputSchema"]["required"],
+        serde_json::json!(["command"])
+    );
     for field in ["command", "task", "name", "cwd"] {
-        assert!(task_manage["inputSchema"]["properties"].get(field).is_some(), "task_manage missing {field}");
+        assert!(
+            task_manage["inputSchema"]["properties"]
+                .get(field)
+                .is_some(),
+            "task_manage missing {field}"
+        );
     }
     for omitted in ["shell", "cols", "rows"] {
-        assert!(task_manage["inputSchema"]["properties"].get(omitted).is_none(), "task_manage should omit {omitted}");
+        assert!(
+            task_manage["inputSchema"]["properties"]
+                .get(omitted)
+                .is_none(),
+            "task_manage should omit {omitted}"
+        );
     }
     let file_edit_schema = catalog
         .iter()
@@ -501,13 +575,26 @@ fn handshake_tools_and_bash_run_flow_work_over_framed_rpc() {
         assert!(catalog.iter().all(|tool| tool["name"] != retired));
     }
 
-    let bash_run = catalog.iter().find(|tool| tool["name"] == "bash_run").unwrap();
+    let bash_run = catalog
+        .iter()
+        .find(|tool| tool["name"] == "bash_run")
+        .unwrap();
     let description = bash_run["description"].as_str().unwrap();
     for field in ["task_input", "waitMs", "file_read"] {
         assert!(description.contains(field));
     }
-    assert_eq!(bash_run["_meta"]["devshell"]["mcp"]["title"], "Run shell command");
-    for retired in ["tmux_run", "tmux_read", "tmux_input", "tmux_manage", "tmux_inspect", "task_read"] {
+    assert_eq!(
+        bash_run["_meta"]["devshell"]["mcp"]["title"],
+        "Run shell command"
+    );
+    for retired in [
+        "tmux_run",
+        "tmux_read",
+        "tmux_input",
+        "tmux_manage",
+        "tmux_inspect",
+        "task_read",
+    ] {
         assert!(catalog.iter().all(|tool| tool["name"] != retired));
     }
 
@@ -573,8 +660,11 @@ fn file_glob_serialized_page_budget_preserves_every_continuation_entry() {
         )
         .unwrap();
     }
-    env.command().current_dir(env.workspace())
-        .args(["start", "--instance", instance]).assert().success();
+    env.command()
+        .current_dir(env.workspace())
+        .args(["start", "--instance", instance])
+        .assert()
+        .success();
 
     let mut cursor: Option<String> = None;
     let mut received = std::collections::BTreeSet::new();
@@ -586,24 +676,38 @@ fn file_glob_serialized_page_budget_preserves_every_continuation_entry() {
             Some(next) => serde_json::json!({"cursor": next}),
             None => serde_json::json!({"patterns": ["budget-glob/*.txt"]}),
         };
-        let result = env.rpc(instance, "tool", &serde_json::json!({
-            "protocol": "rpc", "type": "request",
-            "id": format!("glob-{pages}"), "method": "file_glob",
-            "message": { "input": input, "context": { "workspace": env.workspace() } }
-        }));
+        let result = env.rpc(
+            instance,
+            "tool",
+            &serde_json::json!({
+                "protocol": "rpc", "type": "request",
+                "id": format!("glob-{pages}"), "method": "file_glob",
+                "message": { "input": input, "context": { "workspace": env.workspace() } }
+            }),
+        );
         assert_eq!(result["type"], "reply", "{result}");
         let output = &result["message"];
-        assert!(serde_json::to_vec(output).unwrap().len() <= 6 * 1024,
-            "file_glob pagination exceeded the default MCP model budget");
+        assert!(
+            serde_json::to_vec(output).unwrap().len() <= 6 * 1024,
+            "file_glob pagination exceeded the default MCP model budget"
+        );
         for entry in output["entries"].as_array().unwrap() {
-            assert!(received.insert(entry["path"].as_str().unwrap().to_owned()),
-                "duplicate path over continued file_glob pages");
+            assert!(
+                received.insert(entry["path"].as_str().unwrap().to_owned()),
+                "duplicate path over continued file_glob pages"
+            );
         }
         cursor = output["nextCursor"].as_str().map(str::to_owned);
-        if cursor.is_none() { break; }
+        if cursor.is_none() {
+            break;
+        }
     }
     assert!(pages > 1, "large directory must produce more than one page");
-    assert_eq!(received.len(), 120, "no file entries can be lost between pages");
+    assert_eq!(
+        received.len(),
+        120,
+        "no file entries can be lost between pages"
+    );
     env.json_command(&["stop", "--instance", instance]);
 }
 
@@ -741,7 +845,6 @@ fn handshake_rejects_unsupported_protocol_versions() {
     env.json_command(&["stop", "--instance", instance]);
 }
 
-
 #[cfg(unix)]
 #[test]
 fn workspace_temporary_storage_migrates_to_managed_scratch_and_recovers_after_workspace_loss() {
@@ -759,16 +862,16 @@ fn workspace_temporary_storage_migrates_to_managed_scratch_and_recovers_after_wo
 
     let prepare = |id: &str| {
         env.rpc(
-        instance,
-        "core",
-        &serde_json::json!({
-            "protocol": "rpc",
-            "type": "request",
-            "id": id,
-            "method": "workspace.prepare",
-            "message": { "workspace": env.protocol_workspace() }
-        }),
-    )
+            instance,
+            "core",
+            &serde_json::json!({
+                "protocol": "rpc",
+                "type": "request",
+                "id": id,
+                "method": "workspace.prepare",
+                "message": { "workspace": env.protocol_workspace() }
+            }),
+        )
     };
 
     let first = prepare("workspace-prepare-1");
@@ -898,7 +1001,11 @@ fn bash_run_returns_success_for_timeout_and_capture_truncation() {
     assert_eq!(wait_expired["message"]["termination"], "running");
     assert_eq!(wait_expired["message"]["waitReason"], "timeout");
     assert!(wait_expired["message"].get("exitCode").is_none());
-    assert!(wait_expired["message"]["cursor"].as_str().is_some_and(|c| c.starts_with("tc3_")));
+    assert!(
+        wait_expired["message"]["cursor"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("tc3_"))
+    );
     let running_id = wait_expired["message"]["task"]["id"].as_str().unwrap();
     let closed = env.rpc(
         instance,
@@ -988,7 +1095,10 @@ fn bash_run_returns_success_for_timeout_and_capture_truncation() {
         }),
     );
     assert_eq!(exact_output["type"], "reply", "{exact_output}");
-    assert_eq!(exact_output["message"]["stdoutBytes"], 128, "{exact_output}");
+    assert_eq!(
+        exact_output["message"]["stdoutBytes"], 128,
+        "{exact_output}"
+    );
     assert_eq!(
         exact_output["message"]["stdoutTruncated"], false,
         "{exact_output}"
@@ -1029,8 +1139,7 @@ fn bash_run_returns_success_for_timeout_and_capture_truncation() {
     #[cfg(unix)]
     let medium_command = "awk 'BEGIN { for (i = 1; i <= 800; i++) print \"line-\" i }'";
     #[cfg(windows)]
-    let medium_command =
-        "1..800 | ForEach-Object { [Console]::Out.WriteLine(('line-{0}' -f $_)) }";
+    let medium_command = "1..800 | ForEach-Object { [Console]::Out.WriteLine(('line-{0}' -f $_)) }";
     let medium = env.rpc(
         instance,
         "tool",
@@ -1048,7 +1157,9 @@ fn bash_run_returns_success_for_timeout_and_capture_truncation() {
         .as_str()
         .expect("model-sized stdout should have a recovery artifact");
     let medium_recovered = env.rpc(
-        instance, "tool", &serde_json::json!({
+        instance,
+        "tool",
+        &serde_json::json!({
             "protocol": "rpc", "type": "request", "id": "6-medium-read",
             "method": "file_read",
             "message": { "input": { "files": [{
@@ -1058,7 +1169,10 @@ fn bash_run_returns_success_for_timeout_and_capture_truncation() {
         }),
     );
     assert_eq!(medium_recovered["type"], "reply", "{medium_recovered}");
-    assert_eq!(medium_recovered["message"]["files"][0]["content"], "300:line-300");
+    assert_eq!(
+        medium_recovered["message"]["files"][0]["content"],
+        "300:line-300"
+    );
 
     #[cfg(unix)]
     let recovery_command = "awk 'BEGIN { for (i = 1; i <= 4000; i++) printf \"line-%04d\\n\", i }'";
@@ -1527,39 +1641,73 @@ fn stateless_tools_still_enforce_workspace_security() {
         .success();
 
     for (method, input) in [
-        ("bash_run", serde_json::json!({
-            "command": "pwd", "cwd": env.home()
-        })),
-        ("file_read", serde_json::json!({
-            "files": [{"path": outside, "view": "content"}]
-        })),
-        ("file_edit", serde_json::json!({
-            "changes": format!("*** Begin Edit\n*** Patch File: {}\n@@\n-original\n+changed\n*** End Edit", outside.display())
-        })),
+        (
+            "bash_run",
+            serde_json::json!({
+                "command": "pwd", "cwd": env.home()
+            }),
+        ),
+        (
+            "file_read",
+            serde_json::json!({
+                "files": [{"path": outside, "view": "content"}]
+            }),
+        ),
+        (
+            "file_edit",
+            serde_json::json!({
+                "changes": format!("*** Begin Edit\n*** Patch File: {}\n@@\n-original\n+changed\n*** End Edit", outside.display())
+            }),
+        ),
         ("file_glob", serde_json::json!({"patterns": [outside]})),
-        ("file_grep", serde_json::json!({"paths": [outside], "pattern": "original"})),
-        ("bash_run", serde_json::json!({"command": "pwd", "cwd": env.home(), "waitMs": 0})),
+        (
+            "file_grep",
+            serde_json::json!({"paths": [outside], "pattern": "original"}),
+        ),
+        (
+            "bash_run",
+            serde_json::json!({"command": "pwd", "cwd": env.home(), "waitMs": 0}),
+        ),
         ("task_input", serde_json::json!({"task": "denied"})),
-        ("task_input", serde_json::json!({"task": "denied", "input": "x"})),
+        (
+            "task_input",
+            serde_json::json!({"task": "denied", "input": "x"}),
+        ),
         ("task_inspect", serde_json::json!({"task": "denied"})),
         ("task_manage", serde_json::json!({"command": "list"})),
-        ("task_manage", serde_json::json!({"command": "create", "cwd": env.home()})),
-        ("bash_run", serde_json::json!({"command": "pwd", "cwd": env.home(), "pty": true})),
-        ("task_manage", serde_json::json!({"command": "close", "task": "denied"})),
+        (
+            "task_manage",
+            serde_json::json!({"command": "create", "cwd": env.home()}),
+        ),
+        (
+            "bash_run",
+            serde_json::json!({"command": "pwd", "cwd": env.home(), "pty": true}),
+        ),
+        (
+            "task_manage",
+            serde_json::json!({"command": "close", "task": "denied"}),
+        ),
     ] {
-        let denied = env.rpc(instance, "tool", &serde_json::json!({
-            "protocol": "rpc",
-            "type": "request",
-            "id": method,
-            "method": method,
-            "message": { "input": input, "context": {
-                "ctxId": "57a7e1e5-5000-8000-8000-000000000000",
-                "contextMode": "stateless",
-                "source": "mcp"
-            } }
-        }));
+        let denied = env.rpc(
+            instance,
+            "tool",
+            &serde_json::json!({
+                "protocol": "rpc",
+                "type": "request",
+                "id": method,
+                "method": method,
+                "message": { "input": input, "context": {
+                    "ctxId": "57a7e1e5-5000-8000-8000-000000000000",
+                    "contextMode": "stateless",
+                    "source": "mcp"
+                } }
+            }),
+        );
         assert_eq!(denied["type"], "error", "{method}: {denied}");
-        assert_eq!(denied["error"]["code"], "security.denied", "{method}: {denied}");
+        assert_eq!(
+            denied["error"]["code"], "security.denied",
+            "{method}: {denied}"
+        );
     }
     assert_eq!(fs::read_to_string(outside).unwrap(), "original\n");
     env.json_command(&["stop", "--instance", instance]);
@@ -1857,7 +2005,10 @@ fn gc_skips_invalid_markers_and_responsive_instances() {
     assert_eq!(applied["cleaned_runtime_instances"][0], stopped);
     assert!(env.instance_root(stopped).join("config.toml").exists());
     assert_eq!(fs::read_to_string(&historical_log).unwrap(), "old log\n");
-    assert_eq!(fs::read_to_string(&historical_artifact).unwrap(), "old artifact\n");
+    assert_eq!(
+        fs::read_to_string(&historical_artifact).unwrap(),
+        "old artifact\n"
+    );
     assert!(control_history.exists());
 
     env.json_command(&["stop", "--instance", running]);
@@ -1956,33 +2107,33 @@ fn long_tool_call_does_not_block_control_requests_on_the_same_rpc_connection() {
 
     stdin
         .send(
-        "tool",
-        &serde_json::json!({
-            "protocol": "rpc",
-            "type": "request",
-            "id": "long-tool",
-            "method": "bash_run",
-            "message": {
-                "input": {
-                    "command": long_command,
-                    "waitMs": 5000
-                },
-                "context": { "workspace": env.workspace() }
-            }
-        }),
-    )
+            "tool",
+            &serde_json::json!({
+                "protocol": "rpc",
+                "type": "request",
+                "id": "long-tool",
+                "method": "bash_run",
+                "message": {
+                    "input": {
+                        "command": long_command,
+                        "waitMs": 5000
+                    },
+                    "context": { "workspace": env.workspace() }
+                }
+            }),
+        )
         .unwrap();
     stdin
         .send(
-        "core",
-        &serde_json::json!({
-            "protocol": "rpc",
-            "type": "request",
-            "id": "ping-during-tool",
-            "method": "worker.ping",
-            "message": {}
-        }),
-    )
+            "core",
+            &serde_json::json!({
+                "protocol": "rpc",
+                "type": "request",
+                "id": "ping-during-tool",
+                "method": "worker.ping",
+                "message": {}
+            }),
+        )
         .unwrap();
 
     let responses = read_rpc_responses(&mut stdout, &["ping-during-tool", "long-tool"]);
@@ -2032,15 +2183,15 @@ fn persistent_rpc_bridge_forwards_terminal_notifications() {
 
     stdin
         .send(
-        "terminal",
-        &serde_json::json!({
-            "protocol": "rpc",
-            "type": "request",
-            "id": "terminal-open",
-            "method": "terminal.open",
-            "message": { "cols": 80, "rows": 24, "workspace": env.workspace() }
-        }),
-    )
+            "terminal",
+            &serde_json::json!({
+                "protocol": "rpc",
+                "type": "request",
+                "id": "terminal-open",
+                "method": "terminal.open",
+                "message": { "cols": 80, "rows": 24, "workspace": env.workspace() }
+            }),
+        )
         .unwrap();
     let opened = receive_response(&received, "terminal-open");
     assert_eq!(opened["type"], "reply", "{opened}");
@@ -2054,21 +2205,21 @@ fn persistent_rpc_bridge_forwards_terminal_notifications() {
     let command = "powershell.exe -NoLogo -NoProfile -NonInteractive -Command \"[Console]::WriteLine('forward-notification-ready')\"\\r";
     stdin
         .send(
-        "terminal",
-        &serde_json::json!({
-            "protocol": "rpc",
-            "type": "request",
-            "id": "terminal-write",
-            "method": "terminal.write",
-            "message": {
-                "clientSeq": 1,
-                "generation": generation,
-                "terminalId": terminal_id,
-                "version": version,
-                "data": BASE64.encode(command.as_bytes())
-            }
-        }),
-    )
+            "terminal",
+            &serde_json::json!({
+                "protocol": "rpc",
+                "type": "request",
+                "id": "terminal-write",
+                "method": "terminal.write",
+                "message": {
+                    "clientSeq": 1,
+                    "generation": generation,
+                    "terminalId": terminal_id,
+                    "version": version,
+                    "data": BASE64.encode(command.as_bytes())
+                }
+            }),
+        )
         .unwrap();
 
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2099,21 +2250,21 @@ fn persistent_rpc_bridge_forwards_terminal_notifications() {
                     let client_seq = 2 + cursor_queries_answered as u64;
                     stdin
                         .send(
-                        "terminal",
-                        &serde_json::json!({
-                            "protocol": "rpc",
-                            "type": "request",
-                            "id": format!("terminal-cursor-response-{client_seq}"),
-                            "method": "terminal.write",
-                            "message": {
-                                "clientSeq": client_seq,
-                                "generation": generation,
-                                "terminalId": terminal_id,
-                                "version": version,
-                                "data": BASE64.encode(b"\x1b[1;1R")
-                            }
-                        }),
-                    )
+                            "terminal",
+                            &serde_json::json!({
+                                "protocol": "rpc",
+                                "type": "request",
+                                "id": format!("terminal-cursor-response-{client_seq}"),
+                                "method": "terminal.write",
+                                "message": {
+                                    "clientSeq": client_seq,
+                                    "generation": generation,
+                                    "terminalId": terminal_id,
+                                    "version": version,
+                                    "data": BASE64.encode(b"\x1b[1;1R")
+                                }
+                            }),
+                        )
                         .unwrap();
                     cursor_queries_answered += 1;
                 }
@@ -2173,43 +2324,43 @@ fn tool_call_cancel_terminates_a_running_bash_process_group() {
 
     stdin
         .send(
-        "tool",
-        &serde_json::json!({
-            "protocol": "rpc",
-            "type": "request",
-            "id": "cancel-me",
-            "method": "bash_run",
-            "message": {
-                "input": {
-                    "command": cancel_command,
-                    "waitMs": 10000
-                },
-                "context": {
-                    "ctxId": "ctx-cancel",
-                    "requestId": "mcp-cancel-me",
-                    "source": "mcp",
-                    "workspace": env.workspace()
+            "tool",
+            &serde_json::json!({
+                "protocol": "rpc",
+                "type": "request",
+                "id": "cancel-me",
+                "method": "bash_run",
+                "message": {
+                    "input": {
+                        "command": cancel_command,
+                        "waitMs": 10000
+                    },
+                    "context": {
+                        "ctxId": "ctx-cancel",
+                        "requestId": "mcp-cancel-me",
+                        "source": "mcp",
+                        "workspace": env.workspace()
+                    }
                 }
-            }
-        }),
-    )
+            }),
+        )
         .unwrap();
     wait_until_path_exists(&started_marker);
     stdin
         .send(
-        "tool",
-        &serde_json::json!({
-            "protocol": "rpc",
-            "type": "request",
-            "id": "cancel-control",
-            "method": "tool.call.cancel",
-            "message": {
-                "rpcRequestId": "cancel-me",
-                "ctxId": "ctx-cancel",
-                "reason": "client timeout"
-            }
-        }),
-    )
+            "tool",
+            &serde_json::json!({
+                "protocol": "rpc",
+                "type": "request",
+                "id": "cancel-control",
+                "method": "tool.call.cancel",
+                "message": {
+                    "rpcRequestId": "cancel-me",
+                    "ctxId": "ctx-cancel",
+                    "reason": "client timeout"
+                }
+            }),
+        )
         .unwrap();
 
     let responses = read_rpc_responses(&mut stdout, &["cancel-control", "cancel-me"]);
@@ -2544,9 +2695,7 @@ fn receive_response(receiver: &mpsc::Receiver<Value>, id: &str) -> Value {
         let frame = receiver
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .expect("RPC response timeout");
-        if matches!(frame["type"].as_str(), Some("reply" | "error"))
-            && frame["id"] == id
-        {
+        if matches!(frame["type"].as_str(), Some("reply" | "error")) && frame["id"] == id {
             return frame;
         }
     }

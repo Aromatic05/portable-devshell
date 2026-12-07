@@ -107,7 +107,8 @@ pub fn ssh_read() -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
         let input: SecretSshReadInput = parse_params(request)?;
         let max_bytes = validate_max_bytes(input.max_bytes).map_err(RpcError::from)?;
-        let transport = SshTransportMode::parse(input.transport.as_deref()).map_err(RpcError::from)?;
+        let transport =
+            SshTransportMode::parse(input.transport.as_deref()).map_err(RpcError::from)?;
         let (mut bytes, used_transport) =
             ssh_read_secret(&input.host, &input.remote_path, max_bytes, transport)
                 .map_err(RpcError::from)?;
@@ -126,7 +127,8 @@ pub fn ssh_write() -> Arc<dyn ControlHandler> {
     control_handler(move |request| {
         let input: SecretSshWriteInput = parse_params(request)?;
         let mode = validate_file_mode(input.mode).map_err(RpcError::from)?;
-        let transport = SshTransportMode::parse(input.transport.as_deref()).map_err(RpcError::from)?;
+        let transport =
+            SshTransportMode::parse(input.transport.as_deref()).map_err(RpcError::from)?;
         let mut bytes = STANDARD.decode(&input.bytes_base64).map_err(|err| {
             RpcError::from(ToolError::new(
                 "secret.invalidEncoding",

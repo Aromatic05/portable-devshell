@@ -21,7 +21,14 @@ pub(super) fn rpc(
     method: &str,
     value: Value,
 ) -> Result<Value, ToolError> {
-    client.call_rpc(method, value, RPC_TIMEOUT).map_err(|failure| ToolError { code: failure.code, message: failure.message, retryable: failure.retryable, details: failure.details })
+    client
+        .call_rpc(method, value, RPC_TIMEOUT)
+        .map_err(|failure| ToolError {
+            code: failure.code,
+            message: failure.message,
+            retryable: failure.retryable,
+            details: failure.details,
+        })
 }
 
 fn retained_rpc(
@@ -29,9 +36,14 @@ fn retained_rpc(
     method: &str,
     value: Value,
 ) -> Result<(Value, LocalIpcStream), ToolError> {
-    client.call_retained_rpc(method, value, RPC_TIMEOUT).map_err(|failure| ToolError {
-        code: failure.code, message: failure.message, retryable: failure.retryable, details: failure.details
-    })
+    client
+        .call_retained_rpc(method, value, RPC_TIMEOUT)
+        .map_err(|failure| ToolError {
+            code: failure.code,
+            message: failure.message,
+            retryable: failure.retryable,
+            details: failure.details,
+        })
 }
 
 pub(super) fn connect(instance: &InstanceName) -> Result<ProcessHostClient, ToolError> {
@@ -91,7 +103,11 @@ pub(super) fn pin_wait(
     call: &ToolCall,
     id: &str,
 ) -> Result<(), ToolError> {
-    rpc(client, "process.v1.pinWait", json!({"id": id, "owner": call.operation_id}))?;
+    rpc(
+        client,
+        "process.v1.pinWait",
+        json!({"id": id, "owner": call.operation_id}),
+    )?;
     Ok(())
 }
 
@@ -174,26 +190,43 @@ pub(super) fn terminate(
     let result = (|| {
         check_cancelled()?;
         if rpc(client, "process.v1.kill", json!({"id": id}))?["accepted"] != true {
-            return Err(ToolError::new("process.killFailed", "Process Host did not accept termination"));
+            return Err(ToolError::new(
+                "process.killFailed",
+                "Process Host did not accept termination",
+            ));
         }
         accepted = true;
         let deadline = Instant::now() + TERMINATION_WAIT;
-        while (descriptor.is_null() || descriptor["state"] == "running") && check_cancelled().is_ok() {
-            let remaining = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
+        while (descriptor.is_null() || descriptor["state"] == "running")
+            && check_cancelled().is_ok()
+        {
+            let remaining = deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis() as u64;
             if remaining == 0 {
                 break;
             }
-            let output = rpc(client, "process.v1.read", json!({
-                "id": id, "fromSeq": descriptor["latestSeq"].as_u64().unwrap_or(0),
-                "waitMs": remaining.min(100),
-            }))?;
+            let output = rpc(
+                client,
+                "process.v1.read",
+                json!({
+                    "id": id, "fromSeq": descriptor["latestSeq"].as_u64().unwrap_or(0),
+                    "waitMs": remaining.min(100),
+                }),
+            )?;
             if !output["process"]["state"].is_string() {
-                return Err(ToolError::new("process.internal", "process descriptor missing state"));
+                return Err(ToolError::new(
+                    "process.internal",
+                    "process descriptor missing state",
+                ));
             }
             descriptor = output["process"].clone();
         }
         if !descriptor["state"].is_string() {
-            return Err(ToolError::new("process.internal", "process descriptor missing state"));
+            return Err(ToolError::new(
+                "process.internal",
+                "process descriptor missing state",
+            ));
         }
         Ok(())
     })();
@@ -207,15 +240,17 @@ pub(super) fn terminate(
     }
     match (check_cancelled(), result) {
         (Ok(()), Ok(())) => Ok(details),
-        (Err(cancelled), Err(failure)) if failure.code != "tool.cancelled" => {
-            Err(cancellation_with_cleanup_error(cancelled, failure.with_details(details)))
-        }
+        (Err(cancelled), Err(failure)) if failure.code != "tool.cancelled" => Err(
+            cancellation_with_cleanup_error(cancelled, failure.with_details(details)),
+        ),
         (Err(failure), _) | (_, Err(failure)) => Err(failure.with_details(details)),
     }
 }
 
 fn cancellation_with_cleanup_error(cancelled: ToolError, failure: ToolError) -> ToolError {
-    let mut details = failure.details.expect("termination errors include the task handle");
+    let mut details = failure
+        .details
+        .expect("termination errors include the task handle");
     details["cleanupError"] = json!({"code": failure.code, "message": failure.message});
     cancelled.with_details(details)
 }

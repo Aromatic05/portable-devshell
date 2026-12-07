@@ -91,6 +91,7 @@ fn write_reverse_config(env: &TestEnv, instance: &str, controller: &str, proxy: 
 }
 
 #[test]
+#[allow(clippy::result_large_err)]
 fn reverse_initialization_failure_repeated_start_and_repaired_config_recover() {
     use std::net::TcpListener;
     use tungstenite::handshake::server::{Request, Response};
@@ -208,15 +209,14 @@ fn ordinary_offline_start_keeps_retrying_until_explicit_stop() {
         if let Ok(bytes) = fs::read(
             env.instance_root(instance)
                 .join("state/reverse-connection.json"),
-        ) {
-            if let Ok(status) = serde_json::from_slice::<Value>(&bytes) {
-                assert_ne!(status["state"], "failed");
-                if let Some(generation) = status["generation"].as_u64().filter(|g| *g > 0) {
-                    if first_generation.is_some_and(|first| generation > first) {
-                        break;
-                    }
-                    first_generation = Some(generation);
+        ) && let Ok(status) = serde_json::from_slice::<Value>(&bytes)
+        {
+            assert_ne!(status["state"], "failed");
+            if let Some(generation) = status["generation"].as_u64().filter(|g| *g > 0) {
+                if first_generation.is_some_and(|first| generation > first) {
+                    break;
                 }
+                first_generation = Some(generation);
             }
         }
         if Instant::now() >= deadline {

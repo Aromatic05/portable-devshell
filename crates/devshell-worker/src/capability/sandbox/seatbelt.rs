@@ -26,17 +26,26 @@ pub fn compile_seatbelt_profile(policy: &ResolvedSandboxPolicy) -> Result<String
     ];
 
     for path in &policy.read_paths {
-        lines.push(format!("(allow file-read* (subpath \"{}\"))", escape_sbpl(path)?));
+        lines.push(format!(
+            "(allow file-read* (subpath \"{}\"))",
+            escape_sbpl(path)?
+        ));
     }
     for path in &policy.write_paths {
-        lines.push(format!("(allow file-write* (subpath \"{}\"))", escape_sbpl(path)?));
+        lines.push(format!(
+            "(allow file-write* (subpath \"{}\"))",
+            escape_sbpl(path)?
+        ));
     }
 
     if !policy.restrict_network {
         lines.push("(allow network*)".to_string());
         lines.push("(allow system-socket)".to_string());
     } else {
-        lines.push("(allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))".to_string());
+        lines.push(
+            "(allow system-socket (require-all (socket-domain AF_SYSTEM) (socket-protocol 2)))"
+                .to_string(),
+        );
         lines.push("(allow network-outbound (local ip \"localhost:*\"))".to_string());
         lines.push("(allow network-inbound (local ip \"localhost:*\"))".to_string());
         for sock in &policy.unix_socket_paths {
@@ -101,10 +110,8 @@ mod tests {
     fn enforces_seatbelt_workspace_write_on_macos() {
         use std::process::Command;
 
-        let base = std::env::temp_dir().join(format!(
-            "devshell-seatbelt-test-{}",
-            std::process::id()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("devshell-seatbelt-test-{}", std::process::id()));
         let ws = base.join("ws");
         let outside = base.join("outside");
         let _ = std::fs::remove_dir_all(&base);

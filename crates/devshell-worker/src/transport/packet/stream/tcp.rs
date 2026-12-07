@@ -31,7 +31,8 @@ impl TcpService {
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         // Name resolution can block too. Its result shares the connect deadline.
         let addresses = resolve_with_timeout(CONNECT_TIMEOUT, move || {
-            (metadata.host.as_str(), metadata.port).to_socket_addrs()
+            (metadata.host.as_str(), metadata.port)
+                .to_socket_addrs()
                 .map(|addresses| addresses.collect::<Vec<_>>())
         })?;
         if addresses.is_empty() {
@@ -75,7 +76,10 @@ impl Drop for TcpService {
     }
 }
 
-fn resolve_with_timeout<F>(timeout: Duration, resolve: F) -> Result<Vec<std::net::SocketAddr>, String>
+fn resolve_with_timeout<F>(
+    timeout: Duration,
+    resolve: F,
+) -> Result<Vec<std::net::SocketAddr>, String>
 where
     F: FnOnce() -> std::io::Result<Vec<std::net::SocketAddr>> + Send + 'static,
 {
@@ -100,7 +104,8 @@ mod tests {
         let error = resolve_with_timeout(Duration::from_millis(20), move || {
             let _ = release_rx.recv_timeout(Duration::from_secs(2));
             Ok(vec![])
-        }).unwrap_err();
+        })
+        .unwrap_err();
         release_tx.send(()).unwrap();
         assert!(error.contains("timed out"));
         assert!(started.elapsed() < Duration::from_secs(1));
@@ -108,9 +113,11 @@ mod tests {
 
     #[test]
     fn invalid_tcp_metadata_is_rejected_before_connect() {
-        for metadata in [br#"{"host":"","port":22}"#.as_slice(),
-                         br#"{"host":"fixture","port":0}"#.as_slice(),
-                         br#"{"host":"fixture","port":22,"extra":true}"#.as_slice()] {
+        for metadata in [
+            br#"{"host":"","port":22}"#.as_slice(),
+            br#"{"host":"fixture","port":0}"#.as_slice(),
+            br#"{"host":"fixture","port":22,"extra":true}"#.as_slice(),
+        ] {
             assert!(TcpService::open(metadata).is_err());
         }
     }

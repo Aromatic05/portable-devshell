@@ -9,13 +9,13 @@ use crate::transport::frame::FrameRole;
 use crate::transport::packet::{Packet, RpcPacket};
 use crate::transport::webrtc_bridge::{DirectChannelEvent, DirectChannelHandle};
 
+use super::super::peer::{PeerGrant, PeerScope, is_peer_liveness_ping, now_epoch_ms};
+use super::super::stream::ActiveStreams;
+use super::super::{
+    EndpointContext, EndpointEvent, dispatch_inbound, handle_endpoint_event, poll_ready_streams,
+};
 use super::EndpointRouter;
 use super::handshake::{DirectFrameLink, run_acceptor_handshake, run_opener_handshake};
-use super::super::peer::{
-    PeerGrant, PeerScope, is_peer_liveness_ping, now_epoch_ms,
-};
-use super::super::stream::ActiveStreams;
-use super::super::{EndpointContext, EndpointEvent, dispatch_inbound, handle_endpoint_event, poll_ready_streams};
 
 const DIRECT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const LINK_POLL_INTERVAL: Duration = Duration::from_millis(15);
@@ -57,10 +57,9 @@ pub fn serve_direct_peer_channel(
         return Err(err);
     }
     let pending_close = sender.clone();
-    if let Err(err) = router.begin_pending_grant(
-        &scope.grant_id,
-        Arc::new(move || pending_close.close()),
-    ) {
+    if let Err(err) =
+        router.begin_pending_grant(&scope.grant_id, Arc::new(move || pending_close.close()))
+    {
         sender.close();
         if let Some(tx) = ready_signal {
             let _ = tx.send(Err(err.clone()));
@@ -85,9 +84,8 @@ pub fn serve_direct_peer_channel(
             Ok(DirectChannelEvent::Open) => break,
             Ok(DirectChannelEvent::Closed(reason)) => {
                 router.clear_pending_grant(&scope.grant_id);
-                let err = reason.unwrap_or_else(|| {
-                    "Direct peer DataChannel closed before open.".to_string()
-                });
+                let err = reason
+                    .unwrap_or_else(|| "Direct peer DataChannel closed before open.".to_string());
                 if let Some(tx) = ready_signal {
                     let _ = tx.send(Err(err.clone()));
                 }
@@ -172,7 +170,13 @@ pub fn serve_direct_peer_channel(
                 link.queue_envelope(&env)?;
             }
             while let Ok(ev) = events_rx.try_recv() {
-                handle_endpoint_event(ev, &mut streams, &mut link.pending_out, &events_tx, &context)?;
+                handle_endpoint_event(
+                    ev,
+                    &mut streams,
+                    &mut link.pending_out,
+                    &events_tx,
+                    &context,
+                )?;
             }
             poll_ready_streams(&mut streams, &mut link.pending_out, &context)?;
             link.flush_outbound()?;
@@ -221,6 +225,7 @@ pub fn serve_direct_peer_channel(
     run_result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_inbound_peer_envelope(
     router: &Arc<EndpointRouter>,
     context: &EndpointContext,
@@ -237,7 +242,8 @@ fn handle_inbound_peer_envelope(
     if matches!(envelope.packet, Packet::Secure(_)) {
         return dispatch_inbound(envelope, context, link_id, streams, events_tx);
     }
-    if envelope.source.host != scope.peer_host || envelope.dest.host != router.local_host()
+    if envelope.source.host != scope.peer_host
+        || envelope.dest.host != router.local_host()
         || !is_peer_liveness_ping(&envelope)
     {
         return Ok(());

@@ -188,6 +188,11 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("root-ok"));
         assert!(stdout.contains("SANDBOX_OK"));
-        assert_eq!(fs::read_to_string(workspace.join("written.txt")).unwrap().trim(), "ok");
+        assert_eq!(
+            fs::read_to_string(workspace.join("written.txt"))
+                .unwrap()
+                .trim(),
+            "ok"
+        );
     }
 }

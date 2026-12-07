@@ -226,9 +226,15 @@ fn task_output_remains_readable_after_terminal_close() {
     );
     assert_eq!(read["type"], "reply", "{read}");
     assert_ne!(read["message"]["task"]["status"], "running", "{read}");
-    let output = format!("{}{}", run["message"]["stdout"].as_str().unwrap(), read["message"]["stdout"].as_str().unwrap());
-    assert!(output.lines().any(|line| line == "BEFORE-CLOSE"), "task output lost: {output:?}");
-
+    let output = format!(
+        "{}{}",
+        run["message"]["stdout"].as_str().unwrap(),
+        read["message"]["stdout"].as_str().unwrap()
+    );
+    assert!(
+        output.lines().any(|line| line == "BEFORE-CLOSE"),
+        "task output lost: {output:?}"
+    );
 }
 
 #[test]

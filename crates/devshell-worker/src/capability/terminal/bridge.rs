@@ -167,7 +167,9 @@ impl TerminalBridge {
                 .as_array()
                 .ok_or("invalid terminal stream frames")?
             {
-                forwarded_seq = frame["seq"].as_u64().ok_or("invalid terminal output sequence")?;
+                forwarded_seq = frame["seq"]
+                    .as_u64()
+                    .ok_or("invalid terminal output sequence")?;
                 self.notifications.push_lossy_json(&json!({
                     "type": "notification", "method": "terminal.output",
                     "params": {
@@ -230,7 +232,8 @@ mod tests {
         let descriptor = serde_json::from_value(json!({
             "terminalId": "test-terminal", "generation": 1, "version": 1,
             "cols": 80, "rows": 24, "latestSeq": 7, "state": "running", "createdAtMs": 0
-        })).unwrap();
+        }))
+        .unwrap();
         let process = json!({
             "humanControl": false, "state": "exited", "terminal": {"version": 2},
             "exit": {"exitCode": 0, "signal": 0}
@@ -247,12 +250,15 @@ mod tests {
             codec::write_response(&mut wire, &RpcResponse::success("stream", result)).unwrap();
         }
         bridge.forward(wire.as_slice(), &descriptor, 7).unwrap();
-        assert_eq!(queue.try_pop().unwrap().unwrap(), json!({
-            "type": "notification", "method": "terminal.exit", "params": {
-                "terminalId": "test-terminal", "generation": 1, "version": 2,
-                "latestSeq": 9, "exitCode": 0, "signal": 0
-            }
-        }));
+        assert_eq!(
+            queue.try_pop().unwrap().unwrap(),
+            json!({
+                "type": "notification", "method": "terminal.exit", "params": {
+                    "terminalId": "test-terminal", "generation": 1, "version": 2,
+                    "latestSeq": 9, "exitCode": 0, "signal": 0
+                }
+            })
+        );
         assert_eq!(queue.try_pop().unwrap(), None);
     }
 }

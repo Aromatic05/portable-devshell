@@ -358,10 +358,7 @@ impl ManagedProcess {
         self.enqueue(data, &state)
     }
 
-    fn validate_shell_generation(
-        state: &State,
-        expected: Option<u64>,
-    ) -> Result<(), RpcError> {
+    fn validate_shell_generation(state: &State, expected: Option<u64>) -> Result<(), RpcError> {
         if let Some(expected) = expected
             && state.shell_generation != expected
         {
@@ -449,10 +446,10 @@ impl ManagedProcess {
     pub fn renew_control(&self, controller: &str) -> Result<(), RpcError> {
         let mut state = self.state.lock().map_err(lock_error)?;
         Self::authorize_controller(&state, Some(controller))?;
-        if let Some(owner) = state.controller.as_mut() {
-            if owner.deadline.is_some() {
-                owner.deadline = Some(Instant::now() + REMOTE_CONTROL_LEASE);
-            }
+        if let Some(owner) = state.controller.as_mut()
+            && owner.deadline.is_some()
+        {
+            owner.deadline = Some(Instant::now() + REMOTE_CONTROL_LEASE);
         }
         Ok(())
     }
@@ -570,8 +567,10 @@ mod tests {
     use super::*;
     use crate::capability::terminal::TerminalCommandInput;
 
+    type KillHook = Mutex<Option<Box<dyn Fn() -> Result<(), String> + Send>>>;
+
     struct CallbackChild {
-        on_kill: Mutex<Option<Box<dyn Fn() -> Result<(), String> + Send>>>,
+        on_kill: KillHook,
     }
 
     impl CallbackChild {
@@ -713,16 +712,15 @@ mod tests {
         let process = test_process(true, Control::Pty(Box::new(CallbackChild::new(|| Ok(())))));
         let probe_process = Arc::downgrade(&process);
         let probe_flag = Arc::clone(&lock_was_free);
-        *process.control.lock().unwrap() = Arc::new(Control::Pty(Box::new(CallbackChild::new(
-            move || {
-                if let Some(proc_ref) = probe_process.upgrade() {
-                    if proc_ref.state.try_lock().is_ok() {
-                        probe_flag.store(true, Ordering::Release);
-                    }
+        *process.control.lock().unwrap() =
+            Arc::new(Control::Pty(Box::new(CallbackChild::new(move || {
+                if let Some(proc_ref) = probe_process.upgrade()
+                    && proc_ref.state.try_lock().is_ok()
+                {
+                    probe_flag.store(true, Ordering::Release);
                 }
                 Ok(())
-            },
-        ))));
+            }))));
 
         let descriptor = process
             .terminal_kill(TerminalCommandInput {

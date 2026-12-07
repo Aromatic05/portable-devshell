@@ -81,15 +81,22 @@ impl ProcessHostClient {
     }
 
     pub fn ensure(instance: &InstanceName) -> Result<Self, String> {
-        Self::ensure_with(instance, &crate::daemon::process::current_security_mode(), |paths, mode| {
-            if crate::capability::execution::ExecutionConfig::from_env()?
-                .as_ref().and_then(|config| config.sandbox.as_ref())
-                .is_some_and(|sandbox| sandbox.phase == "daemon")
-            {
-                return Err("daemon-phase Process Host must be started by the Worker launcher".into());
-            }
-            super::host::launcher::spawn(instance, paths, mode)
-        })
+        Self::ensure_with(
+            instance,
+            &crate::daemon::process::current_security_mode(),
+            |paths, mode| {
+                if crate::capability::execution::ExecutionConfig::from_env()?
+                    .as_ref()
+                    .and_then(|config| config.sandbox.as_ref())
+                    .is_some_and(|sandbox| sandbox.phase == "daemon")
+                {
+                    return Err(
+                        "daemon-phase Process Host must be started by the Worker launcher".into(),
+                    );
+                }
+                super::host::launcher::spawn(instance, paths, mode)
+            },
+        )
     }
 
     #[cfg(unix)]
@@ -106,7 +113,10 @@ impl ProcessHostClient {
     fn ensure_with(
         instance: &InstanceName,
         mode: &crate::instance::sandbox::SecurityMode,
-        launch: impl FnOnce(&InstancePaths, &crate::instance::sandbox::SecurityMode) -> Result<(), String>,
+        launch: impl FnOnce(
+            &InstancePaths,
+            &crate::instance::sandbox::SecurityMode,
+        ) -> Result<(), String>,
     ) -> Result<Self, String> {
         let paths = InstancePaths::resolve(instance)?;
         let endpoints = EndpointPaths::resolve(instance)?;
@@ -236,7 +246,8 @@ impl ProcessHostClient {
         params: Value,
         timeout: Duration,
     ) -> Result<Value, RpcError> {
-        self.call_rpc_stream(method, params, timeout).map(|(value, _)| value)
+        self.call_rpc_stream(method, params, timeout)
+            .map(|(value, _)| value)
     }
 
     /// Keep the task acquired by spawn/describe alive across subsequent RPCs.

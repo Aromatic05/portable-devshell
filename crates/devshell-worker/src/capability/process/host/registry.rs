@@ -54,7 +54,10 @@ impl Drop for SpawnReservation<'_> {
 }
 
 impl Host {
-    pub(super) fn spawn(&self, mut input: SpawnInput) -> Result<(Value, Arc<ManagedProcess>), RpcError> {
+    pub(super) fn spawn(
+        &self,
+        mut input: SpawnInput,
+    ) -> Result<(Value, Arc<ManagedProcess>), RpcError> {
         if input.command.trim().is_empty() && !input.interactive {
             return Err(invalid("command is required"));
         }
@@ -158,18 +161,14 @@ impl Host {
                 // Live persistent terminals stay in "running" state across shell
                 // respawns, so they are protected automatically. Once explicitly
                 // closed (or permanently failed), their slot becomes reclaimable.
-                let Some(index) = registry
-                    .order
-                    .iter()
-                    .position(|existing| {
-                        let process = &registry.processes[existing];
-                        // A retained RPC owns an Arc until its caller finishes
-                        // observing the task, including across capture pages.
-                        Arc::strong_count(process) == 1
-                            && !registry.wait_pins.values().any(|task| task == existing)
-                            && process.descriptor().state != "running"
-                    })
-                else {
+                let Some(index) = registry.order.iter().position(|existing| {
+                    let process = &registry.processes[existing];
+                    // A retained RPC owns an Arc until its caller finishes
+                    // observing the task, including across capture pages.
+                    Arc::strong_count(process) == 1
+                        && !registry.wait_pins.values().any(|task| task == existing)
+                        && process.descriptor().state != "running"
+                }) else {
                     return Err(RpcError::new(
                         "process.resourceLimit",
                         "all process slots are active or retained",
@@ -254,9 +253,16 @@ impl Host {
     pub(super) fn pin_wait(&self, owner: String, id: String) -> Result<Value, RpcError> {
         let mut registry = self.registry.lock().map_err(lock_error)?;
         if !registry.processes.contains_key(&id) {
-            return Err(RpcError::new("process.notFound", format!("unknown process {id}")));
+            return Err(RpcError::new(
+                "process.notFound",
+                format!("unknown process {id}"),
+            ));
         }
-        if registry.wait_pins.get(&owner).is_some_and(|existing| existing != &id) {
+        if registry
+            .wait_pins
+            .get(&owner)
+            .is_some_and(|existing| existing != &id)
+        {
             return Err(invalid("wait owner already holds another task"));
         }
         registry.wait_pins.insert(owner, id);

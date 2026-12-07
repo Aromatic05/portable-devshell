@@ -10,7 +10,10 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
-use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, Error as RustlsError, SignatureScheme, StreamOwned};
+use rustls::{
+    ClientConfig, ClientConnection, DigitallySignedStruct, Error as RustlsError, SignatureScheme,
+    StreamOwned,
+};
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -73,7 +76,9 @@ impl DirectUpgradePolicy {
     }
 
     pub(super) fn is_blacklisted(&self, url: &str, now: Instant) -> bool {
-        self.blacklist.get(url).is_some_and(|(until, _)| now < *until)
+        self.blacklist
+            .get(url)
+            .is_some_and(|(until, _)| now < *until)
     }
 
     pub(super) fn record_direct_disconnect(&mut self, url: &str, lifetime: Duration, now: Instant) {
@@ -89,7 +94,8 @@ impl DirectUpgradePolicy {
                 3 => Duration::from_secs(900),
                 _ => MAX_BLACKLIST_DURATION,
             };
-            self.blacklist.insert(url.to_string(), (now + penalty, strikes));
+            self.blacklist
+                .insert(url.to_string(), (now + penalty, strikes));
         } else {
             self.blacklist.remove(url);
         }
@@ -106,7 +112,8 @@ impl DirectUpgradePolicy {
         match relay_rtt {
             Some(relay) => {
                 let threshold = relay.mul_f64(0.6);
-                direct_rtt <= threshold && relay.saturating_sub(direct_rtt) >= HYSTERESIS_MIN_IMPROVEMENT
+                direct_rtt <= threshold
+                    && relay.saturating_sub(direct_rtt) >= HYSTERESIS_MIN_IMPROVEMENT
             }
             None => direct_rtt <= INITIAL_DIRECT_MAX_RTT,
         }
@@ -191,7 +198,9 @@ impl ServerCertVerifier for PinnedSpkiVerifier {
     }
 }
 
-pub(super) fn build_pinned_tls_config(expected_spki_sha256: &str) -> Result<Arc<ClientConfig>, String> {
+pub(super) fn build_pinned_tls_config(
+    expected_spki_sha256: &str,
+) -> Result<Arc<ClientConfig>, String> {
     let verifier = Arc::new(PinnedSpkiVerifier::new(expected_spki_sha256)?);
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
@@ -211,7 +220,9 @@ pub(super) fn probe_candidates(
     let candidates: Vec<DirectCandidate> = announcement
         .candidates
         .iter()
-        .filter(|candidate| candidate.url.starts_with("wss://") && candidate.probe_url.starts_with("https://"))
+        .filter(|candidate| {
+            candidate.url.starts_with("wss://") && candidate.probe_url.starts_with("https://")
+        })
         .take(MAX_PROBE_CANDIDATES)
         .cloned()
         .collect();
@@ -234,9 +245,10 @@ pub(super) fn probe_candidates(
                      cancel: Arc<AtomicBool>,
                      tx: mpsc::Sender<Option<(DirectCandidate, Duration)>>| {
         thread::spawn(move || {
-            let result = probe_single_candidate(&candidate, &tls_config, &probe_token, stopping, cancel)
-                .ok()
-                .map(|rtt| (candidate, rtt));
+            let result =
+                probe_single_candidate(&candidate, &tls_config, &probe_token, stopping, cancel)
+                    .ok()
+                    .map(|rtt| (candidate, rtt));
             let _ = tx.send(result);
         });
     };
@@ -335,13 +347,15 @@ pub(super) fn probe_single_candidate(
     stopping: Arc<dyn Fn() -> bool + Send + Sync>,
     cancel: Arc<AtomicBool>,
 ) -> Result<Duration, String> {
-    let url = Url::parse(&candidate.probe_url)
-        .map_err(|error| format!("invalid probe URL: {error}"))?;
+    let url =
+        Url::parse(&candidate.probe_url).map_err(|error| format!("invalid probe URL: {error}"))?;
     if url.scheme() != "https" {
         return Err("direct probe URL must use https".to_string());
     }
     let host = url.host_str().ok_or("probe URL missing host")?;
-    let port = url.port_or_known_default().ok_or("probe URL missing port")?;
+    let port = url
+        .port_or_known_default()
+        .ok_or("probe URL missing port")?;
     let addrs = resolve_all_addrs(&url, port)?;
     let deadline = Instant::now() + PROBE_TIMEOUT;
 
@@ -403,7 +417,10 @@ pub(super) fn probe_single_candidate(
     if head.starts_with("HTTP/1.1 204") || head.starts_with("HTTP/1.0 204") {
         Ok(rtt)
     } else {
-        Err(format!("probe rejected: {}", head.lines().next().unwrap_or("")))
+        Err(format!(
+            "probe rejected: {}",
+            head.lines().next().unwrap_or("")
+        ))
     }
 }
 
@@ -423,7 +440,9 @@ fn read_http_status_line(reader: &mut impl Read) -> Result<String, String> {
             Err(error) => return Err(format!("probe read failed: {error}")),
         }
     }
-    Ok(std::str::from_utf8(&buf[..filled]).unwrap_or("").to_string())
+    Ok(std::str::from_utf8(&buf[..filled])
+        .unwrap_or("")
+        .to_string())
 }
 
 fn resolve_all_addrs(url: &Url, port: u16) -> Result<Vec<SocketAddr>, String> {
@@ -487,7 +506,9 @@ fn read_tlv(input: &[u8], expected_tag: u8) -> Result<(&[u8], &[u8]), String> {
 fn read_tlv_full(input: &[u8], expected_tag: u8) -> Result<(&[u8], &[u8]), String> {
     let first = *input.first().ok_or("unexpected EOF in DER")?;
     if first != expected_tag {
-        return Err(format!("unexpected DER tag 0x{first:02x}, expected 0x{expected_tag:02x}"));
+        return Err(format!(
+            "unexpected DER tag 0x{first:02x}, expected 0x{expected_tag:02x}"
+        ));
     }
     let header_len = tlv_header_len(input)?;
     let content_len = tlv_content_len(input)?;
@@ -564,9 +585,19 @@ mod tests {
         assert!(policy.in_cooldown(now + Duration::from_secs(10)));
         assert!(!policy.in_cooldown(now + Duration::from_secs(61)));
 
-        policy.record_direct_disconnect("wss://10.10.20.100:18443/reverse/v1/connect", Duration::from_secs(5), now);
-        assert!(policy.is_blacklisted("wss://10.10.20.100:18443/reverse/v1/connect", now + Duration::from_secs(30)));
-        assert!(!policy.is_blacklisted("wss://10.10.20.100:18443/reverse/v1/connect", now + Duration::from_secs(121)));
+        policy.record_direct_disconnect(
+            "wss://10.10.20.100:18443/reverse/v1/connect",
+            Duration::from_secs(5),
+            now,
+        );
+        assert!(policy.is_blacklisted(
+            "wss://10.10.20.100:18443/reverse/v1/connect",
+            now + Duration::from_secs(30)
+        ));
+        assert!(!policy.is_blacklisted(
+            "wss://10.10.20.100:18443/reverse/v1/connect",
+            now + Duration::from_secs(121)
+        ));
     }
 
     #[test]
@@ -622,9 +653,13 @@ mod tests {
         assert!(err.is_err());
 
         // Matching SPKI passes verification.
-        let matching = URL_SAFE_NO_PAD.encode(Sha256::digest(&spki));
+        let matching = URL_SAFE_NO_PAD.encode(Sha256::digest(spki));
         let ok_verifier = PinnedSpkiVerifier::new(&matching).unwrap();
-        assert!(ok_verifier.verify_server_cert(&cert_der, &[], &name, &[], UnixTime::now()).is_ok());
+        assert!(
+            ok_verifier
+                .verify_server_cert(&cert_der, &[], &name, &[], UnixTime::now())
+                .is_ok()
+        );
     }
 
     #[test]
@@ -643,6 +678,9 @@ mod tests {
         }
         let mut reader = ChunkedReader(&[b"HT", b"TP/1.1 ", b"204 No Content\r\n", b"\r\n"]);
         let head = read_http_status_line(&mut reader).unwrap();
-        assert!(head.starts_with("HTTP/1.1 204"), "unexpected head: {head:?}");
+        assert!(
+            head.starts_with("HTTP/1.1 204"),
+            "unexpected head: {head:?}"
+        );
     }
 }

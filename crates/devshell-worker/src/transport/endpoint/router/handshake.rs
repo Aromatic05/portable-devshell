@@ -17,7 +17,9 @@ use super::super::peer::{
     PEER_AUTH_METHOD, PEER_AUTH_PORT, PeerGrant, compute_peer_auth_proof, generate_peer_nonce,
     verify_peer_auth_proof,
 };
-use super::super::{ENVELOPE_SERVICE, PendingOutput, RECEIVE_WINDOW, flush_pending, queue_envelope};
+use super::super::{
+    ENVELOPE_SERVICE, PendingOutput, RECEIVE_WINDOW, flush_pending, queue_envelope,
+};
 
 pub(super) struct DirectFrameLink {
     pub(super) frame: FrameProtocol,
@@ -41,9 +43,9 @@ impl DirectFrameLink {
     }
 
     pub(super) fn open_envelope_stream(&mut self) -> Result<(), String> {
-        let (stream_id, open_frame) = self
-            .frame
-            .open(ENVELOPE_SERVICE.to_string(), Vec::new(), RECEIVE_WINDOW)?;
+        let (stream_id, open_frame) =
+            self.frame
+                .open(ENVELOPE_SERVICE.to_string(), Vec::new(), RECEIVE_WINDOW)?;
         self.envelope_stream = Some(stream_id);
         self.send_raw_frame(&open_frame)
     }
@@ -98,8 +100,7 @@ impl DirectFrameLink {
                         return Err("DATA received outside the Envelope stream.".to_string());
                     }
                     while let Some(chunk) = self.frame.read_data(stream_id)? {
-                        let byte_len =
-                            u32::try_from(chunk.len()).map_err(|err| err.to_string())?;
+                        let byte_len = u32::try_from(chunk.len()).map_err(|err| err.to_string())?;
                         envelopes.extend(self.envelope_decoder.push(&chunk)?);
                         if let Some(window) = self.frame.consume(stream_id, byte_len)? {
                             self.send_raw_frame(&window)?;
@@ -145,8 +146,9 @@ pub(super) fn run_opener_handshake(
                 }
             }
             Ok(DirectChannelEvent::Closed(reason)) => {
-                return Err(reason
-                    .unwrap_or_else(|| "Peer channel closed before WINDOW.".to_string()));
+                return Err(
+                    reason.unwrap_or_else(|| "Peer channel closed before WINDOW.".to_string())
+                );
             }
             Ok(DirectChannelEvent::Open) => {}
             Err(_) => {

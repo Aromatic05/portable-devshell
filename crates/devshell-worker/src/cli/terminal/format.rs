@@ -17,7 +17,7 @@ pub(super) fn format_table(resources: &[ProcessDescriptor], show_all: bool) -> S
             .then_with(|| right.persistent.cmp(&left.persistent))
             .then_with(|| right.created_at_ms.cmp(&left.created_at_ms))
     });
-    completed.sort_by(|left, right| right.created_at_ms.cmp(&left.created_at_ms));
+    completed.sort_by_key(|right| std::cmp::Reverse(right.created_at_ms));
 
     let hidden_completed = if show_all { 0 } else { completed.len() };
     let mut visible = active;

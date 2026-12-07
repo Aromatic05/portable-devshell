@@ -175,7 +175,10 @@ pub fn read_secret_file(
 ) -> Result<Vec<u8>, ToolError> {
     let target = resolve_read_path(path, workspace, policy)?;
     let meta = fs::metadata(&target).map_err(|err| {
-        ToolError::new("secret.fileReadFailed", format!("failed to stat secret file: {err}"))
+        ToolError::new(
+            "secret.fileReadFailed",
+            format!("failed to stat secret file: {err}"),
+        )
     })?;
     if !meta.is_file() {
         return Err(ToolError::new(
@@ -190,12 +193,18 @@ pub fn read_secret_file(
         ));
     }
     let file = File::open(&target).map_err(|err| {
-        ToolError::new("secret.fileReadFailed", format!("failed to open secret file: {err}"))
+        ToolError::new(
+            "secret.fileReadFailed",
+            format!("failed to open secret file: {err}"),
+        )
     })?;
     let mut bytes = Vec::new();
     let mut limited = file.take((max_bytes + 1) as u64);
     limited.read_to_end(&mut bytes).map_err(|err| {
-        ToolError::new("secret.fileReadFailed", format!("failed to read secret file: {err}"))
+        ToolError::new(
+            "secret.fileReadFailed",
+            format!("failed to read secret file: {err}"),
+        )
     })?;
     if bytes.len() > max_bytes {
         bytes.fill(0);
@@ -217,7 +226,10 @@ pub fn write_secret_file(
 ) -> Result<PathBuf, ToolError> {
     let target = resolve_write_path(path, workspace, policy)?;
     let parent = target.parent().ok_or_else(|| {
-        ToolError::new("secret.invalidPath", "secret target path must have a parent directory")
+        ToolError::new(
+            "secret.invalidPath",
+            "secret target path must have a parent directory",
+        )
     })?;
     if !parent.is_dir() {
         return Err(ToolError::new(
@@ -342,7 +354,9 @@ pub fn ssh_read_secret(
     validate_ssh_host(host)?;
     validate_ssh_remote_path(remote_path)?;
     match transport {
-        SshTransportMode::Sftp => sftp_read_secret(host, remote_path, max_bytes).map(|b| (b, "sftp")),
+        SshTransportMode::Sftp => {
+            sftp_read_secret(host, remote_path, max_bytes).map(|b| (b, "sftp"))
+        }
         SshTransportMode::SshPipe => {
             ssh_pipe_read_secret(host, remote_path, max_bytes).map(|b| (b, "ssh-pipe"))
         }
@@ -407,7 +421,11 @@ fn sftp_read_secret(host: &str, remote_path: &str, max_bytes: usize) -> Result<V
         let _ = fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o600));
     }
     let local_str = tmp.path().to_string_lossy().to_string();
-    let batch = format!("get {} {}\n", sftp_quote(remote_path), sftp_quote(&local_str));
+    let batch = format!(
+        "get {} {}\n",
+        sftp_quote(remote_path),
+        sftp_quote(&local_str)
+    );
 
     let mut child = Command::new("sftp")
         .args(["-b", "-", "-o", "BatchMode=yes", "--", host])
@@ -415,7 +433,9 @@ fn sftp_read_secret(host: &str, remote_path: &str, max_bytes: usize) -> Result<V
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|err| ToolError::new("secret.sshFailed", format!("failed to spawn sftp: {err}")))?;
+        .map_err(|err| {
+            ToolError::new("secret.sshFailed", format!("failed to spawn sftp: {err}"))
+        })?;
 
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(batch.as_bytes());
@@ -432,7 +452,10 @@ fn sftp_read_secret(host: &str, remote_path: &str, max_bytes: usize) -> Result<V
     }
 
     let meta = fs::metadata(tmp.path()).map_err(|err| {
-        ToolError::new("secret.sshFailed", format!("failed to stat downloaded secret: {err}"))
+        ToolError::new(
+            "secret.sshFailed",
+            format!("failed to stat downloaded secret: {err}"),
+        )
     })?;
     if meta.len() > max_bytes as u64 {
         return Err(ToolError::new(
@@ -444,7 +467,10 @@ fn sftp_read_secret(host: &str, remote_path: &str, max_bytes: usize) -> Result<V
     File::open(tmp.path())
         .and_then(|mut f| f.read_to_end(&mut bytes))
         .map_err(|err| {
-            ToolError::new("secret.sshFailed", format!("failed to read downloaded secret: {err}"))
+            ToolError::new(
+                "secret.sshFailed",
+                format!("failed to read downloaded secret: {err}"),
+            )
         })?;
     Ok(bytes)
 }
@@ -467,7 +493,10 @@ fn ssh_pipe_read_secret(
     if let Some(stdout) = child.stdout.take() {
         let mut limited = stdout.take((max_bytes + 1) as u64);
         limited.read_to_end(&mut bytes).map_err(|err| {
-            ToolError::new("secret.sshFailed", format!("failed reading ssh stdout: {err}"))
+            ToolError::new(
+                "secret.sshFailed",
+                format!("failed reading ssh stdout: {err}"),
+            )
         })?;
     }
     if bytes.len() > max_bytes {
@@ -556,7 +585,9 @@ fn sftp_write_secret(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|err| ToolError::new("secret.sshFailed", format!("failed to spawn sftp: {err}")))?;
+        .map_err(|err| {
+            ToolError::new("secret.sshFailed", format!("failed to spawn sftp: {err}"))
+        })?;
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(batch.as_bytes());
     }
@@ -602,7 +633,10 @@ fn ssh_pipe_write_secret(
         .map_err(|err| ToolError::new("secret.sshFailed", format!("failed to spawn ssh: {err}")))?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(bytes).map_err(|err| {
-            ToolError::new("secret.sshFailed", format!("failed writing ssh stdin: {err}"))
+            ToolError::new(
+                "secret.sshFailed",
+                format!("failed writing ssh stdin: {err}"),
+            )
         })?;
     }
     let output = child
@@ -680,13 +714,17 @@ mod tests {
         let ws_policy = WorkspaceSecurityPolicy::default();
         let abs = file.to_string_lossy().to_string();
         assert_eq!(
-            read_secret_file(&abs, None, 1024, &ws_policy).unwrap_err().code,
+            read_secret_file(&abs, None, 1024, &ws_policy)
+                .unwrap_err()
+                .code,
             "security.denied"
         );
 
         let disabled = DisabledSecurityPolicy;
         assert_eq!(
-            read_secret_file(&abs, None, 16, &disabled).unwrap_err().code,
+            read_secret_file(&abs, None, 16, &disabled)
+                .unwrap_err()
+                .code,
             "secret.tooLarge"
         );
     }

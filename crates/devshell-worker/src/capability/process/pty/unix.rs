@@ -68,17 +68,16 @@ pub(in crate::capability::process) fn spawn_interactive(
     } else {
         vec!["-l".into()]
     };
-    let prepared =
-        ShellCommand::prepare_program(
-            PathBuf::from(&shell),
-            args,
-            workspace_root,
-            Some(cwd.canonical.as_path()),
-            private_tmp_parent,
-            &env,
-            execution,
-            true,
-        )?;
+    let prepared = ShellCommand::prepare_program(
+        PathBuf::from(&shell),
+        args,
+        workspace_root,
+        Some(cwd.canonical.as_path()),
+        private_tmp_parent,
+        &env,
+        execution,
+        true,
+    )?;
     let anchored = cwd
         .cloned_directory_file()
         .map_err(|error| RpcError::new("terminal.spawnFailed", error.to_string()))?;
@@ -127,13 +126,15 @@ impl Drop for StartupDirectory {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_with(
     mut command: Command,
     cwd: &Path,
     anchored: Option<File>,
     startup: Option<StartupDirectory>,
-    #[cfg(target_os = "linux")]
-    landlock: Option<crate::capability::sandbox::landlock::PreparedLandlock>,
+    #[cfg(target_os = "linux")] landlock: Option<
+        crate::capability::sandbox::landlock::PreparedLandlock,
+    >,
     managed: bool,
     cols: u16,
     rows: u16,

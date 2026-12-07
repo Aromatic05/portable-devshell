@@ -144,7 +144,6 @@ impl Utf8StreamDecoder {
     }
 }
 
-
 struct FramedDirectState {
     protocol: FrameProtocol,
     stream_id: Option<u32>,
@@ -243,7 +242,11 @@ impl FramedDirectLink {
         Ok(envelopes)
     }
 
-    pub(super) fn send_envelope_bytes(&self, bytes: &[u8], stop: &AtomicBool) -> Result<(), String> {
+    pub(super) fn send_envelope_bytes(
+        &self,
+        bytes: &[u8],
+        stop: &AtomicBool,
+    ) -> Result<(), String> {
         let mut offset = 0;
         while offset < bytes.len() {
             let frame_to_send = {
@@ -258,7 +261,10 @@ impl FramedDirectLink {
                     let Some(stream_id) = guard.stream_id else {
                         return Err("Direct frame stream not open.".to_string());
                     };
-                    match guard.protocol.next_data_frame(stream_id, &bytes[offset..])? {
+                    match guard
+                        .protocol
+                        .next_data_frame(stream_id, &bytes[offset..])?
+                    {
                         Some((written, frame)) => {
                             offset += written;
                             break frame;
@@ -288,13 +294,12 @@ impl FramedDirectLink {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use super::*;
     use super::super::AuthorizedDirectScope;
+    use super::*;
     use crate::transport::frame::FrameDecoder;
+    use std::sync::Arc;
 
     #[test]
     fn utf8_stream_decoder_preserves_multibyte_chars_split_across_frames() {
@@ -383,4 +388,3 @@ mod tests {
         writer.join().unwrap();
     }
 }
-
