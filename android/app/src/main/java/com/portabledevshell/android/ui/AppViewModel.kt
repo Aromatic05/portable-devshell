@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.portabledevshell.android.BuildConfig
+import com.portabledevshell.android.DevShellApp
 import com.portabledevshell.android.bridge.AndroidDeviceInfoSnapshot
 import com.portabledevshell.android.bridge.MobilePairUri
 import com.portabledevshell.android.bridge.ParsedMobilePair
@@ -54,8 +55,9 @@ data class ArchUiState(
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("devshell_android_prefs", Context.MODE_PRIVATE)
     private val credentialStore = CredentialStore(application)
-    val containerManager = ContainerManager(application)
-    private val dnsMonitor = DnsMonitor(application, containerManager)
+    private val appInstance = application as DevShellApp
+    val containerManager: ContainerManager = appInstance.containerManager
+    private val dnsMonitor: DnsMonitor = appInstance.dnsMonitor
 
     private val _selectedDestination = MutableStateFlow(1)
     val selectedDestination: StateFlow<Int> = _selectedDestination.asStateFlow()
@@ -972,7 +974,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        dnsMonitor.close()
         for (tab in _tabs.value) {
             runCatching { tab.session.finishIfRunning() }
             runCatching { tab.onCloseResources() }

@@ -7,8 +7,11 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.portabledevshell.android.DevShellApp
 import com.portabledevshell.android.MainActivity
 import com.portabledevshell.android.container.ContainerManager
 import com.portabledevshell.android.container.DnsMonitor
@@ -55,8 +58,9 @@ class DevShellForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        containerManager = ContainerManager(this)
-        dnsMonitor = DnsMonitor(this, containerManager)
+        val app = application as DevShellApp
+        containerManager = app.containerManager
+        dnsMonitor = app.dnsMonitor
         ensureChannel()
     }
 
@@ -67,17 +71,36 @@ class DevShellForegroundService : Service() {
                 if (containerManager.hasRoot()) {
                     containerManager.stopContainer()
                 }
+                (application as? DevShellApp)?.notifyRuntimeStopped()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
             return START_NOT_STICKY
         }
 
-        val containerRunning = intent?.getBooleanExtra(EXTRA_CONTAINER_RUNNING, false) == true
-        val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT)
+        if (intent == null) {
+            // START_STICKY process restart: satisfy foreground contract immediately,
+            // then inspect real container runtime state to resume DNS monitoring.
+            startForegroundCompat("Restoring Portable DevShell runtime...")
+            scope.launch {
+                val running = containerManager.hasRoot() && containerManager.queryStatus().running
+                if (running) {
+                    dnsMonitor.start()
+                    startForegroundCompat("Arch container & DNS monitor active")
+                } else {
+                    dnsMonitor.stop()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+            return START_STICKY
+        }
+
+        val containerRunning = intent.getBooleanExtra(EXTRA_CONTAINER_RUNNING, false)
+        val statusText = intent.getStringExtra(EXTRA_STATUS_TEXT)
             ?.takeIf { it.isNotBlank() }
             ?: if (containerRunning) "Arch container & DNS monitor active" else "Portable DevShell session active"
-        startForeground(NOTIFICATION_ID, buildNotification(statusText))
+        startForegroundCompat(statusText)
         if (containerRunning) {
             dnsMonitor.start()
         } else {
@@ -86,10 +109,27 @@ class DevShellForegroundService : Service() {
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15 (targetSdk 35) enforces a cumulative time limit on dataSync FGS;
+        // stop cleanly within the grace window to prevent ForegroundServiceDidNotStopInTimeException.
+        dnsMonitor.stop()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
-        dnsMonitor.close()
+        dnsMonitor.stop()
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun startForegroundCompat(text: String) {
+        val notification = buildNotification(text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
