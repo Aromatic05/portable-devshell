@@ -161,17 +161,37 @@ class MainActivity : ComponentActivity() {
 
                 val pairCandidate = pendingPair
                 if (pairCandidate != null) {
+                    val isReplacing = savedControlUrl.isNotBlank()
+                    val isPlainHttp = com.portabledevshell.android.bridge.MobilePairUri.isPlainHttp(pairCandidate.webUrl)
                     AlertDialog(
                         onDismissRequest = { vm.dismissPendingPair() },
-                        title = { Text("Switch Control Server?") },
+                        title = {
+                            Text(if (isReplacing) "Switch Control Server?" else "Connect to Control Server?")
+                        },
                         text = {
-                            Text(
-                                "Replace the current Control binding ($savedControlUrl) with ${pairCandidate.webUrl}? Any open remote terminal tabs will be closed.",
-                            )
+                            val details = buildString {
+                                if (isReplacing) {
+                                    append("Replace the current Control binding ($savedControlUrl) with:\n")
+                                } else {
+                                    append("Bind this device to:\n")
+                                }
+                                append("${pairCandidate.webUrl}\n")
+                                append("Auth mode: ${pairCandidate.authMode}")
+                                if (pairCandidate.pairCode != null) {
+                                    append(" (one-time pairing code)")
+                                }
+                                if (isPlainHttp) {
+                                    append("\n\nWarning: this address uses unencrypted LAN HTTP.")
+                                }
+                                if (isReplacing) {
+                                    append("\n\nAny open remote terminal tabs will be closed.")
+                                }
+                            }
+                            Text(details)
                         },
                         confirmButton = {
                             TextButton(onClick = { vm.confirmPendingPair() }) {
-                                Text("Switch", fontWeight = FontWeight.Bold)
+                                Text(if (isReplacing) "Switch" else "Connect", fontWeight = FontWeight.Bold)
                             }
                         },
                         dismissButton = {
@@ -194,7 +214,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         val data = intent?.dataString ?: return
         if (data.startsWith("devshell://pair", ignoreCase = true)) {
-            vm.pairFromUri(data)
+            vm.pairFromUri(data, requireConfirmation = true)
         }
     }
 }

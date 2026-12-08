@@ -183,7 +183,7 @@ fun ControlScreen(
                         ): Boolean {
                             val target = request?.url?.toString().orEmpty()
                             if (target.startsWith("devshell://pair", ignoreCase = true)) {
-                                viewModel.pairFromUri(target)
+                                viewModel.pairFromUri(target, requireConfirmation = true)
                                 return true
                             }
                             if (viewModel.webBridge.isAllowedOrigin(target)) {

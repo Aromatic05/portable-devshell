@@ -323,18 +323,23 @@ class ContainerManager(private val context: Context) {
         res.isSuccess to combined
     }
 
-    suspend fun enrollWorker(controllerUrl: String, deviceCode: String): Pair<Boolean, String> {
-        return execInContainer(
-            listOf(
-                "/usr/local/bin/devshell-worker",
-                "enroll",
-                "--controller",
-                controllerUrl.trim(),
-                "--device-code",
-                deviceCode.trim(),
-                "--replace-running",
-            ),
+    suspend fun enrollWorker(
+        controllerUrl: String,
+        deviceCode: String,
+        replaceRunning: Boolean = false,
+    ): Pair<Boolean, String> {
+        val args = mutableListOf(
+            "/usr/local/bin/devshell-worker",
+            "enroll",
+            "--controller",
+            controllerUrl.trim(),
+            "--device-code",
+            deviceCode.trim(),
         )
+        if (replaceRunning) {
+            args += "--replace-running"
+        }
+        return execInContainer(args)
     }
 
     suspend fun startWorker(instance: String): Pair<Boolean, String> {
@@ -418,17 +423,22 @@ class ContainerManager(private val context: Context) {
         }
     }
 
-    suspend fun enrollNativeAndroidWorker(controllerUrl: String, deviceCode: String): Pair<Boolean, String> {
-        return runNativeAndroidWorkerCommand(
-            listOf(
-                "enroll",
-                "--controller",
-                controllerUrl.trim(),
-                "--device-code",
-                deviceCode.trim(),
-                "--replace-running",
-            ),
+    suspend fun enrollNativeAndroidWorker(
+        controllerUrl: String,
+        deviceCode: String,
+        replaceRunning: Boolean = false,
+    ): Pair<Boolean, String> {
+        val args = mutableListOf(
+            "enroll",
+            "--controller",
+            controllerUrl.trim(),
+            "--device-code",
+            deviceCode.trim(),
         )
+        if (replaceRunning) {
+            args += "--replace-running"
+        }
+        return runNativeAndroidWorkerCommand(args)
     }
 
     suspend fun startNativeAndroidWorker(instance: String): Pair<Boolean, String> {
