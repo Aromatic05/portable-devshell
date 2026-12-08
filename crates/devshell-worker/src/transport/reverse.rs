@@ -92,14 +92,15 @@ impl ReverseConnector {
         let mut pending_direct: Option<PromotedDirectWss> = None;
         let mut pending_migrated: Option<PromotedMigratedWss> = None;
         let mut migration_controller = MigrationController::new();
+        self.flush_pending_migration_ack();
 
         while !self.bridge.is_stopping() {
             if let Some(mut migrated) = pending_migrated.take() {
-                if migration_controller.is_cancelled(&migrated.migration_id) {
+                if !migration_controller.is_authorized(&migrated.migration_id) {
                     let _ = append_log(
                         &self.paths,
                         &format!(
-                            "reverse endpoint migration discarded after cancel id={}",
+                            "reverse endpoint migration discarded (cancelled or superseded) id={}",
                             migrated.migration_id
                         ),
                     );
@@ -127,6 +128,7 @@ impl ReverseConnector {
                     continue;
                 }
                 self.post_migration_ack_to(&previous_url, &migrated.migration_id, true, None);
+                migration_controller.mark_committed(&migrated.migration_id);
                 self.config.controller_url = migrated.controller_url.clone();
                 client_setup = build_http_client(&self.config);
                 let endpoint = state::sanitize_endpoint(&self.config.controller_url);

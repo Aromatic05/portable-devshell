@@ -33,14 +33,16 @@ export function ConnectDevicePanel({
     const [invites, setInvites] = useState<ReverseInviteRecord[]>([]);
     const [error, setError] = useState<string>();
     const [copiedKey, setCopiedKey] = useState<string>();
-    const sharedOrigin =
-        typeof window !== "undefined" ? window.location.origin : "";
+    const sharedControllerUrl =
+        typeof window !== "undefined"
+            ? resolveControllerBaseUrlFromLocation(window.location)
+            : "";
     const sharedCommands =
         initialInviteCode !== undefined && initialInviteCode.length > 0
             ? {
-                  linux: `DEVSHELL_INVITE_CODE='${initialInviteCode.replaceAll("'", "'\\''")}' devshell-worker enroll --controller '${sharedOrigin.replaceAll("'", "'\\''")}'`,
-                  macos: `DEVSHELL_INVITE_CODE='${initialInviteCode.replaceAll("'", "'\\''")}' devshell-worker enroll --controller '${sharedOrigin.replaceAll("'", "'\\''")}'`,
-                  windows: `$env:DEVSHELL_INVITE_CODE='${initialInviteCode}'; devshell-worker enroll --controller '${sharedOrigin}'`,
+                  linux: `DEVSHELL_INVITE_CODE='${initialInviteCode.replaceAll("'", "'\\''")}' devshell-worker enroll --controller '${sharedControllerUrl.replaceAll("'", "'\\''")}'`,
+                  macos: `DEVSHELL_INVITE_CODE='${initialInviteCode.replaceAll("'", "'\\''")}' devshell-worker enroll --controller '${sharedControllerUrl.replaceAll("'", "'\\''")}'`,
+                  windows: `$env:DEVSHELL_INVITE_CODE='${initialInviteCode}'; devshell-worker enroll --controller '${sharedControllerUrl}'`,
               }
             : undefined;
 
@@ -279,4 +281,11 @@ export function ConnectDevicePanel({
             ) : null}
         </section>
     );
+}
+
+function resolveControllerBaseUrlFromLocation(location: Location): string {
+    const pathname = location.pathname
+        .replace(/\/index\.html$/iu, "")
+        .replace(/\/+$/u, "");
+    return `${location.origin}${pathname}`;
 }

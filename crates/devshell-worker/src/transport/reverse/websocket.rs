@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use reqwest::header::AUTHORIZATION;
 use rustls::{ClientConnection, StreamOwned};
 use rustls_pki_types::ServerName;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
 use tungstenite::stream::MaybeTlsStream;
@@ -131,6 +131,9 @@ pub(in crate::transport::reverse) struct MigrationController {
     tx: mpsc::Sender<PromotedMigratedWss>,
     rx: mpsc::Receiver<PromotedMigratedWss>,
     in_flight: Arc<AtomicBool>,
+    running_id: Option<String>,
+    active_target_id: Option<String>,
+    active_cancel: Option<Arc<AtomicBool>>,
     pending: Option<MigrateDirective>,
     cancelled_ids: HashSet<String>,
 }
@@ -142,13 +145,27 @@ impl MigrationController {
             tx,
             rx,
             in_flight: Arc::new(AtomicBool::new(false)),
+            running_id: None,
+            active_target_id: None,
+            active_cancel: None,
             pending: None,
             cancelled_ids: HashSet::new(),
         }
     }
 
-    pub(in crate::transport::reverse) fn is_cancelled(&self, migration_id: &str) -> bool {
-        self.cancelled_ids.contains(migration_id)
+    pub(in crate::transport::reverse) fn is_authorized(&self, migration_id: &str) -> bool {
+        self.active_target_id.as_deref() == Some(migration_id)
+            && !self.cancelled_ids.contains(migration_id)
+    }
+
+    pub(in crate::transport::reverse) fn mark_committed(&mut self, migration_id: &str) {
+        if self.active_target_id.as_deref() == Some(migration_id) {
+            self.active_target_id = None;
+        }
+        if self.running_id.as_deref() == Some(migration_id) {
+            self.running_id = None;
+            self.active_cancel = None;
+        }
     }
 
     pub(in crate::transport::reverse) fn try_take_promoted(&self) -> Option<PromotedMigratedWss> {
@@ -188,6 +205,14 @@ impl MigrationController {
                 self.cancelled_ids.clear();
             }
             self.cancelled_ids.insert(cancel.migration_id.clone());
+            if self.active_target_id.as_deref() == Some(cancel.migration_id.as_str()) {
+                self.active_target_id = None;
+            }
+            if self.running_id.as_deref() == Some(cancel.migration_id.as_str())
+                && let Some(flag) = self.active_cancel.as_ref()
+            {
+                flag.store(true, Ordering::SeqCst);
+            }
             if self
                 .pending
                 .as_ref()
@@ -205,6 +230,25 @@ impl MigrationController {
             if self.cancelled_ids.contains(&directive.migration_id) {
                 return true;
             }
+            // Supersede any previously active or running migration so cancelling
+            // the newer directive can never resurrect an older in-flight migration.
+            if let Some(prev_target) = self.active_target_id.take()
+                && prev_target != directive.migration_id
+            {
+                if self.cancelled_ids.len() >= 64 {
+                    self.cancelled_ids.clear();
+                }
+                self.cancelled_ids.insert(prev_target);
+            }
+            if let Some(prev_running) = self.running_id.as_deref()
+                && prev_running != directive.migration_id
+            {
+                self.cancelled_ids.insert(prev_running.to_string());
+                if let Some(flag) = self.active_cancel.as_ref() {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+            self.active_target_id = Some(directive.migration_id.clone());
             self.pending = Some(directive);
             self.tick(connector);
             return true;
@@ -216,16 +260,22 @@ impl MigrationController {
         if self.in_flight.load(Ordering::SeqCst) {
             return;
         }
+        self.running_id = None;
+        self.active_cancel = None;
         let Some(directive) = self.pending.take() else {
             return;
         };
-        if self.cancelled_ids.contains(&directive.migration_id) {
+        if !self.is_authorized(&directive.migration_id) {
             return;
         }
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        self.running_id = Some(directive.migration_id.clone());
+        self.active_cancel = Some(Arc::clone(&cancel_flag));
         connector.spawn_endpoint_migration(
             directive,
             self.tx.clone(),
             Arc::clone(&self.in_flight),
+            cancel_flag,
         );
     }
 }
@@ -672,8 +722,14 @@ impl ReverseConnector {
             // without waiting for the old tunnel to deliver Close.
             migration.tick(self);
             if let Some(migrated) = migration.try_take_promoted() {
-                let _ = socket.close(None);
-                return Ok(Some(PromotedSession::Migrated(migrated)));
+                if migration.is_authorized(&migrated.migration_id) {
+                    let _ = socket.close(None);
+                    return Ok(Some(PromotedSession::Migrated(migrated)));
+                } else {
+                    let mut discarded = migrated;
+                    discarded.bridge.close();
+                    let _ = discarded.socket.close(None);
+                }
             }
             if let Some(ref mut ctrl) = controller
                 && let Some(promoted) = ctrl.try_take_promoted()
@@ -1182,6 +1238,7 @@ impl ReverseConnector {
         directive: MigrateDirective,
         migration_tx: mpsc::Sender<PromotedMigratedWss>,
         migration_in_flight: Arc<AtomicBool>,
+        cancel_flag: Arc<AtomicBool>,
     ) {
         let target_url = directive.controller_url.trim().trim_end_matches('/').to_string();
         let current_url = self
@@ -1211,6 +1268,9 @@ impl ReverseConnector {
         let connector = self.clone();
         thread::spawn(move || {
             let _reset = ResetAtomicBoolOnDrop(Arc::clone(&migration_in_flight));
+            if cancel_flag.load(Ordering::SeqCst) {
+                return;
+            }
             let Ok(candidate_gen) = connector.allocate_generation() else {
                 connector.post_migration_ack_to(
                     &current_url,
@@ -1280,6 +1340,11 @@ impl ReverseConnector {
                     }
                     Ok(Message::Text(text)) if acknowledged => {
                         if text.as_str() == "DSR2:ready" {
+                            if cancel_flag.load(Ordering::SeqCst) {
+                                candidate_bridge.close();
+                                let _ = socket.close(None);
+                                return;
+                            }
                             // Defer config persistence and ACK commit to the main loop
                             // (owner of ReverseConnector) so disk, memory, and Control ACK
                             // can never diverge if handoff is cancelled or rejected.
@@ -1360,40 +1425,92 @@ impl ReverseConnector {
         error: Option<&str>,
     ) {
         let connector = self.clone();
-        let controller_url = controller_url.to_string();
-        let migration_id = migration_id.to_string();
-        let error = error.map(ToString::to_string);
+        let ack = PendingMigrationAck {
+            controller_url: controller_url.to_string(),
+            migration_id: migration_id.to_string(),
+            ok,
+            error: error.map(ToString::to_string),
+        };
         thread::spawn(move || {
-            let Ok(client) = super::build_http_client(&connector.config) else {
-                return;
-            };
-            let Ok(endpoint) = reverse_endpoint(
-                &controller_url,
-                "/reverse/v1/migration-ack",
-                false,
-            ) else {
-                return;
-            };
-            let body = serde_json::json!({
-                "migrationId": migration_id,
-                "ok": ok,
-                "error": error,
-            });
-            let _ = client
-                .post(endpoint)
+            if !connector.deliver_migration_ack_with_retry(&ack) {
+                connector.persist_pending_migration_ack(&ack);
+            }
+        });
+    }
+
+    pub(in crate::transport::reverse) fn flush_pending_migration_ack(&self) {
+        let ack_path = self.paths.state_dir.join("pending-migration-ack.json");
+        let Ok(raw) = std::fs::read_to_string(&ack_path) else {
+            return;
+        };
+        let Ok(ack) = serde_json::from_str::<PendingMigrationAck>(&raw) else {
+            let _ = std::fs::remove_file(&ack_path);
+            return;
+        };
+        let connector = self.clone();
+        thread::spawn(move || {
+            if connector.deliver_migration_ack_with_retry(&ack) {
+                let _ = std::fs::remove_file(&ack_path);
+            }
+        });
+    }
+
+    fn deliver_migration_ack_with_retry(&self, ack: &PendingMigrationAck) -> bool {
+        let Ok(client) = super::build_http_client(&self.config) else {
+            return false;
+        };
+        let Ok(endpoint) =
+            reverse_endpoint(&ack.controller_url, "/reverse/v1/migration-ack", false)
+        else {
+            return true;
+        };
+        let body = serde_json::json!({
+            "migrationId": ack.migration_id,
+            "ok": ack.ok,
+            "error": ack.error,
+        });
+        for delay_ms in [0_u64, 500, 2_000] {
+            if delay_ms > 0 {
+                thread::sleep(Duration::from_millis(delay_ms));
+            }
+            match client
+                .post(endpoint.clone())
                 .timeout(Duration::from_secs(5))
                 .header(
                     AUTHORIZATION,
-                    format!("Bearer {}", connector.config.device_token),
+                    format!("Bearer {}", self.config.device_token),
                 )
-                .header("x-devshell-instance", connector.instance.as_str())
+                .header("x-devshell-instance", self.instance.as_str())
                 .header(
                     "x-devshell-generation",
-                    super::state::generation(&connector.paths).to_string(),
+                    super::state::generation(&self.paths).to_string(),
                 )
                 .json(&body)
-                .send();
-        });
+                .send()
+            {
+                Ok(resp) if resp.status().is_success() => return true,
+                Ok(resp) if resp.status().as_u16() == 404 || resp.status().as_u16() == 409 => {
+                    // Terminal rejection (old Control no longer tracks this migration).
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        let _ = append_log(
+            &self.paths,
+            &format!(
+                "reverse migration ack delivery failed after retries id={}; saved for retry",
+                ack.migration_id
+            ),
+        );
+        false
+    }
+
+    fn persist_pending_migration_ack(&self, ack: &PendingMigrationAck) {
+        let ack_path = self.paths.state_dir.join("pending-migration-ack.json");
+        if let Ok(data) = serde_json::to_vec(ack) {
+            let _ = std::fs::write(&ack_path, data);
+        }
     }
 
     fn flush_wss_responses_with_bridge(
@@ -1483,6 +1600,15 @@ fn parse_migrate_control(data: &str) -> Option<MigrateDirective> {
     serde_json::from_value::<MigrateDirective>(value).ok()
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingMigrationAck {
+    controller_url: String,
+    migration_id: String,
+    ok: bool,
+    error: Option<String>,
+}
+
 fn parse_migrate_cancel_control(data: &str) -> Option<MigrateCancelDirective> {
     let value = serde_json::from_str::<serde_json::Value>(data).ok()?;
     if value.get("type").and_then(|v| v.as_str()) != Some("migrateCancel") {
@@ -1501,6 +1627,77 @@ fn validate_migration_url(raw: &str) -> Result<(), String> {
         Ok(())
     } else {
         Err("migration URL must use https:// (or http:// for loopback)".to_string())
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn migration_controller_supersedes_and_cancels_cleanly() {
+        let mut ctrl = MigrationController::new();
+        // Simulate migration A currently in-flight.
+        let cancel_a = Arc::new(AtomicBool::new(false));
+        ctrl.in_flight.store(true, Ordering::SeqCst);
+        ctrl.running_id = Some("mig-a".to_string());
+        ctrl.active_target_id = Some("mig-a".to_string());
+        ctrl.active_cancel = Some(Arc::clone(&cancel_a));
+        assert!(ctrl.is_authorized("mig-a"));
+
+        // Migration B arrives while A is in-flight: A is immediately superseded and cancelled.
+        let mig_b = MigrateDirective {
+            controller_url: "https://ctrl-b.example.test".to_string(),
+            migration_id: "mig-b".to_string(),
+            spki_sha256: None,
+            version: 1,
+        };
+        // Simulate receiving migrate B through state transition logic.
+        let prev_target = ctrl.active_target_id.take();
+        assert_eq!(prev_target.as_deref(), Some("mig-a"));
+        ctrl.cancelled_ids.insert("mig-a".to_string());
+        cancel_a.store(true, Ordering::SeqCst);
+        ctrl.active_target_id = Some(mig_b.migration_id.clone());
+        ctrl.pending = Some(mig_b);
+
+        assert!(cancel_a.load(Ordering::SeqCst));
+        assert!(!ctrl.is_authorized("mig-a"));
+        assert!(ctrl.is_authorized("mig-b"));
+
+        // Cancelling B must NOT resurrect A.
+        ctrl.cancelled_ids.insert("mig-b".to_string());
+        if ctrl.active_target_id.as_deref() == Some("mig-b") {
+            ctrl.active_target_id = None;
+        }
+        ctrl.pending = None;
+        assert!(!ctrl.is_authorized("mig-a"));
+        assert!(!ctrl.is_authorized("mig-b"));
+    }
+
+    #[test]
+    fn validate_migration_url_accepts_https_and_loopback_only() {
+        assert!(validate_migration_url("https://ctrl.example.test/devshell").is_ok());
+        assert!(validate_migration_url("http://127.0.0.1:17890").is_ok());
+        assert!(validate_migration_url("http://localhost:17890").is_ok());
+        assert!(validate_migration_url("http://192.168.1.10:17890").is_err());
+        assert!(validate_migration_url("ws://ctrl.example.test").is_err());
+    }
+
+    #[test]
+    fn parse_migrate_and_cancel_control_frames() {
+        let m = parse_migrate_control(
+            r#"{"type":"migrate","version":1,"migrationId":"m1","controllerUrl":"https://new.example"}"#,
+        )
+        .unwrap();
+        assert_eq!(m.migration_id, "m1");
+        assert_eq!(m.controller_url, "https://new.example");
+        assert!(parse_migrate_control(r#"{"type":"endpoints","version":1}"#).is_none());
+
+        let c = parse_migrate_cancel_control(
+            r#"{"type":"migrateCancel","version":1,"migrationId":"m1"}"#,
+        )
+        .unwrap();
+        assert_eq!(c.migration_id, "m1");
     }
 }
 
