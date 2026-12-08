@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access, opendir, rm, stat } from "node:fs/promises";
+import { access, lstat, opendir, rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
@@ -270,7 +270,9 @@ export async function checkOrphanWorkerTmpDirs(
     fix: boolean,
     minAgeMs = DEFAULT_ORPHAN_MIN_AGE_MS,
 ): Promise<DoctorCheck> {
+    const MAX_ORPHAN_BATCH = 500;
     const orphans: string[] = [];
+    let totalOrphans = 0;
     const now = Date.now();
     const currentUid =
         typeof process.getuid === "function" ? process.getuid() : undefined;
@@ -280,11 +282,16 @@ export async function checkOrphanWorkerTmpDirs(
             if (!ORPHAN_WORKER_DIR_PATTERN.test(name)) continue;
             const fullPath = join(tmpRoot, name);
             try {
-                const info = await stat(fullPath);
-                if (!info.isDirectory()) continue;
+                const info = await lstat(fullPath);
+                if (info.isSymbolicLink() || !info.isDirectory()) continue;
                 if (currentUid !== undefined && info.uid !== currentUid) continue;
                 if (minAgeMs > 0 && now - info.mtimeMs < minAgeMs) continue;
-                if (!(await hasWorkerSocket(fullPath))) orphans.push(fullPath);
+                if (!(await hasWorkerSocket(fullPath))) {
+                    totalOrphans += 1;
+                    if (orphans.length < MAX_ORPHAN_BATCH) {
+                        orphans.push(fullPath);
+                    }
+                }
             } catch {
                 // Ignore transient entries deleted concurrently.
             }
@@ -298,7 +305,7 @@ export async function checkOrphanWorkerTmpDirs(
         };
     }
 
-    if (orphans.length === 0) {
+    if (totalOrphans === 0) {
         return {
             detail: { orphanCount: 0, tmpRoot },
             id: "host.orphan_tmp",
@@ -312,6 +319,12 @@ export async function checkOrphanWorkerTmpDirs(
         let removed = 0;
         for (const dir of orphans) {
             try {
+                // Re-verify immediately before removal to mitigate scan-to-delete TOCTOU.
+                const info = await lstat(dir);
+                if (info.isSymbolicLink() || !info.isDirectory()) continue;
+                if (currentUid !== undefined && info.uid !== currentUid) continue;
+                if (minAgeMs > 0 && Date.now() - info.mtimeMs < minAgeMs) continue;
+                if (await hasWorkerSocket(dir)) continue;
                 await rm(dir, { force: true, recursive: true });
                 removed += 1;
             } catch {
@@ -319,24 +332,24 @@ export async function checkOrphanWorkerTmpDirs(
             }
         }
         return {
-            detail: { orphanCount: orphans.length, removed, tmpRoot },
+            detail: { orphanCount: totalOrphans, removed, tmpRoot },
             fixable: true,
             fixed: removed > 0,
             id: "host.orphan_tmp",
             section: "host",
-            severity: removed === orphans.length ? "pass" : "warn",
-            summary: `Removed ${removed}/${orphans.length} orphaned devshell-worker temporary director${orphans.length === 1 ? "y" : "ies"}`,
+            severity: removed === totalOrphans ? "pass" : "warn",
+            summary: `Removed ${removed}/${totalOrphans} orphaned devshell-worker temporary director${totalOrphans === 1 ? "y" : "ies"}`,
         };
     }
 
     return {
-        detail: { orphanCount: orphans.length, tmpRoot },
+        detail: { orphanCount: totalOrphans, tmpRoot },
         fixable: true,
         hint: "Run `devshell doctor --fix` to safely remove orphaned directories without active sockets.",
         id: "host.orphan_tmp",
         section: "host",
         severity: "warn",
-        summary: `Found ${orphans.length} orphaned devshell-worker temporary director${orphans.length === 1 ? "y" : "ies"} in ${tmpRoot}`,
+        summary: `Found ${totalOrphans} orphaned devshell-worker temporary director${totalOrphans === 1 ? "y" : "ies"} in ${tmpRoot}`,
     };
 }
 
