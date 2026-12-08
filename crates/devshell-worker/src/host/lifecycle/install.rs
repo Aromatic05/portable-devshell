@@ -180,7 +180,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(target_os = "android")))]
 mod previous_content_tests {
     use super::*;
     use std::os::unix::fs::symlink;
