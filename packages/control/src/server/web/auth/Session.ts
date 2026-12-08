@@ -11,6 +11,9 @@ import {
 } from "@portable-devshell/shared";
 
 const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
+const DEFAULT_MOBILE_PAIR_TTL_MS = 5 * 60 * 1_000;
+const MAX_MOBILE_PAIR_CODES = 64;
+const MAX_MOBILE_PAIR_BODY_BYTES = 4 * 1024;
 const MAX_TIMER_DELAY_MS = 24 * 60 * 60 * 1_000;
 const DEFAULT_MAX_SESSIONS = 16;
 const SESSION_COOKIE_NAME = "devshell_web_session";
@@ -39,6 +42,7 @@ export class ControlWebSessionService {
     readonly #storageFile?: string;
     readonly #tokenFactory: () => string;
     readonly #sessions = new Map<string, number>();
+    readonly #pairCodes = new Map<string, number>();
     #installed = false;
 
     constructor(options: ControlWebSessionServiceOptions = {}) {
@@ -118,11 +122,39 @@ export class ControlWebSessionService {
                 writeNoContent(response);
             },
         );
+        const mobilePairRedeemPath = `${this.#basePath}/mobile-pair/redeem`;
+        const removeMobileRedeem = http.registerRawRoute(
+            "post",
+            mobilePairRedeemPath,
+            async (request, response) => {
+                await this.#redeemMobilePair(request, response);
+            },
+        );
         return () => {
             removeCreate();
             removeRead();
             removeDelete();
+            removeMobileRedeem();
             this.#installed = false;
+        };
+    }
+
+    issueMobilePairCode(ttlMs = DEFAULT_MOBILE_PAIR_TTL_MS): {
+        code: string;
+        expiresAt: string;
+    } {
+        this.#prunePairCodes();
+        while (this.#pairCodes.size >= MAX_MOBILE_PAIR_CODES) {
+            const oldest = this.#pairCodes.keys().next().value as string | undefined;
+            if (oldest === undefined) break;
+            this.#pairCodes.delete(oldest);
+        }
+        const code = randomBytes(18).toString("base64url");
+        const expiresAtMs = this.#now() + Math.max(1_000, ttlMs);
+        this.#pairCodes.set(code, expiresAtMs);
+        return {
+            code,
+            expiresAt: new Date(expiresAtMs).toISOString(),
         };
     }
 
@@ -192,6 +224,67 @@ export class ControlWebSessionService {
         }
         this.#expiryTimers.clear();
         this.#sessions.clear();
+        this.#pairCodes.clear();
+    }
+
+    async #redeemMobilePair(
+        request: IncomingMessage,
+        response: ServerResponse,
+    ): Promise<void> {
+        if (this.#auth.mode === "none") {
+            this.setSessionCookie(response);
+            writeJson(response, 200, { auth: "none", authenticated: true });
+            return;
+        }
+        if (this.#auth.mode === "oauth2") {
+            writeJson(response, 200, { auth: "oauth2", authenticated: false });
+            return;
+        }
+        let body: string;
+        try {
+            body = await readLimitedBody(request, MAX_MOBILE_PAIR_BODY_BYTES);
+        } catch {
+            writeJsonError(response, 413, "Pairing request body is too large.");
+            return;
+        }
+        let code: string | undefined;
+        try {
+            const parsed = JSON.parse(body) as { code?: unknown };
+            if (typeof parsed.code === "string") {
+                code = parsed.code.trim();
+            }
+        } catch {
+            writeJsonError(response, 400, "Invalid JSON body.");
+            return;
+        }
+        if (code === undefined || code.length === 0 || !this.#consumePairCode(code)) {
+            writeJsonError(response, 401, "Invalid or expired pairing code.");
+            return;
+        }
+        this.setSessionCookie(response);
+        writeJson(response, 200, { auth: "token", authenticated: true });
+    }
+
+    #consumePairCode(candidate: string): boolean {
+        this.#prunePairCodes();
+        let matchedKey: string | undefined;
+        for (const stored of this.#pairCodes.keys()) {
+            if (constantTimeEquals(candidate, stored)) {
+                matchedKey = stored;
+            }
+        }
+        if (matchedKey === undefined) return false;
+        this.#pairCodes.delete(matchedKey);
+        return true;
+    }
+
+    #prunePairCodes(): void {
+        const now = this.#now();
+        for (const [code, expiresAt] of this.#pairCodes) {
+            if (expiresAt <= now) {
+                this.#pairCodes.delete(code);
+            }
+        }
     }
 
     #create(response: ServerResponse): void {
@@ -444,4 +537,42 @@ function writeJson(
     response.setHeader("Content-Type", "application/json; charset=utf-8");
     response.setHeader("Content-Length", Buffer.byteLength(body));
     response.end(body);
+}
+
+function readLimitedBody(
+    request: IncomingMessage,
+    maxBytes: number,
+): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        let settled = false;
+        request.on("data", (chunk: Buffer | string) => {
+            if (settled) return;
+            const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+            size += buf.length;
+            if (size > maxBytes) {
+                settled = true;
+                request.pause();
+                reject(new Error("Body limit exceeded."));
+                return;
+            }
+            chunks.push(buf);
+        });
+        request.on("end", () => {
+            if (settled) return;
+            settled = true;
+            resolve(Buffer.concat(chunks).toString("utf8"));
+        });
+        request.on("aborted", () => {
+            if (settled) return;
+            settled = true;
+            reject(new Error("Request aborted."));
+        });
+        request.on("error", (error) => {
+            if (settled) return;
+            settled = true;
+            reject(error);
+        });
+    });
 }

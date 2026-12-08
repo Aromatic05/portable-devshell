@@ -5,11 +5,13 @@ import type { JsonValue } from "../../types/Json.js";
 import {
     CONTROL_PROTOCOL_RANGE,
     type ControlClientKind,
+    type ControlMobilePairResult,
     type ControlProtocolHelloResponse,
     type ControlServerStatus,
 } from "./Model.js";
 
 export interface ServerTransport {
+    createMobilePair(): Promise<ControlMobilePairResult>;
     hello(): Promise<ControlProtocolHelloResponse>;
     ping(): Promise<{ pong: boolean }>;
     restart(signal?: AbortSignal): Promise<Record<string, JsonValue>>;
@@ -23,6 +25,8 @@ export function createServerTransport(
 ): ServerTransport {
     const port = createPortClient(endpoint, CONTROL_HOST, "server");
     return {
+        createMobilePair: () =>
+            port.request<ControlMobilePairResult>("createMobilePair"),
         hello: () =>
             port.request<ControlProtocolHelloResponse>("hello", {
                 clientKind: options.clientKind,

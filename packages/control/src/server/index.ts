@@ -217,6 +217,8 @@ export class ControlServer {
                 : { configuredInstances: () => options.config!().instances }),
             controlPorts: [createContextRouteModule(options.contexts.api)],
             controlReady: () => this.#ready,
+            createMobilePair: () =>
+                options.web.createMobilePair(this.#readConfig()) as unknown as import("@portable-devshell/shared").JsonValue,
             activeExtensions: async () =>
                 (await options.extensions.control.list())
                     .filter((entry) => entry.state === "active")

@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import v8 from "node:v8";
 
 import type { InstanceRegistry } from "../instance/Api.js";
-import { routeModule, mergeControlPortsByName, type ControlHostDefinition, type ControlPortDefinition, type ToolCallProvenanceApi, JsonValue, } from "@portable-devshell/shared";
+import { controlErrorCodes, createRemoteError, routeModule, mergeControlPortsByName, type ControlHostDefinition, type ControlPortDefinition, type ToolCallProvenanceApi, JsonValue, } from "@portable-devshell/shared";
 
 import { negotiateControlProtocol } from "./Protocol.js";
 import type { McpOAuthApprovalService } from "@portable-devshell/mcp";
@@ -49,6 +49,7 @@ import { createPeerRouteModule, type PeerCoordinator } from "./peer/index.js";
 
 export interface ServerRouteModuleOptions {
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
+    createMobilePair?: () => JsonValue | Promise<JsonValue>;
     degradedServices?: () => readonly string[] | Promise<readonly string[]>;
     instanceCount(): number;
     isRuntimeStale?: () => boolean;
@@ -88,6 +89,16 @@ export function createServerRouteModule(
     options: ServerRouteModuleOptions,
 ): ControlPortDefinition {
     return routeModule("server", {
+        createMobilePair: async () => {
+            if (options.createMobilePair === undefined) {
+                throw createRemoteError({
+                    code: controlErrorCodes.methodNotFound,
+                    message: "Mobile pairing is unavailable on this Control server.",
+                    retryable: false,
+                });
+            }
+            return await options.createMobilePair();
+        },
         hello: (request, context) =>
             negotiateControlProtocol(
                 request.payload,
@@ -151,6 +162,7 @@ export interface ControlRouteRegistryOptions {
      * supplies its own lifecycle flag.
      */
     controlReady?: () => boolean;
+    createMobilePair?: () => JsonValue | Promise<JsonValue>;
     controlDegradedServices?: () => readonly string[] | Promise<readonly string[]>;
     activeExtensions?: () => readonly string[] | Promise<readonly string[]>;
     debug?: DebugApi;
@@ -229,6 +241,7 @@ export class ControlRouteRegistry {
                 ports: mergeControlPortsByName([
                     createServerRouteModule({
                         activeExtensions: this.#options.activeExtensions,
+                        createMobilePair: this.#options.createMobilePair,
                         degradedServices: this.#options.controlDegradedServices,
                         instanceCount: () =>
                             this.#options.instances.list().length,

@@ -32,7 +32,7 @@ export { type OperationalHealth, type OperationalOverview, type OperationalOverv
 export { createOverviewTransport, type OverviewTransport } from "./control/overview/Transport.js";
 export { OverviewViewModel } from "./control/overview/ViewModel.js";
 export { DOCTOR_SECTIONS, doctorReportHasFailure, isDoctorSection, summarizeDoctorChecks, type DoctorCheck, type DoctorReport, type DoctorSection, type DoctorSeverity, type DoctorSummary, type SandboxProbeBubblewrap, type SandboxProbeLandlock, type SandboxProbeReport, type SandboxProbeSeatbelt } from "./control/doctor/Model.js";
-export { CONTROL_PROTOCOL_RANGE, CONTROL_PROTOCOL_VERSION, type ControlClientKind, type ControlProtocolHelloResponse } from "./control/server/Model.js";
+export { CONTROL_PROTOCOL_RANGE, CONTROL_PROTOCOL_VERSION, type ControlClientKind, type ControlMobilePairResult, type ControlMobilePairUrlSource, type ControlProtocolHelloResponse } from "./control/server/Model.js";
 export { createServerTransport, type ServerTransport } from "./control/server/Transport.js";
 export { artifactErrorCodes, type ArtifactDirectoryCommitInput, type ArtifactDirectoryEntry, type ArtifactDirectoryRecord, type ArtifactEventType, type ArtifactImageContent, type ArtifactImageMediaType, type ArtifactPayloadChunk, type ArtifactPayloadDescriptor, type ArtifactShareInput, type ArtifactShareResult, type ArtifactShareRevokeResult, type ArtifactSnapshot, type ArtifactSourceDescriptor, type ArtifactTargetDescriptor, type ArtifactTransferRecord, type ArtifactTransferResult, type ArtifactTransferStartInput, type ArtifactViewImageInput, type ArtifactViewImageResult, isArtifactTransferTerminal, recoverArtifactTransferStatus } from "./execution/artifact/Model.js";
 export type { WorkerArtifactApi } from "./execution/artifact/Api.js";
@@ -209,3 +209,17 @@ export {
     type SecretSetRequest,
     type SecretTransport,
 } from "./workspace/secret/Transport.js";
+export {
+    MOBILE_PAIR_URI_PREFIX,
+    buildMobilePairUri,
+    parseMobilePairUri,
+    type MobilePairAuthMode,
+    type MobilePairUriPayload,
+} from "./mobile/PairUri.js";
+export {
+    encodeQrCode,
+    renderQrSvg,
+    renderQrTerminal,
+    type QrErrorCorrectionLevel,
+    type QrMatrix,
+} from "./mobile/QrCode.js";

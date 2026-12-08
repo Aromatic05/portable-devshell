@@ -22,6 +22,7 @@ export type CliParsedCommand =
     | { command?: string; kind: "help"; topic?: CliHelpTopic }
     | { kind: "version" }
     | { kind: "overview" }
+    | { kind: "mobile" }
     | CliInitCommand
     | { kind: "migrate" }
     | { kind: "update"; version?: string }
@@ -151,6 +152,8 @@ export class CliParser {
                 return expectNoExtra(argv, { kind: "control.logs" });
             case "overview":
                 return expectNoExtra(argv, { kind: "overview" });
+            case "mobile":
+                return expectNoExtra(argv, { kind: "mobile" });
             case "init":
                 return parseInitCommand(argv.slice(1));
             case "doctor":

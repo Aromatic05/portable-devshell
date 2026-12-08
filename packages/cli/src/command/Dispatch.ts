@@ -7,6 +7,7 @@ import { executeControlLifecycle } from "./control/server/Lifecycle.js";
 import { executeCodeCommand } from "./code/Command.js";
 import { executeConfigCommand } from "./control/server/Config.js";
 import { executeOverviewCommand } from "./control/server/Overview.js";
+import { executeMobileCommand } from "./control/Mobile.js";
 import { executeOAuthCommand } from "./control/OAuth.js";
 import { executeContextLifecycle } from "./context/Lifecycle.js";
 import { executeContextMessage } from "./context/Message.js";
@@ -104,6 +105,7 @@ export async function dispatchCliCommand(
         executeDoctorCommand,
         executeControlLifecycle,
         executeOverviewCommand,
+        executeMobileCommand,
         executeCodeCommand,
         executeConfigCommand,
         executeOAuthCommand,
@@ -125,6 +127,7 @@ export async function dispatchCliCommand(
 export function commandUsesControlClient(command: CliParsedCommand): boolean {
     if (
         command.kind === "overview" ||
+        command.kind === "mobile" ||
         command.kind.startsWith("code.") ||
         command.kind.startsWith("config.") ||
         command.kind.startsWith("approval.") ||

@@ -204,8 +204,12 @@ function shortUnixRuntimeDirectory(
         .update(`${identity}\0${candidate}`)
         .digest("hex")
         .slice(0, 16);
+    const base =
+        typeof environment.TMPDIR === "string" && environment.TMPDIR.length > 0
+            ? environment.TMPDIR
+            : "/tmp";
     return posix.join(
-        "/tmp",
+        base,
         `pds-control-${normalizeIdentity(identity).slice(0, 16)}-${digest}`,
     );
 }

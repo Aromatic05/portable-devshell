@@ -357,6 +357,7 @@ const builtinCliCommands = [
     "instance",
     "logs",
     "migrate",
+    "mobile",
     "oauth",
     "overview",
     "restart",

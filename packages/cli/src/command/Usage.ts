@@ -34,6 +34,7 @@ export function renderCliUsage(
         "  stop                           Stop Control",
         "  logs                           Show Control logs",
         "  overview                       Show operational overview and alerts",
+        "  mobile                         Display QR code to pair the Android app",
         "  code <source|file|->           Execute JavaScript against the DevShell Code Mode API",
         "  config <command>               Read, validate, or update configuration",
         "  approval <command>             Review or decide tool approvals",

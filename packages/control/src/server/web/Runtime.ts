@@ -1,3 +1,4 @@
+import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -9,9 +10,14 @@ import {
 import { ControlHttpServer } from "../http/index.js";
 import type { ControlHttpLease as HttpHost } from "../http/Api.js";
 import {
+    buildMobilePairUri,
+    controlErrorCodes,
     controlRemoteRpcPath,
     controlWebBasePath,
+    createRemoteError,
     type ControlConfig,
+    type ControlMobilePairResult,
+    type ControlMobilePairUrlSource,
     type ControlNetworkConfig,
     type ControlWebAuthConfig,
 } from "@portable-devshell/shared";
@@ -56,6 +62,7 @@ interface WebRuntimeGeneration {
     flow?: ControlWebOAuthFlow;
     host: HttpHost;
     listener: ControlWebSocketListener;
+    sessions: ControlWebSessionService;
 }
 
 export class ControlWebRuntime {
@@ -69,6 +76,7 @@ export class ControlWebRuntime {
     #flowUninstall?: () => void;
     #host?: HttpHost;
     #listener?: ControlWebSocketListener;
+    #sessions?: ControlWebSessionService;
     readonly #mcp: ControlWebMcpPort;
     #network?: ControlNetworkConfig;
     readonly #oauthDirectory: string;
@@ -93,10 +101,38 @@ export class ControlWebRuntime {
         const runtime = this.#create();
         this.#flow = runtime?.flow;
         this.#listener = runtime?.listener;
+        this.#sessions = runtime?.sessions;
     }
 
     get listener(): ControlWebSocketListener | undefined {
         return this.#listener;
+    }
+
+    createMobilePair(config: ControlConfig): ControlMobilePairResult {
+        if (!this.#enabled || this.#sessions === undefined) {
+            throw createRemoteError({
+                code: controlErrorCodes.configValidationFailed,
+                message: "Control Web console is disabled. Enable `web.enabled` in config to pair a mobile device.",
+                retryable: false,
+            });
+        }
+        const resolved = resolveMobilePairWebUrl(config, this.#publicBaseUrl);
+        const authMode = this.#auth.mode;
+        const issued = authMode === "token"
+            ? this.#sessions.issueMobilePairCode()
+            : undefined;
+        const pairUri = buildMobilePairUri({
+            authMode,
+            ...(issued === undefined ? {} : { code: issued.code }),
+            url: resolved.url,
+        });
+        return {
+            authMode,
+            ...(issued === undefined ? {} : { code: issued.code, expiresAt: issued.expiresAt }),
+            pairUri,
+            source: resolved.source,
+            url: resolved.url,
+        };
     }
 
     async prepare(): Promise<void> {
@@ -160,6 +196,7 @@ export class ControlWebRuntime {
                 nextRuntime.listener,
             );
             this.#listener = nextRuntime.listener;
+            this.#sessions = nextRuntime.sessions;
             this.#flow = nextRuntime.flow;
             this.#flowUninstall = nextFlowUninstall;
             await this.#stopRetiredHost(previousHost).catch(
@@ -265,6 +302,7 @@ export class ControlWebRuntime {
                             : [...DEFAULT_WEBRTC_STUN_SERVERS],
                 },
             }),
+            sessions,
         };
     }
 
@@ -414,4 +452,108 @@ function sameOrigin(
 
 function reportRetiredWebHostFailure(error: unknown): void {
     console.warn(error instanceof Error ? error : new Error(String(error)));
+}
+
+export function resolveMobilePairWebUrl(
+    config: Pick<ControlConfig, "mcp" | "web">,
+    runtimePublicBaseUrl?: string,
+): { source: ControlMobilePairUrlSource; url: string } {
+    const basePath = controlWebBasePath(
+        normalizeNonEmptyUrl(runtimePublicBaseUrl ?? config.web.publicBaseUrl),
+    );
+    const webPublic = normalizeNonEmptyUrl(config.web.publicBaseUrl ?? runtimePublicBaseUrl);
+    if (webPublic !== undefined && !isLocalHostUrl(webPublic)) {
+        return { source: "public", url: formatWebConsoleUrl(webPublic, basePath) };
+    }
+    if (config.mcp.enabled && sameEndpoint(config.mcp, config.web)) {
+        const mcpPublic = normalizeNonEmptyUrl(config.mcp.publicBaseUrl);
+        if (mcpPublic !== undefined && !isLocalHostUrl(mcpPublic)) {
+            return { source: "public", url: formatWebConsoleUrl(mcpPublic, basePath) };
+        }
+    }
+    const listenHost = config.web.listenHost.trim().replace(/^\[|\]$/gu, "");
+    const listenPort = config.web.listenPort;
+    if (listenHost === "0.0.0.0" || listenHost === "::" || listenHost === "") {
+        const lanIp = findPrimaryLanIpv4();
+        if (lanIp !== undefined) {
+            return {
+                source: "lan",
+                url: formatWebConsoleUrl(`http://${lanIp}:${listenPort}`, basePath),
+            };
+        }
+    } else if (!isLoopbackHost(listenHost)) {
+        const hostFormatted = listenHost.includes(":") ? `[${listenHost}]` : listenHost;
+        return {
+            source: "lan",
+            url: formatWebConsoleUrl(`http://${hostFormatted}:${listenPort}`, basePath),
+        };
+    }
+    const fallbackOrigin = webPublic ?? `http://127.0.0.1:${listenPort}`;
+    return {
+        source: "local",
+        url: formatWebConsoleUrl(fallbackOrigin, basePath),
+    };
+}
+
+function normalizeNonEmptyUrl(raw: string | undefined): string | undefined {
+    const trimmed = raw?.trim();
+    if (trimmed === undefined || trimmed.length === 0) return undefined;
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+        return parsed.toString();
+    } catch {
+        return undefined;
+    }
+}
+
+function isLocalHostUrl(url: string): boolean {
+    try {
+        return isLoopbackHost(new URL(url).hostname);
+    } catch {
+        return true;
+    }
+}
+
+function isLoopbackHost(host: string): boolean {
+    const normalized = host.trim().toLowerCase().replace(/^\[|\]$/gu, "");
+    return (
+        normalized === "127.0.0.1" ||
+        normalized === "::1" ||
+        normalized === "localhost" ||
+        normalized === "0.0.0.0" ||
+        normalized === "::" ||
+        normalized.startsWith("127.")
+    );
+}
+
+function formatWebConsoleUrl(baseUrl: string, basePath: string): string {
+    const parsed = new URL(baseUrl);
+    const cleanBase = basePath.endsWith("/") ? basePath : `${basePath}/`;
+    parsed.pathname = cleanBase;
+    parsed.search = "";
+    parsed.hash = "";
+    return parsed.toString();
+}
+
+function findPrimaryLanIpv4(): string | undefined {
+    const interfaces = networkInterfaces();
+    const candidates: string[] = [];
+    for (const entries of Object.values(interfaces)) {
+        if (entries === undefined) continue;
+        for (const entry of entries) {
+            if (entry.internal) continue;
+            if (entry.family !== "IPv4") continue;
+            if (entry.address.startsWith("169.254.")) continue;
+            candidates.push(entry.address);
+        }
+    }
+    // Prefer RFC1918 LAN or CGNAT (Tailscale 100.64/10) addresses deterministically
+    return (
+        candidates.find((ip) => ip.startsWith("192.168.")) ??
+        candidates.find((ip) => ip.startsWith("10.")) ??
+        candidates.find((ip) => ip.startsWith("172.")) ??
+        candidates.find((ip) => ip.startsWith("100.")) ??
+        candidates[0]
+    );
 }

@@ -31,6 +31,17 @@ export interface ControlServerMemorySnapshot {
     rssBytes: number;
 }
 
+export type ControlMobilePairUrlSource = "lan" | "local" | "public";
+
+export interface ControlMobilePairResult {
+    authMode: "none" | "oauth2" | "token";
+    code?: string;
+    expiresAt?: string;
+    pairUri: string;
+    source: ControlMobilePairUrlSource;
+    url: string;
+}
+
 export interface ControlServerStatus {
     instanceCount: number;
     memory?: ControlServerMemorySnapshot;
