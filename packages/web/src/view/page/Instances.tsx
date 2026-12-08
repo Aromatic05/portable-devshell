@@ -785,6 +785,8 @@ function InstanceDetail({
 interface ArtifactActivityProjection {
     active: number;
     shares: ArtifactShareResult[];
+    totalShares: number;
+    totalTransfers: number;
     transfers: ArtifactTransferRecord[];
 }
 
@@ -793,24 +795,39 @@ function projectArtifactActivity(
     shares: readonly ArtifactShareResult[],
     transfers: readonly ArtifactTransferRecord[],
 ): ArtifactActivityProjection {
-    const instanceShares = shares
+    const allShares = shares
         .filter((share) => share.source.instance === instance)
-        .slice(0, 3);
-    const instanceTransfers = transfers
+        .sort((left, right) => {
+            const leftActive = left.state === "active" ? 0 : 1;
+            const rightActive = right.state === "active" ? 0 : 1;
+            if (leftActive !== rightActive) {
+                return leftActive - rightActive;
+            }
+            return right.expiresAtMs - left.expiresAtMs;
+        });
+    const allTransfers = transfers
         .filter(
             (transfer) =>
                 transfer.source.instance === instance ||
                 transfer.target.instance === instance,
         )
-        .slice(0, 5);
+        .sort((left, right) => {
+            const leftActive = isArtifactTransferTerminal(left.status) ? 1 : 0;
+            const rightActive = isArtifactTransferTerminal(right.status)
+                ? 1
+                : 0;
+            return leftActive - rightActive;
+        });
     return {
         active:
-            instanceShares.filter((share) => share.state === "active").length +
-            instanceTransfers.filter(
+            allShares.filter((share) => share.state === "active").length +
+            allTransfers.filter(
                 (transfer) => !isArtifactTransferTerminal(transfer.status),
             ).length,
-        shares: instanceShares,
-        transfers: instanceTransfers,
+        shares: allShares,
+        totalShares: allShares.length,
+        totalTransfers: allTransfers.length,
+        transfers: allTransfers,
     };
 }
 
@@ -832,9 +849,35 @@ function ArtifactActivity({
     operations: Record<string, "pending">;
 }) {
     const now = useNow(1_000);
+    const [showAll, setShowAll] = useState(false);
+    const [revealedShares, setRevealedShares] = useState<
+        Record<string, boolean>
+    >({});
+    const [copiedShareId, setCopiedShareId] = useState<string | undefined>(
+        undefined,
+    );
+    const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+        undefined,
+    );
+    useEffect(
+        () => () => {
+            if (copyTimer.current !== undefined) {
+                clearTimeout(copyTimer.current);
+            }
+        },
+        [],
+    );
+    const visibleShares = showAll
+        ? activity.shares
+        : activity.shares.slice(0, 3);
+    const visibleTransfers = showAll
+        ? activity.transfers
+        : activity.transfers.slice(0, 5);
+    const hasHiddenItems =
+        activity.totalShares > 3 || activity.totalTransfers > 5;
     const hasActivity =
-        activity.shares.length > 0 ||
-        activity.transfers.length > 0 ||
+        activity.totalShares > 0 ||
+        activity.totalTransfers > 0 ||
         failure !== undefined;
     return (
         <section aria-label="Artifact activity" className="artifact-activity">
@@ -847,7 +890,7 @@ function ArtifactActivity({
                         <h4>Artifact activity</h4>
                         <span className="hint">
                             {hasActivity
-                                ? `shares=${activity.shares.length} · transfers=${activity.transfers.length} · active=${activity.active}`
+                                ? `shares=${activity.totalShares} · transfers=${activity.totalTransfers} · active=${activity.active}`
                                 : "No active transfers"}
                         </span>
                     </span>
@@ -855,10 +898,20 @@ function ArtifactActivity({
                 <div className="instance-disclosure-body">
                     <div className="artifact-activity-toolbar">
                         <span className="hint">
-                            shares={activity.shares.length} · transfers=
-                            {activity.transfers.length} · active=
+                            shares={activity.totalShares} · transfers=
+                            {activity.totalTransfers} · active=
                             {activity.active}
                         </span>
+                        {hasHiddenItems ? (
+                            <button
+                                onClick={() => setShowAll((open) => !open)}
+                                type="button"
+                            >
+                                {showAll
+                                    ? "Show recent"
+                                    : `Show all (${activity.totalShares + activity.totalTransfers})`}
+                            </button>
+                        ) : null}
                         <button
                             disabled={disabled}
                             onClick={onRefresh}
@@ -872,17 +925,30 @@ function ArtifactActivity({
                             {failure}
                         </p>
                     )}
-                    {activity.shares.length === 0 &&
-                    activity.transfers.length === 0 ? (
+                    {activity.totalShares === 0 &&
+                    activity.totalTransfers === 0 ? (
                         <p className="empty">
                             No active or recent artifact activity.
                         </p>
                     ) : null}
-                    {activity.shares.map((share) => {
+                    {visibleShares.map((share) => {
                         const remainingSeconds = Math.max(
                             0,
                             Math.ceil((share.expiresAtMs - now) / 1000),
                         );
+                        const activeShare = share.state === "active";
+                        const hasUrl =
+                            activeShare &&
+                            typeof share.url === "string" &&
+                            share.url.length > 0;
+                        const revealed =
+                            hasUrl && revealedShares[share.shareId] === true;
+                        const downloadSummary =
+                            share.maxDownloads !== undefined
+                                ? ` · downloads ${share.downloadCount ?? 0}/${share.maxDownloads}`
+                                : (share.downloadCount ?? 0) > 0
+                                  ? ` · downloads ${share.downloadCount}`
+                                  : "";
                         return (
                             <article
                                 className="artifact-row"
@@ -897,32 +963,132 @@ function ArtifactActivity({
                                         {share.state} ·{" "}
                                         {formatBytes(share.bytes)} · expires{" "}
                                         {formatDuration(remainingSeconds)}
+                                        {downloadSummary}
                                     </span>
                                     <span>
                                         {artifactSourceLabel(share.source)}
                                     </span>
+                                    {revealed ? (
+                                        <span className="artifact-share-url">
+                                            <code>{share.url}</code>{" "}
+                                            <a
+                                                href={share.url}
+                                                rel="noopener noreferrer"
+                                                target="_blank"
+                                            >
+                                                Open download
+                                            </a>
+                                        </span>
+                                    ) : null}
                                 </div>
-                                {share.state === "active" ? (
-                                    <button
-                                        className="danger"
-                                        disabled={
-                                            disabled ||
-                                            operations[
-                                                `artifact:revoke:${share.shareId}`
-                                            ] !== undefined
-                                        }
-                                        onClick={() =>
-                                            onRevokeShare(share.shareId)
-                                        }
-                                        type="button"
-                                    >
-                                        Revoke share
-                                    </button>
+                                {activeShare ? (
+                                    <div className="actions">
+                                        {hasUrl ? (
+                                            <>
+                                                <button
+                                                    aria-expanded={revealed}
+                                                    onClick={() =>
+                                                        setRevealedShares(
+                                                            (current) => ({
+                                                                ...current,
+                                                                [share.shareId]:
+                                                                    !revealed,
+                                                            }),
+                                                        )
+                                                    }
+                                                    type="button"
+                                                >
+                                                    {revealed
+                                                        ? "Hide link"
+                                                        : "Reveal link"}
+                                                </button>
+                                                <button
+                                                    onClick={() => {
+                                                        const clip =
+                                                            globalThis.navigator
+                                                                ?.clipboard;
+                                                        if (
+                                                            clip?.writeText ===
+                                                            undefined
+                                                        ) {
+                                                            setRevealedShares(
+                                                                (current) => ({
+                                                                    ...current,
+                                                                    [share.shareId]:
+                                                                        true,
+                                                                }),
+                                                            );
+                                                            return;
+                                                        }
+                                                        void clip
+                                                            .writeText(
+                                                                share.url,
+                                                            )
+                                                            .then(
+                                                                () => {
+                                                                    setCopiedShareId(
+                                                                        share.shareId,
+                                                                    );
+                                                                    if (
+                                                                        copyTimer.current !==
+                                                                        undefined
+                                                                    ) {
+                                                                        clearTimeout(
+                                                                            copyTimer.current,
+                                                                        );
+                                                                    }
+                                                                    copyTimer.current =
+                                                                        setTimeout(
+                                                                            () =>
+                                                                                setCopiedShareId(
+                                                                                    undefined,
+                                                                                ),
+                                                                            2_000,
+                                                                        );
+                                                                },
+                                                                () => {
+                                                                    setRevealedShares(
+                                                                        (
+                                                                            current,
+                                                                        ) => ({
+                                                                            ...current,
+                                                                            [share.shareId]:
+                                                                                true,
+                                                                        }),
+                                                                    );
+                                                                },
+                                                            );
+                                                    }}
+                                                    type="button"
+                                                >
+                                                    {copiedShareId ===
+                                                    share.shareId
+                                                        ? "Copied"
+                                                        : "Copy link"}
+                                                </button>
+                                            </>
+                                        ) : null}
+                                        <button
+                                            className="danger"
+                                            disabled={
+                                                disabled ||
+                                                operations[
+                                                    `artifact:revoke:${share.shareId}`
+                                                ] !== undefined
+                                            }
+                                            onClick={() =>
+                                                onRevokeShare(share.shareId)
+                                            }
+                                            type="button"
+                                        >
+                                            Revoke share
+                                        </button>
+                                    </div>
                                 ) : null}
                             </article>
                         );
                     })}
-                    {activity.transfers.map((transfer) => {
+                    {visibleTransfers.map((transfer) => {
                         const progress =
                             transfer.totalBytes === undefined
                                 ? formatBytes(transfer.transferredBytes)

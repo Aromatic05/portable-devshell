@@ -387,6 +387,75 @@ it("updates artifact share expiry while the page remains open", async () => {
     }
 });
 
+it("reveals active share links on demand and reports accurate counts across all shares and transfers", () => {
+    const baseShare = artifactShares()[0]!;
+    const shares = [
+        { ...baseShare, shareId: "share-revoked-1", state: "revoked" as const },
+        { ...baseShare, shareId: "share-revoked-2", state: "revoked" as const },
+        { ...baseShare, shareId: "share-revoked-3", state: "revoked" as const },
+        {
+            ...baseShare,
+            downloadCount: 1,
+            maxDownloads: 3,
+            shareId: "share-active-4",
+            state: "active" as const,
+            url: "https://example.test/artifacts/share/secret-token-4",
+        },
+        {
+            ...baseShare,
+            shareId: "share-active-5",
+            state: "active" as const,
+            url: "https://example.test/artifacts/share/secret-token-5",
+        },
+    ];
+    const baseTransfer = artifactTransfers()[0]!;
+    const transfers = Array.from({ length: 6 }, (_, idx) => ({
+        ...baseTransfer,
+        transferId: `transfer-active-${idx + 1}`,
+    }));
+    const { domains, store } = setup({
+        artifacts: { shares, transfers },
+        config: localConfig(),
+        instances: [localInstance("ready")],
+    });
+    renderInstances(domains, store, "local-one");
+
+    const activity = screen.getByRole("region", { name: "Artifact activity" });
+    // Accurate total & active counts even when exceeding the 3-share / 5-transfer preview cap.
+    expect(
+        within(activity).getAllByText(/shares=5 · transfers=6 · active=8/u)
+            .length,
+    ).toBeGreaterThanOrEqual(1);
+    // Share URL is hidden by default until explicitly revealed.
+    expect(
+        within(activity).queryByText(
+            "https://example.test/artifacts/share/secret-token-4",
+        ),
+    ).not.toBeInTheDocument();
+
+    const revealButtons = within(activity).getAllByRole("button", {
+        name: "Reveal link",
+    });
+    fireEvent.click(revealButtons[0]!);
+    expect(
+        within(activity).getByRole("link", { name: "Open download" }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+        within(activity).getByRole("button", { name: "Hide link" }),
+    );
+    expect(
+        within(activity).queryByRole("link", { name: "Open download" }),
+    ).not.toBeInTheDocument();
+
+    // Expanding "Show all" displays all 5 shares and 6 transfers.
+    fireEvent.click(
+        within(activity).getByRole("button", { name: "Show all (11)" }),
+    );
+    expect(
+        within(activity).getByRole("button", { name: "Show recent" }),
+    ).toBeInTheDocument();
+});
+
 it("enables a disabled instance without a confirmation dialog", () => {
     const { domains, store } = setup({
         config: localConfig(false),

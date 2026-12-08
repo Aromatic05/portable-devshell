@@ -182,6 +182,58 @@ import { TuiRootLayout } from "../../src/view/shell/Layout.tsx";
         assert.deepEqual(cancelled, [transfer.transferId]);
     });
 
+    test("Instance artifact summary counts all shares and transfers beyond preview slice and displays active share URL", () => {
+        const domains = new TuiTestDomains();
+        const store = new TuiAppStore();
+        domains.setInstances([
+            {
+                enabled: true,
+                homeDirectory: "/workspace/a",
+                mcpEnabled: true,
+                name: "instance-a",
+                provider: "local",
+            },
+        ]);
+        domains.setArtifacts({
+            shares: [
+                { ...share, shareId: "share-rev-1", state: "revoked" },
+                { ...share, shareId: "share-rev-2", state: "revoked" },
+                { ...share, shareId: "share-rev-3", state: "revoked" },
+                {
+                    ...share,
+                    shareId: "share-act-4",
+                    state: "active",
+                    url: "https://example.test/artifacts/share/live-token",
+                },
+            ],
+            transfers: Array.from({ length: 6 }, (_, i) => ({
+                ...transfer,
+                transferId: `transfer-${i + 1}`,
+            })),
+        });
+        store.setSelectedPage("instances");
+        store.setSelectedInstance("instance-a");
+        store.setMainFocusId("instance:instance-a");
+        store.toggleExpanded("instances:instance-a:instance");
+
+        const box = selectMainScreenModel(
+            store.getState(),
+            domains.reader,
+        ).boxes.find((candidate) => candidate.id === "instance:instance-a")!;
+        assert.match(
+            box.collapsedLines[1]?.text ?? "",
+            /artifacts shares=4 transfers=6 active=7/u,
+        );
+        assert.equal(
+            box.expandedLines.some((line) =>
+                line.text.includes(
+                    "url=https://example.test/artifacts/share/live-token",
+                ),
+            ),
+            true,
+        );
+    });
+
     function seededStore(domains: TuiTestDomains): TuiAppStore {
         const store = new TuiAppStore();
         domains.setInstances([
