@@ -71,7 +71,7 @@ test("Round5 reverse code command prints expiration metadata returned by Control
         clients: { reverse: { async createCode(name: string) { assert.equal(name, "reverse-one"); return code; } } },
         writeValue(value: unknown, text: string) { output.push({ value, text }); },
     } as never);
-    assert.deepEqual(output, [{ value: code, text: `instance: ${code.instance}\ndevice code: ${code.deviceCode}\nexpires: ${code.expiresAt}\nenroll: devshell-worker enroll --controller ${code.controllerUrl} --device-code ${code.deviceCode}\nIf this code expires, rerun: devshell instance device-code ${code.instance}\n` }]);
+    assert.deepEqual(output, [{ value: code, text: `instance: ${code.instance}\ndevice code: ${code.deviceCode}\nexpires: ${code.expiresAt}\nenroll: devshell-worker enroll --controller ${code.controllerUrl} --instance ${code.instance} --device-code ${code.deviceCode}\nIf this code expires, rerun: devshell instance device-code ${code.instance}\n` }]);
 });
 
 test("Round5 stale reverse credentials reject without printing a replacement code", async () => {

@@ -25,6 +25,7 @@ export type WebRoute =
     | { page: "extension"; id: string }
     | {
           page: "instances";
+          connectInvite?: string;
           instance?: string;
           view?: "config" | "connections";
       }
@@ -66,6 +67,15 @@ export function readHashRoute(hash = window.location.hash): WebRoute {
     const searchParams = new URLSearchParams(query);
     const view = searchParams.get("view");
     const tabParam = searchParams.get("tab");
+    if (page === "connect") {
+        const invite = searchParams.get("invite") ?? undefined;
+        return {
+            page: "instances",
+            ...(invite !== undefined && invite.length > 0
+                ? { connectInvite: invite }
+                : {}),
+        };
+    }
     if (page === "extensions" && first !== undefined) {
         return { page: "extension", id: first };
     }

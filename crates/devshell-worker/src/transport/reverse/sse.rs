@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::daemon::log::append_log;
 
-use super::websocket::{DirectUpgradeChannel, DirectUpgradeController, PromotedDirectWss};
+use super::websocket::{
+    DirectUpgradeChannel, DirectUpgradeController, MigrationController, PromotedSession,
+};
 use super::{ReverseConnector, reverse_endpoint};
 
 impl ReverseConnector {
@@ -21,7 +23,8 @@ impl ReverseConnector {
         client: &Client,
         generation: u64,
         upgrade: DirectUpgradeChannel<'_>,
-    ) -> Result<Option<PromotedDirectWss>, String> {
+        migration: &mut MigrationController,
+    ) -> Result<Option<PromotedSession>, String> {
         let session_started = Instant::now();
         let endpoint = reverse_endpoint(&self.config.controller_url, "/reverse/v1/events", false)?;
         let response = client
@@ -65,8 +68,12 @@ impl ReverseConnector {
         let mut controller = DirectUpgradeController::new(upgrade, true);
 
         for line in reader.lines() {
+            migration.tick(self);
+            if let Some(migrated) = migration.try_take_promoted() {
+                return Ok(Some(PromotedSession::Migrated(migrated)));
+            }
             if let Some(promoted) = controller.try_take_promoted() {
-                return Ok(Some(promoted));
+                return Ok(Some(PromotedSession::Direct(promoted)));
             }
             let can_post_diag = controller.accepts_diag();
             controller.drain_diagnostics(&self.paths, generation, |summary| {
@@ -108,7 +115,10 @@ impl ReverseConnector {
                 if event_name == "state" && self.accept_control_state(generation, "sse", &data)? {
                     return Ok(None);
                 }
-                if event_name == "ctrl" && !data.is_empty() {
+                if event_name == "ctrl"
+                    && !data.is_empty()
+                    && !migration.handle_control_frame(self, &data)
+                {
                     controller.handle_control_frame(
                         self,
                         &data,
@@ -149,8 +159,11 @@ impl ReverseConnector {
                 self.spawn_post_diagnostics(client.clone(), generation, summary.clone());
             }
         });
+        if let Some(migrated) = migration.try_take_promoted() {
+            return Ok(Some(PromotedSession::Migrated(migrated)));
+        }
         if let Some(promoted) = controller.try_take_promoted() {
-            return Ok(Some(promoted));
+            return Ok(Some(PromotedSession::Direct(promoted)));
         }
         if let Some(error) = take_upload_error(&upload_error)? {
             return Err(error);

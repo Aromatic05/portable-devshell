@@ -245,6 +245,27 @@ export class ReverseCredentialStore {
         });
     }
 
+    async issueDeviceToken(
+        instance: string,
+    ): Promise<ReverseEnrollmentCredential> {
+        return await this.#exclusive(async () => {
+            const name = asInstanceName(instance);
+            const token = randomBytes(32).toString("base64url");
+            const now = new Date().toISOString();
+            await this.#write({
+                consumedAt: now,
+                enrollmentState: "enrolled",
+                instance: name,
+                tokenHash: hashSecret(token),
+                version: 1,
+            });
+            return {
+                deviceToken: token,
+                instance: name,
+            };
+        });
+    }
+
     async revoke(instance: string): Promise<void> {
         await this.#exclusive(async () => {
             const record = await this.#readRequired(instance);

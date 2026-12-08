@@ -44,7 +44,11 @@ pub struct EnrollArgs {
     #[arg(long)]
     pub controller: String,
     #[arg(long)]
-    pub device_code: String,
+    pub device_code: Option<String>,
+    #[arg(long)]
+    pub invite: Option<String>,
+    #[arg(long)]
+    pub instance: Option<String>,
     #[arg(long)]
     pub proxy: Option<String>,
     /// Allow replacing a running Worker, terminating its managed processes.

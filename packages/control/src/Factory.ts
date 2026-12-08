@@ -459,6 +459,17 @@ export class ControlFactory {
                     credentialStore: new ReverseCredentialStore(
                         options.homeDirectory,
                     ),
+                    createReverseInstance: async (name) => {
+                        await instanceCreate.createInstance({
+                            enabled: true,
+                            name,
+                            provider: "reverse",
+                        });
+                    },
+                    deleteReverseInstance: async (name) => {
+                        await instanceEditor.deleteInstance({ instance: name });
+                    },
+                    homeDirectory: options.homeDirectory,
                     instanceRegistry: options.instances.registry,
                     publicBaseUrl: reversePublicBaseUrl,
                 });
@@ -469,6 +480,10 @@ export class ControlFactory {
                     connections,
                     credentials: reverseCredentials,
                     publicBaseUrl: reversePublicBaseUrl,
+                });
+                const ingressForMigration = reverseIngress;
+                reverseCredentials.setMigrationBroadcaster((message) => {
+                    ingressForMigration.broadcastMigration(message);
                 });
                 const networkConfig = reverseConfig.network;
                 if (networkConfig?.direct === true) {

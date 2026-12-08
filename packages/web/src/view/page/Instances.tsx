@@ -18,6 +18,7 @@ import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
 import { Config } from "./Config.js";
 import { Connections } from "./Connections.js";
 import { InstanceCreate } from "./InstancesCreate.js";
+import { ConnectDevicePanel } from "../component/ConnectDevicePanel.js";
 import { useNow } from "../Clock.js";
 
 type InstanceView = "config" | "connections" | "overview";
@@ -54,7 +55,16 @@ export function Instances({
     }>();
     const [confirmationFailure, setConfirmationFailure] = useState<string>();
     const [creating, setCreating] = useState(false);
+    const [connectingDevice, setConnectingDevice] = useState(
+        route.connectInvite !== undefined,
+    );
     const [createNotice, setCreateNotice] = useState<string>();
+    useEffect(() => {
+        if (route.connectInvite !== undefined) {
+            setCreating(false);
+            setConnectingDevice(true);
+        }
+    }, [route.connectInvite]);
     const [artifactConfirmation, setArtifactConfirmation] = useState<
         { kind: "share"; id: string } | { kind: "transfer"; id: string }
     >();
@@ -90,19 +100,40 @@ export function Instances({
         <section className="instances-view">
             <div className="instances-heading">
                 <h2>Instances</h2>
-                <button
-                    className="primary"
-                    disabled={!interactive || creating}
-                    onClick={() => {
-                        navigate({ page: "instances" });
-                        setCreating(true);
-                        setCreateNotice(undefined);
-                    }}
-                    type="button"
-                >
-                    New instance
-                </button>
+                <div className="actions">
+                    <button
+                        disabled={!interactive || connectingDevice}
+                        onClick={() => {
+                            setCreating(false);
+                            setConnectingDevice((open) => !open);
+                        }}
+                        type="button"
+                    >
+                        Connect a device
+                    </button>
+                    <button
+                        className="primary"
+                        disabled={!interactive || creating}
+                        onClick={() => {
+                            navigate({ page: "instances" });
+                            setConnectingDevice(false);
+                            setCreating(true);
+                            setCreateNotice(undefined);
+                        }}
+                        type="button"
+                    >
+                        New instance
+                    </button>
+                </div>
             </div>
+            {connectingDevice ? (
+                <ConnectDevicePanel
+                    disabled={!interactive}
+                    initialInviteCode={route.connectInvite}
+                    onClose={() => setConnectingDevice(false)}
+                    store={store}
+                />
+            ) : null}
             {createNotice === undefined ? null : (
                 <p className="notice" role="status">
                     {createNotice}
@@ -507,6 +538,17 @@ function InstanceDetail({
                                 <p className="hint">
                                     Self-managed reverse worker (Worker → Control) ·{" "}
                                     {snapshot.reverse?.availability ?? "unknown"}
+                                    {snapshot.reverse?.enrollmentState === "pending"
+                                        ? " · Not yet enrolled"
+                                        : snapshot.reverse?.enrollmentState === "revoked"
+                                          ? " · Token revoked"
+                                          : snapshot.reverse?.availability === "offline"
+                                            ? " · Enrolled (offline; will reconnect automatically)"
+                                            : ""}
+                                    {snapshot.reverse?.availability === "offline" &&
+                                    snapshot.reverse?.lastSeenAt !== undefined
+                                        ? ` · last seen ${new Date(snapshot.reverse.lastSeenAt).toLocaleString()}`
+                                        : ""}
                                     {snapshot.reverse?.transport === undefined
                                         ? ""
                                         : ` · ${snapshot.reverse.transport}`}

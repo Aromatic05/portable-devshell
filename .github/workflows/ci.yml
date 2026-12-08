@@ -241,7 +241,7 @@ jobs:
                     lib/x86_64/libdevshell_container.so \
                     lib/arm64-v8a/libdevshell_worker_android.so \
                     lib/x86_64/libdevshell_worker_android.so; do
-                    echo "$listing" | grep -q "$entry" || { echo "Missing $entry in APK" >&2; exit 1; }
+                    grep -Fq "$entry" <<< "$listing" || { echo "Missing $entry in APK" >&2; exit 1; }
                   done
             - uses: actions/upload-artifact@v7
               if: always()

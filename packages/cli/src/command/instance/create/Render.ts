@@ -30,7 +30,7 @@ export function renderInstanceCreateResult(
             `device code expires: ${result.reverseDeviceCode.expiresAt}`,
         );
         lines.push(
-            `enroll: devshell-worker enroll --controller ${result.reverseDeviceCode.controllerUrl} --device-code ${result.reverseDeviceCode.deviceCode}`,
+            `enroll: devshell-worker enroll --controller ${result.reverseDeviceCode.controllerUrl} --instance ${result.name} --device-code ${result.reverseDeviceCode.deviceCode}`,
         );
         lines.push(
             `If this code expires, run: devshell instance device-code ${result.name}`,
