@@ -474,7 +474,7 @@ fn run_supervisor(
         Some(Path::new("sysfs")),
         &rootfs.join("sys"),
         Some("sysfs"),
-        libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
+        libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
         None,
     );
     // Mount an isolated tmpfs for /dev so we never mutate Android's host /dev

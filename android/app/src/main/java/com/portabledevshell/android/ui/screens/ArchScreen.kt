@@ -326,9 +326,9 @@ fun ArchScreen(viewModel: AppViewModel) {
                 pillColor = if (isRunning) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                 wordmark = "Arch Linux",
                 subtitle = if (controlOnline) {
-                    "Isolated mount namespace · aid_inet (3003) · auto reverse-connect to Control"
+                    "Rootful mount namespace (not a security sandbox) · aid_inet (3003) · auto reverse-connect"
                 } else {
-                    "Standalone offline mode · isolated mount namespace · live DNS sync"
+                    "Rootful mount namespace (not a security sandbox) · offline mode · live DNS sync"
                 },
                 busy = state.busyMessage != null,
             ) {

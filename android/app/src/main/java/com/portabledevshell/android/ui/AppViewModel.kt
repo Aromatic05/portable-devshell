@@ -617,7 +617,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _archState.value = _archState.value.copy(busyMessage = "Starting Arch container...")
                 val started = containerManager.startContainer(
                     bindStorage = true,
-                    optimizeAndroid = true,
+                    optimizeAndroid = false,
                     mirror = mirror,
                 )
                 if (started.isFailure) {
@@ -833,7 +833,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _archState.value = _archState.value.copy(busyMessage = "Starting rootful Arch container...")
             val result = containerManager.startContainer(
                 bindStorage = true,
-                optimizeAndroid = true,
+                optimizeAndroid = false,
                 mirror = mirror,
             )
             result.onSuccess { status ->

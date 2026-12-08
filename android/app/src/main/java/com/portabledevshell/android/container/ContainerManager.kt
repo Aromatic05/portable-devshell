@@ -262,7 +262,7 @@ class ContainerManager(private val context: Context) {
 
     suspend fun startContainer(
         bindStorage: Boolean = true,
-        optimizeAndroid: Boolean = true,
+        optimizeAndroid: Boolean = false,
         mirror: String? = null,
     ): Result<ContainerStatusInfo> = withContext(Dispatchers.IO) {
         runCatching {
