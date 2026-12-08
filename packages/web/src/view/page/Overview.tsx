@@ -10,12 +10,16 @@ import {
     overviewAlerts,
     overviewToolCalls,
 } from "../ReadModel.js";
+import { useNow } from "../Clock.js";
+import { formatRelativeTime } from "./activity/audit/tool/Model.js";
+import { ArrowUpRightIcon, ChevronRightIcon } from "../component/Icons.js";
 import { MobilePairCard } from "../component/MobilePairCard.js";
 
 export function Overview() {
     const domains = useWebDomains();
     const overviewState = useDomainSnapshot(domains.overview);
     const server = useDomainSnapshot(domains.server);
+    const now = useNow(30_000);
     const overview = overviewState.overview;
     if (overviewState.status === "unsupported") {
         return (
@@ -54,6 +58,8 @@ export function Overview() {
                     value={overview.health}
                 />
                 <Metric
+                    href="#/instances"
+                    hrefLabel="open Instances"
                     label="Instances"
                     value={String(overview.counts.instancesTotal)}
                     detail={
@@ -64,9 +70,10 @@ export function Overview() {
                     }
                 />
                 <Metric
+                    href="#/audit"
+                    hrefLabel="open Audit"
                     label="Pending approvals"
                     value={String(overview.counts.pendingApprovals)}
-                    href="#/audit"
                 />
             </div>
             <SystemResources
@@ -100,25 +107,52 @@ export function Overview() {
                         <p className="empty">No recent activity.</p>
                     ) : (
                         <ol className="feed">
-                            {overviewToolCalls(overview).map((activity) => (
-                                <li key={activity.callId}>
-                                    <a
-                                        href={webRouteHref({
-                                            page: "audit",
-                                            view: "call",
-                                            instance: activity.instance,
-                                            callId: activity.callId,
-                                        })}
-                                    >
-                                        <time>
-                                            {activity.completedAt ??
-                                                activity.startedAt}
-                                        </time>
-                                        <strong>{activity.instance}</strong>{" "}
-                                        {activity.toolName} · {activity.status}
-                                    </a>
-                                </li>
-                            ))}
+                            {overviewToolCalls(overview).map((activity) => {
+                                const timestamp =
+                                    activity.completedAt ?? activity.startedAt;
+                                const tone =
+                                    activity.status === "completed"
+                                        ? "success"
+                                        : activity.status === "failed" ||
+                                            activity.status === "denied" ||
+                                            activity.status === "cancelled"
+                                          ? "failure"
+                                          : "pending";
+                                return (
+                                    <li key={activity.callId}>
+                                        <a
+                                            className="overview-feed-link"
+                                            href={webRouteHref({
+                                                page: "audit",
+                                                view: "call",
+                                                instance: activity.instance,
+                                                callId: activity.callId,
+                                            })}
+                                        >
+                                            <span className="overview-feed-main">
+                                                <time
+                                                    dateTime={timestamp}
+                                                    title={timestamp}
+                                                >
+                                                    {formatRelativeTime(
+                                                        timestamp,
+                                                        now,
+                                                    )}
+                                                </time>
+                                                <span>
+                                                    <strong>
+                                                        {activity.instance}
+                                                    </strong>{" "}
+                                                    {activity.toolName}
+                                                </span>
+                                            </span>
+                                            <span className={`result ${tone}`}>
+                                                {activity.status}
+                                            </span>
+                                        </a>
+                                    </li>
+                                );
+                            })}
                         </ol>
                     )}
                 </section>
@@ -135,19 +169,28 @@ export function Overview() {
                     ) : (
                         <ul className="summary-list">
                             {overview.instances.slice(0, 6).map((instance) => (
-                                <li key={instance.name}>
-                                    <a
-                                        href={webRouteHref({
-                                            instance: instance.name,
-                                            page: "instances",
-                                        })}
-                                    >
-                                        <strong>{instance.name}</strong>
-                                    </a>{" "}
-                                    {instance.snapshot.status} ·{" "}
-                                    {instance.snapshot.connectionState} ·{" "}
-                                    {instance.pendingApprovals} pending
-                                    approvals
+                                <li
+                                    className="summary-list-row"
+                                    key={instance.name}
+                                >
+                                    <div className="summary-list-body">
+                                        <a
+                                            className="stretched-link"
+                                            href={webRouteHref({
+                                                instance: instance.name,
+                                                page: "instances",
+                                            })}
+                                        >
+                                            <strong>{instance.name}</strong>
+                                        </a>{" "}
+                                        <span>
+                                            {instance.snapshot.status} ·{" "}
+                                            {instance.snapshot.connectionState}{" "}
+                                            · {instance.pendingApprovals}{" "}
+                                            pending approvals
+                                        </span>
+                                    </div>
+                                    <ChevronRightIcon size={16} />
                                 </li>
                             ))}
                         </ul>
@@ -163,25 +206,30 @@ function Metric({
     className,
     detail,
     href,
+    hrefLabel = "open Audit",
     label,
     value,
 }: {
     className?: string;
     detail?: ReactNode;
     href?: string;
+    hrefLabel?: string;
     label: string;
     value: string;
 }) {
     const content = (
         <>
-            <span>{label}</span>
+            <span className="metric-card-label">
+                <span>{label}</span>
+                {href === undefined ? null : <ArrowUpRightIcon size={14} />}
+            </span>
             <strong>{value}</strong>
             {detail}
         </>
     );
     const cardClass = className === undefined ? "card metric-card" : `card metric-card ${className}`;
     return href === undefined ? <div className={cardClass}>{content}</div> :
-        <a className={cardClass} href={href} aria-label={`${label}: ${value}; open Audit`}>{content}</a>;
+        <a className={`${cardClass} metric-card-interactive`} href={href} aria-label={`${label}: ${value}; ${hrefLabel}`}>{content}</a>;
 }
 
 function InstanceAttention({

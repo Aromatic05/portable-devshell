@@ -25,6 +25,25 @@ const SESSION_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const MIN_FONT_SIZE = 11;
 const MAX_FONT_SIZE = 22;
 const DEFAULT_FONT_SIZE = 14;
+const FONT_SIZE_STORAGE_KEY = "devshell.web.terminal.fontSize.v1";
+
+function readInitialFontSize(): number {
+    if (typeof window === "undefined") return DEFAULT_FONT_SIZE;
+    try {
+        const raw = window.localStorage.getItem(FONT_SIZE_STORAGE_KEY);
+        const parsed = raw === null ? Number.NaN : Number.parseInt(raw, 10);
+        if (
+            Number.isInteger(parsed) &&
+            parsed >= MIN_FONT_SIZE &&
+            parsed <= MAX_FONT_SIZE
+        ) {
+            return parsed;
+        }
+    } catch {
+        // Ignore storage read errors.
+    }
+    return DEFAULT_FONT_SIZE;
+}
 
 export function TerminalPage({
     disabled = false,
@@ -67,7 +86,18 @@ export function TerminalPage({
     const [closingId, setClosingId] = useState<string>();
     const [confirmCloseId, setConfirmCloseId] = useState<string>();
     const [controlBusy, setControlBusy] = useState(false);
-    const [fontSize, setFontSize] = useState(DEFAULT_FONT_SIZE);
+    const [fontSize, setFontSize] = useState(readInitialFontSize);
+
+    useEffect(() => {
+        try {
+            window.localStorage.setItem(
+                FONT_SIZE_STORAGE_KEY,
+                String(fontSize),
+            );
+        } catch {
+            // Ignore storage write errors.
+        }
+    }, [fontSize]);
 
     const [activeTarget, setActiveTarget] = useState<{
         instance: string;

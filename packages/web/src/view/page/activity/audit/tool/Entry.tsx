@@ -16,6 +16,7 @@ import {
 } from "./Model.js";
 import { toolCallResult } from "./Model.js";
 import { ApprovalActions, type ApprovalReviewSelection } from "../approval/Review.js";
+import { CheckIcon, CopyIcon } from "../../../../component/Icons.js";
 
 export function ToolCallEntry({
     approval,
@@ -284,9 +285,21 @@ function ToolCallDetails({
                     <dd>{call.exitCode ?? "-"}</dd>
                 </div>
             </dl>
-            <h3>Input</h3>
+            <div className="payload-heading">
+                <h3>Input</h3>
+                <CopyPayloadButton
+                    label="Copy input"
+                    text={formatToolValue(call.input, call.inputSummary)}
+                />
+            </div>
             <pre>{formatToolValue(call.input, call.inputSummary)}</pre>
-            <h3>Output</h3>
+            <div className="payload-heading">
+                <h3>Output</h3>
+                <CopyPayloadButton
+                    label="Copy output"
+                    text={formatToolValue(output)}
+                />
+            </div>
             <pre>{formatToolValue(output)}</pre>
             {imageMetadata === undefined ? null : (
                 <>
@@ -333,6 +346,35 @@ function artifactImageMetadata(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function CopyPayloadButton({
+    label,
+    text,
+}: {
+    label: string;
+    text: string;
+}) {
+    const [copied, setCopied] = useState(false);
+    return (
+        <button
+            aria-label={label}
+            className="payload-copy-btn"
+            onClick={() => {
+                void navigator.clipboard
+                    ?.writeText(text)
+                    .then(() => {
+                        setCopied(true);
+                        window.setTimeout(() => setCopied(false), 1_800);
+                    })
+                    .catch(() => undefined);
+            }}
+            type="button"
+        >
+            {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+            <span>{copied ? "Copied" : "Copy"}</span>
+        </button>
+    );
 }
 
 function errorMessage(error: unknown, fallback: string): string {

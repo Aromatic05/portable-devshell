@@ -11,6 +11,7 @@ import { isArtifactTransferTerminal } from "@portable-devshell/shared";
 
 import { formatBytes, formatDuration } from "../Presentation.js";
 import { ConfirmationDialog } from "../component/Confirm.js";
+import { ChevronRightIcon, PageIcon } from "../component/Icons.js";
 import type { WebStore } from "../../state/Store.js";
 import { webRouteHref, type WebRoute } from "../../app/Route.js";
 import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
@@ -132,26 +133,30 @@ export function Instances({
                                     className={`instance card${selected === item.name ? " selected" : ""}`}
                                     key={item.name}
                                 >
-                                    <a
-                                        aria-current={
-                                            selected === item.name
-                                                ? "page"
-                                                : undefined
-                                        }
-                                        href={webRouteHref({
-                                            page: "instances",
-                                            instance: item.name,
-                                        })}
-                                        onClick={(event) => {
-                                            event.preventDefault();
-                                            navigate({
+                                    <div className="instance-card-row">
+                                        <a
+                                            aria-current={
+                                                selected === item.name
+                                                    ? "page"
+                                                    : undefined
+                                            }
+                                            className="stretched-link"
+                                            href={webRouteHref({
                                                 page: "instances",
                                                 instance: item.name,
-                                            });
-                                        }}
-                                    >
-                                        {item.name}
-                                    </a>
+                                            })}
+                                            onClick={(event) => {
+                                                event.preventDefault();
+                                                navigate({
+                                                    page: "instances",
+                                                    instance: item.name,
+                                                });
+                                            }}
+                                        >
+                                            {item.name}
+                                        </a>
+                                        <ChevronRightIcon size={16} />
+                                    </div>
                                     <span>
                                         {(liveSnapshots.get(item.name) ?? item.snapshot).status} ·{" "}
                                         {(liveSnapshots.get(item.name) ?? item.snapshot).connectionState}
@@ -388,7 +393,52 @@ function InstanceDetail({
             >
                 Back to instances
             </button>
-            <h3>{entry.name}</h3>
+            <div className="instance-detail-header">
+                <h3>{entry.name}</h3>
+                <div className="instance-quick-links">
+                    <a
+                        className="md-tonal-link"
+                        href={webRouteHref({
+                            instance: entry.name,
+                            page: "terminal",
+                            tab: "sessions",
+                        })}
+                        onClick={(event) => {
+                            event.preventDefault();
+                            navigate({
+                                instance: entry.name,
+                                page: "terminal",
+                                tab: "sessions",
+                            });
+                        }}
+                    >
+                        <PageIcon page="terminal" size={14} />
+                        <span>Terminal</span>
+                    </a>
+                    <a
+                        className="md-tonal-link"
+                        href={webRouteHref({
+                            page: "audit",
+                            scope: { instance: entry.name, kind: "instance" },
+                            view: "timeline",
+                        })}
+                        onClick={(event) => {
+                            event.preventDefault();
+                            navigate({
+                                page: "audit",
+                                scope: {
+                                    instance: entry.name,
+                                    kind: "instance",
+                                },
+                                view: "timeline",
+                            });
+                        }}
+                    >
+                        <PageIcon page="audit" size={14} />
+                        <span>Audit</span>
+                    </a>
+                </div>
+            </div>
             <nav aria-label="Instance sections" className="instance-section-nav">
                 <a
                     aria-current={view === "overview" ? "page" : undefined}

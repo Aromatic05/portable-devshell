@@ -170,3 +170,63 @@ export function MoonIcon({ size = 15 }: IconProps) {
         </SvgIcon>
     );
 }
+
+export function CheckIcon({ size = 14 }: IconProps) {
+    return (
+        <SvgIcon size={size}>
+            <path d="M5 12.5L9.5 17L19 7.5" />
+        </SvgIcon>
+    );
+}
+
+export function ChevronRightIcon({ size = 16 }: IconProps) {
+    return (
+        <SvgIcon size={size}>
+            <path d="M9.5 6.5L15 12L9.5 17.5" />
+        </SvgIcon>
+    );
+}
+
+export function ArrowUpRightIcon({ size = 15 }: IconProps) {
+    return (
+        <SvgIcon size={size}>
+            <path d="M7 17L17 7" />
+            <path d="M8.5 7H17V15.5" />
+        </SvgIcon>
+    );
+}
+
+export function PlusIcon({ size = 18 }: IconProps) {
+    return (
+        <SvgIcon size={size}>
+            <path d="M12 5V19M5 12H19" />
+        </SvgIcon>
+    );
+}
+
+export function DownloadIcon({ size = 17 }: IconProps) {
+    return (
+        <SvgIcon size={size}>
+            <path d="M12 4.5V14.5M12 14.5L8 10.5M12 14.5L16 10.5" />
+            <path d="M5 18.5H19" />
+        </SvgIcon>
+    );
+}
+
+export function SendIcon({ size = 17 }: IconProps) {
+    return (
+        <SvgIcon size={size}>
+            <path d="M4 12L20 4.5L16.5 19.5L11.5 14L4 12Z" />
+            <path d="M20 4.5L11.5 14" />
+        </SvgIcon>
+    );
+}
+
+export function CopyIcon({ size = 14 }: IconProps) {
+    return (
+        <SvgIcon size={size}>
+            <rect height="11" rx="2" width="11" x="9" y="9" />
+            <path d="M5 15H4A2 2 0 0 1 2 13V4A2 2 0 0 1 4 2H13A2 2 0 0 1 15 4V5" />
+        </SvgIcon>
+    );
+}

@@ -149,8 +149,13 @@ function ApplicationBody({
     if (context.failure !== undefined)
         failures.context = context.failure.message;
 
+    const androidHost = getAndroidHost() !== undefined;
+
     return (
-        <div className="app">
+        <div
+            className="app"
+            data-android-host={androidHost ? "true" : undefined}
+        >
             <header className="app-header">
                 <span className="app-brand">
                     <BrandMarkIcon size={22} />
@@ -186,13 +191,21 @@ function ApplicationBody({
                         )}
                     </div>
                     <ThemeMenu />
-                    {authMode === undefined || authMode === "none" || getAndroidHost() !== undefined ? null : <button
-                        className="header-logout"
-                        disabled={busy !== undefined}
-                        onClick={() => void onLogout()}
-                    >
-                        {busy === "logout" ? "Logging out…" : "Log out"}
-                    </button>}
+                    {authMode === undefined || authMode === "none" || androidHost ? null : (
+                        <>
+                            <span
+                                aria-hidden="true"
+                                className="header-divider"
+                            />
+                            <button
+                                className="header-logout"
+                                disabled={busy !== undefined}
+                                onClick={() => void onLogout()}
+                            >
+                                {busy === "logout" ? "Logging out…" : "Log out"}
+                            </button>
+                        </>
+                    )}
                 </div>
             </header>
             <main className={`page page-${route.page}`}>

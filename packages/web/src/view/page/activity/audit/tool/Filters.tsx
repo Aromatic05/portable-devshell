@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { webRouteHref, type AuditScope } from "../../../../../app/Route.js";
+import { CheckIcon } from "../../../../component/Icons.js";
 import {
     type ToolCallFilters as Filters,
     type ToolCallPeriod,
@@ -55,58 +56,60 @@ export function AuditFilters({
             <div className="audit-query-primary">
                 <div className="audit-scope">
                     <label htmlFor="audit-scope-select">Scope</label>
-                    <input
-                        aria-label="Search scopes"
-                        onChange={(event) => setScopeQuery(event.target.value)}
-                        placeholder="Workspace, Context, or Instance"
-                        type="search"
-                        value={scopeQuery}
-                    />
-                    <select
-                        id="audit-scope-select"
-                        onChange={(event) => {
-                            const option = scopes.find(
-                                (candidate) =>
-                                    webRouteHref({
-                                        page: "audit",
-                                        view: "timeline",
-                                        scope: candidate.scope,
-                                    }) === event.target.value,
-                            );
-                            if (option !== undefined)
-                                onScopeChange(option.scope);
-                        }}
-                        value={scopeValue}
-                    >
-                        {scopeGroups.ungrouped.map((option) => {
-                            const value = webRouteHref({
-                                page: "audit",
-                                view: "timeline",
-                                scope: option.scope,
-                            });
-                            return (
-                                <option key={value} value={value}>
-                                    {option.label}
-                                </option>
-                            );
-                        })}
-                        {scopeGroups.grouped.map((group) => (
-                            <optgroup key={group.id} label={group.label}>
-                                {group.options.map((option) => {
-                                    const value = webRouteHref({
-                                        page: "audit",
-                                        view: "timeline",
-                                        scope: option.scope,
-                                    });
-                                    return (
-                                        <option key={value} value={value}>
-                                            {option.label}
-                                        </option>
-                                    );
-                                })}
-                            </optgroup>
-                        ))}
-                    </select>
+                    <div className="audit-scope-controls">
+                        <input
+                            aria-label="Search scopes"
+                            onChange={(event) => setScopeQuery(event.target.value)}
+                            placeholder="Filter scopes…"
+                            type="search"
+                            value={scopeQuery}
+                        />
+                        <select
+                            id="audit-scope-select"
+                            onChange={(event) => {
+                                const option = scopes.find(
+                                    (candidate) =>
+                                        webRouteHref({
+                                            page: "audit",
+                                            view: "timeline",
+                                            scope: candidate.scope,
+                                        }) === event.target.value,
+                                );
+                                if (option !== undefined)
+                                    onScopeChange(option.scope);
+                            }}
+                            value={scopeValue}
+                        >
+                            {scopeGroups.ungrouped.map((option) => {
+                                const value = webRouteHref({
+                                    page: "audit",
+                                    view: "timeline",
+                                    scope: option.scope,
+                                });
+                                return (
+                                    <option key={value} value={value}>
+                                        {option.label}
+                                    </option>
+                                );
+                            })}
+                            {scopeGroups.grouped.map((group) => (
+                                <optgroup key={group.id} label={group.label}>
+                                    {group.options.map((option) => {
+                                        const value = webRouteHref({
+                                            page: "audit",
+                                            view: "timeline",
+                                            scope: option.scope,
+                                        });
+                                        return (
+                                            <option key={value} value={value}>
+                                                {option.label}
+                                            </option>
+                                        );
+                                    })}
+                                </optgroup>
+                            ))}
+                        </select>
+                    </div>
                 </div>
                 <label className="audit-context-id">
                     Context ID
@@ -164,7 +167,10 @@ export function AuditFilters({
                         }
                         type="button"
                     >
-                        {label}
+                        {filters.result === value ? (
+                            <CheckIcon size={14} />
+                        ) : null}
+                        <span>{label}</span>
                     </button>
                 ))}
             </div>

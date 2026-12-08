@@ -86,12 +86,15 @@ export function PageSwitcher({
                             className={
                                 active.page === item.page ? "selected" : ""
                             }
+                            data-page={item.page}
                             key={item.page}
                             onClick={() => navigate(pageRoute(item.page))}
                             type="button"
                         >
-                            <PageIcon page={item.page} size={16} />
-                            <span>{item.label}</span>
+                            <span className="nav-icon-pill">
+                                <PageIcon page={item.page} size={18} />
+                            </span>
+                            <span className="nav-text-label">{item.label}</span>
                             {badge === undefined || badge === 0 ? null : (
                                 <span className="badge">{badge}</span>
                             )}

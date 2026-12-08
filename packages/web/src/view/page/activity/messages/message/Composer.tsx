@@ -13,6 +13,11 @@ import {
 import type { WebRoute } from "../../../../../app/Route.js";
 import type { WebStore } from "../../../../../state/Store.js";
 import {
+    DownloadIcon,
+    PlusIcon,
+    SendIcon,
+} from "../../../../component/Icons.js";
+import {
     buildMessageMarkdown,
     downloadMarkdown,
     markdownExportFilename,
@@ -179,7 +184,7 @@ export function MessageComposer({
                     ref={controlTriggerRef}
                     type="button"
                 >
-                    +
+                    <PlusIcon size={18} />
                 </button>
                 {controlMenuOpen ? (
                     <div
@@ -242,7 +247,7 @@ export function MessageComposer({
                 title="Export Markdown"
                 type="button"
             >
-                {exporting ? "Exporting…" : "↓"}
+                {exporting ? "Exporting…" : <DownloadIcon size={17} />}
             </button>
             {exporting && <button type="button" onClick={() => exportPending.current?.abort(new Error("Export cancelled. Retry when ready."))}>Cancel export</button>}
             <button
@@ -255,7 +260,7 @@ export function MessageComposer({
                 }
                 type="submit"
             >
-                {operations[operation] !== undefined ? "…" : "➤"}
+                {operations[operation] !== undefined ? "…" : <SendIcon size={17} />}
             </button>
             {draft.length > composerLengthHintThreshold ? (
                 <p aria-live="off" className="messages-composer-length">
