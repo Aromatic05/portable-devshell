@@ -32,6 +32,7 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -136,6 +137,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingPairConfirmation = MutableStateFlow<ParsedMobilePair?>(null)
     val pendingPairConfirmation: StateFlow<ParsedMobilePair?> = _pendingPairConfirmation.asStateFlow()
+    private var pendingManualBearerToken: String? = null
+    private val pairGeneration = AtomicLong(0L)
 
     // Incremented to trigger a clean reload of the persistent WebView after pairing/redeem.
     private val _webReloadNonce = MutableStateFlow(0L)
@@ -331,7 +334,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        refreshArchEnvironment()
+        // Defer root probe until the user opens the Local Runtime tab (avoids unexpected root prompts on first launch).
+        viewModelScope.launch {
+            appInstance.runtimeStopEvents.collect {
+                closeAllRemoteTabs()
+                _archState.value = _archState.value.copy(
+                    containerStatus = ContainerStatusInfo(),
+                    workerRunning = false,
+                    workerPid = null,
+                    nativeWorkerRunning = false,
+                    nativeWorkerPid = null,
+                )
+            }
+        }
         val initialUrl = _savedControlUrl.value
         if (initialUrl.isNotEmpty()) {
             webBridge.setBoundWebUrl(initialUrl)
@@ -339,8 +354,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val savedToken = _savedControlToken.value
             if (savedToken.isNotEmpty()) {
                 viewModelScope.launch {
-                    webBridge.syncBearerSessionCookie(initialUrl, savedToken)
-                    _webReloadNonce.value += 1
+                    val synced = webBridge.syncBearerSessionCookie(initialUrl, savedToken)
+                    synced.onFailure { err ->
+                        _controlError.value = "Session sync failed: ${err.message ?: "unable to authenticate"}"
+                    }
+                    if (synced.isSuccess) {
+                        _webReloadNonce.value += 1
+                    }
                 }
             }
         }
@@ -348,6 +368,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectDestination(index: Int) {
         _selectedDestination.value = index
+        if (index == 2 && _archState.value.hasRoot == null) {
+            refreshArchEnvironment()
+        }
     }
 
     fun openQrScanner() {
@@ -417,25 +440,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmPendingPair() {
         val pending = _pendingPairConfirmation.value ?: return
+        val manualToken = pendingManualBearerToken
         _pendingPairConfirmation.value = null
-        executePair(pending)
+        pendingManualBearerToken = null
+        if (manualToken != null) {
+            executeManualBind(pending.webUrl, manualToken)
+        } else {
+            executePair(pending)
+        }
     }
 
     fun dismissPendingPair() {
         _pendingPairConfirmation.value = null
+        pendingManualBearerToken = null
     }
 
     private fun executePair(parsed: ParsedMobilePair) {
+        val gen = pairGeneration.incrementAndGet()
         viewModelScope.launch {
             _pairingBusy.value = true
             try {
                 if (parsed.pairCode != null) {
                     val redeemed = webBridge.redeemMobilePairCode(parsed.webUrl, parsed.pairCode)
+                    if (pairGeneration.get() != gen) return@launch
                     redeemed.onFailure { err ->
                         _controlError.value = err.message ?: "Pairing code rejected."
                         return@launch
                     }
                 }
+                if (pairGeneration.get() != gen) return@launch
                 closeAllRemoteTabs()
                 // Single-use pairing code exchanged into persistent HttpOnly session cookie;
                 // no need to keep any master token on device.
@@ -448,29 +481,56 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _selectedDestination.value = 1
                 updateForegroundServiceState()
             } finally {
-                _pairingBusy.value = false
+                if (pairGeneration.get() == gen) {
+                    _pairingBusy.value = false
+                }
             }
         }
     }
 
-    fun bindManualControl(rawUrl: String, bearerToken: String) {
+    fun bindManualControl(rawUrl: String, bearerToken: String, forceReplace: Boolean = false) {
         val webUrl = MobilePairUri.normalizeControlWebUrl(rawUrl)
         if (webUrl == null) {
             _controlError.value = "Enter a valid http:// or https:// Control URL."
             return
         }
+        if (!MobilePairUri.isTransportAllowed(webUrl)) {
+            _controlError.value = "Refusing public plaintext HTTP Control URL. Use HTTPS or a private LAN address."
+            return
+        }
         _controlError.value = null
+        val token = bearerToken.trim()
+        val currentUrl = _savedControlUrl.value
+        val hasRemoteTabs = _tabs.value.any { it.kind is TerminalTabKind.RemoteInstance }
+        val switchingOrigin = currentUrl.isNotBlank() &&
+            MobilePairUri.extractOrigin(currentUrl) != MobilePairUri.extractOrigin(webUrl)
+        val needsHttpAck = MobilePairUri.isPlainHttp(webUrl)
+        if (!forceReplace && (needsHttpAck || (currentUrl.isNotBlank() && (switchingOrigin || hasRemoteTabs)))) {
+            pendingManualBearerToken = token
+            _pendingPairConfirmation.value = ParsedMobilePair(
+                webUrl = webUrl,
+                authMode = if (token.isNotEmpty()) "token" else "none",
+            )
+            return
+        }
+        executeManualBind(webUrl, token)
+    }
+
+    private fun executeManualBind(webUrl: String, token: String) {
+        val gen = pairGeneration.incrementAndGet()
         viewModelScope.launch {
             _pairingBusy.value = true
             try {
-                val token = bearerToken.trim()
                 if (token.isNotEmpty()) {
                     val synced = webBridge.syncBearerSessionCookie(webUrl, token)
+                    if (pairGeneration.get() != gen) return@launch
                     synced.onFailure { err ->
                         _controlError.value = err.message ?: "Authentication failed."
                         return@launch
                     }
                 }
+                if (pairGeneration.get() != gen) return@launch
+                closeAllRemoteTabs()
                 credentialStore.saveControlUrl(webUrl)
                 credentialStore.saveControlToken(token)
                 _savedControlUrl.value = webUrl
@@ -478,24 +538,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 webBridge.setBoundWebUrl(webUrl)
                 _webReloadNonce.value += 1
                 _selectedDestination.value = 1
+                updateForegroundServiceState()
             } finally {
-                _pairingBusy.value = false
+                if (pairGeneration.get() == gen) {
+                    _pairingBusy.value = false
+                }
             }
         }
     }
 
     fun unbindControl(clearCookies: Boolean = true) {
+        val previousUrl = _savedControlUrl.value
         _controlError.value = null
         _showQrScanner.value = false
         closeAllRemoteTabs()
-        if (clearCookies) {
-            webBridge.clearWebCookies()
-        }
         webBridge.setBoundWebUrl(null)
         credentialStore.clearBinding()
         _savedControlUrl.value = ""
         _savedControlToken.value = ""
         updateForegroundServiceState()
+        if (clearCookies) {
+            viewModelScope.launch {
+                webBridge.revokeServerSession(previousUrl)
+                webBridge.clearWebCookies()
+            }
+        }
     }
 
     fun refreshControlInstances() {

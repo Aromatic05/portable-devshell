@@ -277,6 +277,24 @@ class WebControlBridge(
         }
     }
 
+    /**
+     * Best-effort server-side session revocation before clearing local WebView cookies on Unbind.
+     */
+    suspend fun revokeServerSession(webUrl: String) = withContext(Dispatchers.IO) {
+        if (webUrl.isBlank() || !MobilePairUri.isTransportAllowed(webUrl)) return@withContext
+        runCatching {
+            val cookieHeader = CookieManager.getInstance().getCookie(webUrl).orEmpty()
+            val endpoint = webUrl.trimEnd('/') + "/session"
+            val builder = Request.Builder()
+                .url(endpoint)
+                .delete()
+            if (cookieHeader.isNotBlank()) {
+                builder.header("Cookie", cookieHeader)
+            }
+            http.newCall(builder.build()).execute().use { }
+        }
+    }
+
     private fun applySetCookies(webUrl: String, cookies: List<String>) {
         if (cookies.isEmpty()) return
         val cm = CookieManager.getInstance()

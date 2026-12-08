@@ -68,7 +68,16 @@ class DevShellForegroundService : Service() {
         if (intent?.action == ACTION_STOP) {
             dnsMonitor.stop()
             scope.launch {
+                val prefs = getSharedPreferences("devshell_android_prefs", Context.MODE_PRIVATE)
+                val nativeInstance = prefs.getString("native_worker_instance", null)
+                if (!nativeInstance.isNullOrBlank()) {
+                    runCatching { containerManager.stopNativeAndroidWorker(nativeInstance) }
+                }
                 if (containerManager.hasRoot()) {
+                    val archInstance = prefs.getString("worker_instance", null)
+                    if (!archInstance.isNullOrBlank()) {
+                        runCatching { containerManager.stopWorker(archInstance) }
+                    }
                     containerManager.stopContainer()
                 }
                 (application as? DevShellApp)?.notifyRuntimeStopped()

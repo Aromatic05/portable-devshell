@@ -22,6 +22,8 @@ object MobilePairUri {
             val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
             if (!uri.host.equals("pair", ignoreCase = true)) return null
             val params = parseQuery(uri.rawQuery.orEmpty())
+            val version = params["v"]?.trim()
+            if (version != null && version != "1") return null
             val rawUrl = params["url"]?.trim().orEmpty()
             val webUrl = normalizeControlWebUrl(rawUrl) ?: return null
             val authMode = when (params["auth"]?.trim()?.lowercase()) {
