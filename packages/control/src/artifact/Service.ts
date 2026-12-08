@@ -205,8 +205,11 @@ export class ArtifactService implements ArtifactApi {
         return await this.#shareService.resolveShare(token);
     }
 
-    async beginShareDownload(token: string): Promise<ArtifactShareAccess> {
-        return await this.#shareService.beginShareDownload(token);
+    async beginShareDownload(
+        token: string,
+        options?: { consumesQuota?: boolean },
+    ): Promise<ArtifactShareAccess> {
+        return await this.#shareService.beginShareDownload(token, options);
     }
 
     async readSharePayload(
@@ -225,8 +228,14 @@ export class ArtifactService implements ArtifactApi {
         token: string,
         completed: boolean,
         details?: JsonValue,
+        options?: { consumesQuota?: boolean },
     ): Promise<void> {
-        await this.#shareService.finishShareDownload(token, completed, details);
+        await this.#shareService.finishShareDownload(
+            token,
+            completed,
+            details,
+            options,
+        );
     }
 
     async retireInstance(instance: string): Promise<void> {

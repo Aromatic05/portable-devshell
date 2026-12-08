@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
@@ -69,9 +68,15 @@ export class ArtifactHttpRoute {
         }
 
         const totalBytes = access.share.bytes;
+        const etag = shareEtag(access.share.blake3);
+        const effectiveRangeHeader = resolveRangeHeader(
+            request.headers.range,
+            request.headers["if-range"],
+            etag,
+        );
         let range: ByteRange | undefined;
         try {
-            range = parseRange(request.headers.range, totalBytes);
+            range = parseRange(effectiveRangeHeader, totalBytes);
         } catch (error) {
             if (error instanceof UnsatisfiableRangeError) {
                 response.statusCode = 416;
@@ -86,11 +91,17 @@ export class ArtifactHttpRoute {
         const start = range?.start ?? 0;
         const end = range?.end ?? Math.max(totalBytes - 1, 0);
         const length = totalBytes === 0 ? 0 : end - start + 1;
+        // Full GETs and terminal Range responses (delivering the final byte)
+        // consume one download from maxDownloads; prefix probes and earlier
+        // chunks of a resumed download do not exhaust maxDownloads prematurely.
+        const consumesQuota =
+            range === undefined || (totalBytes > 0 && end === totalBytes - 1);
         if (headOnly) {
             response.statusCode = range === undefined ? 200 : 206;
             setDownloadHeaders(
                 response,
                 access.share,
+                etag,
                 range,
                 start,
                 end,
@@ -102,7 +113,9 @@ export class ArtifactHttpRoute {
         }
 
         try {
-            access = await this.#service.beginShareDownload(token);
+            access = await this.#service.beginShareDownload(token, {
+                consumesQuota,
+            });
         } catch (error) {
             sendShareError(response, error);
             return;
@@ -112,6 +125,7 @@ export class ArtifactHttpRoute {
         setDownloadHeaders(
             response,
             access.share,
+            etag,
             range,
             start,
             end,
@@ -124,6 +138,14 @@ export class ArtifactHttpRoute {
         let finalBytes: Buffer | undefined;
         try {
             while (offset < exclusiveEnd && length > 0) {
+                if (
+                    response.destroyed ||
+                    (request.destroyed && !request.complete)
+                ) {
+                    throw new Error(
+                        "Client disconnected before artifact download completed.",
+                    );
+                }
                 const requested = Math.min(
                     HTTP_CHUNK_BYTES,
                     exclusiveEnd - offset,
@@ -156,18 +178,23 @@ export class ArtifactHttpRoute {
                     break;
                 }
                 if (!response.write(bytes)) {
-                    await once(response, "drain");
+                    await waitForDrain(response);
                 }
                 offset = nextOffset;
             }
-            await this.#service.finishShareDownload(token, true, {
-                endBytes: exclusiveEnd,
-                range: range !== undefined,
-                startBytes: start,
-            });
             downloadFinished = true;
+            await this.#service.finishShareDownload(
+                token,
+                true,
+                {
+                    endBytes: exclusiveEnd,
+                    range: range !== undefined,
+                    startBytes: start,
+                },
+                { consumesQuota },
+            );
             if (finalBytes !== undefined && !response.write(finalBytes)) {
-                await once(response, "drain");
+                await waitForDrain(response);
             }
             response.end();
         } catch (error) {
@@ -181,16 +208,72 @@ export class ArtifactHttpRoute {
         } finally {
             if (!downloadFinished) {
                 await this.#service
-                    .finishShareDownload(token, false)
+                    .finishShareDownload(token, false, undefined, {
+                        consumesQuota,
+                    })
                     .catch(() => undefined);
             }
         }
     }
 }
 
+function shareEtag(blake3: string): string {
+    return `"blake3-${blake3}"`;
+}
+
+async function waitForDrain(response: ServerResponse): Promise<void> {
+    if (response.destroyed) {
+        throw new Error(
+            "Client disconnected before artifact download completed.",
+        );
+    }
+    await new Promise<void>((resolve, reject) => {
+        const onDrain = () => {
+            cleanup();
+            resolve();
+        };
+        const onClose = () => {
+            cleanup();
+            reject(
+                new Error(
+                    "Client disconnected before artifact download completed.",
+                ),
+            );
+        };
+        const cleanup = () => {
+            response.off("drain", onDrain);
+            response.off("close", onClose);
+            response.off("error", onClose);
+        };
+        response.once("drain", onDrain);
+        response.once("close", onClose);
+        response.once("error", onClose);
+    });
+}
+function resolveRangeHeader(
+    rangeHeader: string | undefined,
+    ifRangeHeader: string | string[] | undefined,
+    etag: string,
+): string | undefined {
+    if (rangeHeader === undefined) {
+        return undefined;
+    }
+    if (ifRangeHeader === undefined) {
+        return rangeHeader;
+    }
+    const rawIfRange = Array.isArray(ifRangeHeader)
+        ? ifRangeHeader[0]
+        : ifRangeHeader;
+    if (rawIfRange === undefined || rawIfRange.trim() !== etag) {
+        return undefined;
+    }
+    return rangeHeader;
+}
+
 function setDownloadHeaders(
     response: ServerResponse,
     share: { downloadName: string; mediaType: string },
+    etag: string,
     range: ByteRange | undefined,
     start: number,
     end: number,
@@ -203,6 +286,7 @@ function setDownloadHeaders(
         "Content-Disposition",
         contentDisposition(share.downloadName),
     );
+    response.setHeader("ETag", etag);
     response.setHeader("Content-Length", String(length));
     if (range !== undefined) {
         response.setHeader(
@@ -253,14 +337,16 @@ function parseRange(
     if (header === undefined) {
         return undefined;
     }
+    const trimmed = header.trim();
+    const unitMatch = /^bytes=(.+)$/iu.exec(trimmed);
     if (
         totalBytes <= 0 ||
-        !header.startsWith("bytes=") ||
-        header.includes(",")
+        unitMatch === null ||
+        trimmed.includes(",")
     ) {
         throw new UnsatisfiableRangeError();
     }
-    const value = header.slice("bytes=".length).trim();
+    const value = unitMatch[1]!.trim();
     const match = /^(\d*)-(\d*)$/u.exec(value);
     if (match === null || (match[1] === "" && match[2] === "")) {
         throw new UnsatisfiableRangeError();

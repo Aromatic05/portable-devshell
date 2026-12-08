@@ -273,12 +273,15 @@ test("artifact HTTP route aborts a corrupted later chunk without committing the 
     assert.equal(service.listShares()[0]?.downloadCount, 1);
 });
 
-test("artifact HTTP route enforces maxDownloads while HEAD and invalid ranges do not consume it", async (t) => {
+test("artifact HTTP route enforces maxDownloads while HEAD, invalid ranges, and non-terminal Range chunks do not prematurely exhaust it", async (t) => {
     const { downloadUrl, service, share } = await fixture(t, undefined, 2);
     assert.equal(share.downloadCount, 0);
     assert.equal(share.maxDownloads, 2);
 
-    assert.equal((await fetch(downloadUrl, { method: "HEAD" })).status, 200);
+    const head = await fetch(downloadUrl, { method: "HEAD" });
+    assert.equal(head.status, 200);
+    const etag = head.headers.get("etag");
+    assert.ok(etag && etag.startsWith('"blake3-'));
     assert.equal(
         (await fetch(downloadUrl, { headers: { range: "bytes=99-100" } }))
             .status,
@@ -286,12 +289,26 @@ test("artifact HTTP route enforces maxDownloads while HEAD and invalid ranges do
     );
     assert.equal(service.listShares()[0]?.downloadCount, 0);
 
-    const range = await fetch(downloadUrl, { headers: { range: "bytes=0-3" } });
-    assert.equal(range.status, 206);
-    assert.equal(await range.text(), "0123");
+    // Resumed download across two byte ranges consumes only 1 download upon reaching EOF.
+    const firstHalf = await fetch(downloadUrl, {
+        headers: { "if-range": etag, range: "BYTES=0-3" },
+    });
+    assert.equal(firstHalf.status, 206);
+    assert.equal(await firstHalf.text(), "0123");
+    assert.equal(service.listShares()[0]?.downloadCount, 0);
+    assert.equal(service.listShares()[0]?.state, "active");
+
+    const secondHalf = await fetch(downloadUrl, {
+        headers: { "if-range": etag, range: "bytes=4-15" },
+    });
+    assert.equal(secondHalf.status, 206);
+    assert.equal(await secondHalf.text(), "456789abcdef");
     assert.equal(service.listShares()[0]?.downloadCount, 1);
 
-    const full = await fetch(downloadUrl);
+    // Mismatched If-Range falls back to a full 200 OK download and consumes the final quota slot.
+    const full = await fetch(downloadUrl, {
+        headers: { "if-range": '"blake3-stale"', range: "bytes=0-3" },
+    });
     assert.equal(full.status, 200);
     assert.equal(await full.text(), "0123456789abcdef");
     assert.equal(service.listShares()[0]?.downloadCount, 2);
@@ -318,4 +335,33 @@ test("artifact HTTP route follows a publicBaseUrl path prefix", async (t) => {
     const response = await fetch(downloadUrl);
     assert.equal(response.status, 200);
     assert.equal(await response.text(), "0123456789abcdef");
+});
+
+test("artifact HTTP route streams multi-chunk (>512 KiB) full and resumed Range downloads cleanly", async (t) => {
+    const payload = Buffer.alloc(600 * 1024);
+    for (let i = 0; i < payload.length; i += 1) {
+        payload[i] = i & 0xff;
+    }
+    const endpoint = new MemoryShareEndpoint(payload);
+    const { downloadUrl, service } = await fixture(t, undefined, 1, endpoint);
+
+    const head = await fetch(downloadUrl, { method: "HEAD" });
+    const etag = head.headers.get("etag")!;
+
+    const part1 = await fetch(downloadUrl, {
+        headers: { "if-range": etag, range: "bytes=0-550000" },
+    });
+    assert.equal(part1.status, 206);
+    const buf1 = Buffer.from(await part1.arrayBuffer());
+    assert.equal(buf1.length, 550_001);
+    assert.equal(service.listShares()[0]?.downloadCount, 0);
+
+    const part2 = await fetch(downloadUrl, {
+        headers: { "if-range": etag, range: `bytes=550001-${payload.length - 1}` },
+    });
+    assert.equal(part2.status, 206);
+    const buf2 = Buffer.from(await part2.arrayBuffer());
+    assert.deepEqual(Buffer.concat([buf1, buf2]), payload);
+    assert.equal(service.listShares()[0]?.downloadCount, 1);
+    assert.equal(service.listShares()[0]?.state, "exhausted");
 });

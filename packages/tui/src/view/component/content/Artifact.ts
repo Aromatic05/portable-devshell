@@ -24,26 +24,41 @@ export function buildArtifactActivityView(
     transfers: readonly ArtifactTransferRecord[],
     nowMs: number = Date.now(),
 ): TuiComponentArtifactActivityView {
-    const instanceShares = shares
+    const allInstanceShares = shares
         .filter((share) => share.source.instance === instance)
-        .slice(0, 3);
-    const instanceTransfers = transfers
+        .sort((left, right) => {
+            const leftActive = left.state === "active" ? 0 : 1;
+            const rightActive = right.state === "active" ? 0 : 1;
+            if (leftActive !== rightActive) {
+                return leftActive - rightActive;
+            }
+            return right.expiresAtMs - left.expiresAtMs;
+        });
+    const allInstanceTransfers = transfers
         .filter(
             (transfer) =>
                 transfer.source.instance === instance ||
                 transfer.target.instance === instance,
         )
-        .slice(0, 5);
-    const activeShares = instanceShares.filter(
+        .sort((left, right) => {
+            const leftActive = isArtifactTransferTerminal(left.status) ? 1 : 0;
+            const rightActive = isArtifactTransferTerminal(right.status)
+                ? 1
+                : 0;
+            return leftActive - rightActive;
+        });
+    const instanceShares = allInstanceShares.slice(0, 3);
+    const instanceTransfers = allInstanceTransfers.slice(0, 5);
+    const activeShares = allInstanceShares.filter(
         (share) => share.state === "active",
     ).length;
-    const activeTransfers = instanceTransfers.filter(
+    const activeTransfers = allInstanceTransfers.filter(
         (transfer) => !isArtifactTransferTerminal(transfer.status),
     ).length;
     const detailLines: Array<string | TuiComponentArtifactActivityDetailLine> =
         ["Artifact activity"];
 
-    if (instanceShares.length === 0 && instanceTransfers.length === 0) {
+    if (allInstanceShares.length === 0 && allInstanceTransfers.length === 0) {
         detailLines.push("No active or recent artifact activity.");
     }
 
@@ -52,16 +67,30 @@ export function buildArtifactActivityView(
             0,
             Math.ceil((share.expiresAtMs - nowMs) / 1000),
         );
+        const downloadsPart =
+            share.maxDownloads !== undefined
+                ? `  downloads=${share.downloadCount ?? 0}/${share.maxDownloads}`
+                : (share.downloadCount ?? 0) > 0
+                  ? `  downloads=${share.downloadCount}`
+                  : "";
         detailLines.push(
-            `share ${shortId(share.shareId)}  ${share.downloadName}  ${share.state}  expires=${formatDuration(remainingSeconds)}  source=${artifactSourceLabel(share.source)}`,
+            `share ${shortId(share.shareId)}  ${share.downloadName}  ${share.state}  expires=${formatDuration(remainingSeconds)}${downloadsPart}  source=${artifactSourceLabel(share.source)}`,
         );
         if (share.state === "active") {
+            if (share.url.length > 0) {
+                detailLines.push(`  url=${share.url}`);
+            }
             detailLines.push({
                 id: `button:artifact-revoke:${share.shareId}`,
                 text: `[ Revoke share ${shortId(share.shareId)} ]`,
                 tone: "warning",
             });
         }
+    }
+    if (allInstanceShares.length > instanceShares.length) {
+        detailLines.push(
+            `... and ${allInstanceShares.length - instanceShares.length} more share(s)`,
+        );
     }
 
     for (const transfer of instanceTransfers) {
@@ -84,10 +113,15 @@ export function buildArtifactActivityView(
             });
         }
     }
+    if (allInstanceTransfers.length > instanceTransfers.length) {
+        detailLines.push(
+            `... and ${allInstanceTransfers.length - instanceTransfers.length} more transfer(s)`,
+        );
+    }
 
     return {
         detailLines,
-        summary: `artifacts shares=${instanceShares.length} transfers=${instanceTransfers.length} active=${activeShares + activeTransfers}`,
+        summary: `artifacts shares=${allInstanceShares.length} transfers=${allInstanceTransfers.length} active=${activeShares + activeTransfers}`,
     };
 }
 
