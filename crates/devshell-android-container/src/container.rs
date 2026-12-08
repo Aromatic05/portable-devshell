@@ -10,6 +10,8 @@ pub struct ContainerState {
     pub rootfs: String,
     pub hostname: String,
     pub started_at_ms: u64,
+    #[serde(default)]
+    pub start_time_ticks: Option<u64>,
     pub uts_isolated: bool,
     pub ipc_isolated: bool,
     pub mnt_ns: String,
@@ -241,14 +243,17 @@ pub fn stop(state_dir: &Path) -> Result<bool, String> {
     };
     let my_pid = std::process::id();
     let mut pids = find_pids_in_mnt_ns(&state.mnt_ns, my_pid);
-    if !pids.contains(&state.pid) && pid_exists(state.pid) {
+    if !pids.contains(&state.pid) && is_container_alive(&state) {
         pids.push(state.pid);
     }
 
     for pid in &pids {
-        unsafe {
-            libc::kill(*pid as libc::pid_t, libc::SIGTERM);
-        }
+        let expected_start = if *pid == state.pid {
+            state.start_time_ticks
+        } else {
+            None
+        };
+        signal_verified_pid(*pid, &state.mnt_ns, expected_start, libc::SIGTERM);
     }
 
     let deadline = Instant::now() + Duration::from_secs(4);
@@ -262,14 +267,20 @@ pub fn stop(state_dir: &Path) -> Result<bool, String> {
 
     let remaining = find_pids_in_mnt_ns(&state.mnt_ns, my_pid);
     for pid in remaining {
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGKILL);
-        }
+        let expected_start = if pid == state.pid {
+            state.start_time_ticks
+        } else {
+            None
+        };
+        signal_verified_pid(pid, &state.mnt_ns, expected_start, libc::SIGKILL);
     }
     if is_container_alive(&state) {
-        unsafe {
-            libc::kill(state.pid as libc::pid_t, libc::SIGKILL);
-        }
+        signal_verified_pid(
+            state.pid,
+            &state.mnt_ns,
+            state.start_time_ticks,
+            libc::SIGKILL,
+        );
     }
 
     let _ = fs::remove_file(state_file(state_dir));
@@ -595,7 +606,7 @@ fn run_supervisor(
     let pid = std::process::id();
     let mnt_ns = fs::read_link("/proc/self/ns/mnt")
         .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_err(|err| format!("failed to read container mount namespace identity: {err}"))?;
     let started_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -606,6 +617,7 @@ fn run_supervisor(
         rootfs: rootfs.to_string_lossy().into_owned(),
         hostname: hostname.to_string(),
         started_at_ms,
+        start_time_ticks: read_proc_start_time(pid),
         uts_isolated,
         ipc_isolated,
         mnt_ns,
@@ -790,16 +802,74 @@ fn pid_exists(pid: u32) -> bool {
     unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
-fn is_container_alive(state: &ContainerState) -> bool {
-    if !pid_exists(state.pid) {
+fn parse_proc_stat_start_time(stat_content: &str) -> Option<u64> {
+    // /proc/<pid>/stat format: "<pid> (<comm>) <state> <ppid> ... <starttime>"
+    // Field 22 (1-indexed) is starttime; after the last ')', <state> is index 0, so starttime is index 19.
+    let rparen = stat_content.rfind(')')?;
+    let after = stat_content.get(rparen + 1..)?.trim_start();
+    after.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+fn read_proc_start_time(pid: u32) -> Option<u64> {
+    let content = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat_start_time(&content)
+}
+
+fn verify_pid_identity(pid: u32, expected_mnt_ns: &str, expected_start_time: Option<u64>) -> bool {
+    if expected_mnt_ns.is_empty() || !pid_exists(pid) {
         return false;
     }
-    if state.mnt_ns.is_empty() {
-        return true;
+    let ns_matches = fs::read_link(format!("/proc/{pid}/ns/mnt"))
+        .map(|link| link.to_string_lossy() == expected_mnt_ns)
+        .unwrap_or(false);
+    if !ns_matches {
+        return false;
     }
-    fs::read_link(format!("/proc/{}/ns/mnt", state.pid))
-        .map(|link| link.to_string_lossy() == state.mnt_ns)
-        .unwrap_or(false)
+    if let Some(expected_ticks) = expected_start_time {
+        return read_proc_start_time(pid) == Some(expected_ticks);
+    }
+    true
+}
+
+fn signal_verified_pid(
+    pid: u32,
+    expected_mnt_ns: &str,
+    expected_start_time: Option<u64>,
+    sig: libc::c_int,
+) {
+    if !verify_pid_identity(pid, expected_mnt_ns, expected_start_time) {
+        return;
+    }
+    // Open a pidfd when supported by the kernel, re-verify identity while holding the pidfd
+    // so a recycled PID cannot be signaled, then deliver via pidfd_send_signal.
+    let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0 as libc::c_uint) };
+    if pidfd >= 0 {
+        if verify_pid_identity(pid, expected_mnt_ns, expected_start_time) {
+            unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    pidfd as libc::c_int,
+                    sig,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0 as libc::c_uint,
+                );
+            }
+        }
+        unsafe {
+            libc::close(pidfd as libc::c_int);
+        }
+        return;
+    }
+    // Fallback for older kernels without pidfd_open: re-verify immediately before kill.
+    if verify_pid_identity(pid, expected_mnt_ns, expected_start_time) {
+        unsafe {
+            libc::kill(pid as libc::pid_t, sig);
+        }
+    }
+}
+
+fn is_container_alive(state: &ContainerState) -> bool {
+    verify_pid_identity(state.pid, &state.mnt_ns, state.start_time_ticks)
 }
 
 fn find_pids_in_mnt_ns(mnt_ns: &str, exclude_pid: u32) -> Vec<u32> {
@@ -830,5 +900,30 @@ fn find_pids_in_mnt_ns(mnt_ns: &str, exclude_pid: u32) -> Vec<u32> {
 fn c_path(path: &Path) -> Result<CString, String> {
     CString::new(path.as_os_str().as_bytes())
         .map_err(|_| format!("path contains NUL byte: {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_proc_stat_start_time_with_parens_in_comm() {
+        let sample = "42 (devshell (sub) proc) S 1 42 42 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 987654321 12345 10";
+        assert_eq!(parse_proc_stat_start_time(sample), Some(987654321));
+    }
+
+    #[test]
+    fn rejects_empty_mnt_ns_or_mismatched_start_time() {
+        let self_pid = std::process::id();
+        let self_ns = fs::read_link("/proc/self/ns/mnt")
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let self_start = read_proc_start_time(self_pid).unwrap();
+
+        assert!(!verify_pid_identity(self_pid, "", Some(self_start)));
+        assert!(!verify_pid_identity(self_pid, &self_ns, Some(self_start + 1)));
+        assert!(verify_pid_identity(self_pid, &self_ns, Some(self_start)));
+    }
 }
 }
