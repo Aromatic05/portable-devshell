@@ -47,9 +47,13 @@ test("reverse ingress can install before the first reverse instance exists", asy
     ingress.install(host as never);
 
     assert.equal(host.rawPaths.includes("/reverse/v1/enroll"), true);
+    assert.equal(host.rawPaths.includes("/reverse/v1/diagnostics"), true);
     assert.equal(host.upgradePaths.includes("/reverse/v1/connect"), true);
     ingress.stop();
-    assert.equal(host.removedPaths.length, 4);
+    assert.equal(
+        host.removedPaths.length,
+        host.rawPaths.length + host.upgradePaths.length,
+    );
 });
 
 test("reverse ingress and credentials adopt a replacement public URL", async (t) => {
@@ -84,7 +88,10 @@ test("reverse ingress and credentials adopt a replacement public URL", async (t)
     ingress.setPublicBaseUrl("https://controller.example.test/new");
     const nextHost = new RecordingHttpHost();
     ingress.install(nextHost as never);
-    assert.equal(firstHost.removedPaths.length, 4);
+    assert.equal(
+        firstHost.removedPaths.length,
+        firstHost.rawPaths.length + firstHost.upgradePaths.length,
+    );
 
     assert.equal(nextHost.rawPaths.includes("/new/reverse/v1/enroll"), true);
     assert.equal(
