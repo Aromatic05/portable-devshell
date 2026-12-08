@@ -213,6 +213,26 @@ export class ReverseConnections {
         });
     }
 
+    updateProbeSummaryByIdentity(
+        identity: ReverseConnectionIdentity,
+        lastProbe: ReverseDirectProbeSummary,
+    ): void {
+        const active = this.#active.get(identity.descriptor.config.name);
+        if (
+            active === undefined ||
+            active.closed ||
+            active.identity.generation !== identity.generation ||
+            active.identity.credentialId !== identity.credentialId
+        ) {
+            return;
+        }
+        const connection = this.#requireReverseConnection(identity.descriptor);
+        connection.reportTelemetry({
+            generation: identity.generation,
+            lastProbe,
+        });
+    }
+
     #ownsChannel(identity: ReverseConnectionIdentity, channel: Channel): boolean {
         const name = identity.descriptor.config.name;
         return !this.#stopped && !channel.closed && this.#instances.get(name) === identity.descriptor &&

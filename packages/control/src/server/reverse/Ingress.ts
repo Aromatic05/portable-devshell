@@ -30,6 +30,7 @@ const ENROLL_SUFFIX = "/reverse/v1/enroll";
 const WSS_SUFFIX = "/reverse/v1/connect";
 const SSE_SUFFIX = "/reverse/v1/events";
 const UPSTREAM_SUFFIX = "/reverse/v1/frames";
+const DIAG_SUFFIX = "/reverse/v1/diagnostics";
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
 const WSS_RTT_INITIAL_DELAY_MS = 2_000;
 const WSS_RTT_INTERVAL_MS = 15_000;
@@ -115,6 +116,7 @@ export class ReverseIngress {
             const enrollPath = reverseRoute(this.#publicBaseUrl, ENROLL_SUFFIX);
             const ssePath = reverseRoute(this.#publicBaseUrl, SSE_SUFFIX);
             const upstreamPath = reverseRoute(this.#publicBaseUrl, UPSTREAM_SUFFIX);
+            const diagPath = reverseRoute(this.#publicBaseUrl, DIAG_SUFFIX);
             const wssPath = reverseRoute(this.#publicBaseUrl, WSS_SUFFIX);
 
             this.#unregisterRoutes.push(server.registerRawRoute(
@@ -132,6 +134,13 @@ export class ReverseIngress {
                 upstreamPath,
                 async (request, response) => {
                     await this.#handleUpstream(request, response);
+                },
+            ));
+            this.#unregisterRoutes.push(server.registerRawRoute(
+                "post",
+                diagPath,
+                async (request, response) => {
+                    await this.#handleDiagnostics(request, response);
                 },
             ));
             this.#unregisterRoutes.push(server.registerUpgradeHandler(
@@ -494,6 +503,27 @@ export class ReverseIngress {
         }
     }
 
+    async #handleDiagnostics(
+        request: IncomingMessage,
+        response: ServerResponse,
+    ): Promise<void> {
+        try {
+            const authentication = await this.#authenticateRequest(request);
+            const body = await readJsonBody(request);
+            const summary = parseDirectProbeSummaryValue(body);
+            if (summary !== undefined) {
+                this.#connections.updateProbeSummaryByIdentity(
+                    authentication.identity,
+                    summary,
+                );
+            }
+            response.statusCode = 204;
+            response.end();
+        } catch (error) {
+            sendGatewayError(response, error);
+        }
+    }
+
     async #authenticateRequest(
         request: IncomingMessage,
     ): Promise<ReverseAuthentication> {
@@ -691,6 +721,15 @@ function parseDirectProbeDiagnostic(
     if (!text.startsWith("DSR2:diag:")) return undefined;
     try {
         const parsed = JSON.parse(text.slice("DSR2:diag:".length)) as unknown;
+        return parseDirectProbeSummaryValue(parsed);
+    } catch {
+        return undefined;
+    }
+}
+
+function parseDirectProbeSummaryValue(
+    parsed: unknown,
+): ReverseDirectProbeSummary | undefined {
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
             return undefined;
         }
@@ -751,9 +790,6 @@ function parseDirectProbeDiagnostic(
                 ? { winnerRttMs: Math.max(0, Math.round(record.winnerRttMs)) }
                 : {}),
         };
-    } catch {
-        return undefined;
-    }
 }
 
 export function reverseRoute(publicBaseUrl: string, suffix: string): string {

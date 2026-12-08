@@ -160,18 +160,14 @@ impl<'a> DirectUpgradeController<'a> {
             return;
         };
         self.accepts_diag = announcement.accepts_diag;
+        let new_sig = candidate_signature(&announcement);
+        let previous_sig = self.cached.as_ref().map(|(prev, _)| candidate_signature(prev));
+        let candidates_changed = previous_sig.as_ref() != Some(&new_sig);
         let new_urls: Vec<String> = announcement
             .candidates
             .iter()
             .map(|candidate| candidate.url.clone())
             .collect();
-        let previous_urls: Option<Vec<String>> = self.cached.as_ref().map(|(prev, _)| {
-            prev.candidates
-                .iter()
-                .map(|candidate| candidate.url.clone())
-                .collect()
-        });
-        let candidates_changed = previous_urls.as_ref() != Some(&new_urls);
 
         if announcement.candidates.is_empty() {
             if let Some(cancel) = self.active_cancel.as_ref() {
@@ -292,14 +288,6 @@ impl<'a> DirectUpgradeController<'a> {
                 self.pending_announcement = Some((announcement, bypass_cooldown));
             }
             UpgradeStart::Skipped => {}
-        }
-    }
-}
-
-impl Drop for DirectUpgradeController<'_> {
-    fn drop(&mut self) {
-        if let Some(cancel) = self.active_cancel.take() {
-            cancel.store(true, Ordering::SeqCst);
         }
     }
 }
@@ -520,7 +508,7 @@ impl ReverseConnector {
         let mut sent_through = initial_sent_through;
         let mut heartbeat = WssHeartbeat::new(session_started);
         let mut controller = upgrade.map(|up| DirectUpgradeController::new(up, false));
-        let mut direct_cached_urls: Option<Vec<String>> = None;
+        let mut direct_cached_sig: Option<CandidateSignature> = None;
         while !bridge.is_stopping() {
             // Zero-delay Make-Before-Break handoff: as soon as the background
             // Direct candidate receives DSR2:ready, leave Relay immediately
@@ -625,18 +613,15 @@ impl ReverseConnector {
                         }
                         if is_direct {
                             if let Some(announcement) = parse_endpoints_control(data) {
-                                let new_urls: Vec<String> = announcement
-                                    .candidates
-                                    .iter()
-                                    .map(|candidate| candidate.url.clone())
-                                    .collect();
-                                if direct_cached_urls.as_ref() != Some(&new_urls) {
-                                    direct_cached_urls = Some(new_urls.clone());
+                                let new_sig = candidate_signature(&announcement);
+                                if direct_cached_sig.as_ref() != Some(&new_sig) {
+                                    let count = announcement.candidates.len();
+                                    direct_cached_sig = Some(new_sig);
                                     let _ = append_log(
                                         &self.paths,
                                         &format!(
                                             "reverse direct session received updated candidate set (count={})",
-                                            new_urls.len()
+                                            count
                                         ),
                                     );
                                 }
@@ -868,6 +853,10 @@ impl ReverseConnector {
                     thread::sleep(Duration::from_millis(100));
                 }
             }
+            // Activation commit boundary: cancellation is only permitted before
+            // initiating the Direct WSS handshake with Control. Once we start
+            // connecting, Control may activate this candidate and close Relay;
+            // aborting after this point would drop both connections.
             if connector.bridge.is_stopping() || probe_cancel.load(Ordering::SeqCst) {
                 return;
             }
@@ -887,10 +876,6 @@ impl ReverseConnector {
             let (mut socket, protocol) = match connect_result {
                 Ok(pair) => pair,
                 Err(error) => {
-                    if probe_cancel.load(Ordering::SeqCst) {
-                        candidate_bridge.close();
-                        return;
-                    }
                     let _ = append_log(
                         &connector.paths,
                         &format!(
@@ -913,18 +898,10 @@ impl ReverseConnector {
                     return;
                 }
             };
-            if probe_cancel.load(Ordering::SeqCst) {
-                candidate_bridge.close();
-                let _ = socket.close(None);
-                return;
-            }
             let acknowledged = protocol.acknowledged();
             let mut sent_through = 0_u64;
             let deadline = Instant::now() + DIRECT_CANDIDATE_READY_TIMEOUT;
-            while !candidate_bridge.is_stopping()
-                && !probe_cancel.load(Ordering::SeqCst)
-                && Instant::now() < deadline
-            {
+            while !candidate_bridge.is_stopping() && Instant::now() < deadline {
                 if connector
                     .flush_wss_responses_with_bridge(
                         &candidate_bridge,
@@ -953,11 +930,6 @@ impl ReverseConnector {
                     }
                     Ok(Message::Text(text)) if acknowledged => {
                         if text.as_str() == "DSR2:ready" {
-                            if probe_cancel.load(Ordering::SeqCst) {
-                                candidate_bridge.close();
-                                let _ = socket.close(None);
-                                return;
-                            }
                             // Hand off immediately before disk I/O so the main loop
                             // receives PromotedDirectWss without racing Control's close
                             // of the superseded Relay connection.
@@ -1016,7 +988,7 @@ impl ReverseConnector {
                     }
                 }
             }
-            if !candidate_bridge.is_stopping() && !probe_cancel.load(Ordering::SeqCst) {
+            if !candidate_bridge.is_stopping() {
                 let reason = "direct candidate timed out waiting for DSR2:ready".to_string();
                 let _ = append_log(
                     &connector.paths,
@@ -1117,6 +1089,28 @@ fn parse_endpoints_control(data: &str) -> Option<DirectEndpointsAnnouncement> {
         return None;
     }
     serde_json::from_value::<DirectEndpointsAnnouncement>(value).ok()
+}
+
+type CandidateSignature = (String, Vec<(String, String, String, u32)>);
+
+fn candidate_signature(announcement: &DirectEndpointsAnnouncement) -> CandidateSignature {
+    // Exclude rotating probe_token and ttl_sec so periodic refreshes do not
+    // look like candidate configuration changes.
+    (
+        announcement.spki_sha256.clone(),
+        announcement
+            .candidates
+            .iter()
+            .map(|candidate| {
+                (
+                    candidate.url.clone(),
+                    candidate.probe_url.clone(),
+                    candidate.scope.clone(),
+                    candidate.priority,
+                )
+            })
+            .collect(),
+    )
 }
 
 struct ResetAtomicBoolOnDrop(Arc<AtomicBool>);

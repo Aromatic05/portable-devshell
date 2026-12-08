@@ -68,7 +68,12 @@ impl ReverseConnector {
             if let Some(promoted) = controller.try_take_promoted() {
                 return Ok(Some(promoted));
             }
-            controller.drain_diagnostics(&self.paths, generation, |_| {});
+            let can_post_diag = controller.accepts_diag();
+            controller.drain_diagnostics(&self.paths, generation, |summary| {
+                if can_post_diag {
+                    self.spawn_post_diagnostics(client.clone(), generation, summary.clone());
+                }
+            });
             controller.tick(self, None, session_started, &self.bridge);
             if self.bridge.is_stopping() {
                 return Ok(None);
@@ -138,7 +143,12 @@ impl ReverseConnector {
         }
 
         drop(uploader);
-        controller.drain_diagnostics(&self.paths, generation, |_| {});
+        let can_post_diag = controller.accepts_diag();
+        controller.drain_diagnostics(&self.paths, generation, |summary| {
+            if can_post_diag {
+                self.spawn_post_diagnostics(client.clone(), generation, summary.clone());
+            }
+        });
         if let Some(promoted) = controller.try_take_promoted() {
             return Ok(Some(promoted));
         }
@@ -185,6 +195,33 @@ impl ReverseConnector {
             );
         }
         Ok(())
+    }
+
+    fn spawn_post_diagnostics(
+        &self,
+        client: Client,
+        generation: u64,
+        summary: super::state::DirectProbeSummary,
+    ) {
+        let connector = self.clone();
+        thread::spawn(move || {
+            let Ok(endpoint) =
+                reverse_endpoint(&connector.config.controller_url, "/reverse/v1/diagnostics", false)
+            else {
+                return;
+            };
+            let _ = client
+                .post(endpoint)
+                .timeout(Duration::from_secs(5))
+                .header(
+                    AUTHORIZATION,
+                    format!("Bearer {}", connector.config.device_token),
+                )
+                .header("x-devshell-instance", connector.instance.as_str())
+                .header("x-devshell-generation", generation.to_string())
+                .json(&summary)
+                .send();
+        });
     }
 }
 
