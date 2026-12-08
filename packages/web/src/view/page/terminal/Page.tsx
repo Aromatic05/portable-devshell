@@ -10,6 +10,7 @@ import {
     useWebDomains,
 } from "../../../app/domain/Context.js";
 import type { WebRoute, WebTerminalTab } from "../../../app/Route.js";
+import { getAndroidHost } from "../../../app/android/Bridge.js";
 import { workspaceFolderName } from "../../Presentation.js";
 import {
     WebTerminalConnection,
@@ -466,8 +467,32 @@ export function TerminalPage({
           ? "control"
           : "observe";
 
+    const androidHost = getAndroidHost();
+
     return (
         <section className="terminal-page">
+            {androidHost !== undefined && selectedInstance !== undefined ? (
+                <div className="android-native-terminal-banner">
+                    <span>
+                        Use the native Android terminal for JetBrainsMono Nerd Font and mobile extra keys.
+                    </span>
+                    <button
+                        disabled={!interactive}
+                        onClick={() =>
+                            androidHost.onOpenNativeTerminal?.(
+                                selectedInstance,
+                                selectedEntry?.homeDirectory ?? "/",
+                                activeTarget?.session?.terminalId ??
+                                    route.terminalId ??
+                                    "",
+                            )
+                        }
+                        type="button"
+                    >
+                        Open Native Terminal
+                    </button>
+                </div>
+            ) : null}
             <header className="terminal-bar">
                 <div className="terminal-bar-left">
                     <select

@@ -19,6 +19,11 @@ import { Overview } from "../view/page/Overview.js";
 import { Goals } from "../view/page/Goals.js";
 import { ExtensionPage } from "../view/page/Extension.js";
 import { TerminalPage } from "../view/page/terminal/Page.js";
+import { DevicePage } from "../view/page/Device.js";
+import {
+    getAndroidHost,
+    useAndroidBridgeController,
+} from "./android/Bridge.js";
 
 export function Application({
     authMode,
@@ -87,6 +92,15 @@ function ApplicationBody({
     const context = useDomainSnapshot(domains.context);
     const [route, navigate] = useHashRoute();
     const interactionDisabled = busy !== undefined;
+
+    useAndroidBridgeController({
+        authMode,
+        domains,
+        onLogout,
+        onReconnect,
+        serverStatus: server.status,
+        transportLink,
+    });
 
     useEffect(() => {
         if (route.page === "overview" || route.page === "instances") {
@@ -165,7 +179,7 @@ function ApplicationBody({
                         </button>
                     )}
                 </div>
-                {authMode === undefined || authMode === "none" ? null : <button
+                {authMode === undefined || authMode === "none" || getAndroidHost() !== undefined ? null : <button
                     className="header-logout"
                     disabled={busy !== undefined}
                     onClick={() => void onLogout()}
@@ -247,6 +261,16 @@ function ApplicationBody({
                 {route.page === "goals" ? (
                     <Goals />
                 ) : null}
+                {route.page === "device" ? (
+                    <DevicePage
+                        authMode={authMode}
+                        busy={busy}
+                        onLogout={onLogout}
+                        onReconnect={onReconnect}
+                        serverStatus={server.status}
+                        transportLink={transportLink}
+                    />
+                ) : null}
             </main>
         </div>
     );
@@ -288,6 +312,7 @@ function transportLinkTitle(link: BrowserTransportLinkInfo): string {
 
 const pageLabels: Record<WebRoute["page"], string> = {
     audit: "Audit",
+    device: "Device",
     extension: "Extension",
     instances: "Instances",
     messages: "Messages",

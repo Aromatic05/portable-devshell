@@ -10,6 +10,7 @@ import {
     overviewAlerts,
     overviewToolCalls,
 } from "../ReadModel.js";
+import { MobilePairCard } from "../component/MobilePairCard.js";
 
 export function Overview() {
     const domains = useWebDomains();
@@ -149,6 +150,7 @@ export function Overview() {
                     )}
                 </section>
             </div>
+            <MobilePairCard />
         </section>
     );
 }

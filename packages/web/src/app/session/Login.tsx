@@ -1,6 +1,31 @@
 import { type FormEvent, useState } from "react";
 
+import { getAndroidHost } from "../android/Bridge.js";
 import type { WebAuthMode } from "./Session.js";
+
+function AndroidLoginEscape({ disabled }: { disabled: boolean }) {
+    const androidHost = getAndroidHost();
+    if (androidHost === undefined) return null;
+    return (
+        <div className="android-login-actions">
+            <button
+                disabled={disabled}
+                onClick={() => androidHost.onRequestRescan?.()}
+                type="button"
+            >
+                Scan New QR
+            </button>
+            <button
+                className="danger"
+                disabled={disabled}
+                onClick={() => androidHost.onRequestUnbind?.()}
+                type="button"
+            >
+                Disconnect Control
+            </button>
+        </div>
+    );
+}
 
 export function Login({
     authMode,
@@ -35,6 +60,7 @@ export function Login({
                     <button disabled={submitting} type="submit">
                         {submitting ? "Connecting…" : authMode === "oauth2" ? "Continue with OAuth" : "Reconnect"}
                     </button>
+                    <AndroidLoginEscape disabled={submitting} />
                 </form>
             </main>
         );
@@ -82,6 +108,7 @@ export function Login({
                 >
                     {submitting ? "Signing in…" : "Sign in"}
                 </button>
+                <AndroidLoginEscape disabled={submitting} />
             </form>
         </main>
     );

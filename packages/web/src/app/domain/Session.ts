@@ -39,6 +39,7 @@ import {
     type ConnectionTransport,
     type MessageTransport,
     type SecretTransport,
+    type ServerTransport,
     type TerminalTransport,
 } from "@portable-devshell/shared";
 
@@ -74,6 +75,7 @@ export class WebDomainSession {
     readonly overview: OverviewViewModel;
     readonly reverse: ConnectionTransport;
     readonly server: ServerSession;
+    readonly serverTransport: ServerTransport;
     readonly toolCalls: ToolCallViewModel;
 
     readonly #instanceOwners = new Map<string, AbortController>();
@@ -135,10 +137,10 @@ export class WebDomainSession {
         );
         this.#messageTransport = createMessageTransport(this.#endpoint);
 
-        this.server = new ServerSession(
-            this.#endpoint,
-            createServerTransport(this.#endpoint, { clientKind: "web" }),
-        );
+        this.serverTransport = createServerTransport(this.#endpoint, {
+            clientKind: "web",
+        });
+        this.server = new ServerSession(this.#endpoint, this.serverTransport);
         this.config = new ConfigViewModel(createConfigTransport(this.#endpoint));
         this.messagePreferences = new MessagePreferenceViewModel(
             createMessagePreferenceTransport(this.#endpoint),

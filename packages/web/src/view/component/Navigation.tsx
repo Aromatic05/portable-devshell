@@ -6,8 +6,9 @@ import type {
 } from "@portable-devshell/shared";
 
 import { pageRoute, type WebPage, type WebRoute } from "../../app/Route.js";
+import { isAndroidHost } from "../../app/android/Bridge.js";
 
-const pages: Array<{ page: WebPage; label: string }> = [
+const basePages: Array<{ page: WebPage; label: string }> = [
     { page: "overview", label: "Overview" },
     { page: "instances", label: "Instances" },
     { page: "terminal", label: "Terminal" },
@@ -32,6 +33,9 @@ export function PageSwitcher({
     const [open, setOpen] = useState(false);
     const root = useRef<HTMLDivElement>(null);
     const activeTrigger = useRef<HTMLButtonElement | null>(null);
+    const pages = isAndroidHost()
+        ? [...basePages, { page: "device" as const, label: "Device" }]
+        : basePages;
     const current = pages.find((item) => item.page === active.page) ?? pages[0]!;
     const extensionPage =
         active.page === "extension"

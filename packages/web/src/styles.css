@@ -2038,3 +2038,114 @@ main.page-terminal > .global-feedback:empty {
     white-space: pre-wrap;
     word-break: break-word;
 }
+
+.device-page {
+    display: grid;
+    gap: 1rem;
+    max-width: 780px;
+}
+.device-card {
+    display: grid;
+    gap: 0.9rem;
+}
+.device-card-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+.device-meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 0.65rem 1rem;
+    margin: 0;
+}
+.device-meta dt {
+    font-size: 0.75rem;
+    color: #93a4bd;
+    margin-bottom: 0.15rem;
+}
+.device-meta dd {
+    margin: 0;
+    word-break: break-all;
+}
+.device-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+.mobile-pair-panel {
+    margin-top: 1.25rem;
+    padding: 1rem;
+    border: 1px solid #2b384d;
+    border-radius: 12px;
+    background: #141b27;
+    display: grid;
+    gap: 0.85rem;
+}
+.mobile-pair-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+.mobile-pair-body {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1rem;
+}
+.mobile-pair-qr {
+    width: 184px;
+    height: 184px;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #ffffff;
+    flex-shrink: 0;
+}
+.mobile-pair-qr svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+.mobile-pair-meta {
+    display: grid;
+    gap: 0.35rem;
+    min-width: 220px;
+    flex: 1;
+}
+.mobile-pair-meta p {
+    margin: 0;
+    word-break: break-all;
+}
+.mobile-pair-actions {
+    display: flex;
+    gap: 0.5rem;
+    margin-top: 0.4rem;
+}
+.android-native-terminal-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.6rem 0.85rem;
+    margin-bottom: 0.5rem;
+    border: 1px solid #355078;
+    border-radius: 10px;
+    background: #172438;
+    font-size: 0.85rem;
+}
+.android-login-actions {
+    display: flex;
+    gap: 0.6rem;
+    flex-wrap: wrap;
+    margin-top: 0.75rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid #2b3446;
+}
+.android-login-actions button {
+    flex: 1 1 130px;
+}
