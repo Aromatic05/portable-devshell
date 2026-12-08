@@ -21,16 +21,6 @@ import { ReverseCredentialStore } from "./credential/Store.js";
 import { ReverseInviteStore } from "./invite/Store.js";
 import { ReverseMigrationStore } from "./migration/Store.js";
 
-interface PendingTwoPhaseEnrollment {
-    credential: ReverseEnrollmentCredential;
-    expiresAtMs: number;
-    instance: string;
-    inviteId: string;
-    reservationId: string;
-}
-
-const TWO_PHASE_ENROLL_TTL_MS = 2 * 60 * 1000;
-
 export class ReverseCredentials {
     readonly #credentialStore: ReverseCredentialStore;
     readonly #inviteStore: ReverseInviteStore;
@@ -38,7 +28,6 @@ export class ReverseCredentials {
     readonly #instanceRegistry: ReverseInstanceLookup;
     readonly #createReverseInstance?: (instance: string) => Promise<void>;
     readonly #deleteReverseInstance?: (instance: string) => Promise<void>;
-    readonly #pendingTwoPhase = new Map<string, PendingTwoPhaseEnrollment>();
     #allocationQueue: Promise<unknown> = Promise.resolve();
     #publicBaseUrl: string;
     #disconnect?: (instance: string) => void;
@@ -168,16 +157,13 @@ export class ReverseCredentials {
                 await this.#credentialStore.issueDeviceToken(instanceName);
             credentialIssued = true;
             if (input.twoPhase === true) {
-                const commitToken = `${reservation.inviteId}.${reservation.reservationId}`;
-                this.#pendingTwoPhase.set(commitToken, {
-                    credential,
-                    expiresAtMs: Date.now() + TWO_PHASE_ENROLL_TTL_MS,
-                    instance: instanceName,
-                    inviteId: reservation.inviteId,
-                    reservationId: reservation.reservationId,
-                });
+                await this.#inviteStore.bindReservationInstance(
+                    reservation.inviteId,
+                    reservation.reservationId,
+                    instanceName,
+                );
                 committed = true;
-                return { ...credential, commitToken };
+                return { ...credential, commitToken: reservation.commitToken };
             }
             await this.#inviteStore.commitReservation(
                 reservation.inviteId,
@@ -201,46 +187,22 @@ export class ReverseCredentials {
 
     async commitInviteEnrollment(commitToken: string): Promise<{ committed: true; instance: string }> {
         await this.#reapExpiredTwoPhase();
-        const pending = this.#pendingTwoPhase.get(commitToken);
-        if (pending === undefined) {
-            throw createRemoteError({
-                code: runtimeErrorCodes.reverseDeviceCodeInvalid,
-                message: "Enrollment commit token is invalid or expired.",
-                retryable: false,
-            });
-        }
-        this.#pendingTwoPhase.delete(commitToken);
-        try {
-            await this.#inviteStore.commitReservation(
-                pending.inviteId,
-                pending.reservationId,
-                pending.instance,
-            );
-            return { committed: true, instance: pending.instance };
-        } catch (error) {
-            await this.#compensateInviteEnrollment(
-                pending.inviteId,
-                pending.reservationId,
-                pending.instance,
-                pending.instance,
-            );
-            throw error;
-        }
+        return await this.#inviteStore.commitByToken(commitToken);
     }
 
     async abortInviteEnrollment(commitToken: string): Promise<{ aborted: boolean }> {
-        const pending = this.#pendingTwoPhase.get(commitToken);
-        if (pending === undefined) {
-            return { aborted: false };
+        const result = await this.#inviteStore.abortByToken(commitToken);
+        if (result.aborted && result.instance !== undefined) {
+            await this.#credentialStore
+                .retire(result.instance)
+                .catch(() => undefined);
+            if (this.#deleteReverseInstance !== undefined) {
+                await this.#deleteReverseInstance(result.instance).catch(
+                    () => undefined,
+                );
+            }
         }
-        this.#pendingTwoPhase.delete(commitToken);
-        await this.#compensateInviteEnrollment(
-            pending.inviteId,
-            pending.reservationId,
-            pending.instance,
-            pending.instance,
-        );
-        return { aborted: true };
+        return { aborted: result.aborted };
     }
 
     async #compensateInviteEnrollment(
@@ -268,15 +230,12 @@ export class ReverseCredentials {
     }
 
     async #reapExpiredTwoPhase(): Promise<void> {
-        const now = Date.now();
-        for (const [token, pending] of [...this.#pendingTwoPhase.entries()]) {
-            if (pending.expiresAtMs <= now) {
-                this.#pendingTwoPhase.delete(token);
-                await this.#compensateInviteEnrollment(
-                    pending.inviteId,
-                    pending.reservationId,
-                    pending.instance,
-                    pending.instance,
+        const expiredInstances = await this.#inviteStore.reapExpiredReservations();
+        for (const instance of expiredInstances) {
+            await this.#credentialStore.retire(instance).catch(() => undefined);
+            if (this.#deleteReverseInstance !== undefined) {
+                await this.#deleteReverseInstance(instance).catch(
+                    () => undefined,
                 );
             }
         }
@@ -352,6 +311,13 @@ export class ReverseCredentials {
             ok,
             error,
         );
+    }
+
+    async commitMigration(
+        migrationId: string,
+        instance: string,
+    ): Promise<boolean> {
+        return await this.#migrationStore.commitInstance(migrationId, instance);
     }
 
     async authenticate(

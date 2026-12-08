@@ -22,9 +22,19 @@ const MIN_INVITE_TTL_SECONDS = 60;
 const MAX_INVITE_TTL_SECONDS = 7 * 24 * 60 * 60; // 7 days
 const DEFAULT_MAX_USES = 1;
 const MAX_INVITE_USES = 100;
+const RESERVATION_TTL_MS = 2 * 60 * 1000;
+
+export interface StoredInviteReservation {
+    commitToken: string;
+    expiresAt: string;
+    instance?: string;
+    reservationId: string;
+}
 
 interface StoredInviteRecord extends ReverseInviteRecord {
     codeHash: string;
+    committedTokens?: Record<string, string>;
+    pendingReservations?: StoredInviteReservation[];
     version: 1;
 }
 
@@ -36,7 +46,6 @@ export interface CreatedReverseInvite {
 export class ReverseInviteStore {
     readonly #fileSecurity: ReverseCredentialFileSecurity;
     readonly #directory: string;
-    readonly #reservations = new Map<string, Set<string>>();
     #operationQueue: Promise<unknown> = Promise.resolve();
 
     constructor(
@@ -122,23 +131,59 @@ export class ReverseInviteStore {
     }
 
     /**
-     * Atomically reserves one usage slot for an invite so concurrent enrollments
-     * cannot over-consume maxUses or race with revocation/expiration.
+     * Atomically reserves one usage slot on disk so concurrent enrollments
+     * cannot over-consume maxUses and pending two-phase enrollments survive
+     * Control restarts.
      */
     async reserveInvite(
         inviteCode: string,
-    ): Promise<{ invite: ReverseInviteRecord; inviteId: string; reservationId: string }> {
+    ): Promise<{
+        commitToken: string;
+        invite: ReverseInviteRecord;
+        inviteId: string;
+        reservationId: string;
+    }> {
         return await this.#exclusive(async () => {
             const matched = await this.#findUsableByCode(inviteCode);
             const reservationId = randomUUID();
-            const active = this.#reservations.get(matched.inviteId) ?? new Set<string>();
-            active.add(reservationId);
-            this.#reservations.set(matched.inviteId, active);
+            const commitToken = `${matched.inviteId}.${reservationId}`;
+            const active = pruneExpiredReservations(matched.pendingReservations);
+            const next: StoredInviteRecord = {
+                ...matched,
+                pendingReservations: [
+                    ...active,
+                    {
+                        commitToken,
+                        expiresAt: new Date(Date.now() + RESERVATION_TTL_MS).toISOString(),
+                        reservationId,
+                    },
+                ],
+            };
+            await this.#write(next);
             return {
-                invite: toPublicInvite(matched),
-                inviteId: matched.inviteId,
+                commitToken,
+                invite: toPublicInvite(next),
+                inviteId: next.inviteId,
                 reservationId,
             };
+        });
+    }
+
+    async bindReservationInstance(
+        inviteId: string,
+        reservationId: string,
+        instanceName: string,
+    ): Promise<void> {
+        await this.#exclusive(async () => {
+            const record = await this.#readById(inviteId);
+            if (record === undefined) return;
+            const active = pruneExpiredReservations(record.pendingReservations);
+            const updated = active.map((entry) =>
+                entry.reservationId === reservationId
+                    ? { ...entry, instance: instanceName }
+                    : entry,
+            );
+            await this.#write({ ...record, pendingReservations: updated });
         });
     }
 
@@ -148,33 +193,155 @@ export class ReverseInviteStore {
         instanceName: string,
     ): Promise<ReverseInviteRecord> {
         return await this.#exclusive(async () => {
-            const active = this.#reservations.get(inviteId);
-            if (active === undefined || !active.has(reservationId)) {
-                throw invalidInvite("Reverse invite reservation is no longer valid.");
-            }
-            active.delete(reservationId);
-            if (active.size === 0) this.#reservations.delete(inviteId);
-
             const record = await this.#readById(inviteId);
             if (record === undefined) {
                 throw invalidInvite("Reverse invite was removed.");
             }
+            const commitToken = `${inviteId}.${reservationId}`;
+            // Idempotent commit: if already committed (e.g. HTTP response lost),
+            // return success without double-incrementing usedCount.
+            if (record.committedTokens?.[commitToken] !== undefined) {
+                return toPublicInvite(record);
+            }
+            const active = pruneExpiredReservations(record.pendingReservations);
+            const found = active.find((entry) => entry.reservationId === reservationId);
+            if (found === undefined) {
+                throw invalidInvite("Reverse invite reservation is no longer valid or expired.");
+            }
+            const remaining = active.filter((entry) => entry.reservationId !== reservationId);
             if (record.revoked) {
+                await this.#write({ ...record, pendingReservations: remaining });
                 throw invalidInvite("Reverse invite has been revoked.");
             }
             if (Date.parse(record.expiresAt) <= Date.now()) {
+                await this.#write({ ...record, pendingReservations: remaining });
                 throw invalidInvite("Reverse invite has expired.");
             }
             if (record.usedCount >= record.maxUses) {
+                await this.#write({ ...record, pendingReservations: remaining });
                 throw invalidInvite("Reverse invite usage limit has been reached.");
             }
+            const resolvedInstance = found.instance ?? instanceName;
             const updated: StoredInviteRecord = {
                 ...record,
-                enrolledInstances: [...record.enrolledInstances, instanceName],
+                committedTokens: {
+                    ...(record.committedTokens ?? {}),
+                    [commitToken]: resolvedInstance,
+                },
+                enrolledInstances: [...record.enrolledInstances, resolvedInstance],
+                pendingReservations: remaining,
                 usedCount: record.usedCount + 1,
             };
             await this.#write(updated);
             return toPublicInvite(updated);
+        });
+    }
+
+    async commitByToken(
+        commitToken: string,
+    ): Promise<{ committed: true; instance: string }> {
+        const parts = parseCommitToken(commitToken);
+        if (parts === undefined) {
+            throw invalidInvite("Enrollment commit token is invalid.");
+        }
+        return await this.#exclusive(async () => {
+            const record = await this.#readById(parts.inviteId);
+            if (record === undefined) {
+                throw invalidInvite("Reverse invite was removed.");
+            }
+            const alreadyCommitted = record.committedTokens?.[commitToken];
+            if (alreadyCommitted !== undefined) {
+                return { committed: true, instance: alreadyCommitted };
+            }
+            const active = pruneExpiredReservations(record.pendingReservations);
+            const found = active.find(
+                (entry) => entry.reservationId === parts.reservationId,
+            );
+            if (found === undefined || found.instance === undefined) {
+                throw invalidInvite("Enrollment commit token is invalid or expired.");
+            }
+            const remaining = active.filter(
+                (entry) => entry.reservationId !== parts.reservationId,
+            );
+            if (record.revoked) {
+                await this.#write({ ...record, pendingReservations: remaining });
+                throw invalidInvite("Reverse invite has been revoked.");
+            }
+            if (Date.parse(record.expiresAt) <= Date.now()) {
+                await this.#write({ ...record, pendingReservations: remaining });
+                throw invalidInvite("Reverse invite has expired.");
+            }
+            if (record.usedCount >= record.maxUses) {
+                await this.#write({ ...record, pendingReservations: remaining });
+                throw invalidInvite("Reverse invite usage limit has been reached.");
+            }
+            await this.#write({
+                ...record,
+                committedTokens: {
+                    ...(record.committedTokens ?? {}),
+                    [commitToken]: found.instance,
+                },
+                enrolledInstances: [...record.enrolledInstances, found.instance],
+                pendingReservations: remaining,
+                usedCount: record.usedCount + 1,
+            });
+            return { committed: true, instance: found.instance };
+        });
+    }
+
+    async abortByToken(
+        commitToken: string,
+    ): Promise<{ aborted: boolean; instance?: string }> {
+        const parts = parseCommitToken(commitToken);
+        if (parts === undefined) return { aborted: false };
+        return await this.#exclusive(async () => {
+            const record = await this.#readById(parts.inviteId);
+            if (record === undefined) return { aborted: false };
+            // Never abort an already-committed enrollment.
+            if (record.committedTokens?.[commitToken] !== undefined) {
+                return { aborted: false };
+            }
+            const current = record.pendingReservations ?? [];
+            const found = current.find(
+                (entry) => entry.reservationId === parts.reservationId,
+            );
+            if (found === undefined) return { aborted: false };
+            const remaining = current.filter(
+                (entry) => entry.reservationId !== parts.reservationId,
+            );
+            await this.#write({ ...record, pendingReservations: remaining });
+            return {
+                aborted: true,
+                ...(found.instance === undefined ? {} : { instance: found.instance }),
+            };
+        });
+    }
+
+    async reapExpiredReservations(): Promise<string[]> {
+        return await this.#exclusive(async () => {
+            const records = await this.#readAll();
+            const expiredInstances: string[] = [];
+            const now = Date.now();
+            for (const record of records) {
+                const current = record.pendingReservations ?? [];
+                if (current.length === 0) continue;
+                const active: StoredInviteReservation[] = [];
+                let changed = false;
+                for (const entry of current) {
+                    if (Date.parse(entry.expiresAt) <= now) {
+                        changed = true;
+                        if (entry.instance !== undefined) {
+                            expiredInstances.push(entry.instance);
+                        }
+                    } else {
+                        active.push(entry);
+                    }
+                }
+                if (changed) {
+                    await this.#write({ ...record, pendingReservations: active });
+                }
+            }
+            return expiredInstances;
         });
     }
 
@@ -183,10 +350,15 @@ export class ReverseInviteStore {
         reservationId: string,
     ): Promise<void> {
         await this.#exclusive(async () => {
-            const active = this.#reservations.get(inviteId);
-            if (active === undefined) return;
-            active.delete(reservationId);
-            if (active.size === 0) this.#reservations.delete(inviteId);
+            const record = await this.#readById(inviteId);
+            if (record === undefined) return;
+            const current = record.pendingReservations ?? [];
+            const remaining = current.filter(
+                (entry) => entry.reservationId !== reservationId,
+            );
+            if (remaining.length !== current.length) {
+                await this.#write({ ...record, pendingReservations: remaining });
+            }
         });
     }
 
@@ -225,7 +397,7 @@ export class ReverseInviteStore {
         if (Date.parse(matched.expiresAt) <= Date.now()) {
             throw invalidInvite("Reverse invite has expired.");
         }
-        const reservedCount = this.#reservations.get(matched.inviteId)?.size ?? 0;
+        const reservedCount = pruneExpiredReservations(matched.pendingReservations).length;
         if (matched.usedCount + reservedCount >= matched.maxUses) {
             throw invalidInvite("Reverse invite usage limit has been reached.");
         }
@@ -380,4 +552,23 @@ function isNotFound(error: unknown): boolean {
         "code" in error &&
         error.code === "ENOENT"
     );
+}
+
+function pruneExpiredReservations(
+    reservations: readonly StoredInviteReservation[] | undefined,
+): StoredInviteReservation[] {
+    if (reservations === undefined || reservations.length === 0) return [];
+    const now = Date.now();
+    return reservations.filter((entry) => Date.parse(entry.expiresAt) > now);
+}
+
+function parseCommitToken(
+    token: string,
+): { inviteId: string; reservationId: string } | undefined {
+    const dot = token.indexOf(".");
+    if (dot <= 0 || dot >= token.length - 1) return undefined;
+    return {
+        inviteId: token.slice(0, dot),
+        reservationId: token.slice(dot + 1),
+    };
 }

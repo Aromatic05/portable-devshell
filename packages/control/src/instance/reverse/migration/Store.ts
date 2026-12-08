@@ -95,6 +95,33 @@ export class ReverseMigrationStore {
         });
     }
 
+    /**
+     * Server-side commit arbitration: runs on the exact same serialized queue as
+     * startMigration and cancelMigration. Returns true iff migrationId is still
+     * the active directive, atomically recording instance as completed.
+     */
+    async commitInstance(
+        migrationId: string,
+        instance: string,
+    ): Promise<boolean> {
+        return await this.#exclusive(async () => {
+            const current = await this.#read();
+            if (current === null || current.migrationId !== migrationId) {
+                return false;
+            }
+            const completed = new Set(current.completedInstances);
+            const failed = { ...current.failedInstances };
+            completed.add(instance);
+            delete failed[instance];
+            await this.#write({
+                ...current,
+                completedInstances: [...completed].sort(),
+                failedInstances: failed,
+            });
+            return true;
+        });
+    }
+
     async #read(): Promise<ReverseMigrationDirective | null> {
         try {
             const raw = await readFile(this.#filePath, "utf8");

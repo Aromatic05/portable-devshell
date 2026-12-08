@@ -247,6 +247,44 @@ test("concurrent same-hostname invite enrollment auto-disambiguates and two-phas
         const committed = await credentials.commitInviteEnrollment(retried.commitToken);
         assert.equal(committed.committed, true);
         assert.equal(committed.instance, "laptop");
+
+        // Crash recovery & idempotency: a brand-new ReverseCredentials instance
+        // after Control restart commits the same token idempotently without
+        // double-incrementing usedCount.
+        const afterRestart = new ReverseCredentials({
+            credentialStore: new ReverseCredentialStore(home),
+            homeDirectory: home,
+            instanceRegistry: {
+                get: (name) => instances.get(name) as never,
+            },
+            publicBaseUrl: "https://ctrl.example.test",
+        });
+        const idempotent = await afterRestart.commitInviteEnrollment(retried.commitToken);
+        assert.equal(idempotent.committed, true);
+        assert.equal(idempotent.instance, "laptop");
+        const { invites } = await afterRestart.listInvites();
+        const storedSingle = invites.find((i) => i.inviteId === single.invite.inviteId);
+        assert.equal(storedSingle?.usedCount, 1);
+    } finally {
+        await rm(home, { force: true, recursive: true });
+    }
+});
+
+test("ReverseMigrationStore server-arbitrated commit rejects cancelled or superseded migrations", async () => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-migration-arbitration-"));
+    try {
+        const store = new ReverseMigrationStore(home);
+        const migA = await store.startMigration({ controllerUrl: "https://ctrl-a.example.test" });
+        const migB = await store.startMigration({ controllerUrl: "https://ctrl-b.example.test" });
+
+        // A was superseded by B -> commit A is rejected.
+        assert.equal(await store.commitInstance(migA.migrationId, "reverse-mac"), false);
+        // B is active -> commit B succeeds and records completion.
+        assert.equal(await store.commitInstance(migB.migrationId, "reverse-mac"), true);
+
+        // Cancel B -> subsequent commit for another instance on B is rejected.
+        await store.cancelMigration();
+        assert.equal(await store.commitInstance(migB.migrationId, "reverse-win"), false);
     } finally {
         await rm(home, { force: true, recursive: true });
     }

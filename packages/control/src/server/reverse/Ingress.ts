@@ -37,6 +37,7 @@ const SSE_SUFFIX = "/reverse/v1/events";
 const UPSTREAM_SUFFIX = "/reverse/v1/frames";
 const DIAG_SUFFIX = "/reverse/v1/diagnostics";
 const MIGRATION_ACK_SUFFIX = "/reverse/v1/migration-ack";
+const MIGRATION_COMMIT_SUFFIX = "/reverse/v1/migration-commit";
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
 const WSS_RTT_INITIAL_DELAY_MS = 2_000;
 const WSS_RTT_INTERVAL_MS = 15_000;
@@ -147,6 +148,10 @@ export class ReverseIngress {
                 this.#publicBaseUrl,
                 MIGRATION_ACK_SUFFIX,
             );
+            const migrationCommitPath = reverseRoute(
+                this.#publicBaseUrl,
+                MIGRATION_COMMIT_SUFFIX,
+            );
             const wssPath = reverseRoute(this.#publicBaseUrl, WSS_SUFFIX);
 
             this.#unregisterRoutes.push(server.registerRawRoute(
@@ -192,6 +197,13 @@ export class ReverseIngress {
                 migrationAckPath,
                 async (request, response) => {
                     await this.#handleMigrationAck(request, response);
+                },
+            ));
+            this.#unregisterRoutes.push(server.registerRawRoute(
+                "post",
+                migrationCommitPath,
+                async (request, response) => {
+                    await this.#handleMigrationCommit(request, response);
                 },
             ));
             this.#unregisterRoutes.push(server.registerUpgradeHandler(
@@ -714,6 +726,41 @@ export class ReverseIngress {
             );
             response.statusCode = 204;
             response.end();
+        } catch (error) {
+            sendGatewayError(response, error);
+        }
+    }
+
+    async #handleMigrationCommit(
+        request: IncomingMessage,
+        response: ServerResponse,
+    ): Promise<void> {
+        try {
+            const authentication = await this.#authenticateRequest(request);
+            const body = await readJsonBody(request);
+            if (
+                !isRecord(body) ||
+                typeof body.migrationId !== "string" ||
+                body.migrationId.length === 0
+            ) {
+                throw createRemoteError({
+                    code: runtimeErrorCodes.reverseFrameInvalid,
+                    message: "Migration commit requires migrationId.",
+                    retryable: false,
+                });
+            }
+            const committed = await this.#credentials.commitMigration(
+                body.migrationId,
+                authentication.identity.descriptor.config.name,
+            );
+            if (!committed) {
+                sendJson(response, 409, {
+                    committed: false,
+                    reason: "Migration was cancelled or superseded.",
+                });
+                return;
+            }
+            sendJson(response, 200, { committed: true });
         } catch (error) {
             sendGatewayError(response, error);
         }
