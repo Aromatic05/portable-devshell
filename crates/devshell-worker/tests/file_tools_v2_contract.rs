@@ -2317,18 +2317,55 @@ fn file_grep_keeps_the_serialized_page_within_the_rpc_output_budget() {
     }
     start(&env, instance);
 
-    let searched = call(
+    let mut params = json!({ "pattern": "needle", "syntax": "literal" });
+    let mut index = 0;
+    // Escaping the quote and backslash pairs lets six results fit in a full byte-limited page.
+    let page_sizes = [6, 6, 6, 6, 6, 6, 4];
+    for (page, expected_size) in page_sizes.into_iter().enumerate() {
+        let searched = call(
+            &env,
+            instance,
+            &format!("page-{page}"),
+            "ctx-a",
+            "file_grep",
+            params,
+        );
+
+        assert_eq!(searched["type"], "reply", "page {page}");
+        let message = &searched["message"];
+        let size = serde_json::to_vec(message).unwrap().len();
+        assert!(size <= 1024 * 1024, "page {page} is {size} bytes");
+        let files = message["files"].as_array().expect("file_grep files array");
+        assert_eq!(files.len(), expected_size, "page {page}");
+        for file in files {
+            assert_eq!(file["path"], format!("./file-{index:02}.txt"));
+            index += 1;
+        }
+
+        if page + 1 == page_sizes.len() {
+            assert!(message.get("nextCursor").is_none());
+            break;
+        }
+        let cursor = message["nextCursor"].as_str().expect("continuation cursor");
+        params = json!({ "cursor": cursor });
+    }
+    assert_eq!(index, 40);
+
+    fs::write(env.workspace().join("single.txt"), line.repeat(200)).unwrap();
+    let oversized = call(
         &env,
         instance,
-        "1",
+        "oversized",
         "ctx-a",
         "file_grep",
-        json!({ "pattern": "needle", "syntax": "literal" }),
+        json!({ "paths": ["./single.txt"], "pattern": "needle", "syntax": "literal" }),
     );
 
-    assert_eq!(searched["type"], "reply", "{searched}");
-    assert!(serde_json::to_vec(&searched["message"]).unwrap().len() <= 1024 * 1024);
-    assert!(searched["message"]["nextCursor"].is_string());
+    assert_eq!(oversized["type"], "error", "{oversized}");
+    assert_eq!(
+        oversized["error"]["code"], "file.outputTooLarge",
+        "{oversized}"
+    );
 
     env.json_command(&["stop", "--instance", instance]);
 }
