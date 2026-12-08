@@ -1,19 +1,40 @@
+#[cfg(not(target_os = "android"))]
 use crate::capability::rpc::bridge::send_request_with_timeout;
+#[cfg(not(target_os = "android"))]
 use crate::capability::rpc::request::RpcRequest;
 use crate::cli::UpgradeRestartArgs;
+#[cfg(not(target_os = "android"))]
 use crate::cli::instance::lifecycle::{start, stop};
+#[cfg(not(target_os = "android"))]
 use crate::daemon::log::append_log;
+#[cfg(not(target_os = "android"))]
 use crate::daemon::process::{self, DaemonState};
+#[cfg(not(target_os = "android"))]
 use crate::host::lifecycle::install;
+#[cfg(not(target_os = "android"))]
 use crate::instance::InstanceLock;
+#[cfg(not(target_os = "android"))]
 use crate::instance::InstanceName;
+#[cfg(not(target_os = "android"))]
 use crate::instance::storage::InstancePaths;
+#[cfg(not(target_os = "android"))]
 use crate::transport::endpoint::channel::EndpointPaths;
+#[cfg(not(target_os = "android"))]
 use crate::transport::reverse::state;
 
 /// Run by the *new* Worker binary, detached from the old Reverse connection.
 /// The old executable remains available until the replacement is running.
 pub fn restart(args: UpgradeRestartArgs) -> Result<String, String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = args;
+        return Err(
+            "Native Android APK Worker self-update is disabled; update the Android APK instead."
+                .to_string(),
+        );
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let instance = InstanceName::parse(&args.instance)?;
     let paths = InstancePaths::resolve(&instance)?;
     let sockets = EndpointPaths::resolve(&instance)?;
@@ -31,8 +52,10 @@ pub fn restart(args: UpgradeRestartArgs) -> Result<String, String> {
         );
     }
     result
+    }
 }
 
+#[cfg(not(target_os = "android"))]
 fn restart_locked(
     args: &UpgradeRestartArgs,
     instance: &InstanceName,
