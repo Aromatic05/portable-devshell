@@ -177,6 +177,8 @@ fun ControlScreen(
                     addJavascriptInterface(viewModel.webBridge.jsInterface, "__devshellAndroid")
 
                     webViewClient = object : WebViewClient() {
+                        private var inOAuthFlow = false
+
                         override fun shouldOverrideUrlLoading(
                             view: WebView?,
                             request: WebResourceRequest?,
@@ -187,6 +189,21 @@ fun ControlScreen(
                                 return true
                             }
                             if (viewModel.webBridge.isAllowedOrigin(target)) {
+                                val path = request?.url?.path.orEmpty()
+                                if (path.endsWith("/oauth/start")) {
+                                    inOAuthFlow = true
+                                } else if (path.endsWith("/oauth/callback")) {
+                                    inOAuthFlow = false
+                                }
+                                return false
+                            }
+                            // Allow OAuth2 IdP main-frame redirects initiated by Control's /oauth/start
+                            // so the WebView preserves its devshell_web_oauth_state cookie; JS bridge
+                            // stays locked out on non-bound origins via isTrustedOrigin().
+                            if (inOAuthFlow &&
+                                request?.isForMainFrame == true &&
+                                target.startsWith("https://", ignoreCase = true)
+                            ) {
                                 return false
                             }
                             // Block cross-origin subframes from loading inside the privileged WebView,
@@ -234,6 +251,11 @@ fun ControlScreen(
 
                         override fun onPageFinished(view: WebView?, url: String?) {
                             viewModel.webBridge.updateCurrentPageUrl(url)
+                            if (viewModel.webBridge.isAllowedOrigin(url) &&
+                                url?.contains("/oauth/start") != true
+                            ) {
+                                inOAuthFlow = false
+                            }
                             canGoBack = view?.canGoBack() == true
                             CookieManager.getInstance().flush()
                         }
