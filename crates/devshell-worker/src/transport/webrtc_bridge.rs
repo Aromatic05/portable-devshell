@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -26,6 +26,8 @@ const STUN_TIMEOUT: Duration = Duration::from_millis(450);
 const UDP_READ_TIMEOUT: Duration = Duration::from_millis(150);
 const ICE_DISCONNECT_GRACE: Duration = Duration::from_secs(6);
 
+static UDP_PORT_CURSOR: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum BridgeCommand {
@@ -39,6 +41,10 @@ enum BridgeCommand {
         include_interfaces: Vec<String>,
         #[serde(rename = "excludeInterfaces", default)]
         exclude_interfaces: Vec<String>,
+        #[serde(rename = "udpPortRange", default)]
+        udp_port_range: Option<(u16, u16)>,
+        #[serde(rename = "iceCandidates", default)]
+        ice_candidates: Vec<String>,
     },
     Dial {
         #[serde(rename = "sessionId")]
@@ -49,6 +55,10 @@ enum BridgeCommand {
         include_interfaces: Vec<String>,
         #[serde(rename = "excludeInterfaces", default)]
         exclude_interfaces: Vec<String>,
+        #[serde(rename = "udpPortRange", default)]
+        udp_port_range: Option<(u16, u16)>,
+        #[serde(rename = "iceCandidates", default)]
+        ice_candidates: Vec<String>,
     },
     Answer {
         #[serde(rename = "sessionId")]
@@ -236,7 +246,7 @@ pub fn accept_offer_in_process(
         return Err("maximum concurrent direct WebRTC sessions reached".to_string());
     }
     let prepared =
-        prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces);
+        prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces, None, &[]);
     let (mut rtc, bound_sockets) = match prepared {
         Ok(pair) => pair,
         Err(err) => {
@@ -289,7 +299,7 @@ pub fn dial_in_process(
         return Err("maximum concurrent direct WebRTC sessions reached".to_string());
     }
     let prepared =
-        prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces);
+        prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces, None, &[]);
     let (mut rtc, bound_sockets) = match prepared {
         Ok(pair) => pair,
         Err(err) => {
@@ -460,6 +470,8 @@ fn handle_command(
             stun_servers,
             include_interfaces,
             exclude_interfaces,
+            udp_port_range,
+            ice_candidates,
         } => {
             let sessions = Arc::clone(sessions);
             let next_generation = Arc::clone(next_generation);
@@ -473,6 +485,8 @@ fn handle_command(
                     &stun_servers,
                     &include_interfaces,
                     &exclude_interfaces,
+                    udp_port_range,
+                    &ice_candidates,
                     &sessions,
                     &next_generation,
                     &writer,
@@ -497,6 +511,8 @@ fn handle_command(
             stun_servers,
             include_interfaces,
             exclude_interfaces,
+            udp_port_range,
+            ice_candidates,
         } => {
             let sessions = Arc::clone(sessions);
             let next_generation = Arc::clone(next_generation);
@@ -507,6 +523,8 @@ fn handle_command(
                     &stun_servers,
                     &include_interfaces,
                     &exclude_interfaces,
+                    udp_port_range,
+                    &ice_candidates,
                     &sessions,
                     &next_generation,
                     &writer,
@@ -556,20 +574,40 @@ fn prepare_rtc_with_candidates(
     stun_servers: &[String],
     include_interfaces: &[String],
     exclude_interfaces: &[String],
+    udp_port_range: Option<(u16, u16)>,
+    ice_candidates: &[String],
 ) -> Result<(Rtc, Vec<BoundSocket>), String> {
-    let bound_sockets = bind_local_udp_sockets(include_interfaces, exclude_interfaces)?;
+    let resolved_explicit: Vec<(Vec<IpAddr>, Option<u16>)> = ice_candidates
+        .iter()
+        .filter_map(|raw| resolve_explicit_ice_candidate(raw))
+        .collect();
+    let needs_ipv6 = resolved_explicit
+        .iter()
+        .any(|(ips, _)| ips.iter().any(IpAddr::is_ipv6));
+    let bound_sockets = bind_local_udp_sockets(
+        include_interfaces,
+        exclude_interfaces,
+        udp_port_range,
+        needs_ipv6,
+    )?;
     let mut rtc = Rtc::new(Instant::now());
+    let mut added_addrs: HashSet<SocketAddr> = HashSet::new();
     for bound in &bound_sockets {
-        if let Ok(candidate) = Candidate::host(bound.local_addr, Protocol::Udp) {
+        if !bound.local_addr.ip().is_unspecified()
+            && let Ok(candidate) = Candidate::host(bound.local_addr, Protocol::Udp)
+        {
             rtc.add_local_candidate(candidate);
+            added_addrs.insert(bound.local_addr);
         }
     }
     if !stun_servers.is_empty()
         && let Some((srflx, base_addr)) = discover_stun_reflexive(&bound_sockets, stun_servers)
+        && added_addrs.insert(srflx)
         && let Ok(candidate) = Candidate::server_reflexive(srflx, base_addr, Protocol::Udp)
     {
         rtc.add_local_candidate(candidate);
     }
+    add_explicit_ice_candidates(&mut rtc, &bound_sockets, &resolved_explicit, &mut added_addrs);
     for bound in &bound_sockets {
         let _ = bound.socket.set_read_timeout(Some(UDP_READ_TIMEOUT));
     }
@@ -583,6 +621,8 @@ fn start_offer_session(
     stun_servers: &[String],
     include_interfaces: &[String],
     exclude_interfaces: &[String],
+    udp_port_range: Option<(u16, u16)>,
+    ice_candidates: &[String],
     sessions: &Arc<Mutex<HashMap<String, SessionHandle>>>,
     next_generation: &Arc<AtomicU64>,
     writer: &Arc<FrameWriter>,
@@ -594,8 +634,13 @@ fn start_offer_session(
         }
     }
 
-    let (mut rtc, bound_sockets) =
-        prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces)?;
+    let (mut rtc, bound_sockets) = prepare_rtc_with_candidates(
+        stun_servers,
+        include_interfaces,
+        exclude_interfaces,
+        udp_port_range,
+        ice_candidates,
+    )?;
     let offer = SdpOffer::from_sdp_string(offer_sdp)
         .map_err(|e| format!("invalid WebRTC SDP offer: {e}"))?;
     let answer = rtc
@@ -623,6 +668,8 @@ fn start_dial_session(
     stun_servers: &[String],
     include_interfaces: &[String],
     exclude_interfaces: &[String],
+    udp_port_range: Option<(u16, u16)>,
+    ice_candidates: &[String],
     sessions: &Arc<Mutex<HashMap<String, SessionHandle>>>,
     next_generation: &Arc<AtomicU64>,
     writer: &Arc<FrameWriter>,
@@ -634,8 +681,13 @@ fn start_dial_session(
         }
     }
 
-    let (mut rtc, bound_sockets) =
-        prepare_rtc_with_candidates(stun_servers, include_interfaces, exclude_interfaces)?;
+    let (mut rtc, bound_sockets) = prepare_rtc_with_candidates(
+        stun_servers,
+        include_interfaces,
+        exclude_interfaces,
+        udp_port_range,
+        ice_candidates,
+    )?;
     let mut change = rtc.sdp_api();
     let cid = change.add_channel(RPC_CHANNEL_LABEL.to_string());
     let (offer, pending) = change
@@ -781,6 +833,19 @@ fn run_rtc_session(
                             bound_sockets
                                 .iter()
                                 .find(|entry| entry.local_addr.ip() == transmit.source.ip())
+                        })
+                        .or_else(|| {
+                            bound_sockets.iter().find(|entry| {
+                                entry.local_addr.port() == transmit.source.port()
+                                    && entry.local_addr.ip().is_ipv4()
+                                        == transmit.destination.ip().is_ipv4()
+                            })
+                        })
+                        .or_else(|| {
+                            bound_sockets.iter().find(|entry| {
+                                entry.local_addr.ip().is_ipv4()
+                                    == transmit.destination.ip().is_ipv4()
+                            })
                         })
                         .or_else(|| bound_sockets.first())
                     {
@@ -993,7 +1058,17 @@ fn run_rtc_session(
 fn bind_local_udp_sockets(
     include_interfaces: &[String],
     exclude_interfaces: &[String],
+    udp_port_range: Option<(u16, u16)>,
+    needs_ipv6: bool,
 ) -> Result<Vec<BoundSocket>, String> {
+    if let Some((min_port, max_port)) = udp_port_range
+        && (min_port == 0 || min_port > max_port)
+    {
+        return Err(format!(
+            "invalid WebRTC UDP port range: {min_port}..={max_port}"
+        ));
+    }
+
     let mut ips = collect_local_ipv4s(include_interfaces, exclude_interfaces);
     if !ips.contains(&Ipv4Addr::LOCALHOST) {
         ips.push(Ipv4Addr::LOCALHOST);
@@ -1001,7 +1076,7 @@ fn bind_local_udp_sockets(
 
     let mut bound = Vec::new();
     for ip in ips {
-        if let Ok(socket) = UdpSocket::bind(SocketAddr::new(IpAddr::V4(ip), 0))
+        if let Some(socket) = bind_udp_on_ip(IpAddr::V4(ip), udp_port_range)
             && let Ok(local_addr) = socket.local_addr()
         {
             bound.push(BoundSocket {
@@ -1012,8 +1087,13 @@ fn bind_local_udp_sockets(
     }
 
     if bound.is_empty() {
-        let socket = UdpSocket::bind("0.0.0.0:0")
-            .map_err(|e| format!("failed to bind WebRTC UDP socket: {e}"))?;
+        let socket = bind_udp_on_ip(IpAddr::V4(Ipv4Addr::UNSPECIFIED), udp_port_range)
+            .ok_or_else(|| match udp_port_range {
+                Some((min_port, max_port)) => format!(
+                    "failed to bind WebRTC UDP socket within configured port range {min_port}..={max_port}"
+                ),
+                None => "failed to bind WebRTC UDP socket".to_string(),
+            })?;
         let port = socket
             .local_addr()
             .map_err(|e| format!("failed to read WebRTC UDP local_addr: {e}"))?
@@ -1024,7 +1104,137 @@ fn bind_local_udp_sockets(
         });
     }
 
+    if needs_ipv6
+        && let Some(socket) = bind_udp_on_ip(IpAddr::V6(Ipv6Addr::UNSPECIFIED), udp_port_range)
+            .or_else(|| bind_udp_on_ip(IpAddr::V6(Ipv6Addr::LOCALHOST), udp_port_range))
+        && let Ok(local_addr) = socket.local_addr()
+    {
+        bound.push(BoundSocket {
+            local_addr,
+            socket: Arc::new(socket),
+        });
+    }
+
     Ok(bound)
+}
+
+fn bind_udp_on_ip(ip: IpAddr, udp_port_range: Option<(u16, u16)>) -> Option<UdpSocket> {
+    let Some((min_port, max_port)) = udp_port_range else {
+        return UdpSocket::bind(SocketAddr::new(ip, 0)).ok();
+    };
+    let span = u32::from(max_port - min_port) + 1;
+    let start_offset = (UDP_PORT_CURSOR.fetch_add(1, Ordering::Relaxed) % u64::from(span)) as u32;
+    for step in 0..span {
+        let port = min_port + ((start_offset + step) % span) as u16;
+        if let Ok(socket) = UdpSocket::bind(SocketAddr::new(ip, port)) {
+            return Some(socket);
+        }
+    }
+    None
+}
+
+fn add_explicit_ice_candidates(
+    rtc: &mut Rtc,
+    bound_sockets: &[BoundSocket],
+    resolved_explicit: &[(Vec<IpAddr>, Option<u16>)],
+    added_addrs: &mut HashSet<SocketAddr>,
+) {
+    if resolved_explicit.is_empty() || bound_sockets.is_empty() {
+        return;
+    }
+    for (ips, explicit_port) in resolved_explicit {
+        for ip in ips {
+            let base = bound_sockets
+                .iter()
+                .find(|entry| {
+                    !entry.local_addr.ip().is_loopback()
+                        && !entry.local_addr.ip().is_unspecified()
+                        && entry.local_addr.ip().is_ipv4() == ip.is_ipv4()
+                })
+                .or_else(|| {
+                    bound_sockets
+                        .iter()
+                        .find(|entry| entry.local_addr.ip().is_ipv4() == ip.is_ipv4())
+                })
+                .or_else(|| {
+                    bound_sockets
+                        .iter()
+                        .find(|entry| !entry.local_addr.ip().is_loopback())
+                })
+                .or_else(|| bound_sockets.first());
+            let Some(base) = base else {
+                continue;
+            };
+            let port = explicit_port.unwrap_or_else(|| base.local_addr.port());
+            if port == 0 {
+                continue;
+            }
+            let addr = SocketAddr::new(*ip, port);
+            let base_addr = if base.local_addr.ip().is_unspecified() {
+                SocketAddr::new(
+                    if ip.is_ipv4() {
+                        IpAddr::V4(Ipv4Addr::LOCALHOST)
+                    } else {
+                        IpAddr::V6(Ipv6Addr::LOCALHOST)
+                    },
+                    base.local_addr.port(),
+                )
+            } else {
+                base.local_addr
+            };
+            if added_addrs.insert(addr) {
+                let candidate = Candidate::server_reflexive(addr, base_addr, Protocol::Udp)
+                    .or_else(|_| Candidate::host(addr, Protocol::Udp));
+                if let Ok(candidate) = candidate {
+                    rtc.add_local_candidate(candidate);
+                }
+            }
+        }
+    }
+}
+
+fn resolve_explicit_ice_candidate(raw: &str) -> Option<(Vec<IpAddr>, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("://") {
+        return None;
+    }
+    if let Ok(addr) = trimmed.parse::<SocketAddr>() {
+        return (addr.port() > 0).then(|| (vec![addr.ip()], Some(addr.port())));
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return Some((vec![ip], None));
+    }
+    if let Some(bracketed) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
+        && let Ok(ip) = bracketed.parse::<IpAddr>()
+    {
+        return Some((vec![ip], None));
+    }
+    let (host, port) = if let Some((h, p)) = trimmed.rsplit_once(':')
+        && !h.contains(':')
+    {
+        let parsed_port = p.parse::<u16>().ok().filter(|port| *port > 0)?;
+        (h, Some(parsed_port))
+    } else {
+        (trimmed, None)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let lookup_port = port.unwrap_or(9);
+    let mut ips = Vec::new();
+    let mut seen = HashSet::new();
+    if let Ok(addrs) = (host, lookup_port).to_socket_addrs() {
+        for addr in addrs {
+            if seen.insert(addr.ip()) {
+                ips.push(addr.ip());
+            }
+        }
+    }
+    if ips.is_empty() {
+        None
+    } else {
+        Some((ips, port))
+    }
 }
 
 fn collect_local_ipv4s(
@@ -1297,6 +1507,8 @@ mod tests {
             &[],
             &[],
             &[],
+            None,
+            &[],
             &sessions,
             &next_gen,
             &writer,
@@ -1309,6 +1521,8 @@ mod tests {
             &offer_sdp,
             &[],
             &[],
+            &[],
+            None,
             &[],
             &sessions,
             &next_gen,
@@ -1399,5 +1613,56 @@ mod tests {
         assert!(server_open, "server DataChannel should open");
         assert_eq!(server_received, c2s_payload);
         assert_eq!(client_received, s2c_payload);
+    }
+
+    #[test]
+    fn udp_port_range_and_explicit_ice_candidates_are_applied_to_sdp() {
+        // Pick a free ephemeral port block so the test never collides with host services.
+        let probe = UdpSocket::bind("127.0.0.1:0").expect("probe port");
+        let base_port = probe.local_addr().unwrap().port();
+        drop(probe);
+        let max_port = base_port.saturating_add(10);
+
+        let (mut rtc, bound) = prepare_rtc_with_candidates(
+            &[],
+            &[],
+            &[],
+            Some((base_port, max_port)),
+            &[
+                "203.0.113.10".to_string(),
+                "198.51.100.20:41234".to_string(),
+                "[2001:db8::1]:42345".to_string(),
+            ],
+        )
+        .expect("prepare rtc with range and explicit candidates");
+
+        assert!(!bound.is_empty());
+        for entry in &bound {
+            assert!(
+                entry.local_addr.port() >= base_port && entry.local_addr.port() <= max_port,
+                "bound port {} outside {}..={}",
+                entry.local_addr.port(),
+                base_port,
+                max_port
+            );
+        }
+
+        let mut change = rtc.sdp_api();
+        change.add_channel(RPC_CHANNEL_LABEL.to_string());
+        let (offer, _) = change.apply().expect("apply sdp");
+        let sdp = offer.to_sdp_string();
+        assert!(sdp.contains("203.0.113.10"), "missing IP-only explicit candidate in SDP");
+        assert!(
+            sdp.contains("198.51.100.20 41234"),
+            "missing IP:port explicit candidate in SDP"
+        );
+        assert!(
+            sdp.contains("2001:db8::1 42345"),
+            "missing IPv6:port explicit candidate in SDP"
+        );
+
+        // Invalid ranges fail closed.
+        assert!(bind_local_udp_sockets(&[], &[], Some((0, 100)), false).is_err());
+        assert!(bind_local_udp_sockets(&[], &[], Some((5000, 4999)), false).is_err());
     }
 }
