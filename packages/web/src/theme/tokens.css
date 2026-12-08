@@ -1,0 +1,333 @@
+/* Material Design 3 Design Tokens for Portable DevShell Web UI
+ * Harmonized with the native Android Material 3 palettes (Slate / Sage / AMOLED)
+ * and paired with crisp MD3 daylight Light schemes.
+ */
+
+:root {
+    /* Layout geometry */
+    --header-height: 60px;
+
+    /* MD3 Typography */
+    --md-sys-typescale-font-plain:
+        "Inter", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI",
+        system-ui, sans-serif;
+    --md-sys-typescale-font-mono:
+        "JetBrainsMono Nerd Font Mono", "JetBrains Mono", "PureNerdFont",
+        ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    --md-sys-typescale-headline-small-size: 1.5rem;
+    --md-sys-typescale-headline-small-line: 2rem;
+    --md-sys-typescale-title-large-size: 1.25rem;
+    --md-sys-typescale-title-large-line: 1.7rem;
+    --md-sys-typescale-title-medium-size: 1rem;
+    --md-sys-typescale-title-medium-line: 1.45rem;
+    --md-sys-typescale-title-small-size: 0.875rem;
+    --md-sys-typescale-title-small-line: 1.25rem;
+    --md-sys-typescale-body-large-size: 0.96875rem;
+    --md-sys-typescale-body-large-line: 1.5rem;
+    --md-sys-typescale-body-medium-size: 0.875rem;
+    --md-sys-typescale-body-medium-line: 1.35rem;
+    --md-sys-typescale-body-small-size: 0.78rem;
+    --md-sys-typescale-body-small-line: 1.15rem;
+    --md-sys-typescale-label-large-size: 0.875rem;
+    --md-sys-typescale-label-medium-size: 0.75rem;
+    --md-sys-typescale-label-small-size: 0.6875rem;
+
+    /* MD3 Shape Scale */
+    --md-sys-shape-corner-none: 0px;
+    --md-sys-shape-corner-xs: 4px;
+    --md-sys-shape-corner-sm: 8px;
+    --md-sys-shape-corner-md: 12px;
+    --md-sys-shape-corner-lg: 16px;
+    --md-sys-shape-corner-xl: 28px;
+    --md-sys-shape-corner-full: 9999px;
+
+    /* MD3 Motion */
+    --md-sys-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+    --md-sys-motion-easing-emphasized-decel: cubic-bezier(0.05, 0.7, 0.1, 1);
+    --md-sys-motion-duration-short: 140ms;
+    --md-sys-motion-duration-medium: 220ms;
+
+    /* MD3 State Layer Opacities */
+    --md-sys-state-hover-opacity: 8%;
+    --md-sys-state-focus-opacity: 10%;
+    --md-sys-state-pressed-opacity: 12%;
+
+    /* Default Theme: Slate Dark (exact harmony with Android SlateDarkScheme) */
+    color-scheme: dark;
+    --md-sys-color-primary: #9dc0f9;
+    --md-sys-color-on-primary: #0b254b;
+    --md-sys-color-primary-container: #1e3250;
+    --md-sys-color-on-primary-container: #d6e4ff;
+
+    --md-sys-color-secondary: #b5c4db;
+    --md-sys-color-on-secondary: #203046;
+    --md-sys-color-secondary-container: #232b38;
+    --md-sys-color-on-secondary-container: #d6e1f2;
+
+    --md-sys-color-tertiary: #8cd3e8;
+    --md-sys-color-on-tertiary: #063543;
+    --md-sys-color-tertiary-container: #1b3a45;
+    --md-sys-color-on-tertiary-container: #c8eefa;
+
+    --md-sys-color-background: #0f1218;
+    --md-sys-color-on-background: #e3e7f0;
+    --md-sys-color-surface: #0f1218;
+    --md-sys-color-surface-dim: #0b0e13;
+    --md-sys-color-surface-bright: #2e3545;
+    --md-sys-color-on-surface: #e3e7f0;
+    --md-sys-color-surface-variant: #232834;
+    --md-sys-color-on-surface-variant: #9ca5b8;
+
+    --md-sys-color-surface-container-lowest: #0a0c10;
+    --md-sys-color-surface-container-low: #13171f;
+    --md-sys-color-surface-container: #171c26;
+    --md-sys-color-surface-container-high: #1e2431;
+    --md-sys-color-surface-container-highest: #272e3e;
+
+    --md-sys-color-outline: #687185;
+    --md-sys-color-outline-variant: #2e3545;
+
+    --md-sys-color-error: #f28b82;
+    --md-sys-color-on-error: #521310;
+    --md-sys-color-error-container: #3a1d1f;
+    --md-sys-color-on-error-container: #ffdad6;
+
+    --md-sys-color-inverse-surface: #e3e7f0;
+    --md-sys-color-inverse-on-surface: #1e2431;
+    --md-sys-color-inverse-primary: #295ea7;
+    --md-sys-color-scrim: rgb(0 0 0 / 62%);
+
+    /* Semantic Status Roles (Dark) */
+    --md-sys-color-success: #6dd58c;
+    --md-sys-color-success-container: #143524;
+    --md-sys-color-on-success-container: #b9f2c9;
+
+    --md-sys-color-warning: #f6c177;
+    --md-sys-color-warning-container: #3a2b12;
+    --md-sys-color-on-warning-container: #fde3b3;
+
+    --md-sys-color-info: #8ab4f8;
+    --md-sys-color-info-container: #182c4a;
+    --md-sys-color-on-info-container: #d3e3fd;
+
+    --md-sys-color-purple-container: #2d2447;
+    --md-sys-color-on-purple-container: #dfd3ff;
+
+    /* Terminal surface (always crisp dark canvas) */
+    --md-terminal-bg: #0e1117;
+    --md-terminal-fg: #e3e7f0;
+    --md-terminal-bar-bg: #13171f;
+
+    /* MD3 Elevation Shadows (Dark) */
+    --md-sys-elevation-1:
+        0 1px 2px rgb(0 0 0 / 34%), 0 1px 3px 1px rgb(0 0 0 / 22%);
+    --md-sys-elevation-2:
+        0 2px 6px 2px rgb(0 0 0 / 34%), 0 1px 2px rgb(0 0 0 / 42%);
+    --md-sys-elevation-3:
+        0 6px 16px 4px rgb(0 0 0 / 42%), 0 2px 6px rgb(0 0 0 / 48%);
+    --md-sys-header-backdrop: rgb(15 18 24 / 88%);
+}
+
+/* ============================================================================
+ * Slate Light (MD3 Daylight)
+ * ============================================================================ */
+:root[data-theme-mode="light"] {
+    color-scheme: light;
+    --md-sys-color-primary: #295ea7;
+    --md-sys-color-on-primary: #ffffff;
+    --md-sys-color-primary-container: #d6e3ff;
+    --md-sys-color-on-primary-container: #001b3d;
+
+    --md-sys-color-secondary: #535f74;
+    --md-sys-color-on-secondary: #ffffff;
+    --md-sys-color-secondary-container: #d8e3f8;
+    --md-sys-color-on-secondary-container: #101c2d;
+
+    --md-sys-color-tertiary: #19657b;
+    --md-sys-color-on-tertiary: #ffffff;
+    --md-sys-color-tertiary-container: #c2ebff;
+    --md-sys-color-on-tertiary-container: #001f29;
+
+    --md-sys-color-background: #f6f8fc;
+    --md-sys-color-on-background: #191c22;
+    --md-sys-color-surface: #f6f8fc;
+    --md-sys-color-surface-dim: #d8dde6;
+    --md-sys-color-surface-bright: #ffffff;
+    --md-sys-color-on-surface: #191c22;
+    --md-sys-color-surface-variant: #e0e5ef;
+    --md-sys-color-on-surface-variant: #444b59;
+
+    --md-sys-color-surface-container-lowest: #ffffff;
+    --md-sys-color-surface-container-low: #f0f3f9;
+    --md-sys-color-surface-container: #eaeef6;
+    --md-sys-color-surface-container-high: #e3e8f2;
+    --md-sys-color-surface-container-highest: #dce2ee;
+
+    --md-sys-color-outline: #737b8a;
+    --md-sys-color-outline-variant: #c4cbd9;
+
+    --md-sys-color-error: #b3261e;
+    --md-sys-color-on-error: #ffffff;
+    --md-sys-color-error-container: #f9dedc;
+    --md-sys-color-on-error-container: #410e0b;
+
+    --md-sys-color-inverse-surface: #2d3138;
+    --md-sys-color-inverse-on-surface: #eef0f6;
+    --md-sys-color-inverse-primary: #a9c7ff;
+    --md-sys-color-scrim: rgb(15 23 42 / 38%);
+
+    /* Semantic Status Roles (Light) */
+    --md-sys-color-success: #146c3a;
+    --md-sys-color-success-container: #d2f4df;
+    --md-sys-color-on-success-container: #06351a;
+
+    --md-sys-color-warning: #8f5600;
+    --md-sys-color-warning-container: #ffebcc;
+    --md-sys-color-on-warning-container: #381e00;
+
+    --md-sys-color-info: #1d5aa8;
+    --md-sys-color-info-container: #d7e5ff;
+    --md-sys-color-on-info-container: #07224a;
+
+    --md-sys-color-purple-container: #ece2ff;
+    --md-sys-color-on-purple-container: #2e1758;
+
+    --md-sys-elevation-1:
+        0 1px 2px rgb(15 23 42 / 8%), 0 1px 3px 1px rgb(15 23 42 / 6%);
+    --md-sys-elevation-2:
+        0 2px 6px 2px rgb(15 23 42 / 10%), 0 1px 2px rgb(15 23 42 / 8%);
+    --md-sys-elevation-3:
+        0 8px 24px 4px rgb(15 23 42 / 14%), 0 2px 6px rgb(15 23 42 / 10%);
+    --md-sys-header-backdrop: rgb(246 248 252 / 88%);
+}
+
+/* ============================================================================
+ * Sage Dark (exact harmony with Android SageDarkScheme)
+ * ============================================================================ */
+:root[data-theme-palette="sage"][data-theme-mode="dark"] {
+    color-scheme: dark;
+    --md-sys-color-primary: #95d5a8;
+    --md-sys-color-on-primary: #04381e;
+    --md-sys-color-primary-container: #16432b;
+    --md-sys-color-on-primary-container: #b9f2c9;
+
+    --md-sys-color-secondary: #b6ccb9;
+    --md-sys-color-on-secondary: #223527;
+    --md-sys-color-secondary-container: #222e26;
+    --md-sys-color-on-secondary-container: #d1e8d4;
+
+    --md-sys-color-tertiary: #a3cdda;
+    --md-sys-color-on-tertiary: #023640;
+    --md-sys-color-tertiary-container: #1e3e47;
+    --md-sys-color-on-tertiary-container: #beeaf7;
+
+    --md-sys-color-background: #0f1411;
+    --md-sys-color-on-background: #dfe5e0;
+    --md-sys-color-surface: #0f1411;
+    --md-sys-color-surface-dim: #0a0e0b;
+    --md-sys-color-surface-bright: #2e3932;
+    --md-sys-color-on-surface: #dfe5e0;
+    --md-sys-color-surface-variant: #252d28;
+    --md-sys-color-on-surface-variant: #a5b2a8;
+
+    --md-sys-color-surface-container-lowest: #0a0e0b;
+    --md-sys-color-surface-container-low: #141916;
+    --md-sys-color-surface-container: #181f1b;
+    --md-sys-color-surface-container-high: #202823;
+    --md-sys-color-surface-container-highest: #29332d;
+
+    --md-sys-color-outline: #6e7a71;
+    --md-sys-color-outline-variant: #2e3932;
+
+    --md-sys-header-backdrop: rgb(15 20 17 / 88%);
+}
+
+/* ============================================================================
+ * Sage Light (MD3 Daylight Sage)
+ * ============================================================================ */
+:root[data-theme-palette="sage"][data-theme-mode="light"] {
+    color-scheme: light;
+    --md-sys-color-primary: #216a40;
+    --md-sys-color-on-primary: #ffffff;
+    --md-sys-color-primary-container: #b5f0c5;
+    --md-sys-color-on-primary-container: #002110;
+
+    --md-sys-color-secondary: #4e6353;
+    --md-sys-color-on-secondary: #ffffff;
+    --md-sys-color-secondary-container: #d2e8d4;
+    --md-sys-color-on-secondary-container: #0c1f13;
+
+    --md-sys-color-tertiary: #296574;
+    --md-sys-color-on-tertiary: #ffffff;
+    --md-sys-color-tertiary-container: #bceaf7;
+    --md-sys-color-on-tertiary-container: #001f27;
+
+    --md-sys-color-background: #f5faf6;
+    --md-sys-color-on-background: #171d19;
+    --md-sys-color-surface: #f5faf6;
+    --md-sys-color-surface-dim: #d6ded8;
+    --md-sys-color-surface-bright: #ffffff;
+    --md-sys-color-on-surface: #171d19;
+    --md-sys-color-surface-variant: #dde6df;
+    --md-sys-color-on-surface-variant: #414c44;
+
+    --md-sys-color-surface-container-lowest: #ffffff;
+    --md-sys-color-surface-container-low: #eff5f0;
+    --md-sys-color-surface-container: #e9efe9;
+    --md-sys-color-surface-container-high: #e2e9e3;
+    --md-sys-color-surface-container-highest: #dce3dd;
+
+    --md-sys-color-outline: #707c73;
+    --md-sys-color-outline-variant: #c0cbc2;
+
+    --md-sys-header-backdrop: rgb(245 250 246 / 88%);
+}
+
+/* ============================================================================
+ * AMOLED Dark (exact harmony with Android AmoledDarkScheme)
+ * ============================================================================ */
+:root[data-theme-palette="amoled"] {
+    color-scheme: dark;
+    --md-sys-color-primary: #9dc0f9;
+    --md-sys-color-on-primary: #0b254b;
+    --md-sys-color-primary-container: #1a2b45;
+    --md-sys-color-on-primary-container: #d6e4ff;
+
+    --md-sys-color-secondary: #b5c4db;
+    --md-sys-color-on-secondary: #203046;
+    --md-sys-color-secondary-container: #1b2028;
+    --md-sys-color-on-secondary-container: #d6e1f2;
+
+    --md-sys-color-tertiary: #8cd3e8;
+    --md-sys-color-on-tertiary: #063543;
+    --md-sys-color-tertiary-container: #17313a;
+    --md-sys-color-on-tertiary-container: #c8eefa;
+
+    --md-sys-color-background: #000000;
+    --md-sys-color-on-background: #e8ecf2;
+    --md-sys-color-surface: #000000;
+    --md-sys-color-surface-dim: #000000;
+    --md-sys-color-surface-bright: #222831;
+    --md-sys-color-on-surface: #e8ecf2;
+    --md-sys-color-surface-variant: #1a1e24;
+    --md-sys-color-on-surface-variant: #98a2b0;
+
+    --md-sys-color-surface-container-lowest: #000000;
+    --md-sys-color-surface-container-low: #0a0c0f;
+    --md-sys-color-surface-container: #111419;
+    --md-sys-color-surface-container-high: #181d24;
+    --md-sys-color-surface-container-highest: #222831;
+
+    --md-sys-color-outline: #5e6775;
+    --md-sys-color-outline-variant: #242b34;
+
+    --md-sys-color-error: #f28b82;
+    --md-sys-color-on-error: #521310;
+    --md-sys-color-error-container: #35191b;
+    --md-sys-color-on-error-container: #ffdad6;
+
+    --md-terminal-bg: #000000;
+    --md-terminal-bar-bg: #0a0c0f;
+    --md-sys-header-backdrop: rgb(0 0 0 / 90%);
+}
