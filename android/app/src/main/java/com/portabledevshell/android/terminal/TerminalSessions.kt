@@ -8,6 +8,8 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import java.io.BufferedInputStream
 import java.io.OutputStream
@@ -15,6 +17,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 enum class TerminalTabStatus {
     RUNNING,
@@ -35,6 +38,7 @@ data class ManagedTerminalTab(
     val session: TerminalSession,
     val status: TerminalTabStatus = TerminalTabStatus.RUNNING,
     val statusNote: String? = null,
+    val remoteTerminalId: String? = null,
     val onResizeRemote: ((Int, Int) -> Unit)? = null,
     val onCloseResources: () -> Unit = {},
 )
@@ -118,57 +122,78 @@ object TerminalSessionFactory {
         terminalId: String?,
         scope: CoroutineScope,
         sessionClient: TerminalSessionClient,
-        onStatusChanged: (tabId: String, status: TerminalTabStatus, note: String?) -> Unit = { _, _, _ -> },
+        onStatusChanged: (tabId: String, status: TerminalTabStatus, note: String?, remoteTerminalId: String?) -> Unit = { _, _, _, _ -> },
     ): ManagedTerminalTab {
         val tabId = UUID.randomUUID().toString()
         val token = UUID.randomUUID().toString().replace("-", "")
         val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
         val port = server.localPort
         val closed = AtomicBoolean(false)
-        val writeLock = Any()
-        var socketOutput: OutputStream? = null
-        val pendingOutput = ArrayList<ByteArray>()
+        // Bounded non-blocking output queue prevents WebView JS bridge callbacks from
+        // blocking on socket I/O or growing unbounded under slow terminal consumers.
+        val outboundQueue = Channel<ByteArray>(capacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val activeClientSocket = AtomicReference<java.net.Socket?>(null)
         var lastCols = initialCols.coerceAtLeast(20)
         var lastRows = initialRows.coerceAtLeast(8)
 
-        fun writeToSocket(bytes: ByteArray) {
+        fun enqueueOutput(bytes: ByteArray) {
             if (closed.get() || bytes.isEmpty()) return
-            synchronized(writeLock) {
-                val out = socketOutput
-                if (out == null) {
-                    pendingOutput.add(bytes)
-                } else {
-                    runCatching {
-                        out.write(bytes)
-                        out.flush()
-                    }
-                }
+            outboundQueue.trySend(bytes)
+        }
+
+        fun shutdownBridge(notifyWeb: Boolean) {
+            if (!closed.compareAndSet(false, true)) return
+            outboundQueue.close()
+            runCatching { server.close() }
+            runCatching { activeClientSocket.getAndSet(null)?.close() }
+            if (notifyWeb) {
+                webBridge.closeTerminal(tabId)
+            } else {
+                webBridge.unregisterTerminal(tabId)
             }
         }
 
         val bridgeJob = scope.launch(Dispatchers.IO) {
-            var clientSocket: java.net.Socket? = null
+            var writerJob: kotlinx.coroutines.Job? = null
             try {
                 server.soTimeout = 15_000
-                clientSocket = server.accept()
+                var authenticatedSocket: java.net.Socket? = null
+                var authenticatedInput: BufferedInputStream? = null
+                var attempts = 0
+                while (!closed.get() && attempts < 3) {
+                    attempts += 1
+                    val candidate = server.accept()
+                    candidate.tcpNoDelay = true
+                    candidate.soTimeout = 5_000
+                    val input = BufferedInputStream(candidate.getInputStream())
+                    val authLine = runCatching { readLineAscii(input) }.getOrNull()
+                    if (authLine == "AUTH $token") {
+                        candidate.soTimeout = 0
+                        authenticatedSocket = candidate
+                        authenticatedInput = input
+                        break
+                    }
+                    runCatching { candidate.close() }
+                }
                 server.close()
-                clientSocket.tcpNoDelay = true
-                val input = BufferedInputStream(clientSocket.getInputStream())
-                val output = clientSocket.getOutputStream()
-
-                val authLine = readLineAscii(input)
-                if (authLine != "AUTH $token") {
-                    clientSocket.close()
+                val clientSocket = authenticatedSocket ?: run {
+                    onStatusChanged(tabId, TerminalTabStatus.ERROR, "Local terminal bridge authentication timed out.", null)
                     return@launch
                 }
+                val input = authenticatedInput!!
+                activeClientSocket.set(clientSocket)
+                val output: OutputStream = clientSocket.getOutputStream()
 
-                synchronized(writeLock) {
-                    socketOutput = output
-                    for (chunk in pendingOutput) {
-                        output.write(chunk)
+                writerJob = launch(Dispatchers.IO) {
+                    try {
+                        for (chunk in outboundQueue) {
+                            if (closed.get()) break
+                            output.write(chunk)
+                            output.flush()
+                        }
+                    } catch (_: Exception) {
+                        shutdownBridge(notifyWeb = true)
                     }
-                    pendingOutput.clear()
-                    output.flush()
                 }
 
                 val buf = ByteArray(4096)
@@ -180,39 +205,44 @@ object TerminalSessionFactory {
             } catch (_: Exception) {
                 // Socket closed cleanly or interrupted
             } finally {
-                closed.set(true)
-                runCatching { server.close() }
-                runCatching { clientSocket?.close() }
-                webBridge.closeTerminal(tabId)
+                writerJob?.cancel()
+                shutdownBridge(notifyWeb = true)
             }
         }
 
         webBridge.registerTerminal(
             tabId = tabId,
             callbacks = BridgeTerminalCallbacks(
-                onOutput = { bytes -> writeToSocket(bytes) },
-                onState = { status, error, exitCode ->
+                onOutput = { bytes -> enqueueOutput(bytes) },
+                onState = { status, error, exitCode, remoteTid ->
                     when (status) {
                         "connected", "connecting" -> {
-                            onStatusChanged(tabId, TerminalTabStatus.RUNNING, null)
+                            onStatusChanged(tabId, TerminalTabStatus.RUNNING, null, remoteTid)
+                        }
+                        "session_lost" -> {
+                            val detail = error ?: "Previous session expired; starting a new session."
+                            enqueueOutput("\r\n\u001b[33m[devshell] $detail\u001b[0m\r\n".toByteArray(Charsets.UTF_8))
+                            onStatusChanged(tabId, TerminalTabStatus.RUNNING, detail, null)
+                        }
+                        "disconnected" -> {
+                            val detail = error ?: "Console bridge disconnected"
+                            enqueueOutput("\r\n\u001b[33m[devshell] $detail\u001b[0m\r\n".toByteArray(Charsets.UTF_8))
+                            onStatusChanged(tabId, TerminalTabStatus.ERROR, detail, remoteTid)
                         }
                         "error" -> {
                             val detail = error ?: "Terminal connection error"
                             val msg = "\r\n\u001b[31m[devshell] $detail\u001b[0m\r\n"
-                            writeToSocket(msg.toByteArray(Charsets.UTF_8))
-                            onStatusChanged(tabId, TerminalTabStatus.ERROR, detail)
+                            enqueueOutput(msg.toByteArray(Charsets.UTF_8))
+                            onStatusChanged(tabId, TerminalTabStatus.ERROR, detail, remoteTid)
                         }
                         "exited" -> {
                             val codeNote = exitCode?.let { " (exit $it)" }.orEmpty()
-                            writeToSocket("\r\n\u001b[90m[devshell] session exited$codeNote\u001b[0m\r\n".toByteArray(Charsets.UTF_8))
-                            onStatusChanged(tabId, TerminalTabStatus.EXITED, "Session exited$codeNote")
+                            enqueueOutput("\r\n\u001b[90m[devshell] session exited$codeNote\u001b[0m\r\n".toByteArray(Charsets.UTF_8))
+                            onStatusChanged(tabId, TerminalTabStatus.EXITED, "Session exited$codeNote", remoteTid)
                         }
                         "closed" -> {
-                            closed.set(true)
-                            synchronized(writeLock) {
-                                runCatching { socketOutput?.close() }
-                            }
-                            onStatusChanged(tabId, TerminalTabStatus.EXITED, "Connection closed")
+                            shutdownBridge(notifyWeb = false)
+                            onStatusChanged(tabId, TerminalTabStatus.EXITED, "Connection closed", remoteTid)
                         }
                     }
                 },
@@ -243,6 +273,7 @@ object TerminalSessionFactory {
             title = instance,
             kind = TerminalTabKind.RemoteInstance(instance, workspace),
             session = session,
+            remoteTerminalId = terminalId,
             onResizeRemote = { cols, rows ->
                 if (!closed.get() && cols >= 2 && rows >= 2 && (cols != lastCols || rows != lastRows)) {
                     lastCols = cols
@@ -251,14 +282,8 @@ object TerminalSessionFactory {
                 }
             },
             onCloseResources = {
-                closed.set(true)
-                webBridge.closeTerminal(tabId)
+                shutdownBridge(notifyWeb = true)
                 bridgeJob.cancel()
-                runCatching { server.close() }
-                synchronized(writeLock) {
-                    runCatching { socketOutput?.close() }
-                    socketOutput = null
-                }
             },
         )
     }

@@ -71,7 +71,7 @@ data class AndroidDeviceInfoSnapshot(
 
 data class BridgeTerminalCallbacks(
     val onOutput: (ByteArray) -> Unit,
-    val onState: (status: String, error: String?, exitCode: Int?) -> Unit,
+    val onState: (status: String, error: String?, exitCode: Int?, terminalId: String?) -> Unit,
 )
 
 /**
@@ -85,6 +85,7 @@ class WebControlBridge(
     private val onRequestUnbind: () -> Unit,
     private val onRequestRescan: () -> Unit,
     private val onOpenLocalArch: () -> Unit,
+    private val onBridgeReady: (generation: Int) -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val json = Json { ignoreUnknownKeys = true }
@@ -314,6 +315,12 @@ class WebControlBridge(
         }
 
         @JavascriptInterface
+        fun onBridgeReady(generation: Int) {
+            if (!isTrustedOrigin()) return
+            mainHandler.post { onBridgeReady(generation) }
+        }
+
+        @JavascriptInterface
         fun onConnectionChanged(payloadJson: String) {
             if (!isTrustedOrigin()) return
             runCatching {
@@ -357,7 +364,8 @@ class WebControlBridge(
                 val status = obj["status"]?.jsonPrimitive?.contentOrNull ?: return
                 val error = obj["error"]?.jsonPrimitive?.contentOrNull
                 val exitCode = obj["exitCode"]?.jsonPrimitive?.intOrNull
-                cb.onState(status, error, exitCode)
+                val terminalId = obj["terminalId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                cb.onState(status, error, exitCode, terminalId)
             }
         }
 

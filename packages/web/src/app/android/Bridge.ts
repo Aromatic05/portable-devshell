@@ -22,6 +22,7 @@ export interface AndroidDeviceInfo {
 
 export interface AndroidNativeHost {
     getDeviceInfo?(): string;
+    onBridgeReady?(generation: number): void;
     onConnectionChanged?(payloadJson: string): void;
     onInstancesChanged?(payloadJson: string): void;
     onOpenLocalArch?(): void;
@@ -104,13 +105,19 @@ export function utf8ToBase64(text: string): string {
 }
 
 export function base64ToUtf8(base64: string): string {
+    return new TextDecoder().decode(base64ToBytes(base64));
+}
+
+export function base64ToBytes(base64: string): Uint8Array {
     const binary = atob(base64);
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i += 1) {
         bytes[i] = binary.charCodeAt(i);
     }
-    return new TextDecoder().decode(bytes);
+    return bytes;
 }
+
+let nextBridgeGeneration = 0;
 
 function serializeInstances(instances: readonly InstanceListEntry[]): string {
     return JSON.stringify(
@@ -190,8 +197,10 @@ export function useAndroidBridgeController({
     useEffect(() => {
         const host = getAndroidHost();
         if (host === undefined) return;
+        const bridgeGeneration = ++nextBridgeGeneration;
         const terminals = terminalsRef.current;
         const tabGenerations = new Map<string, number>();
+        const inputDecoders = new Map<string, TextDecoder>();
         let disposed = false;
 
         const nextGeneration = (tabId: string): number => {
@@ -203,6 +212,7 @@ export function useAndroidBridgeController({
         const bridge: AndroidWebBridge = {
             closeTerminal(tabId) {
                 nextGeneration(tabId);
+                inputDecoders.delete(tabId);
                 const existing = terminals.get(tabId);
                 if (existing !== undefined) {
                     terminals.delete(tabId);
@@ -220,6 +230,7 @@ export function useAndroidBridgeController({
 
             openTerminal(tabId, instance, workspace, cols, rows, terminalId) {
                 const generation = nextGeneration(tabId);
+                inputDecoders.set(tabId, new TextDecoder("utf-8", { fatal: false }));
                 const existing = terminals.get(tabId);
                 if (existing !== undefined) {
                     terminals.delete(tabId);
@@ -260,6 +271,15 @@ export function useAndroidBridgeController({
                             const matched = listed.find(
                                 (item) => item.terminalId === requestedId && item.state === "running",
                             );
+                            if (matched === undefined && !disposed && tabGenerations.get(tabId) === generation) {
+                                host.onTerminalState?.(
+                                    tabId,
+                                    JSON.stringify({
+                                        error: "Previous terminal session no longer exists; starting a new session.",
+                                        status: "session_lost",
+                                    }),
+                                );
+                            }
                             startConnection(matched);
                         })
                         .catch(() => startConnection(undefined));
@@ -324,18 +344,35 @@ export function useAndroidBridgeController({
             sendTerminalInput(tabId, base64Utf8) {
                 const conn = terminals.get(tabId);
                 if (conn === undefined) return;
-                conn.write(base64ToUtf8(base64Utf8));
+                let decoder = inputDecoders.get(tabId);
+                if (decoder === undefined) {
+                    decoder = new TextDecoder("utf-8", { fatal: false });
+                    inputDecoders.set(tabId, decoder);
+                }
+                const text = decoder.decode(base64ToBytes(base64Utf8), { stream: true });
+                if (text.length > 0) {
+                    conn.write(text);
+                }
             },
         };
 
         window.__devshellWebBridge = bridge;
+        host.onBridgeReady?.(bridgeGeneration);
         return () => {
             disposed = true;
             tabGenerations.clear();
+            inputDecoders.clear();
             if (window.__devshellWebBridge === bridge) {
                 delete window.__devshellWebBridge;
             }
-            for (const conn of terminals.values()) {
+            for (const [tabId, conn] of terminals.entries()) {
+                host.onTerminalState?.(
+                    tabId,
+                    JSON.stringify({
+                        error: "Console bridge reloaded; tap Reconnect to reattach.",
+                        status: "disconnected",
+                    }),
+                );
                 conn.close();
             }
             terminals.clear();

@@ -36,6 +36,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+private data class PersistedRemoteTab(
+    val instance: String,
+    val workspace: String,
+    val terminalId: String? = null,
+)
 
 data class ArchUiState(
     val hasRoot: Boolean? = null,
@@ -200,7 +210,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         onOpenLocalArch = {
             _selectedDestination.value = 2
         },
+        onBridgeReady = { generation ->
+            handleWebBridgeReady(generation)
+        },
     )
+
+    private val tabStateJson = Json { ignoreUnknownKeys = true }
+    @Volatile
+    private var lastBridgeGeneration: Int = 0
+    @Volatile
+    private var restoredPersistedTabs: Boolean = false
+
+    private fun persistRemoteTabsSnapshot(tabs: List<ManagedTerminalTab>) {
+        val remote = tabs.mapNotNull { tab ->
+            val kind = tab.kind as? TerminalTabKind.RemoteInstance ?: return@mapNotNull null
+            PersistedRemoteTab(
+                instance = kind.instance,
+                workspace = kind.workspace,
+                terminalId = tab.remoteTerminalId,
+            )
+        }
+        val encoded = runCatching { tabStateJson.encodeToString(remote) }.getOrNull() ?: "[]"
+        prefs.edit().putString("persisted_remote_tabs", encoded).apply()
+    }
+
+    private fun handleWebBridgeReady(generation: Int) {
+        val previousGen = lastBridgeGeneration
+        lastBridgeGeneration = generation
+        if (!restoredPersistedTabs && _tabs.value.none { it.kind is TerminalTabKind.RemoteInstance }) {
+            restoredPersistedTabs = true
+            val raw = prefs.getString("persisted_remote_tabs", null)
+            if (!raw.isNullOrBlank() && _savedControlUrl.value.isNotBlank()) {
+                val saved = runCatching { tabStateJson.decodeFromString<List<PersistedRemoteTab>>(raw) }.getOrDefault(emptyList())
+                for (entry in saved) {
+                    val tab = createManagedRemoteTab(entry.instance, entry.workspace, entry.terminalId)
+                    _tabs.value = _tabs.value + tab
+                    if (_activeTabId.value == null) {
+                        _activeTabId.value = tab.id
+                    }
+                }
+                if (saved.isNotEmpty()) {
+                    updateForegroundServiceState()
+                }
+            }
+            return
+        }
+        // WebView reloaded / renderer recovered while remote tabs were open: reattach existing remote tabs.
+        if (previousGen != 0 && previousGen != generation) {
+            val remoteIds = _tabs.value
+                .filter { it.kind is TerminalTabKind.RemoteInstance }
+                .map { it.id }
+            for (tabId in remoteIds) {
+                reconnectTab(tabId)
+            }
+        }
+    }
 
     val connectionStatus: StateFlow<WebConnectionStatus> = webBridge.connectionStatus
     val remoteInstances: StateFlow<List<RemoteInstanceSummary>> = webBridge.instances
@@ -457,7 +521,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         terminalId: String? = null,
     ) {
         val tab = createManagedRemoteTab(instance, workspace, terminalId)
-        _tabs.value = _tabs.value + tab
+        val nextTabs = _tabs.value + tab
+        _tabs.value = nextTabs
+        persistRemoteTabsSnapshot(nextTabs)
         _activeTabId.value = tab.id
         _selectedDestination.value = 0
         updateForegroundServiceState()
@@ -471,10 +537,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val kind = existing.kind as? TerminalTabKind.RemoteInstance ?: return
         runCatching { existing.session.finishIfRunning() }
         runCatching { existing.onCloseResources() }
-        val replacement = createManagedRemoteTab(kind.instance, kind.workspace, terminalId = null)
+        // Reattach to the saved remote terminalId when available instead of always spawning a new PTY.
+        val replacement = createManagedRemoteTab(kind.instance, kind.workspace, terminalId = existing.remoteTerminalId)
         val updated = current.toMutableList()
         updated[index] = replacement
         _tabs.value = updated
+        persistRemoteTabsSnapshot(updated)
         if (_activeTabId.value == tabId) {
             _activeTabId.value = replacement.id
         }
@@ -496,9 +564,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             terminalId = terminalId,
             scope = viewModelScope,
             sessionClient = terminalSessionClient,
-            onStatusChanged = { id, status, note ->
-                _tabs.value = _tabs.value.map { tab ->
-                    if (tab.id == id) tab.copy(status = status, statusNote = note) else tab
+            onStatusChanged = { id, status, note, remoteTid ->
+                val nextTabs = _tabs.value.map { tab ->
+                    if (tab.id == id) {
+                        tab.copy(
+                            status = status,
+                            statusNote = note,
+                            remoteTerminalId = remoteTid ?: tab.remoteTerminalId,
+                        )
+                    } else {
+                        tab
+                    }
+                }
+                _tabs.value = nextTabs
+                if (remoteTid != null) {
+                    persistRemoteTabsSnapshot(nextTabs)
                 }
             },
         )
@@ -544,6 +624,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { target.onCloseResources() }
         val remaining = current.filterNot { it.id == tabId }
         _tabs.value = remaining
+        persistRemoteTabsSnapshot(remaining)
         if (_activeTabId.value == tabId) {
             _activeTabId.value = remaining.lastOrNull()?.id
         }
@@ -558,6 +639,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { tab.onCloseResources() }
         }
         _tabs.value = local
+        persistRemoteTabsSnapshot(local)
         if (_activeTabId.value != null && local.none { it.id == _activeTabId.value }) {
             _activeTabId.value = local.lastOrNull()?.id
         }
