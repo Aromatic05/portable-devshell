@@ -1,6 +1,7 @@
 mod bootstrap;
 mod container;
 mod extract;
+mod rootfs_fs;
 mod tty_bridge;
 
 use std::path::PathBuf;

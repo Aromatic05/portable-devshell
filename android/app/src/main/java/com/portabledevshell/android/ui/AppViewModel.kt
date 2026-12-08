@@ -29,6 +29,7 @@ import com.portabledevshell.android.ui.theme.TerminalColorPalette
 import com.portabledevshell.android.ui.theme.TerminalPalettes
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -72,7 +73,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val terminalPalette: StateFlow<TerminalColorPalette> = _terminalPalette.asStateFlow()
 
     private val _archState = MutableStateFlow(
-        ArchUiState(workerInstance = prefs.getString("worker_instance", "android-arch") ?: "android-arch"),
+        run {
+            val suffix = prefs.getString("device_instance_suffix", null)
+                ?.takeIf { it.isNotBlank() }
+                ?: UUID.randomUUID().toString().replace("-", "").take(6).also { generated ->
+                    prefs.edit().putString("device_instance_suffix", generated).apply()
+                }
+            val defaultArch = "android-arch-$suffix"
+            val defaultNative = "android-shell-$suffix"
+            val archName = prefs.getString("worker_instance", null)
+                ?.takeIf { it.isNotBlank() }
+                ?: defaultArch.also { prefs.edit().putString("worker_instance", it).apply() }
+            val nativeName = prefs.getString("native_worker_instance", null)
+                ?.takeIf { it.isNotBlank() }
+                ?: defaultNative.also { prefs.edit().putString("native_worker_instance", it).apply() }
+            ArchUiState(
+                workerInstance = archName,
+                nativeWorkerInstance = nativeName,
+            )
+        },
     )
     val archState: StateFlow<ArchUiState> = _archState.asStateFlow()
 
@@ -275,10 +294,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putInt("terminal_font_size", clamped).apply()
     }
 
-    fun pairFromUri(raw: String, forceReplace: Boolean = false) {
+    fun pairFromUri(
+        raw: String,
+        forceReplace: Boolean = false,
+        requireConfirmation: Boolean = false,
+    ) {
         val parsed = MobilePairUri.parse(raw)
         if (parsed == null) {
             _controlError.value = "Invalid pairing QR or URL. Run `devshell mobile` on your host."
+            return
+        }
+        if (!MobilePairUri.isTransportAllowed(parsed.webUrl)) {
+            _controlError.value = "Refusing public plaintext HTTP Control URL. Use HTTPS or a private LAN address."
             return
         }
         _showQrScanner.value = false
@@ -288,7 +315,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val hasRemoteTabs = _tabs.value.any { it.kind is TerminalTabKind.RemoteInstance }
         val switchingOrigin = currentUrl.isNotBlank() &&
             MobilePairUri.extractOrigin(currentUrl) != MobilePairUri.extractOrigin(parsed.webUrl)
-        if (!forceReplace && currentUrl.isNotBlank() && (switchingOrigin || hasRemoteTabs)) {
+        val needsHttpAck = MobilePairUri.isPlainHttp(parsed.webUrl)
+        if (requireConfirmation || (!forceReplace && (needsHttpAck || (currentUrl.isNotBlank() && (switchingOrigin || hasRemoteTabs))))) {
             _pendingPairConfirmation.value = parsed
             return
         }
@@ -587,12 +615,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * download/patch rootfs (if needed) -> start Arch container -> auto-create/reuse reverse instance
      * & issue device-code via Web Bridge -> enroll worker inside container -> start & verify live.
      */
-    fun deployAndConnectArchWorker(rootfsUrl: String, mirror: String) {
+    fun deployAndConnectArchWorker(
+        rootfsUrl: String,
+        mirror: String,
+        sha256SumsUrl: String? = null,
+    ) {
         viewModelScope.launch {
             val instanceName = _archState.value.workerInstance
             if (!_archState.value.rootfsInstalled) {
                 _archState.value = _archState.value.copy(busyMessage = "Downloading Arch rootfs...")
-                val dl = containerManager.downloadAndExtractRootfs(rootfsUrl, mirror) { progress ->
+                val dl = containerManager.downloadAndExtractRootfs(
+                    url = rootfsUrl,
+                    mirror = mirror,
+                    sha256SumsUrl = sha256SumsUrl,
+                ) { progress ->
                     _archState.value = _archState.value.copy(busyMessage = progress)
                 }
                 if (dl.isFailure) {
@@ -609,7 +645,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _archState.value = _archState.value.copy(busyMessage = "Starting Arch container...")
                 val started = containerManager.startContainer(
                     bindStorage = true,
-                    optimizeAndroid = true,
+                    optimizeAndroid = false,
                     mirror = mirror,
                 )
                 if (started.isFailure) {
@@ -774,10 +810,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadRootfs(url: String, mirror: String) {
+    fun downloadRootfs(
+        url: String,
+        mirror: String,
+        expectedSha256: String? = null,
+        sha256SumsUrl: String? = null,
+        allowInsecureHttp: Boolean = false,
+    ) {
         viewModelScope.launch {
             _archState.value = _archState.value.copy(busyMessage = "Starting Arch rootfs download...")
-            val result = containerManager.downloadAndExtractRootfs(url, mirror) { progress ->
+            val result = containerManager.downloadAndExtractRootfs(
+                url = url,
+                mirror = mirror,
+                expectedSha256 = expectedSha256,
+                sha256SumsUrl = sha256SumsUrl,
+                allowInsecureHttp = allowInsecureHttp,
+            ) { progress ->
                 _archState.value = _archState.value.copy(busyMessage = progress)
             }
             _archState.value = _archState.value.copy(
@@ -813,7 +861,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _archState.value = _archState.value.copy(busyMessage = "Starting rootful Arch container...")
             val result = containerManager.startContainer(
                 bindStorage = true,
-                optimizeAndroid = true,
+                optimizeAndroid = false,
                 mirror = mirror,
             )
             result.onSuccess { status ->

@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{BufReader, Read};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 #[cfg(unix)]
 fn is_effective_root() -> bool {
@@ -13,13 +13,83 @@ fn is_effective_root() -> bool {
 }
 
 #[cfg(unix)]
-fn set_unix_mode(path: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+fn open_dir_nofollow(parent_fd: Option<libc::c_int>, name: &std::ffi::OsStr) -> Result<libc::c_int, String> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let c_name = CString::new(name.as_bytes())
+        .map_err(|_| "path component contains NUL byte".to_string())?;
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let fd = match parent_fd {
+        Some(pfd) => unsafe { libc::openat(pfd, c_name.as_ptr(), flags) },
+        None => unsafe { libc::open(c_name.as_ptr(), flags) },
+    };
+    if fd < 0 {
+        return Err(format!(
+            "failed to open directory component {}: {}",
+            name.to_string_lossy(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(fd)
 }
 
-#[cfg(not(unix))]
-fn set_unix_mode(_path: &Path, _mode: u32) {}
+#[cfg(unix)]
+fn set_dir_mode_under_root(root_fd: libc::c_int, rel_dir: &Path, mode: u32) -> Result<(), String> {
+    let mut current_fd = root_fd;
+    let mut owned_fd: Option<libc::c_int> = None;
+    for comp in rel_dir.components() {
+        let Component::Normal(segment) = comp else {
+            if let Some(fd) = owned_fd {
+                unsafe { libc::close(fd) };
+            }
+            return Err(format!("non-normal path component in {}", rel_dir.display()));
+        };
+        let next_fd = match open_dir_nofollow(Some(current_fd), segment) {
+            Ok(fd) => fd,
+            Err(err) => {
+                if let Some(fd) = owned_fd {
+                    unsafe { libc::close(fd) };
+                }
+                return Err(err);
+            }
+        };
+        if let Some(fd) = owned_fd {
+            unsafe { libc::close(fd) };
+        }
+        current_fd = next_fd;
+        owned_fd = Some(next_fd);
+    }
+    let rc = unsafe { libc::fchmod(current_fd, (mode & 0o7777) as libc::mode_t) };
+    let err = if rc != 0 {
+        Some(std::io::Error::last_os_error())
+    } else {
+        None
+    };
+    if let Some(fd) = owned_fd {
+        unsafe { libc::close(fd) };
+    }
+    if let Some(e) = err {
+        return Err(format!("fchmod {} failed: {e}", rel_dir.display()));
+    }
+    Ok(())
+}
+
+fn sanitize_tar_rel_path(path: &Path) -> Result<PathBuf, String> {
+    let mut clean = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::Normal(seg) => clean.push(seg),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "refusing unsafe tar entry path: {}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(clean)
+}
 
 use flate2::read::GzDecoder;
 use ruzstd::decoding::StreamingDecoder;
@@ -124,43 +194,169 @@ fn unpack_tar<R: Read>(reader: R, staging: &Path) -> Result<(), String> {
     archive.set_preserve_ownerships(is_root);
     archive.set_unpack_xattrs(false);
 
+    #[cfg(unix)]
+    let root_fd = open_dir_nofollow(None, staging.as_os_str())?;
+
     let entries = archive
         .entries()
-        .map_err(|err| format!("failed to read tar entries: {err}"))?;
+        .map_err(|err| {
+            #[cfg(unix)]
+            unsafe {
+                libc::close(root_fd);
+            }
+            format!("failed to read tar entries: {err}")
+        })?;
 
     // Collect deferred directory modes so read-only directories (e.g. ca-certificates/cadir)
     // do not block extracting files inside them.
-    let mut deferred_dirs: Vec<(std::path::PathBuf, u32)> = Vec::new();
+    let mut deferred_dirs: Vec<(PathBuf, u32)> = Vec::new();
 
-    for entry_res in entries {
-        let mut entry =
-            entry_res.map_err(|err| format!("failed to read tar entry: {err}"))?;
-        let entry_type = entry.header().entry_type();
-        let rel_path = entry
-            .path()
-            .map_err(|err| format!("invalid tar entry path: {err}"))?
-            .into_owned();
-        if entry_type.is_dir() {
-            let mode = entry.header().mode().unwrap_or(0o755);
-            entry
-                .unpack_in(staging)
-                .map_err(|err| format!("failed to unpack dir {}: {err}", rel_path.display()))?;
-            let full = staging.join(&rel_path);
-            // Temporarily ensure owner write permission until extraction finishes.
-            set_unix_mode(&full, mode | 0o700);
-            if is_root {
-                deferred_dirs.push((full, mode));
+    let result: Result<(), String> = (|| {
+        for entry_res in entries {
+            let mut entry =
+                entry_res.map_err(|err| format!("failed to read tar entry: {err}"))?;
+            let entry_type = entry.header().entry_type();
+            let rel_path = entry
+                .path()
+                .map_err(|err| format!("invalid tar entry path: {err}"))?
+                .into_owned();
+            let clean_rel = sanitize_tar_rel_path(&rel_path)?;
+
+            if entry_type.is_hard_link()
+                && let Some(link_target) = entry
+                    .link_name()
+                    .map_err(|err| format!("invalid tar hardlink target: {err}"))?
+            {
+                let _ = sanitize_tar_rel_path(&link_target)?;
             }
-        } else {
-            entry
-                .unpack_in(staging)
-                .map_err(|err| format!("failed to unpack {}: {err}", rel_path.display()))?;
+
+            if entry_type.is_dir() {
+                let mode = entry.header().mode().unwrap_or(0o755);
+                let unpacked = entry
+                    .unpack_in(staging)
+                    .map_err(|err| format!("failed to unpack dir {}: {err}", rel_path.display()))?;
+                if !unpacked {
+                    return Err(format!(
+                        "refusing unsafe tar dir entry (unpack_in rejected): {}",
+                        rel_path.display()
+                    ));
+                }
+                if !clean_rel.as_os_str().is_empty() {
+                    // Temporarily ensure owner write permission until extraction finishes,
+                    // constrained strictly inside staging without following symlinks.
+                    #[cfg(unix)]
+                    set_dir_mode_under_root(root_fd, &clean_rel, (mode & 0o7777) | 0o700)?;
+                    if is_root {
+                        deferred_dirs.push((clean_rel, mode & 0o7777));
+                    }
+                }
+            } else {
+                let unpacked = entry
+                    .unpack_in(staging)
+                    .map_err(|err| format!("failed to unpack {}: {err}", rel_path.display()))?;
+                if !unpacked {
+                    return Err(format!(
+                        "refusing unsafe tar entry (unpack_in rejected): {}",
+                        rel_path.display()
+                    ));
+                }
+            }
         }
+
+        // Restore exact directory permissions in reverse (deepest first).
+        #[cfg(unix)]
+        for (rel_dir, mode) in deferred_dirs.into_iter().rev() {
+            set_dir_mode_under_root(root_fd, &rel_dir, mode)?;
+        }
+        Ok(())
+    })();
+
+    #[cfg(unix)]
+    unsafe {
+        libc::close(root_fd);
     }
 
-    // Restore exact directory permissions in reverse (deepest first).
-    for (dir_path, mode) in deferred_dirs.into_iter().rev() {
-        set_unix_mode(&dir_path, mode);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+    use tar::{Builder, EntryType, Header};
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "devshell-extract-test-{tag}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
-    Ok(())
+
+    #[test]
+    fn rejects_parent_traversal_and_absolute_paths() {
+        assert!(sanitize_tar_rel_path(Path::new("../escape")).is_err());
+        assert!(sanitize_tar_rel_path(Path::new("a/../../escape")).is_err());
+        assert!(sanitize_tar_rel_path(Path::new("/etc/passwd")).is_err());
+        assert_eq!(
+            sanitize_tar_rel_path(Path::new("./etc/hosts")).unwrap(),
+            PathBuf::from("etc/hosts")
+        );
+    }
+
+    #[test]
+    fn unpack_tar_rejects_traversal_dir_entry() {
+        let mut bytes = Vec::new();
+        {
+            let mut builder = Builder::new(&mut bytes);
+            let mut header = Header::new_gnu();
+            header.set_entry_type(EntryType::Directory);
+            header.set_size(0);
+            header.set_mode(0o755);
+            // Write raw "../outside-dir" into the header name bytes directly.
+            let raw_name = b"../outside-dir";
+            header.as_gnu_mut().unwrap().name[..raw_name.len()].copy_from_slice(raw_name);
+            header.set_cksum();
+            builder.append(&header, Cursor::new(&[][..])).unwrap();
+            builder.finish().unwrap();
+        }
+
+        let staging = temp_test_dir("traversal");
+        let err = unpack_tar(Cursor::new(bytes), &staging).unwrap_err();
+        assert!(err.contains("refusing unsafe tar entry path"), "got: {err}");
+        let _ = fs::remove_dir_all(&staging);
+    }
+
+    #[test]
+    fn unpack_tar_extracts_normal_nested_entries() {
+        let mut bytes = Vec::new();
+        {
+            let mut builder = Builder::new(&mut bytes);
+            let mut dir_hdr = Header::new_gnu();
+            dir_hdr.set_entry_type(EntryType::Directory);
+            dir_hdr.set_size(0);
+            dir_hdr.set_mode(0o555);
+            builder.append_data(&mut dir_hdr, "etc/cadir", Cursor::new(&[][..])).unwrap();
+
+            let payload = b"hello-rootfs";
+            let mut file_hdr = Header::new_gnu();
+            file_hdr.set_entry_type(EntryType::Regular);
+            file_hdr.set_size(payload.len() as u64);
+            file_hdr.set_mode(0o644);
+            builder
+                .append_data(&mut file_hdr, "etc/cadir/cert.pem", Cursor::new(&payload[..]))
+                .unwrap();
+            builder.finish().unwrap();
+        }
+
+        let staging = temp_test_dir("normal");
+        unpack_tar(Cursor::new(bytes), &staging).unwrap();
+        assert_eq!(
+            fs::read_to_string(staging.join("etc/cadir/cert.pem")).unwrap(),
+            "hello-rootfs"
+        );
+        let _ = fs::remove_dir_all(&staging);
+    }
 }

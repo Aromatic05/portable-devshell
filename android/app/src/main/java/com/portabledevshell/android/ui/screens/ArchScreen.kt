@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -97,6 +98,8 @@ fun ArchScreen(viewModel: AppViewModel) {
     var showCustomRootfsSheet by remember { mutableStateOf(false) }
     var customUrl by remember { mutableStateOf(activePreset.url) }
     var customMirror by remember { mutableStateOf(activePreset.mirror) }
+    var customSha256 by remember { mutableStateOf("") }
+    var allowInsecureCustomHttp by remember { mutableStateOf(false) }
 
     var showEnrollSheet by remember { mutableStateOf(false) }
     var enrollController by remember(savedControlUrl) { mutableStateOf(savedControlUrl) }
@@ -323,9 +326,9 @@ fun ArchScreen(viewModel: AppViewModel) {
                 pillColor = if (isRunning) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                 wordmark = "Arch Linux",
                 subtitle = if (controlOnline) {
-                    "Isolated mount namespace · aid_inet (3003) · auto reverse-connect to Control"
+                    "Rootful mount namespace (not a security sandbox) · aid_inet (3003) · auto reverse-connect"
                 } else {
-                    "Standalone offline mode · isolated mount namespace · live DNS sync"
+                    "Rootful mount namespace (not a security sandbox) · offline mode · live DNS sync"
                 },
                 busy = state.busyMessage != null,
             ) {
@@ -384,7 +387,13 @@ fun ArchScreen(viewModel: AppViewModel) {
                 // Primary 1-tap seamless deploy & auto reverse connect when Control is online!
                 if (rootReady && controlOnline && (!isRunning || !archWorkerOnline)) {
                     Button(
-                        onClick = { viewModel.deployAndConnectArchWorker(activePreset.url, activePreset.mirror) },
+                        onClick = {
+                            viewModel.deployAndConnectArchWorker(
+                                rootfsUrl = activePreset.url,
+                                mirror = activePreset.mirror,
+                                sha256SumsUrl = activePreset.sha256SumsUrl,
+                            )
+                        },
                         enabled = state.busyMessage == null,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -456,6 +465,8 @@ fun ArchScreen(viewModel: AppViewModel) {
                                 onClick = {
                                     customUrl = activePreset.url
                                     customMirror = activePreset.mirror
+                                    customSha256 = ""
+                                    allowInsecureCustomHttp = false
                                     showCustomRootfsSheet = true
                                 },
                             ) {
@@ -492,7 +503,13 @@ fun ArchScreen(viewModel: AppViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Button(
-                            onClick = { viewModel.downloadRootfs(activePreset.url, activePreset.mirror) },
+                            onClick = {
+                                viewModel.downloadRootfs(
+                                    url = activePreset.url,
+                                    mirror = activePreset.mirror,
+                                    sha256SumsUrl = activePreset.sha256SumsUrl,
+                                )
+                            },
                             enabled = rootReady && state.busyMessage == null,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f),
@@ -715,6 +732,11 @@ fun ArchScreen(viewModel: AppViewModel) {
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("Custom Rootfs Source", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = "Rootfs archives are extracted with root privileges. Use trusted HTTPS sources and verify SHA-256 digests when importing custom archives.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 OutlinedTextField(
                     value = customUrl,
                     onValueChange = { customUrl = it },
@@ -739,12 +761,42 @@ fun ArchScreen(viewModel: AppViewModel) {
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                OutlinedTextField(
+                    value = customSha256,
+                    onValueChange = { customSha256 = it },
+                    label = { Text("Expected SHA-256 (optional, 64 hex)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                val isPlainHttp = customUrl.trim().startsWith("http://", ignoreCase = true)
+                if (isPlainHttp) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Checkbox(
+                            checked = allowInsecureCustomHttp,
+                            onCheckedChange = { allowInsecureCustomHttp = it },
+                        )
+                        Text(
+                            text = "Allow unencrypted HTTP download (not recommended without SHA-256)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
                 Button(
                     onClick = {
                         showCustomRootfsSheet = false
-                        viewModel.downloadRootfs(customUrl, customMirror)
+                        viewModel.downloadRootfs(
+                            url = customUrl,
+                            mirror = customMirror,
+                            expectedSha256 = customSha256.takeIf { it.isNotBlank() },
+                            allowInsecureHttp = allowInsecureCustomHttp,
+                        )
                     },
-                    enabled = rootReady && customUrl.isNotBlank(),
+                    enabled = rootReady && customUrl.isNotBlank() && (!isPlainHttp || allowInsecureCustomHttp),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {

@@ -1,17 +1,6 @@
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::Path;
 
-#[cfg(unix)]
-fn set_unix_mode(path: &Path, mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode))
-}
-
-#[cfg(not(unix))]
-fn set_unix_mode(_path: &Path, _mode: u32) -> std::io::Result<()> {
-    Ok(())
-}
+use crate::rootfs_fs::RootfsDir;
 
 pub const AID_INET_GID: u32 = 3003;
 pub const AID_NET_RAW_GID: u32 = 3004;
@@ -25,6 +14,7 @@ pub fn prepare_arch_rootfs(
     if !rootfs.is_dir() {
         return Err(format!("rootfs directory does not exist: {}", rootfs.display()));
     }
+    let root = RootfsDir::open(rootfs)?;
 
     for rel in [
         "proc",
@@ -40,33 +30,28 @@ pub fn prepare_arch_rootfs(
         "root",
         "storage/emulated/0",
     ] {
-        let dir = rootfs.join(rel);
-        fs::create_dir_all(&dir)
-            .map_err(|err| format!("failed to create {}: {err}", dir.display()))?;
+        root.ensure_dir(rel, 0o755)?;
     }
-    let _ = set_unix_mode(&rootfs.join("tmp"), 0o1777);
+    let _ = root.set_dir_mode("tmp", 0o1777);
 
     // Replace broken systemd-resolved resolv.conf symlinks with a regular file.
-    ensure_regular_resolv_conf(rootfs)?;
-    ensure_hosts_file(rootfs)?;
-    patch_android_network_groups(rootfs, username)?;
-    patch_pacman_conf(rootfs)?;
+    ensure_regular_resolv_conf(&root)?;
+    ensure_hosts_file(&root)?;
+    patch_android_network_groups(&root, username)?;
+    patch_pacman_conf(&root)?;
     if let Some(mirror) = mirror_url.filter(|value| !value.trim().is_empty()) {
-        write_mirrorlist(rootfs, mirror.trim())?;
+        write_mirrorlist(&root, mirror.trim())?;
     }
-    write_init_script(rootfs, arch_hint)?;
+    write_init_script(&root, arch_hint)?;
     Ok(())
 }
 
 pub fn sync_dns(rootfs: &Path, servers: &[String]) -> Result<(), String> {
-    let etc_dir = rootfs.join("etc");
-    fs::create_dir_all(&etc_dir)
-        .map_err(|err| format!("failed to create {}: {err}", etc_dir.display()))?;
-    let target = etc_dir.join("resolv.conf");
-    if fs::symlink_metadata(&target).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        let _ = fs::remove_file(&target);
-    }
+    let root = RootfsDir::open(rootfs)?;
+    sync_dns_in_root(&root, servers)
+}
 
+fn sync_dns_in_root(root: &RootfsDir, servers: &[String]) -> Result<(), String> {
     let cleaned: Vec<&str> = servers
         .iter()
         .map(|s| s.trim())
@@ -84,45 +69,32 @@ pub fn sync_dns(rootfs: &Path, servers: &[String]) -> Result<(), String> {
         }
     }
 
-    let temp = etc_dir.join(format!(".resolv.conf.tmp.{}", std::process::id()));
-    {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .open(&temp)
-            .map_err(|err| format!("failed to write {}: {err}", temp.display()))?;
-        file.write_all(content.as_bytes())
-            .map_err(|err| format!("failed to write {}: {err}", temp.display()))?;
-        let _ = file.sync_all();
-    }
-    let _ = set_unix_mode(&temp, 0o644);
-    fs::rename(&temp, &target)
-        .map_err(|err| format!("failed to replace {}: {err}", target.display()))?;
-    Ok(())
+    root.write_atomic("etc/resolv.conf", content.as_bytes(), 0o644)
 }
 
-fn ensure_regular_resolv_conf(rootfs: &Path) -> Result<(), String> {
-    let resolv = rootfs.join("etc/resolv.conf");
-    let needs_seed = match fs::symlink_metadata(&resolv) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            let _ = fs::remove_file(&resolv);
-            true
+fn ensure_regular_resolv_conf(root: &RootfsDir) -> Result<(), String> {
+    let needs_seed = if root.is_symlink("etc/resolv.conf")? {
+        true
+    } else {
+        match root.read_regular_to_string("etc/resolv.conf")? {
+            Some(body) => !body
+                .lines()
+                .any(|line| line.trim_start().starts_with("nameserver")),
+            None => true,
         }
-        Ok(_) => fs::read_to_string(&resolv)
-            .map(|body| !body.lines().any(|line| line.trim_start().starts_with("nameserver")))
-            .unwrap_or(true),
-        Err(_) => true,
     };
     if needs_seed {
-        sync_dns(rootfs, &[])?;
+        sync_dns_in_root(root, &[])?;
     }
     Ok(())
 }
 
-fn ensure_hosts_file(rootfs: &Path) -> Result<(), String> {
-    let hosts = rootfs.join("etc/hosts");
-    let existing = fs::read_to_string(&hosts).unwrap_or_default();
+fn ensure_hosts_file(root: &RootfsDir) -> Result<(), String> {
+    let existing = if root.is_symlink("etc/hosts")? {
+        String::new()
+    } else {
+        root.read_regular_to_string("etc/hosts")?.unwrap_or_default()
+    };
     if existing.contains("127.0.0.1") && existing.contains("localhost") {
         return Ok(());
     }
@@ -131,17 +103,13 @@ fn ensure_hosts_file(rootfs: &Path) -> Result<(), String> {
         updated.push('\n');
     }
     updated.push_str("127.0.0.1 localhost devshell-arch\n::1 localhost ip6-localhost\n");
-    fs::write(&hosts, updated)
-        .map_err(|err| format!("failed to write {}: {err}", hosts.display()))
+    root.write_atomic("etc/hosts", updated.as_bytes(), 0o644)
 }
 
-fn patch_android_network_groups(rootfs: &Path, username: Option<&str>) -> Result<(), String> {
-    let group_path = rootfs.join("etc/group");
-    if !group_path.is_file() {
+fn patch_android_network_groups(root: &RootfsDir, username: Option<&str>) -> Result<(), String> {
+    let Some(content) = root.read_regular_to_string("etc/group")? else {
         return Ok(());
-    }
-    let content = fs::read_to_string(&group_path)
-        .map_err(|err| format!("failed to read {}: {err}", group_path.display()))?;
+    };
 
     let mut members = vec!["root".to_string(), "alpm".to_string()];
     if let Some(user) = username.map(str::trim).filter(|u| !u.is_empty() && *u != "root") {
@@ -151,8 +119,7 @@ fn patch_android_network_groups(rootfs: &Path, username: Option<&str>) -> Result
     let updated = ensure_group_entry(&content, "aid_inet", AID_INET_GID, &members);
     let updated = ensure_group_entry(&updated, "aid_net_raw", AID_NET_RAW_GID, &members);
     if updated != content {
-        fs::write(&group_path, updated)
-            .map_err(|err| format!("failed to write {}: {err}", group_path.display()))?;
+        root.write_atomic("etc/group", updated.as_bytes(), 0o644)?;
     }
     Ok(())
 }
@@ -240,28 +207,23 @@ pub(crate) fn patch_pacman_conf_text(content: &str) -> String {
     out
 }
 
-fn patch_pacman_conf(rootfs: &Path) -> Result<(), String> {
-    let conf_path = rootfs.join("etc/pacman.conf");
-    if !conf_path.is_file() {
+fn patch_pacman_conf(root: &RootfsDir) -> Result<(), String> {
+    let Some(content) = root.read_regular_to_string("etc/pacman.conf")? else {
         return Ok(());
-    }
-    let content = fs::read_to_string(&conf_path)
-        .map_err(|err| format!("failed to read {}: {err}", conf_path.display()))?;
+    };
     let patched = patch_pacman_conf_text(&content);
     if patched != content {
-        fs::write(&conf_path, patched)
-            .map_err(|err| format!("failed to write {}: {err}", conf_path.display()))?;
+        root.write_atomic("etc/pacman.conf", patched.as_bytes(), 0o644)?;
     }
     Ok(())
 }
 
-fn write_mirrorlist(rootfs: &Path, mirror_url: &str) -> Result<(), String> {
-    let path = rootfs.join("etc/pacman.d/mirrorlist");
+fn write_mirrorlist(root: &RootfsDir, mirror_url: &str) -> Result<(), String> {
     let content = format!("# Configured by Portable DevShell Android\nServer = {mirror_url}\n");
-    fs::write(&path, content).map_err(|err| format!("failed to write {}: {err}", path.display()))
+    root.write_atomic("etc/pacman.d/mirrorlist", content.as_bytes(), 0o644)
 }
 
-fn write_init_script(rootfs: &Path, arch_hint: Option<&str>) -> Result<(), String> {
+fn write_init_script(root: &RootfsDir, arch_hint: Option<&str>) -> Result<(), String> {
     let populate_keyring = match arch_hint {
         Some("x86_64" | "x64") => "archlinux",
         _ => "archlinuxarm",
@@ -285,12 +247,7 @@ fi
 echo "[devshell-arch] Bootstrap complete."
 "#
     );
-    let script_path = rootfs.join("usr/local/bin/devshell-arch-init");
-    fs::write(&script_path, script)
-        .map_err(|err| format!("failed to write {}: {err}", script_path.display()))?;
-    set_unix_mode(&script_path, 0o755)
-        .map_err(|err| format!("failed to chmod {}: {err}", script_path.display()))?;
-    Ok(())
+    root.write_atomic("usr/local/bin/devshell-arch-init", script.as_bytes(), 0o755)
 }
 
 #[cfg(test)]

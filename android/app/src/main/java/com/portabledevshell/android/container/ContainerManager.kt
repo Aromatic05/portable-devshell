@@ -10,6 +10,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 @Serializable
@@ -79,44 +80,78 @@ class ContainerManager(private val context: Context) {
     suspend fun downloadAndExtractRootfs(
         url: String,
         mirror: String?,
+        expectedSha256: String? = null,
+        sha256SumsUrl: String? = null,
+        allowInsecureHttp: Boolean = false,
         onProgress: (String) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            val trimmedUrl = url.trim()
+            val isHttps = trimmedUrl.startsWith("https://", ignoreCase = true)
+            val isHttp = trimmedUrl.startsWith("http://", ignoreCase = true)
+            if (!isHttps && !(isHttp && allowInsecureHttp)) {
+                error("Refusing non-HTTPS rootfs URL without explicit confirmation: $trimmedUrl")
+            }
+
+            val resolvedExpectedSha256 = normalizeSha256(expectedSha256)
+                ?: sha256SumsUrl?.let { sumsUrl ->
+                    onProgress("Fetching SHA-256 manifest...")
+                    fetchExpectedSha256FromManifest(sumsUrl, trimmedUrl)
+                }
+
             val cacheArchive = File(
                 context.cacheDir,
-                if (url.endsWith(".zst")) "arch-rootfs.tar.zst" else "arch-rootfs.tar.gz",
+                if (trimmedUrl.endsWith(".zst")) "arch-rootfs.tar.zst" else "arch-rootfs.tar.gz",
             )
-            onProgress("Downloading Arch rootfs from $url...")
-            val request = Request.Builder().url(url).build()
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    error("Download failed with HTTP ${response.code}")
-                }
-                val body = response.body ?: error("Empty download response")
-                val total = body.contentLength()
-                body.byteStream().use { input ->
-                    cacheArchive.outputStream().use { output ->
-                        val buf = ByteArray(64 * 1024)
-                        var copied = 0L
-                        var lastPct = -1
-                        while (true) {
-                            val read = input.read(buf)
-                            if (read <= 0) break
-                            output.write(buf, 0, read)
-                            copied += read
-                            if (total > 0) {
-                                val pct = ((copied * 100) / total).toInt()
-                                if (pct != lastPct && pct % 5 == 0) {
-                                    lastPct = pct
-                                    onProgress("Downloading Arch rootfs... $pct% (${copied / (1024 * 1024)} MiB)")
+            try {
+                onProgress("Downloading Arch rootfs from $trimmedUrl...")
+                val digest = MessageDigest.getInstance("SHA-256")
+                val request = Request.Builder().url(trimmedUrl).build()
+                http.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        error("Download failed with HTTP ${response.code}")
+                    }
+                    val body = response.body ?: error("Empty download response")
+                    val total = body.contentLength()
+                    body.byteStream().use { input ->
+                        cacheArchive.outputStream().use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            var copied = 0L
+                            var lastPct = -1
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                output.write(buf, 0, read)
+                                digest.update(buf, 0, read)
+                                copied += read
+                                if (total > 0) {
+                                    val pct = ((copied * 100) / total).toInt()
+                                    if (pct != lastPct && pct % 5 == 0) {
+                                        lastPct = pct
+                                        onProgress("Downloading Arch rootfs... $pct% (${copied / (1024 * 1024)} MiB)")
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                if (resolvedExpectedSha256 != null && actualSha256 != resolvedExpectedSha256) {
+                    error(
+                        "Rootfs SHA-256 mismatch: expected $resolvedExpectedSha256, got $actualSha256",
+                    )
+                }
+                onProgress(
+                    if (resolvedExpectedSha256 != null) {
+                        "SHA-256 verified (${actualSha256.take(12)}...). Extracting..."
+                    } else {
+                        "Downloaded (SHA-256 ${actualSha256.take(12)}...). Extracting..."
+                    },
+                )
+                extractRootfsArchive(cacheArchive, mirror, onProgress).getOrThrow()
+            } finally {
+                cacheArchive.delete()
             }
-            extractRootfsArchive(cacheArchive, mirror, onProgress).getOrThrow()
-            cacheArchive.delete()
             Unit
         }
     }
@@ -124,21 +159,76 @@ class ContainerManager(private val context: Context) {
     suspend fun importLocalRootfs(
         uri: Uri,
         mirror: String?,
+        expectedSha256: String? = null,
         onProgress: (String) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            val normalizedExpected = normalizeSha256(expectedSha256)
             val name = uri.lastPathSegment.orEmpty()
             val cacheArchive = File(
                 context.cacheDir,
                 if (name.endsWith(".zst")) "imported-rootfs.tar.zst" else "imported-rootfs.tar.gz",
             )
-            onProgress("Copying local tarball...")
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                cacheArchive.outputStream().use { output -> input.copyTo(output) }
-            } ?: error("Unable to open selected tarball")
-            extractRootfsArchive(cacheArchive, mirror, onProgress).getOrThrow()
-            cacheArchive.delete()
+            try {
+                onProgress("Copying local tarball...")
+                val digest = MessageDigest.getInstance("SHA-256")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    cacheArchive.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            digest.update(buf, 0, read)
+                        }
+                    }
+                } ?: error("Unable to open selected tarball")
+                val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                if (normalizedExpected != null && actualSha256 != normalizedExpected) {
+                    error(
+                        "Imported rootfs SHA-256 mismatch: expected $normalizedExpected, got $actualSha256",
+                    )
+                }
+                extractRootfsArchive(cacheArchive, mirror, onProgress).getOrThrow()
+            } finally {
+                cacheArchive.delete()
+            }
             Unit
+        }
+    }
+
+    private fun normalizeSha256(raw: String?): String? {
+        val cleaned = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        if (!Regex("^[0-9a-f]{64}$").matches(cleaned)) {
+            error("Invalid SHA-256 digest format (expected 64 hex characters).")
+        }
+        return cleaned
+    }
+
+    private fun fetchExpectedSha256FromManifest(sumsUrl: String, archiveUrl: String): String {
+        if (!sumsUrl.startsWith("https://", ignoreCase = true)) {
+            error("Refusing non-HTTPS SHA-256 manifest URL: $sumsUrl")
+        }
+        val targetName = archiveUrl.substringAfterLast('/').substringBefore('?')
+        val req = Request.Builder().url(sumsUrl).build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                error("Failed to fetch SHA-256 manifest (HTTP ${resp.code})")
+            }
+            val body = resp.body?.string().orEmpty()
+            for (line in body.lineSequence()) {
+                val trimmed = line.trim()
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+                val parts = trimmed.split(Regex("\\s+"), limit = 2)
+                if (parts.size == 2) {
+                    val hash = parts[0].lowercase()
+                    val filename = parts[1].removePrefix("*").substringAfterLast('/')
+                    if (filename == targetName && Regex("^[0-9a-f]{64}$").matches(hash)) {
+                        return hash
+                    }
+                }
+            }
+            error("SHA-256 entry for $targetName not found in $sumsUrl")
         }
     }
 
@@ -172,7 +262,7 @@ class ContainerManager(private val context: Context) {
 
     suspend fun startContainer(
         bindStorage: Boolean = true,
-        optimizeAndroid: Boolean = true,
+        optimizeAndroid: Boolean = false,
         mirror: String? = null,
     ): Result<ContainerStatusInfo> = withContext(Dispatchers.IO) {
         runCatching {
@@ -233,18 +323,23 @@ class ContainerManager(private val context: Context) {
         res.isSuccess to combined
     }
 
-    suspend fun enrollWorker(controllerUrl: String, deviceCode: String): Pair<Boolean, String> {
-        return execInContainer(
-            listOf(
-                "/usr/local/bin/devshell-worker",
-                "enroll",
-                "--controller",
-                controllerUrl.trim(),
-                "--device-code",
-                deviceCode.trim(),
-                "--replace-running",
-            ),
+    suspend fun enrollWorker(
+        controllerUrl: String,
+        deviceCode: String,
+        replaceRunning: Boolean = false,
+    ): Pair<Boolean, String> {
+        val args = mutableListOf(
+            "/usr/local/bin/devshell-worker",
+            "enroll",
+            "--controller",
+            controllerUrl.trim(),
+            "--device-code",
+            deviceCode.trim(),
         )
+        if (replaceRunning) {
+            args += "--replace-running"
+        }
+        return execInContainer(args)
     }
 
     suspend fun startWorker(instance: String): Pair<Boolean, String> {
@@ -328,17 +423,22 @@ class ContainerManager(private val context: Context) {
         }
     }
 
-    suspend fun enrollNativeAndroidWorker(controllerUrl: String, deviceCode: String): Pair<Boolean, String> {
-        return runNativeAndroidWorkerCommand(
-            listOf(
-                "enroll",
-                "--controller",
-                controllerUrl.trim(),
-                "--device-code",
-                deviceCode.trim(),
-                "--replace-running",
-            ),
+    suspend fun enrollNativeAndroidWorker(
+        controllerUrl: String,
+        deviceCode: String,
+        replaceRunning: Boolean = false,
+    ): Pair<Boolean, String> {
+        val args = mutableListOf(
+            "enroll",
+            "--controller",
+            controllerUrl.trim(),
+            "--device-code",
+            deviceCode.trim(),
         )
+        if (replaceRunning) {
+            args += "--replace-running"
+        }
+        return runNativeAndroidWorkerCommand(args)
     }
 
     suspend fun startNativeAndroidWorker(instance: String): Pair<Boolean, String> {

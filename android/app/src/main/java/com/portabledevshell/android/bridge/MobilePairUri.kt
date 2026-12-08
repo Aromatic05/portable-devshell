@@ -91,6 +91,49 @@ object MobilePairUri {
         return "$scheme://$host$port$cleanPath"
     }
 
+    /**
+     * Returns true for HTTPS URLs, or for plaintext HTTP URLs strictly targeting
+     * loopback, RFC1918 private LAN, link-local, CGNAT/Tailscale, or `.local` hosts.
+     * Public plaintext HTTP endpoints are rejected for credential exchange.
+     */
+    fun isTransportAllowed(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        return when (uri.scheme?.lowercase()) {
+            "https" -> !uri.host.isNullOrBlank()
+            "http" -> isLanOrLoopbackHost(uri.host)
+            else -> false
+        }
+    }
+
+    fun isPlainHttp(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        return uri.scheme?.lowercase() == "http"
+    }
+
+    fun isLanOrLoopbackHost(rawHost: String?): Boolean {
+        val host = rawHost?.trim()?.lowercase()?.removePrefix("[")?.removeSuffix("]")
+            ?.takeIf { it.isNotEmpty() } ?: return false
+        if (host == "localhost" || host == "::1" || host.endsWith(".local")) return true
+        if (host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) return true
+        val parts = host.split('.')
+        if (parts.size == 4) {
+            val octets = parts.map { it.toIntOrNull() }
+            if (octets.all { it != null && it in 0..255 }) {
+                val a = octets[0]!!
+                val b = octets[1]!!
+                return a == 127 ||
+                    a == 10 ||
+                    (a == 192 && b == 168) ||
+                    (a == 172 && b in 16..31) ||
+                    (a == 169 && b == 254) ||
+                    (a == 100 && b in 64..127)
+            }
+        }
+        return false
+    }
+
     private fun parseQuery(rawQuery: String): Map<String, String> {
         if (rawQuery.isEmpty()) return emptyMap()
         val result = LinkedHashMap<String, String>()

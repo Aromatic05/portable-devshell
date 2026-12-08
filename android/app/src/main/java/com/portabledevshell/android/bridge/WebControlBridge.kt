@@ -131,6 +131,12 @@ class WebControlBridge(
         currentPageOrigin = MobilePairUri.extractOrigin(url)
     }
 
+    fun isAllowedOrigin(url: String?): Boolean {
+        val expected = boundOrigin ?: return false
+        val actual = MobilePairUri.extractOrigin(url) ?: return false
+        return expected == actual
+    }
+
     fun registerTerminal(tabId: String, callbacks: BridgeTerminalCallbacks) {
         terminalCallbacks[tabId] = callbacks
     }
@@ -212,6 +218,9 @@ class WebControlBridge(
      */
     suspend fun redeemMobilePairCode(webUrl: String, code: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!MobilePairUri.isTransportAllowed(webUrl)) {
+                error("Refusing to exchange pairing code over public plaintext HTTP. Use HTTPS or a private LAN address.")
+            }
             val endpoint = webUrl.trimEnd('/') + "/mobile-pair/redeem"
             val payload = """{"code":${json.encodeToString(code.trim())}}"""
             val req = Request.Builder()
@@ -241,6 +250,9 @@ class WebControlBridge(
      */
     suspend fun syncBearerSessionCookie(webUrl: String, bearerToken: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!MobilePairUri.isTransportAllowed(webUrl)) {
+                error("Refusing to send Bearer token over public plaintext HTTP. Use HTTPS or a private LAN address.")
+            }
             val endpoint = webUrl.trimEnd('/') + "/session"
             val req = Request.Builder()
                 .url(endpoint)
@@ -282,7 +294,11 @@ class WebControlBridge(
 
     private fun evalJs(script: String) {
         mainHandler.post {
-            webView?.evaluateJavascript(script, null)
+            val wv = webView ?: return@post
+            val expected = boundOrigin ?: return@post
+            val liveOrigin = MobilePairUri.extractOrigin(wv.url)
+            if (liveOrigin != expected) return@post
+            wv.evaluateJavascript(script, null)
         }
     }
 
