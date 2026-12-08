@@ -106,11 +106,18 @@ fun ArchScreen(viewModel: AppViewModel) {
     var enrollCode by remember { mutableStateOf("") }
 
     var showResetConfirm by remember { mutableStateOf(false) }
+    var pendingOverwriteAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingOverwriteLabel by remember { mutableStateOf("") }
     var selectedPackages by remember { mutableStateOf(setOf("git", "openssh", "ripgrep", "vim", "tmux")) }
 
     val pickTarball = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            viewModel.importLocalRootfs(uri, activePreset.mirror)
+            if (state.rootfsInstalled) {
+                pendingOverwriteLabel = "Import selected local tarball and replace the existing Arch rootfs?"
+                pendingOverwriteAction = { viewModel.importLocalRootfs(uri, activePreset.mirror) }
+            } else {
+                viewModel.importLocalRootfs(uri, activePreset.mirror)
+            }
         }
     }
 
@@ -504,11 +511,19 @@ fun ArchScreen(viewModel: AppViewModel) {
                     ) {
                         Button(
                             onClick = {
-                                viewModel.downloadRootfs(
-                                    url = activePreset.url,
-                                    mirror = activePreset.mirror,
-                                    sha256SumsUrl = activePreset.sha256SumsUrl,
-                                )
+                                val run = {
+                                    viewModel.downloadRootfs(
+                                        url = activePreset.url,
+                                        mirror = activePreset.mirror,
+                                        sha256SumsUrl = activePreset.sha256SumsUrl,
+                                    )
+                                }
+                                if (state.rootfsInstalled) {
+                                    pendingOverwriteLabel = "Download ${activePreset.title} and replace the existing Arch rootfs?"
+                                    pendingOverwriteAction = run
+                                } else {
+                                    run()
+                                }
                             },
                             enabled = rootReady && state.busyMessage == null,
                             shape = RoundedCornerShape(14.dp),
@@ -715,6 +730,28 @@ fun ArchScreen(viewModel: AppViewModel) {
         )
     }
 
+    val overwriteAction = pendingOverwriteAction
+    if (overwriteAction != null) {
+        AlertDialog(
+            onDismissRequest = { pendingOverwriteAction = null },
+            title = { Text("Replace Existing Rootfs?") },
+            text = { Text(pendingOverwriteLabel) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingOverwriteAction = null
+                        overwriteAction()
+                    },
+                ) {
+                    Text("Replace", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingOverwriteAction = null }) { Text("Cancel") }
+            },
+        )
+    }
+
     // Power-user BottomSheet for custom tarball URL / mirror
     if (showCustomRootfsSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -789,14 +826,22 @@ fun ArchScreen(viewModel: AppViewModel) {
                 Button(
                     onClick = {
                         showCustomRootfsSheet = false
-                        viewModel.downloadRootfs(
-                            url = customUrl,
-                            mirror = customMirror,
-                            expectedSha256 = customSha256.takeIf { it.isNotBlank() },
-                            allowInsecureHttp = allowInsecureCustomHttp,
-                        )
+                        val run = {
+                            viewModel.downloadRootfs(
+                                url = customUrl,
+                                mirror = customMirror,
+                                expectedSha256 = customSha256.takeIf { it.isNotBlank() },
+                                allowInsecureHttp = allowInsecureCustomHttp,
+                            )
+                        }
+                        if (state.rootfsInstalled) {
+                            pendingOverwriteLabel = "Download custom rootfs from $customUrl and replace the existing Arch rootfs?"
+                            pendingOverwriteAction = run
+                        } else {
+                            run()
+                        }
                     },
-                    enabled = rootReady && customUrl.isNotBlank() && (!isPlainHttp || allowInsecureCustomHttp),
+                    enabled = rootReady && state.busyMessage == null && customUrl.isNotBlank() && (!isPlainHttp || allowInsecureCustomHttp),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {

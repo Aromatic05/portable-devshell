@@ -129,30 +129,49 @@ pub fn extract_rootfs(archive_path: &Path, dest: &Path) -> Result<(), String> {
         return Err(err);
     }
 
-    if dest.exists() {
-        fs::remove_dir_all(dest)
-            .map_err(|err| format!("failed to clear previous rootfs {}: {err}", dest.display()))?;
-    }
-
     // Arch x86_64 official bootstrap tarballs nest files inside `root.x86_64/`.
     let nested_x64 = staging.join("root.x86_64");
-    if nested_x64.is_dir() {
-        fs::rename(&nested_x64, dest).map_err(|err| {
-            format!(
-                "failed to move {} -> {}: {err}",
-                nested_x64.display(),
-                dest.display()
-            )
-        })?;
-        let _ = fs::remove_dir_all(&staging);
+    let new_root = if nested_x64.is_dir() {
+        nested_x64.clone()
     } else {
-        fs::rename(&staging, dest).map_err(|err| {
+        staging.clone()
+    };
+
+    // Transactional swap: move existing dest to a sibling backup first so a rename
+    // failure never leaves the user without their previous rootfs.
+    let backup = parent.join(format!(".backup-rootfs-{}", std::process::id()));
+    if backup.exists() {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    let had_existing = dest.exists();
+    if had_existing {
+        fs::rename(dest, &backup).map_err(|err| {
+            let _ = fs::remove_dir_all(&staging);
             format!(
-                "failed to move {} -> {}: {err}",
-                staging.display(),
-                dest.display()
+                "failed to stage previous rootfs backup {} -> {}: {err}",
+                dest.display(),
+                backup.display()
             )
         })?;
+    }
+
+    if let Err(err) = fs::rename(&new_root, dest) {
+        if had_existing {
+            let _ = fs::rename(&backup, dest);
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!(
+            "failed to activate new rootfs {} -> {}: {err}",
+            new_root.display(),
+            dest.display()
+        ));
+    }
+
+    if had_existing {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    if staging.exists() {
+        let _ = fs::remove_dir_all(&staging);
     }
 
     Ok(())

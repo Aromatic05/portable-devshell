@@ -31,6 +31,7 @@ import com.portabledevshell.android.ui.theme.TerminalPalettes
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -137,6 +138,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     private var measuredTerminalRows: Int = 26
+
+    private val archOpBusy = AtomicBoolean(false)
+
+    private fun launchExclusiveArchOp(
+        initialBusyMessage: String,
+        block: suspend () -> Unit,
+    ) {
+        if (!archOpBusy.compareAndSet(false, true)) {
+            _archState.value = _archState.value.copy(
+                lastOutput = "Another rootfs/container operation is already in progress.",
+            )
+            return
+        }
+        viewModelScope.launch {
+            try {
+                _archState.value = _archState.value.copy(busyMessage = initialBusyMessage)
+                block()
+            } finally {
+                archOpBusy.set(false)
+                if (_archState.value.busyMessage != null) {
+                    _archState.value = _archState.value.copy(busyMessage = null)
+                }
+            }
+        }
+    }
 
     var onTerminalInvalidate: (() -> Unit)? = null
 
@@ -594,8 +620,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetArchRootfs() {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Stopping container and removing rootfs...")
+        launchExclusiveArchOp("Stopping container and removing rootfs...") {
             dnsMonitor.stop()
             val result = containerManager.resetRootfs()
             _archState.value = _archState.value.copy(
@@ -622,7 +647,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         mirror: String,
         sha256SumsUrl: String? = null,
     ) {
-        viewModelScope.launch {
+        launchExclusiveArchOp("Preparing Arch container...") {
             val instanceName = _archState.value.workerInstance
             if (!_archState.value.rootfsInstalled) {
                 _archState.value = _archState.value.copy(busyMessage = "Downloading Arch rootfs...")
@@ -639,7 +664,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         lastOutput = "Rootfs download failed: ${dl.exceptionOrNull()?.message}",
                     )
                     refreshArchEnvironment()
-                    return@launch
+                    return@launchExclusiveArchOp
                 }
             }
 
@@ -656,7 +681,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         lastOutput = "Container start failed: ${started.exceptionOrNull()?.message}",
                     )
                     refreshArchEnvironment()
-                    return@launch
+                    return@launchExclusiveArchOp
                 }
                 startDnsSyncLoop()
                 _archState.value = _archState.value.copy(
@@ -672,7 +697,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     lastOutput = "Arch container started (offline standalone mode). Bind Control to auto-connect Worker.",
                 )
                 refreshArchEnvironment()
-                return@launch
+                return@launchExclusiveArchOp
             }
 
             _archState.value = _archState.value.copy(busyMessage = "Creating reverse instance '$instanceName' on Control...")
@@ -683,7 +708,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     lastOutput = "Control reverse setup failed: ${provision.exceptionOrNull()?.message}",
                 )
                 refreshArchEnvironment()
-                return@launch
+                return@launchExclusiveArchOp
             }
             val code = provision.getOrThrow()
 
@@ -702,7 +727,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     lastOutput = "Worker enroll failed:\n$out",
                 )
                 refreshArchEnvironment()
-                return@launch
+                return@launchExclusiveArchOp
             }
 
             _archState.value = _archState.value.copy(busyMessage = "Starting reverse Worker '$instanceName'...")
@@ -819,8 +844,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sha256SumsUrl: String? = null,
         allowInsecureHttp: Boolean = false,
     ) {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Starting Arch rootfs download...")
+        launchExclusiveArchOp("Starting Arch rootfs download...") {
             val result = containerManager.downloadAndExtractRootfs(
                 url = url,
                 mirror = mirror,
@@ -842,8 +866,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importLocalRootfs(uri: android.net.Uri, mirror: String) {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Importing local Arch tarball...")
+        launchExclusiveArchOp("Importing local Arch tarball...") {
             val result = containerManager.importLocalRootfs(uri, mirror) { progress ->
                 _archState.value = _archState.value.copy(busyMessage = progress)
             }
@@ -859,8 +882,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startContainer(mirror: String?) {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Starting rootful Arch container...")
+        launchExclusiveArchOp("Starting rootful Arch container...") {
             val result = containerManager.startContainer(
                 bindStorage = true,
                 optimizeAndroid = false,
@@ -892,8 +914,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopContainer() {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Stopping container...")
+        launchExclusiveArchOp("Stopping container...") {
             dnsMonitor.stop()
             val result = containerManager.stopContainer()
             _archState.value = _archState.value.copy(
