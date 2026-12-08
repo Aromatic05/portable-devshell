@@ -184,14 +184,12 @@ pub fn status_if_installed(instance: &InstanceName) -> Option<ServiceStatus> {
 pub fn refresh_after_update(instance: &InstanceName, installed_binary: &Path) {
     #[cfg(target_os = "windows")]
     {
-        if is_isolated_home_without_service_dir() {
-            return;
-        }
-        if let Ok(paths) = InstancePaths::resolve(instance)
-            && windows_task::xml_path(&paths.state_dir).exists()
-        {
-            let spec = build_spec(instance, &paths, installed_binary.to_path_buf(), false);
-            let _ = windows_task::install(&SystemCommandRunner, &paths.state_dir, &spec);
+        if let Ok(paths) = InstancePaths::resolve(instance) {
+            let xml = windows_task::xml_path(&paths.state_dir);
+            if xml.exists() && definition_matches_current_home(&xml) {
+                let spec = build_spec(instance, &paths, installed_binary.to_path_buf(), false);
+                let _ = windows_task::install(&SystemCommandRunner, &paths.state_dir, &spec);
+            }
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -236,24 +234,37 @@ fn is_isolated_home_without_service_dir() -> bool {
         && std::env::var_os("DEVSHELL_WORKER_SERVICE_DIR").is_none()
 }
 
-/// When `PORTABLE_DEVSHELL_HOME` is overridden without `DEVSHELL_WORKER_SERVICE_DIR`,
-/// verify the definition file actually belongs to this home before inspecting or
-/// removing it (so isolated tests never disturb host services, while explicitly
-/// installed custom-HOME services remain visible to `status` and `retire`).
 fn definition_matches_current_home(def_path: &Path) -> bool {
-    let Some(override_home) = std::env::var_os("PORTABLE_DEVSHELL_HOME")
-        .filter(|v| !v.is_empty())
-        .map(|v| v.to_string_lossy().into_owned())
-    else {
-        return true;
-    };
     if std::env::var_os("DEVSHELL_WORKER_SERVICE_DIR").is_some() {
         return true;
     }
     let Ok(content) = fs::read_to_string(def_path) else {
         return false;
     };
-    content.contains(&override_home) || content.contains(&xml_escape(&override_home))
+    let override_home = std::env::var_os("PORTABLE_DEVSHELL_HOME")
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string_lossy().into_owned());
+    content_matches_home(&content, override_home.as_deref())
+}
+
+fn content_matches_home(content: &str, override_home: Option<&str>) -> bool {
+    match override_home {
+        None => {
+            // Default-home operations must not match a service registered for a custom HOME.
+            !content.contains("PORTABLE_DEVSHELL_HOME")
+                && !content.contains(" --home ")
+                && !content.contains("<string>--home</string>")
+        }
+        Some(home) => {
+            let systemd_escaped = home
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('%', "%%");
+            content.contains(home)
+                || content.contains(&xml_escape(home))
+                || content.contains(&systemd_escaped)
+        }
+    }
 }
 
 fn current_manager_name() -> &'static str {
@@ -540,7 +551,10 @@ mod tests {
     use std::cell::RefCell;
     use std::path::PathBuf;
 
-    use super::{CommandOutput, CommandRunner, ServiceInstallSpec, launchd, systemd, windows_task};
+    use super::{
+        CommandOutput, CommandRunner, ServiceInstallSpec, content_matches_home, launchd, systemd,
+        windows_task,
+    };
 
     type MockHandler = Box<dyn Fn(&str, &[&str]) -> Result<CommandOutput, String>>;
 
@@ -768,5 +782,21 @@ mod tests {
         let removed = windows_task::uninstall(&runner, dir.path(), "mac-studio").unwrap();
         assert!(!removed.installed);
         assert!(!windows_task::xml_path(dir.path()).exists());
+    }
+
+    #[test]
+    fn definition_home_matching_isolates_default_and_custom_homes() {
+        let dir = crate::testing::temp_dir();
+        let mut custom_spec = sample_spec(dir.path());
+        custom_spec.devshell_home_override = Some(PathBuf::from("/tmp/devshell%custom"));
+        let custom_unit = systemd::render_unit_file(&custom_spec);
+        assert!(content_matches_home(&custom_unit, Some("/tmp/devshell%custom")));
+        assert!(!content_matches_home(&custom_unit, None));
+        assert!(!content_matches_home(&custom_unit, Some("/tmp/other")));
+
+        let default_spec = sample_spec(dir.path());
+        let default_unit = systemd::render_unit_file(&default_spec);
+        assert!(content_matches_home(&default_unit, None));
+        assert!(!content_matches_home(&default_unit, Some("/tmp/devshell%custom")));
     }
 }
