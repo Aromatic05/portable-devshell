@@ -222,13 +222,12 @@ fn unpack_tar<R: Read>(reader: R, staging: &Path) -> Result<(), String> {
                 .into_owned();
             let clean_rel = sanitize_tar_rel_path(&rel_path)?;
 
-            if entry_type.is_hard_link() {
-                if let Some(link_target) = entry
+            if entry_type.is_hard_link()
+                && let Some(link_target) = entry
                     .link_name()
                     .map_err(|err| format!("invalid tar hardlink target: {err}"))?
-                {
-                    let _ = sanitize_tar_rel_path(&link_target)?;
-                }
+            {
+                let _ = sanitize_tar_rel_path(&link_target)?;
             }
 
             if entry_type.is_dir() {

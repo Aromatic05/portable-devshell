@@ -77,7 +77,6 @@ mod linux_impl {
     use std::io::{Read, Write};
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -719,23 +718,8 @@ fn install_worker_into_rootfs(worker_src: &Path, rootfs: &Path) -> Result<(), St
             worker_src.display()
         ));
     }
-    let bin_dir = rootfs.join("usr/local/bin");
-    fs::create_dir_all(&bin_dir)
-        .map_err(|err| format!("failed to create {}: {err}", bin_dir.display()))?;
-    let dst = bin_dir.join("devshell-worker");
-    let tmp = bin_dir.join(format!(".devshell-worker.tmp.{}", std::process::id()));
-    fs::copy(worker_src, &tmp).map_err(|err| {
-        format!(
-            "failed to copy worker {} -> {}: {err}",
-            worker_src.display(),
-            tmp.display()
-        )
-    })?;
-    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755))
-        .map_err(|err| format!("failed to chmod {}: {err}", tmp.display()))?;
-    fs::rename(&tmp, &dst)
-        .map_err(|err| format!("failed to activate {}: {err}", dst.display()))?;
-    Ok(())
+    let root = crate::rootfs_fs::RootfsDir::open(rootfs)?;
+    root.copy_file_atomic(worker_src, "usr/local/bin/devshell-worker", 0o755)
 }
 
 fn best_effort_android_optimizations() {
