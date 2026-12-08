@@ -1,0 +1,131 @@
+package com.portabledevshell.android.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import com.portabledevshell.android.MainActivity
+import com.portabledevshell.android.container.ContainerManager
+import com.portabledevshell.android.container.DnsMonitor
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+class DevShellForegroundService : Service() {
+    companion object {
+        private const val CHANNEL_ID = "devshell_runtime"
+        private const val NOTIFICATION_ID = 1001
+        const val ACTION_START = "com.portabledevshell.android.action.START"
+        const val ACTION_STOP = "com.portabledevshell.android.action.STOP"
+        const val EXTRA_CONTAINER_RUNNING = "container_running"
+        const val EXTRA_STATUS_TEXT = "status_text"
+
+        fun start(
+            context: Context,
+            containerRunning: Boolean = false,
+            statusText: String = if (containerRunning) {
+                "Arch container & DNS monitor active"
+            } else {
+                "Portable DevShell session active"
+            },
+        ) {
+            val intent = Intent(context, DevShellForegroundService::class.java).apply {
+                action = ACTION_START
+                putExtra(EXTRA_CONTAINER_RUNNING, containerRunning)
+                putExtra(EXTRA_STATUS_TEXT, statusText)
+            }
+            runCatching { context.startForegroundService(intent) }
+        }
+
+        fun stop(context: Context) {
+            runCatching { context.stopService(Intent(context, DevShellForegroundService::class.java)) }
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var containerManager: ContainerManager
+    private lateinit var dnsMonitor: DnsMonitor
+
+    override fun onCreate() {
+        super.onCreate()
+        containerManager = ContainerManager(this)
+        dnsMonitor = DnsMonitor(this, containerManager)
+        ensureChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            dnsMonitor.stop()
+            scope.launch {
+                if (containerManager.hasRoot()) {
+                    containerManager.stopContainer()
+                }
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        }
+
+        val containerRunning = intent?.getBooleanExtra(EXTRA_CONTAINER_RUNNING, false) == true
+        val statusText = intent?.getStringExtra(EXTRA_STATUS_TEXT)
+            ?.takeIf { it.isNotBlank() }
+            ?: if (containerRunning) "Arch container & DNS monitor active" else "Portable DevShell session active"
+        startForeground(NOTIFICATION_ID, buildNotification(statusText))
+        if (containerRunning) {
+            dnsMonitor.start()
+        } else {
+            dnsMonitor.stop()
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        dnsMonitor.close()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun ensureChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Portable DevShell Runtime",
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = "Keeps the Arch Linux container, DNS sync, and Worker alive"
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, DevShellForegroundService::class.java).apply { action = ACTION_STOP },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_manage)
+            .setContentTitle("Portable DevShell")
+            .setContentText(text)
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
+            .build()
+    }
+}

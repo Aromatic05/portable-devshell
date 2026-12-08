@@ -1,0 +1,933 @@
+package com.portabledevshell.android.ui
+
+import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.portabledevshell.android.BuildConfig
+import com.portabledevshell.android.bridge.AndroidDeviceInfoSnapshot
+import com.portabledevshell.android.bridge.MobilePairUri
+import com.portabledevshell.android.bridge.ParsedMobilePair
+import com.portabledevshell.android.bridge.RemoteInstanceSummary
+import com.portabledevshell.android.bridge.WebConnectionStatus
+import com.portabledevshell.android.bridge.WebControlBridge
+import com.portabledevshell.android.container.ArchRootfsSources
+import com.portabledevshell.android.container.ContainerManager
+import com.portabledevshell.android.container.ContainerStatusInfo
+import com.portabledevshell.android.container.DnsMonitor
+import com.portabledevshell.android.security.CredentialStore
+import com.portabledevshell.android.service.DevShellForegroundService
+import com.portabledevshell.android.terminal.ManagedTerminalTab
+import com.portabledevshell.android.terminal.TerminalSessionFactory
+import com.portabledevshell.android.terminal.TerminalTabKind
+import com.portabledevshell.android.terminal.TerminalTabStatus
+import com.portabledevshell.android.ui.theme.AppThemeStyle
+import com.portabledevshell.android.ui.theme.TerminalColorPalette
+import com.portabledevshell.android.ui.theme.TerminalPalettes
+import com.termux.terminal.TerminalSession
+import com.termux.terminal.TerminalSessionClient
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+data class ArchUiState(
+    val hasRoot: Boolean? = null,
+    val rootfsInstalled: Boolean = false,
+    val containerStatus: ContainerStatusInfo = ContainerStatusInfo(),
+    val busyMessage: String? = null,
+    val lastOutput: String = "",
+    val workerInstance: String = "android-arch",
+    val workerRunning: Boolean = false,
+    val workerPid: Long? = null,
+    val workerEnrolled: Boolean = false,
+    val nativeWorkerInstance: String = "android-shell",
+    val nativeWorkerRunning: Boolean = false,
+    val nativeWorkerPid: Long? = null,
+    val nativeWorkerEnrolled: Boolean = false,
+)
+
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+    private val prefs = application.getSharedPreferences("devshell_android_prefs", Context.MODE_PRIVATE)
+    private val credentialStore = CredentialStore(application)
+    val containerManager = ContainerManager(application)
+    private val dnsMonitor = DnsMonitor(application, containerManager)
+
+    private val _selectedDestination = MutableStateFlow(1)
+    val selectedDestination: StateFlow<Int> = _selectedDestination.asStateFlow()
+
+    private val _themeStyle = MutableStateFlow(
+        AppThemeStyle.entries.find { it.name == prefs.getString("theme_style", null) }
+            ?: AppThemeStyle.TOKYO,
+    )
+    val themeStyle: StateFlow<AppThemeStyle> = _themeStyle.asStateFlow()
+
+    private val _terminalPalette = MutableStateFlow(
+        TerminalPalettes.all.find { it.id == prefs.getString("terminal_palette", null) }
+            ?: TerminalPalettes.TokyoNight,
+    )
+    val terminalPalette: StateFlow<TerminalColorPalette> = _terminalPalette.asStateFlow()
+
+    private val _archState = MutableStateFlow(
+        ArchUiState(workerInstance = prefs.getString("worker_instance", "android-arch") ?: "android-arch"),
+    )
+    val archState: StateFlow<ArchUiState> = _archState.asStateFlow()
+
+    private val _tabs = MutableStateFlow<List<ManagedTerminalTab>>(emptyList())
+    val tabs: StateFlow<List<ManagedTerminalTab>> = _tabs.asStateFlow()
+
+    private val _activeTabId = MutableStateFlow<String?>(null)
+    val activeTabId: StateFlow<String?> = _activeTabId.asStateFlow()
+
+    private val _terminalFontSize = MutableStateFlow(prefs.getInt("terminal_font_size", 32))
+    val terminalFontSize: StateFlow<Int> = _terminalFontSize.asStateFlow()
+
+    private val _savedControlUrl = MutableStateFlow(
+        MobilePairUri.normalizeControlWebUrl(credentialStore.readControlUrl()).orEmpty(),
+    )
+    val savedControlUrl: StateFlow<String> = _savedControlUrl.asStateFlow()
+
+    private val _savedControlToken = MutableStateFlow(credentialStore.readControlToken())
+    val savedControlToken: StateFlow<String> = _savedControlToken.asStateFlow()
+
+    private val _controlError = MutableStateFlow<String?>(null)
+    val controlError: StateFlow<String?> = _controlError.asStateFlow()
+
+    private val _pairingBusy = MutableStateFlow(false)
+    val pairingBusy: StateFlow<Boolean> = _pairingBusy.asStateFlow()
+
+    private val _showQrScanner = MutableStateFlow(false)
+    val showQrScanner: StateFlow<Boolean> = _showQrScanner.asStateFlow()
+
+    private val _pendingPairConfirmation = MutableStateFlow<ParsedMobilePair?>(null)
+    val pendingPairConfirmation: StateFlow<ParsedMobilePair?> = _pendingPairConfirmation.asStateFlow()
+
+    // Incremented to trigger a clean reload of the persistent WebView after pairing/redeem.
+    private val _webReloadNonce = MutableStateFlow(0L)
+    val webReloadNonce: StateFlow<Long> = _webReloadNonce.asStateFlow()
+
+    val currentDns: StateFlow<List<String>> = dnsMonitor.currentDns
+
+    @Volatile
+    private var measuredTerminalCols: Int = 52
+
+    @Volatile
+    private var measuredTerminalRows: Int = 26
+
+    var onTerminalInvalidate: (() -> Unit)? = null
+
+    val webBridge = WebControlBridge(
+        deviceInfoProvider = {
+            val arch = _archState.value
+            val activeInstance = if (arch.hasRoot == true) arch.workerInstance else arch.nativeWorkerInstance
+            val activeRunning = if (arch.hasRoot == true) arch.workerRunning else arch.nativeWorkerRunning
+            val online = remoteInstances.value.any { it.name == activeInstance && it.ready }
+            AndroidDeviceInfoSnapshot(
+                appVersion = BuildConfig.VERSION_NAME,
+                arch = ArchRootfsSources.deviceArch(),
+                boundUrl = _savedControlUrl.value,
+                containerRunning = arch.containerStatus.running,
+                hasRoot = arch.hasRoot == true,
+                workerInstance = activeInstance,
+                workerOnline = online,
+                workerRunning = activeRunning,
+            )
+        },
+        onOpenNativeTerminalRequest = { instance, workspace, terminalId ->
+            openRemoteTerminal(
+                instance = instance,
+                workspace = workspace,
+                terminalId = terminalId,
+            )
+        },
+        onRequestUnbind = {
+            unbindControl(clearCookies = true)
+        },
+        onRequestRescan = {
+            _selectedDestination.value = 1
+            _showQrScanner.value = true
+        },
+        onOpenLocalArch = {
+            _selectedDestination.value = 2
+        },
+    )
+
+    val connectionStatus: StateFlow<WebConnectionStatus> = webBridge.connectionStatus
+    val remoteInstances: StateFlow<List<RemoteInstanceSummary>> = webBridge.instances
+
+    val terminalSessionClient = object : TerminalSessionClient {
+        override fun onTextChanged(changedSession: TerminalSession) {
+            onTerminalInvalidate?.invoke()
+        }
+
+        override fun onTitleChanged(changedSession: TerminalSession) {
+            onTerminalInvalidate?.invoke()
+        }
+
+        override fun onSessionFinished(finishedSession: TerminalSession) {
+            onTerminalInvalidate?.invoke()
+        }
+
+        override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {
+            if (text.isNullOrEmpty()) return
+            val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("Portable DevShell Terminal", text))
+        }
+
+        override fun onPasteTextFromClipboard(session: TerminalSession?) {
+            val target = session ?: return
+            val cm = getApplication<Application>().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val text = cm.primaryClip?.getItemAt(0)?.coerceToText(getApplication())?.toString()
+            if (!text.isNullOrEmpty()) {
+                target.write(text)
+            }
+        }
+
+        override fun onBell(session: TerminalSession) = Unit
+        override fun onColorsChanged(session: TerminalSession) {
+            onTerminalInvalidate?.invoke()
+        }
+
+        override fun onTerminalCursorStateChange(state: Boolean) {
+            onTerminalInvalidate?.invoke()
+        }
+
+        override fun getTerminalCursorStyle(): Int = 0
+        override fun logError(tag: String?, message: String?) {
+            Log.e(tag ?: "DevShellTerm", message ?: "")
+        }
+
+        override fun logWarn(tag: String?, message: String?) {
+            Log.w(tag ?: "DevShellTerm", message ?: "")
+        }
+
+        override fun logInfo(tag: String?, message: String?) {
+            Log.i(tag ?: "DevShellTerm", message ?: "")
+        }
+
+        override fun logDebug(tag: String?, message: String?) = Unit
+        override fun logVerbose(tag: String?, message: String?) = Unit
+        override fun logStackTraceWithMessage(tag: String?, message: String?, e: Exception?) {
+            Log.e(tag ?: "DevShellTerm", message ?: "", e)
+        }
+
+        override fun logStackTrace(tag: String?, e: Exception?) {
+            Log.e(tag ?: "DevShellTerm", "error", e)
+        }
+    }
+
+    init {
+        refreshArchEnvironment()
+        val initialUrl = _savedControlUrl.value
+        if (initialUrl.isNotEmpty()) {
+            webBridge.setBoundWebUrl(initialUrl)
+            // Start on Control (Web core) when bound; sync bearer token cookie if stored.
+            val savedToken = _savedControlToken.value
+            if (savedToken.isNotEmpty()) {
+                viewModelScope.launch {
+                    webBridge.syncBearerSessionCookie(initialUrl, savedToken)
+                    _webReloadNonce.value += 1
+                }
+            }
+        }
+    }
+
+    fun selectDestination(index: Int) {
+        _selectedDestination.value = index
+    }
+
+    fun openQrScanner() {
+        _controlError.value = null
+        _showQrScanner.value = true
+    }
+
+    fun closeQrScanner() {
+        _showQrScanner.value = false
+    }
+
+    fun updateMeasuredTerminalSize(cols: Int, rows: Int) {
+        if (cols >= 20 && rows >= 8) {
+            measuredTerminalCols = cols
+            measuredTerminalRows = rows
+        }
+    }
+
+    fun cycleThemeStyle() {
+        val list = AppThemeStyle.entries
+        val next = list[(list.indexOf(_themeStyle.value) + 1) % list.size]
+        _themeStyle.value = next
+        prefs.edit().putString("theme_style", next.name).apply()
+    }
+
+    fun cycleTerminalPalette() {
+        val list = TerminalPalettes.all
+        val next = list[(list.indexOf(_terminalPalette.value) + 1) % list.size]
+        _terminalPalette.value = next
+        prefs.edit().putString("terminal_palette", next.id).apply()
+    }
+
+    fun setFontSize(size: Int) {
+        val clamped = size.coerceIn(18, 64)
+        _terminalFontSize.value = clamped
+        prefs.edit().putInt("terminal_font_size", clamped).apply()
+    }
+
+    fun pairFromUri(raw: String, forceReplace: Boolean = false) {
+        val parsed = MobilePairUri.parse(raw)
+        if (parsed == null) {
+            _controlError.value = "Invalid pairing QR or URL. Run `devshell mobile` on your host."
+            return
+        }
+        _showQrScanner.value = false
+        _controlError.value = null
+
+        val currentUrl = _savedControlUrl.value
+        val hasRemoteTabs = _tabs.value.any { it.kind is TerminalTabKind.RemoteInstance }
+        val switchingOrigin = currentUrl.isNotBlank() &&
+            MobilePairUri.extractOrigin(currentUrl) != MobilePairUri.extractOrigin(parsed.webUrl)
+        if (!forceReplace && currentUrl.isNotBlank() && (switchingOrigin || hasRemoteTabs)) {
+            _pendingPairConfirmation.value = parsed
+            return
+        }
+        executePair(parsed)
+    }
+
+    fun confirmPendingPair() {
+        val pending = _pendingPairConfirmation.value ?: return
+        _pendingPairConfirmation.value = null
+        executePair(pending)
+    }
+
+    fun dismissPendingPair() {
+        _pendingPairConfirmation.value = null
+    }
+
+    private fun executePair(parsed: ParsedMobilePair) {
+        viewModelScope.launch {
+            _pairingBusy.value = true
+            try {
+                if (parsed.pairCode != null) {
+                    val redeemed = webBridge.redeemMobilePairCode(parsed.webUrl, parsed.pairCode)
+                    redeemed.onFailure { err ->
+                        _controlError.value = err.message ?: "Pairing code rejected."
+                        return@launch
+                    }
+                }
+                closeAllRemoteTabs()
+                // Single-use pairing code exchanged into persistent HttpOnly session cookie;
+                // no need to keep any master token on device.
+                credentialStore.saveControlUrl(parsed.webUrl)
+                credentialStore.saveControlToken("")
+                _savedControlUrl.value = parsed.webUrl
+                _savedControlToken.value = ""
+                webBridge.setBoundWebUrl(parsed.webUrl)
+                _webReloadNonce.value += 1
+                _selectedDestination.value = 1
+                updateForegroundServiceState()
+            } finally {
+                _pairingBusy.value = false
+            }
+        }
+    }
+
+    fun bindManualControl(rawUrl: String, bearerToken: String) {
+        val webUrl = MobilePairUri.normalizeControlWebUrl(rawUrl)
+        if (webUrl == null) {
+            _controlError.value = "Enter a valid http:// or https:// Control URL."
+            return
+        }
+        _controlError.value = null
+        viewModelScope.launch {
+            _pairingBusy.value = true
+            try {
+                val token = bearerToken.trim()
+                if (token.isNotEmpty()) {
+                    val synced = webBridge.syncBearerSessionCookie(webUrl, token)
+                    synced.onFailure { err ->
+                        _controlError.value = err.message ?: "Authentication failed."
+                        return@launch
+                    }
+                }
+                credentialStore.saveControlUrl(webUrl)
+                credentialStore.saveControlToken(token)
+                _savedControlUrl.value = webUrl
+                _savedControlToken.value = token
+                webBridge.setBoundWebUrl(webUrl)
+                _webReloadNonce.value += 1
+                _selectedDestination.value = 1
+            } finally {
+                _pairingBusy.value = false
+            }
+        }
+    }
+
+    fun unbindControl(clearCookies: Boolean = true) {
+        _controlError.value = null
+        _showQrScanner.value = false
+        closeAllRemoteTabs()
+        if (clearCookies) {
+            webBridge.clearWebCookies()
+        }
+        webBridge.setBoundWebUrl(null)
+        credentialStore.clearBinding()
+        _savedControlUrl.value = ""
+        _savedControlToken.value = ""
+        updateForegroundServiceState()
+    }
+
+    fun refreshControlInstances() {
+        webBridge.refreshInstances()
+    }
+
+    fun reloadWebConsole() {
+        _controlError.value = null
+        _webReloadNonce.value += 1
+    }
+
+    fun openRemoteInstanceTerminal(instance: RemoteInstanceSummary) {
+        openRemoteTerminal(
+            instance = instance.name,
+            workspace = instance.homeDirectory.ifBlank { "/" },
+            terminalId = null,
+        )
+    }
+
+    fun openRemoteTerminal(
+        instance: String,
+        workspace: String = "/",
+        terminalId: String? = null,
+    ) {
+        val tab = createManagedRemoteTab(instance, workspace, terminalId)
+        _tabs.value = _tabs.value + tab
+        _activeTabId.value = tab.id
+        _selectedDestination.value = 0
+        updateForegroundServiceState()
+    }
+
+    fun reconnectTab(tabId: String) {
+        val current = _tabs.value
+        val index = current.indexOfFirst { it.id == tabId }
+        if (index < 0) return
+        val existing = current[index]
+        val kind = existing.kind as? TerminalTabKind.RemoteInstance ?: return
+        runCatching { existing.session.finishIfRunning() }
+        runCatching { existing.onCloseResources() }
+        val replacement = createManagedRemoteTab(kind.instance, kind.workspace, terminalId = null)
+        val updated = current.toMutableList()
+        updated[index] = replacement
+        _tabs.value = updated
+        if (_activeTabId.value == tabId) {
+            _activeTabId.value = replacement.id
+        }
+        updateForegroundServiceState()
+    }
+
+    private fun createManagedRemoteTab(
+        instance: String,
+        workspace: String,
+        terminalId: String?,
+    ): ManagedTerminalTab {
+        return TerminalSessionFactory.createBridgeRemoteTab(
+            containerManager = containerManager,
+            webBridge = webBridge,
+            instance = instance,
+            workspace = workspace.ifBlank { "/" },
+            initialCols = measuredTerminalCols,
+            initialRows = measuredTerminalRows,
+            terminalId = terminalId,
+            scope = viewModelScope,
+            sessionClient = terminalSessionClient,
+            onStatusChanged = { id, status, note ->
+                _tabs.value = _tabs.value.map { tab ->
+                    if (tab.id == id) tab.copy(status = status, statusNote = note) else tab
+                }
+            },
+        )
+    }
+
+    fun clearArchOutput() {
+        _archState.value = _archState.value.copy(lastOutput = "")
+    }
+
+    fun openLocalArchTerminal(user: String = "root") {
+        val tab = TerminalSessionFactory.createLocalArchTab(
+            containerManager = containerManager,
+            sessionClient = terminalSessionClient,
+            user = user,
+        )
+        _tabs.value = _tabs.value + tab
+        _activeTabId.value = tab.id
+        _selectedDestination.value = 0
+    }
+
+    fun openLocalAndroidShell() {
+        val app = getApplication<Application>()
+        val home = app.filesDir.absolutePath
+        val libDir = app.applicationInfo.nativeLibraryDir
+        val tab = TerminalSessionFactory.createLocalAndroidShellTab(
+            homeDir = home,
+            nativeLibDir = libDir,
+            sessionClient = terminalSessionClient,
+        )
+        _tabs.value = _tabs.value + tab
+        _activeTabId.value = tab.id
+        _selectedDestination.value = 0
+    }
+
+    fun selectTab(tabId: String) {
+        _activeTabId.value = tabId
+    }
+
+    fun closeTab(tabId: String) {
+        val current = _tabs.value
+        val target = current.find { it.id == tabId } ?: return
+        runCatching { target.session.finishIfRunning() }
+        runCatching { target.onCloseResources() }
+        val remaining = current.filterNot { it.id == tabId }
+        _tabs.value = remaining
+        if (_activeTabId.value == tabId) {
+            _activeTabId.value = remaining.lastOrNull()?.id
+        }
+        updateForegroundServiceState()
+    }
+
+    private fun closeAllRemoteTabs() {
+        val current = _tabs.value
+        val (remote, local) = current.partition { it.kind is TerminalTabKind.RemoteInstance }
+        for (tab in remote) {
+            runCatching { tab.session.finishIfRunning() }
+            runCatching { tab.onCloseResources() }
+        }
+        _tabs.value = local
+        if (_activeTabId.value != null && local.none { it.id == _activeTabId.value }) {
+            _activeTabId.value = local.lastOrNull()?.id
+        }
+    }
+
+    private fun updateForegroundServiceState() {
+        val hasActiveRemote = _tabs.value.any { it.kind is TerminalTabKind.RemoteInstance }
+        val containerRunning = _archState.value.containerStatus.running
+        val workerRunning = _archState.value.workerRunning || _archState.value.nativeWorkerRunning
+        if (containerRunning || workerRunning || hasActiveRemote) {
+            val statusText = when {
+                containerRunning && workerRunning -> "Arch container & reverse Worker active"
+                containerRunning -> "Arch container & DNS monitor active"
+                workerRunning -> "Android reverse Worker active"
+                else -> "Remote terminal session active"
+            }
+            DevShellForegroundService.start(
+                context = getApplication(),
+                containerRunning = containerRunning,
+                statusText = statusText,
+            )
+        } else {
+            DevShellForegroundService.stop(getApplication())
+        }
+    }
+
+    fun refreshArchEnvironment() {
+        viewModelScope.launch {
+            val root = containerManager.hasRoot()
+            val installed = if (root) containerManager.isRootfsInstalled() else false
+            val status = if (root) containerManager.queryStatus() else ContainerStatusInfo()
+            val archWorkerInstance = _archState.value.workerInstance
+            val archEnrolled = if (root && installed) containerManager.isArchWorkerEnrolled(archWorkerInstance) else false
+            val archWorkerStatus = if (root && status.running) {
+                containerManager.queryArchWorkerStatus(archWorkerInstance)
+            } else {
+                com.portabledevshell.android.container.WorkerStatusInfo()
+            }
+
+            val nativeInstance = _archState.value.nativeWorkerInstance
+            val nativeEnrolled = containerManager.isNativeAndroidWorkerEnrolled(nativeInstance)
+            val nativeStatus = containerManager.queryNativeAndroidWorkerStatus(nativeInstance)
+
+            _archState.value = _archState.value.copy(
+                hasRoot = root,
+                rootfsInstalled = installed,
+                containerStatus = status,
+                workerEnrolled = archEnrolled || archWorkerStatus.running,
+                workerRunning = archWorkerStatus.running,
+                workerPid = archWorkerStatus.pid,
+                nativeWorkerEnrolled = nativeEnrolled || nativeStatus.running,
+                nativeWorkerRunning = nativeStatus.running,
+                nativeWorkerPid = nativeStatus.pid,
+            )
+            if (status.running) {
+                startDnsSyncLoop()
+            }
+            updateForegroundServiceState()
+        }
+    }
+
+    fun resetArchRootfs() {
+        viewModelScope.launch {
+            _archState.value = _archState.value.copy(busyMessage = "Stopping container and removing rootfs...")
+            dnsMonitor.stop()
+            val result = containerManager.resetRootfs()
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                workerRunning = false,
+                workerPid = null,
+                workerEnrolled = false,
+                lastOutput = result.fold(
+                    onSuccess = { "Arch rootfs removed cleanly. Ready for fresh install." },
+                    onFailure = { "Reset failed: ${it.message}" },
+                ),
+            )
+            refreshArchEnvironment()
+        }
+    }
+
+    /**
+     * One-tap end-to-end pipeline:
+     * download/patch rootfs (if needed) -> start Arch container -> auto-create/reuse reverse instance
+     * & issue device-code via Web Bridge -> enroll worker inside container -> start & verify live.
+     */
+    fun deployAndConnectArchWorker(rootfsUrl: String, mirror: String) {
+        viewModelScope.launch {
+            val instanceName = _archState.value.workerInstance
+            if (!_archState.value.rootfsInstalled) {
+                _archState.value = _archState.value.copy(busyMessage = "Downloading Arch rootfs...")
+                val dl = containerManager.downloadAndExtractRootfs(rootfsUrl, mirror) { progress ->
+                    _archState.value = _archState.value.copy(busyMessage = progress)
+                }
+                if (dl.isFailure) {
+                    _archState.value = _archState.value.copy(
+                        busyMessage = null,
+                        lastOutput = "Rootfs download failed: ${dl.exceptionOrNull()?.message}",
+                    )
+                    refreshArchEnvironment()
+                    return@launch
+                }
+            }
+
+            if (!_archState.value.containerStatus.running) {
+                _archState.value = _archState.value.copy(busyMessage = "Starting Arch container...")
+                val started = containerManager.startContainer(
+                    bindStorage = true,
+                    optimizeAndroid = true,
+                    mirror = mirror,
+                )
+                if (started.isFailure) {
+                    _archState.value = _archState.value.copy(
+                        busyMessage = null,
+                        lastOutput = "Container start failed: ${started.exceptionOrNull()?.message}",
+                    )
+                    refreshArchEnvironment()
+                    return@launch
+                }
+                startDnsSyncLoop()
+                _archState.value = _archState.value.copy(
+                    rootfsInstalled = true,
+                    containerStatus = started.getOrThrow(),
+                )
+                updateForegroundServiceState()
+            }
+
+            if (!connectionStatus.value.isOnline) {
+                _archState.value = _archState.value.copy(
+                    busyMessage = null,
+                    lastOutput = "Arch container started (offline standalone mode). Bind Control to auto-connect Worker.",
+                )
+                refreshArchEnvironment()
+                return@launch
+            }
+
+            _archState.value = _archState.value.copy(busyMessage = "Creating reverse instance '$instanceName' on Control...")
+            val provision = webBridge.provisionLocalReverseWorker(instanceName)
+            if (provision.isFailure) {
+                _archState.value = _archState.value.copy(
+                    busyMessage = null,
+                    lastOutput = "Control reverse setup failed: ${provision.exceptionOrNull()?.message}",
+                )
+                refreshArchEnvironment()
+                return@launch
+            }
+            val code = provision.getOrThrow()
+
+            _archState.value = _archState.value.copy(busyMessage = "Enrolling Worker inside Arch container...")
+            var (ok, out) = containerManager.enrollWorker(code.controllerUrl, code.deviceCode)
+            val fallbackBase = MobilePairUri.baseControlOriginUrl(_savedControlUrl.value)
+            if (!ok && fallbackBase.isNotBlank() && fallbackBase != code.controllerUrl.trimEnd('/')) {
+                _archState.value = _archState.value.copy(busyMessage = "Retrying enroll via bound Control URL...")
+                val retry = containerManager.enrollWorker(fallbackBase, code.deviceCode)
+                ok = retry.first
+                out = retry.second
+            }
+            if (!ok) {
+                _archState.value = _archState.value.copy(
+                    busyMessage = null,
+                    lastOutput = "Worker enroll failed:\n$out",
+                )
+                refreshArchEnvironment()
+                return@launch
+            }
+
+            _archState.value = _archState.value.copy(busyMessage = "Starting reverse Worker '$instanceName'...")
+            val (startOk, startOut) = containerManager.startWorker(code.instance)
+            webBridge.refreshInstances()
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                lastOutput = if (startOk) {
+                    "Arch container & reverse Worker '${code.instance}' connected to Control."
+                } else {
+                    "Enrolled '${code.instance}', but start reported:\n$startOut"
+                },
+            )
+            refreshArchEnvironment()
+        }
+    }
+
+    /**
+     * One-tap non-root pipeline: provisions reverse instance on Control and enrolls/starts
+     * the bundled Bionic `libdevshell_worker_android.so` directly on Android (zero root needed).
+     */
+    fun deployAndConnectNativeAndroidWorker() {
+        viewModelScope.launch {
+            val instanceName = _archState.value.nativeWorkerInstance
+            if (!connectionStatus.value.isOnline) {
+                _archState.value = _archState.value.copy(
+                    lastOutput = "Bind and connect Control first to auto-connect the local Android Worker.",
+                )
+                return@launch
+            }
+            _archState.value = _archState.value.copy(busyMessage = "Creating reverse instance '$instanceName' on Control...")
+            val provision = webBridge.provisionLocalReverseWorker(instanceName)
+            if (provision.isFailure) {
+                _archState.value = _archState.value.copy(
+                    busyMessage = null,
+                    lastOutput = "Control reverse setup failed: ${provision.exceptionOrNull()?.message}",
+                )
+                return@launch
+            }
+            val code = provision.getOrThrow()
+
+            _archState.value = _archState.value.copy(busyMessage = "Enrolling native Android Worker...")
+            var (ok, out) = containerManager.enrollNativeAndroidWorker(code.controllerUrl, code.deviceCode)
+            val fallbackBase = MobilePairUri.baseControlOriginUrl(_savedControlUrl.value)
+            if (!ok && fallbackBase.isNotBlank() && fallbackBase != code.controllerUrl.trimEnd('/')) {
+                _archState.value = _archState.value.copy(busyMessage = "Retrying enroll via bound Control URL...")
+                val retry = containerManager.enrollNativeAndroidWorker(fallbackBase, code.deviceCode)
+                ok = retry.first
+                out = retry.second
+            }
+            if (!ok) {
+                _archState.value = _archState.value.copy(
+                    busyMessage = null,
+                    lastOutput = "Android Worker enroll failed:\n$out",
+                )
+                refreshArchEnvironment()
+                return@launch
+            }
+
+            _archState.value = _archState.value.copy(busyMessage = "Starting native Android Worker '${code.instance}'...")
+            val (startOk, startOut) = containerManager.startNativeAndroidWorker(code.instance)
+            webBridge.refreshInstances()
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                lastOutput = if (startOk) {
+                    "Native Android Worker '${code.instance}' connected to Control (no root)."
+                } else {
+                    "Enrolled '${code.instance}', start reported:\n$startOut"
+                },
+            )
+            refreshArchEnvironment()
+        }
+    }
+
+    fun startNativeAndroidWorker() {
+        viewModelScope.launch {
+            val instance = _archState.value.nativeWorkerInstance
+            _archState.value = _archState.value.copy(busyMessage = "Starting Android Worker ($instance)...")
+            val (ok, output) = containerManager.startNativeAndroidWorker(instance)
+            webBridge.refreshInstances()
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                lastOutput = if (ok) output.ifEmpty { "Android Worker started." } else "Start failed:\n$output",
+            )
+            refreshArchEnvironment()
+        }
+    }
+
+    fun stopNativeAndroidWorker() {
+        viewModelScope.launch {
+            val instance = _archState.value.nativeWorkerInstance
+            _archState.value = _archState.value.copy(busyMessage = "Stopping Android Worker ($instance)...")
+            val (ok, output) = containerManager.stopNativeAndroidWorker(instance)
+            webBridge.refreshInstances()
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                lastOutput = if (ok) output.ifEmpty { "Android Worker stopped." } else "Stop failed:\n$output",
+            )
+            refreshArchEnvironment()
+        }
+    }
+
+    fun readNativeAndroidWorkerLogs() {
+        viewModelScope.launch {
+            val (_, output) = containerManager.nativeAndroidWorkerLogs(_archState.value.nativeWorkerInstance)
+            _archState.value = _archState.value.copy(lastOutput = output.ifEmpty { "(no logs yet)" })
+        }
+    }
+
+    fun downloadRootfs(url: String, mirror: String) {
+        viewModelScope.launch {
+            _archState.value = _archState.value.copy(busyMessage = "Starting Arch rootfs download...")
+            val result = containerManager.downloadAndExtractRootfs(url, mirror) { progress ->
+                _archState.value = _archState.value.copy(busyMessage = progress)
+            }
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                lastOutput = result.fold(
+                    onSuccess = { "Arch rootfs downloaded and patched successfully." },
+                    onFailure = { "Error: ${it.message}" },
+                ),
+            )
+            refreshArchEnvironment()
+        }
+    }
+
+    fun importLocalRootfs(uri: android.net.Uri, mirror: String) {
+        viewModelScope.launch {
+            _archState.value = _archState.value.copy(busyMessage = "Importing local Arch tarball...")
+            val result = containerManager.importLocalRootfs(uri, mirror) { progress ->
+                _archState.value = _archState.value.copy(busyMessage = progress)
+            }
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                lastOutput = result.fold(
+                    onSuccess = { "Imported Arch rootfs successfully." },
+                    onFailure = { "Import error: ${it.message}" },
+                ),
+            )
+            refreshArchEnvironment()
+        }
+    }
+
+    fun startContainer(mirror: String?) {
+        viewModelScope.launch {
+            _archState.value = _archState.value.copy(busyMessage = "Starting rootful Arch container...")
+            val result = containerManager.startContainer(
+                bindStorage = true,
+                optimizeAndroid = true,
+                mirror = mirror,
+            )
+            result.onSuccess { status ->
+                startDnsSyncLoop()
+                _archState.value = _archState.value.copy(
+                    containerStatus = status,
+                )
+                val instance = _archState.value.workerInstance
+                if (containerManager.isArchWorkerEnrolled(instance)) {
+                    _archState.value = _archState.value.copy(busyMessage = "Auto-starting enrolled Worker ($instance)...")
+                    containerManager.startWorker(instance)
+                    webBridge.refreshInstances()
+                }
+                _archState.value = _archState.value.copy(
+                    busyMessage = null,
+                    lastOutput = "Container started (PID ${status.pid}).",
+                )
+                refreshArchEnvironment()
+            }.onFailure { err ->
+                _archState.value = _archState.value.copy(
+                    busyMessage = null,
+                    lastOutput = "Start failed: ${err.message}",
+                )
+            }
+        }
+    }
+
+    fun stopContainer() {
+        viewModelScope.launch {
+            _archState.value = _archState.value.copy(busyMessage = "Stopping container...")
+            dnsMonitor.stop()
+            val result = containerManager.stopContainer()
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                workerRunning = false,
+                lastOutput = result.fold(
+                    onSuccess = { "Container stopped and mounts released." },
+                    onFailure = { "Stop failed: ${it.message}" },
+                ),
+            )
+            refreshArchEnvironment()
+        }
+    }
+
+    fun installRecommendedPackages(packages: List<String> = ArchRootfsSources.recommendedPackages) {
+        viewModelScope.launch {
+            _archState.value = _archState.value.copy(
+                busyMessage = "Installing ${packages.joinToString(", ")} via pacman...",
+            )
+            val (ok, output) = containerManager.installPackages(packages)
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                lastOutput = if (ok) output.ifEmpty { "Packages installed." } else "Install failed:\n$output",
+            )
+        }
+    }
+
+    fun enrollLocalWorker(controllerUrl: String, deviceCode: String) {
+        viewModelScope.launch {
+            _archState.value = _archState.value.copy(busyMessage = "Enrolling Worker in Arch container...")
+            val (ok, output) = containerManager.enrollWorker(controllerUrl, deviceCode)
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                workerEnrolled = ok || _archState.value.workerEnrolled,
+                lastOutput = if (ok) "Enrolled:\n$output" else "Enroll failed:\n$output",
+            )
+        }
+    }
+
+    fun startLocalWorker(instance: String) {
+        prefs.edit().putString("worker_instance", instance).apply()
+        _archState.value = _archState.value.copy(workerInstance = instance)
+        viewModelScope.launch {
+            _archState.value = _archState.value.copy(busyMessage = "Starting devshell-worker ($instance)...")
+            val (ok, output) = containerManager.startWorker(instance)
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                workerRunning = ok,
+                lastOutput = if (ok) output.ifEmpty { "Worker started." } else "Worker start failed:\n$output",
+            )
+            updateForegroundServiceState()
+        }
+    }
+
+    fun stopLocalWorker(instance: String) {
+        viewModelScope.launch {
+            _archState.value = _archState.value.copy(busyMessage = "Stopping devshell-worker ($instance)...")
+            val (ok, output) = containerManager.stopWorker(instance)
+            _archState.value = _archState.value.copy(
+                busyMessage = null,
+                workerRunning = !ok && _archState.value.workerRunning,
+                lastOutput = if (ok) output.ifEmpty { "Worker stopped." } else "Worker stop failed:\n$output",
+            )
+            updateForegroundServiceState()
+        }
+    }
+
+    fun readLocalWorkerLogs(instance: String) {
+        viewModelScope.launch {
+            val (_, output) = containerManager.workerLogs(instance)
+            _archState.value = _archState.value.copy(lastOutput = output.ifEmpty { "(no logs yet)" })
+        }
+    }
+
+    private fun startDnsSyncLoop() {
+        dnsMonitor.start()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        dnsMonitor.close()
+        for (tab in _tabs.value) {
+            runCatching { tab.session.finishIfRunning() }
+            runCatching { tab.onCloseResources() }
+        }
+    }
+}

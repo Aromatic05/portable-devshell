@@ -290,6 +290,7 @@ export default [
         ignores: [
             "**/dist/**",
             "**/coverage/**",
+            "android/**",
             "extensions/computer/runtime/**",
             "node_modules/**",
             "target/**",
