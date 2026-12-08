@@ -568,10 +568,70 @@ main {
     font-size: 0.7rem;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    min-height: 24px;
     padding: 0.1rem 0.45rem;
     border-radius: var(--md-sys-shape-corner-full);
     background: color-mix(in srgb, currentColor 12%, transparent);
     color: inherit;
+    cursor: pointer;
+}
+
+.connection-link-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.connection-diagnostics-popover {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    right: 0;
+    z-index: 40;
+    width: min(320px, 85vw);
+    padding: 0.75rem;
+    border-radius: var(--md-sys-shape-corner-medium);
+    background: var(--md-sys-color-surface-container-high);
+    color: var(--md-sys-color-on-surface);
+    border: 1px solid var(--md-sys-color-outline-variant);
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--md-sys-color-shadow) 24%, transparent);
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    text-align: left;
+}
+
+.connection-diagnostics-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.8rem;
+}
+
+.connection-diagnostics-list {
+    margin: 0;
+    display: grid;
+    gap: 0.35rem;
+    font-size: 0.74rem;
+}
+
+.connection-diagnostics-list > div {
+    display: grid;
+    grid-template-columns: 78px minmax(0, 1fr);
+    gap: 0.4rem;
+}
+
+.connection-diagnostics-list dt {
+    color: var(--md-sys-color-on-surface-variant);
+}
+
+.connection-diagnostics-list dd {
+    margin: 0;
+    word-break: break-word;
+}
+
+.connection-diagnostics-actions {
+    display: flex;
+    justify-content: flex-end;
 }
 
 .connection-link.webrtc {

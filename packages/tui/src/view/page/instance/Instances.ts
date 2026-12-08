@@ -109,7 +109,7 @@ export function buildInstancesPageBoxes(
                                   ? []
                                   : [
                                         formatField(
-                                            "link",
+                                            "worker link",
                                             snapshot.reverse.endpointScope === undefined
                                                 ? snapshot.reverse.linkMode
                                                 : `${snapshot.reverse.linkMode} (${snapshot.reverse.endpointScope})`,

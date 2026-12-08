@@ -505,7 +505,7 @@ function InstanceDetail({
                             </p>
                             {selfManaged ? (
                                 <p className="hint">
-                                    Self-managed reverse worker ·{" "}
+                                    Self-managed reverse worker (Worker → Control) ·{" "}
                                     {snapshot.reverse?.availability ?? "unknown"}
                                     {snapshot.reverse?.transport === undefined
                                         ? ""
