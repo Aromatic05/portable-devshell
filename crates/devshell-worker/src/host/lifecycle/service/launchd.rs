@@ -1,0 +1,206 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::{CommandRunner, ServiceInstallSpec, ServiceStatus, atomic_write_file, xml_escape};
+
+pub const MANAGER_NAME: &str = "launchd";
+
+pub fn service_label(instance: &str) -> String {
+    format!("dev.portable-devshell.worker.{instance}")
+}
+
+pub fn agents_directory(user_home: &Path) -> PathBuf {
+    if let Some(dir) = std::env::var_os("DEVSHELL_WORKER_SERVICE_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+    user_home.join("Library").join("LaunchAgents")
+}
+
+pub fn plist_path(agents_dir: &Path, instance: &str) -> PathBuf {
+    agents_dir.join(format!("{}.plist", service_label(instance)))
+}
+
+pub fn render_plist(spec: &ServiceInstallSpec) -> String {
+    let label = xml_escape(&service_label(&spec.instance));
+    let binary = xml_escape(&spec.binary_path.display().to_string());
+    let instance = xml_escape(&spec.instance);
+    let log_path = xml_escape(&spec.service_log_file.display().to_string());
+    let env_section = match &spec.devshell_home_override {
+        Some(home) => {
+            let escaped = xml_escape(&home.display().to_string());
+            format!(
+                "  <key>EnvironmentVariables</key>\n\
+  <dict>\n\
+    <key>PORTABLE_DEVSHELL_HOME</key>\n\
+    <string>{escaped}</string>\n\
+  </dict>\n"
+            )
+        }
+        None => String::new(),
+    };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+  <key>Label</key>\n\
+  <string>{label}</string>\n\
+  <key>ProgramArguments</key>\n\
+  <array>\n\
+    <string>{binary}</string>\n\
+    <string>start</string>\n\
+    <string>--instance</string>\n\
+    <string>{instance}</string>\n\
+  </array>\n\
+  <key>RunAtLoad</key>\n\
+  <true/>\n\
+  <key>AbandonProcessGroup</key>\n\
+  <true/>\n\
+  <key>KeepAlive</key>\n\
+  <dict>\n\
+    <key>SuccessfulExit</key>\n\
+    <false/>\n\
+  </dict>\n\
+  <key>StandardOutPath</key>\n\
+  <string>{log_path}</string>\n\
+  <key>StandardErrorPath</key>\n\
+  <string>{log_path}</string>\n\
+{env_section}\
+</dict>\n\
+</plist>\n"
+    )
+}
+
+pub fn install(
+    runner: &dyn CommandRunner,
+    agents_dir: &Path,
+    spec: &ServiceInstallSpec,
+    uid: u32,
+) -> Result<ServiceStatus, String> {
+    let label = service_label(&spec.instance);
+    let path = plist_path(agents_dir, &spec.instance);
+    let plist_str = path.display().to_string();
+    let domain = format!("gui/{uid}");
+    let target = format!("{domain}/{label}");
+
+    let content = render_plist(spec);
+    atomic_write_file(&path, content.as_bytes(), 0o644)?;
+
+    let mut active = false;
+    let mut warning = None;
+    if spec.start_if_stopped && !spec.daemon_already_running {
+        let _ = runner.run("launchctl", &["bootout", &domain, &plist_str]);
+        let boot = runner.run("launchctl", &["bootstrap", &domain, &plist_str]);
+        match boot {
+            Ok(out) if out.success => {
+                active = true;
+            }
+            Ok(out) => {
+                // Fallback for older macOS or headless SSH sessions without a GUI domain.
+                let load = runner.run("launchctl", &["load", "-w", &plist_str]);
+                match load {
+                    Ok(load_out) if load_out.success => {
+                        active = true;
+                    }
+                    _ => {
+                        warning = Some(format!(
+                            "LaunchAgent plist was written and will run at next login, but launchctl could not load it in the current session: {}",
+                            out.stderr_or_stdout()
+                        ));
+                    }
+                }
+            }
+            Err(error) => {
+                return Err(format!("launchctl is unavailable: {error}"));
+            }
+        }
+    } else {
+        // Ensure the label is enabled in launchd's override database without double-starting.
+        let _ = runner.run("launchctl", &["enable", &target]);
+        active = runner
+            .run("launchctl", &["print", &target])
+            .is_ok_and(|out| out.success);
+    }
+
+    Ok(ServiceStatus {
+        manager: MANAGER_NAME,
+        supported: true,
+        installed: true,
+        enabled: true,
+        active,
+        service_name: label,
+        definition_path: Some(plist_str),
+        linger: None,
+        warning,
+        next_step: None,
+    })
+}
+
+pub fn uninstall(
+    runner: &dyn CommandRunner,
+    agents_dir: &Path,
+    instance: &str,
+    uid: u32,
+) -> Result<ServiceStatus, String> {
+    let label = service_label(instance);
+    let path = plist_path(agents_dir, instance);
+    let plist_str = path.display().to_string();
+    let domain = format!("gui/{uid}");
+
+    let _ = runner.run("launchctl", &["bootout", &domain, &plist_str]);
+    let _ = runner.run("launchctl", &["unload", "-w", &plist_str]);
+
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!("failed to remove {}: {error}", path.display()));
+        }
+    }
+
+    Ok(ServiceStatus {
+        manager: MANAGER_NAME,
+        supported: true,
+        installed: false,
+        enabled: false,
+        active: false,
+        service_name: label,
+        definition_path: Some(plist_str),
+        linger: None,
+        warning: None,
+        next_step: None,
+    })
+}
+
+pub fn status(
+    runner: &dyn CommandRunner,
+    agents_dir: &Path,
+    instance: &str,
+    uid: u32,
+) -> ServiceStatus {
+    let label = service_label(instance);
+    let path = plist_path(agents_dir, instance);
+    let installed = path.exists();
+    let target = format!("gui/{uid}/{label}");
+    let active = if installed {
+        runner
+            .run("launchctl", &["print", &target])
+            .is_ok_and(|out| out.success)
+    } else {
+        false
+    };
+    ServiceStatus {
+        manager: MANAGER_NAME,
+        supported: true,
+        installed,
+        enabled: installed,
+        active,
+        service_name: label,
+        definition_path: Some(path.display().to_string()),
+        linger: None,
+        warning: None,
+        next_step: None,
+    }
+}

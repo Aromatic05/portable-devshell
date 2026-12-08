@@ -1,0 +1,293 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::{CommandRunner, ServiceInstallSpec, ServiceStatus, atomic_write_file};
+
+pub const MANAGER_NAME: &str = "systemd-user";
+
+pub fn service_name(instance: &str) -> String {
+    format!("devshell-worker-{instance}.service")
+}
+
+pub fn unit_directory(user_home: &Path) -> PathBuf {
+    if let Some(dir) = std::env::var_os("DEVSHELL_WORKER_SERVICE_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("systemd").join("user");
+    }
+    user_home.join(".config").join("systemd").join("user")
+}
+
+pub fn unit_path(unit_dir: &Path, instance: &str) -> PathBuf {
+    unit_dir.join(service_name(instance))
+}
+
+pub fn render_unit_file(spec: &ServiceInstallSpec) -> String {
+    let binary = systemd_quote_arg(&spec.binary_path.display().to_string());
+    let pid_file = systemd_escape_value(&spec.pid_file.display().to_string());
+    let instance_arg = systemd_quote_arg(&spec.instance);
+    let mut env_lines = String::new();
+    if let Some(home_override) = &spec.devshell_home_override {
+        let escaped = systemd_escape_env_value(&home_override.display().to_string());
+        env_lines.push_str(&format!(
+            "Environment=\"PORTABLE_DEVSHELL_HOME={escaped}\"\n"
+        ));
+    }
+    format!(
+        "[Unit]\n\
+Description=Portable Devshell Worker ({instance})\n\
+After=network-online.target\n\
+Wants=network-online.target\n\
+\n\
+[Service]\n\
+Type=forking\n\
+PIDFile={pid_file}\n\
+ExecStart={binary} start --instance {instance_arg}\n\
+ExecStop={binary} stop --instance {instance_arg}\n\
+Restart=on-failure\n\
+RestartSec=5s\n\
+KillMode=process\n\
+{env_lines}\
+\n\
+[Install]\n\
+WantedBy=default.target\n",
+        instance = spec.instance,
+    )
+}
+
+pub fn is_available(runner: &dyn CommandRunner) -> Result<(), String> {
+    match runner.run("systemctl", &["--user", "show-environment"]) {
+        Ok(output) if output.success => Ok(()),
+        Ok(output) => {
+            let detail = output.stderr_or_stdout();
+            Err(if detail.is_empty() {
+                "systemd --user session bus is unavailable".to_string()
+            } else {
+                format!("systemd --user session bus is unavailable: {detail}")
+            })
+        }
+        Err(error) => Err(format!("systemctl is unavailable: {error}")),
+    }
+}
+
+pub fn check_linger(runner: &dyn CommandRunner, user: Option<&str>) -> Option<bool> {
+    let user = user
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
+    if let Ok(output) = runner.run("loginctl", &["show-user", user, "--property=Linger"])
+        && output.success
+    {
+        for line in output.stdout.lines() {
+            let trimmed = line.trim();
+            if let Some(value) = trimmed.strip_prefix("Linger=") {
+                return Some(value.eq_ignore_ascii_case("yes"));
+            }
+        }
+    }
+    let marker = Path::new("/var/lib/systemd/linger").join(user);
+    if marker.exists() {
+        return Some(true);
+    }
+    None
+}
+
+pub fn install(
+    runner: &dyn CommandRunner,
+    unit_dir: &Path,
+    spec: &ServiceInstallSpec,
+    user: Option<&str>,
+) -> Result<ServiceStatus, String> {
+    let unit = service_name(&spec.instance);
+    let path = unit_path(unit_dir, &spec.instance);
+    is_available(runner)?;
+
+    let existed = path.exists();
+    let content = render_unit_file(spec);
+    atomic_write_file(&path, content.as_bytes(), 0o644)?;
+
+    let reload = runner.run("systemctl", &["--user", "daemon-reload"])?;
+    if !reload.success {
+        if !existed {
+            let _ = fs::remove_file(&path);
+        }
+        return Err(format!(
+            "systemctl --user daemon-reload failed: {}",
+            reload.stderr_or_stdout()
+        ));
+    }
+
+    let enable = runner.run("systemctl", &["--user", "enable", &unit])?;
+    if !enable.success {
+        if !existed {
+            let _ = fs::remove_file(&path);
+            let _ = runner.run("systemctl", &["--user", "daemon-reload"]);
+        }
+        return Err(format!(
+            "systemctl --user enable {unit} failed: {}",
+            enable.stderr_or_stdout()
+        ));
+    }
+
+    let mut active = false;
+    if spec.start_if_stopped && !spec.daemon_already_running {
+        let start = runner.run("systemctl", &["--user", "start", &unit])?;
+        if !start.success {
+            return Err(format!(
+                "systemctl --user start {unit} failed: {}",
+                start.stderr_or_stdout()
+            ));
+        }
+        active = true;
+    } else if let Ok(out) = runner.run("systemctl", &["--user", "is-active", &unit]) {
+        active = out.success && out.stdout.trim() == "active";
+    }
+
+    let linger = check_linger(runner, user);
+    let (warning, next_step) = linger_advisory(linger, user);
+
+    Ok(ServiceStatus {
+        manager: MANAGER_NAME,
+        supported: true,
+        installed: true,
+        enabled: true,
+        active,
+        service_name: unit,
+        definition_path: Some(path.display().to_string()),
+        linger,
+        warning,
+        next_step,
+    })
+}
+
+pub fn uninstall(
+    runner: &dyn CommandRunner,
+    unit_dir: &Path,
+    instance: &str,
+) -> Result<ServiceStatus, String> {
+    let unit = service_name(instance);
+    let path = unit_path(unit_dir, instance);
+    let available = is_available(runner).is_ok();
+    if available {
+        let _ = runner.run("systemctl", &["--user", "disable", "--now", &unit]);
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(format!("failed to remove {}: {error}", path.display()));
+        }
+    }
+    if available {
+        let _ = runner.run("systemctl", &["--user", "daemon-reload"]);
+    }
+    Ok(ServiceStatus {
+        manager: MANAGER_NAME,
+        supported: available,
+        installed: false,
+        enabled: false,
+        active: false,
+        service_name: unit,
+        definition_path: Some(path.display().to_string()),
+        linger: None,
+        warning: None,
+        next_step: None,
+    })
+}
+
+pub fn status(
+    runner: &dyn CommandRunner,
+    unit_dir: &Path,
+    instance: &str,
+    user: Option<&str>,
+) -> ServiceStatus {
+    let unit = service_name(instance);
+    let path = unit_path(unit_dir, instance);
+    let installed = path.exists();
+    let available = is_available(runner);
+    let supported = available.is_ok();
+    let enabled = if supported && installed {
+        runner
+            .run("systemctl", &["--user", "is-enabled", &unit])
+            .is_ok_and(|out| out.success && out.stdout.trim() == "enabled")
+    } else {
+        false
+    };
+    let active = if supported && installed {
+        runner
+            .run("systemctl", &["--user", "is-active", &unit])
+            .is_ok_and(|out| out.success && out.stdout.trim() == "active")
+    } else {
+        false
+    };
+    let linger = if supported {
+        check_linger(runner, user)
+    } else {
+        None
+    };
+    let (warning, next_step) = match available {
+        Err(reason) => (Some(reason), None),
+        Ok(()) if installed => linger_advisory(linger, user),
+        Ok(()) => (None, None),
+    };
+    ServiceStatus {
+        manager: MANAGER_NAME,
+        supported,
+        installed,
+        enabled,
+        active,
+        service_name: unit,
+        definition_path: Some(path.display().to_string()),
+        linger,
+        warning,
+        next_step,
+    }
+}
+
+fn linger_advisory(linger: Option<bool>, user: Option<&str>) -> (Option<String>, Option<String>) {
+    if linger == Some(false) {
+        let cmd = match user.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(u) => format!("sudo loginctl enable-linger {u}"),
+            None => "sudo loginctl enable-linger $USER".to_string(),
+        };
+        (
+            Some(
+                "systemd user lingering is disabled; the worker service will stop after logout and will not start at boot until lingering is enabled."
+                    .to_string(),
+            ),
+            Some(cmd),
+        )
+    } else {
+        (None, None)
+    }
+}
+
+fn systemd_escape_value(raw: &str) -> String {
+    raw.replace('%', "%%")
+}
+
+fn systemd_escape_env_value(raw: &str) -> String {
+    raw.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+}
+
+fn systemd_quote_arg(raw: &str) -> String {
+    let escaped = raw
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%");
+    if raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$' | ';'))
+    {
+        format!("\"{escaped}\"")
+    } else {
+        escaped
+    }
+}
