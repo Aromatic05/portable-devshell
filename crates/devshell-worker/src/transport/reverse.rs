@@ -24,7 +24,7 @@ use crate::instance::{InstanceLock, InstanceName, WorkerReverseConfig, read_conf
 use bridge::ReverseBridge;
 use direct::DirectUpgradePolicy;
 use websocket::{
-    DirectUpgradeChannel, MigrationChannel, PromotedDirectWss, PromotedMigratedWss,
+    DirectUpgradeChannel, MigrationController, PromotedDirectWss, PromotedMigratedWss,
     PromotedSession, WssTarget,
 };
 
@@ -91,9 +91,42 @@ impl ReverseConnector {
         let mut backoff = Duration::from_secs(1);
         let mut pending_direct: Option<PromotedDirectWss> = None;
         let mut pending_migrated: Option<PromotedMigratedWss> = None;
+        let mut migration_controller = MigrationController::new();
 
         while !self.bridge.is_stopping() {
-            if let Some(migrated) = pending_migrated.take() {
+            if let Some(mut migrated) = pending_migrated.take() {
+                if migration_controller.is_cancelled(&migrated.migration_id) {
+                    let _ = append_log(
+                        &self.paths,
+                        &format!(
+                            "reverse endpoint migration discarded after cancel id={}",
+                            migrated.migration_id
+                        ),
+                    );
+                    migrated.bridge.close();
+                    let _ = migrated.socket.close(None);
+                    continue;
+                }
+                let previous_url = self.config.controller_url.clone();
+                if let Err(error) = self.persist_migrated_controller_url(&migrated.controller_url) {
+                    let _ = append_log(
+                        &self.paths,
+                        &format!(
+                            "reverse endpoint migration config persist failed id={}: {error}",
+                            migrated.migration_id
+                        ),
+                    );
+                    self.post_migration_ack_to(
+                        &previous_url,
+                        &migrated.migration_id,
+                        false,
+                        Some(&error),
+                    );
+                    migrated.bridge.close();
+                    let _ = migrated.socket.close(None);
+                    continue;
+                }
+                self.post_migration_ack_to(&previous_url, &migrated.migration_id, true, None);
                 self.config.controller_url = migrated.controller_url.clone();
                 client_setup = build_http_client(&self.config);
                 let endpoint = state::sanitize_endpoint(&self.config.controller_url);
@@ -117,8 +150,6 @@ impl ReverseConnector {
                 );
                 let (upgrade_tx, upgrade_rx) = mpsc::channel::<PromotedDirectWss>();
                 let upgrade_in_flight = Arc::new(AtomicBool::new(false));
-                let (migration_tx, migration_rx) = mpsc::channel::<PromotedMigratedWss>();
-                let migration_in_flight = Arc::new(AtomicBool::new(false));
                 let migrated_result = self.run_wss_session(
                     Arc::clone(&migrated.bridge),
                     migrated.socket,
@@ -132,11 +163,7 @@ impl ReverseConnector {
                         rx: &upgrade_rx,
                         in_flight: Arc::clone(&upgrade_in_flight),
                     }),
-                    MigrationChannel {
-                        tx: migration_tx,
-                        rx: &migration_rx,
-                        in_flight: Arc::clone(&migration_in_flight),
-                    },
+                    &mut migration_controller,
                 );
                 migrated.bridge.close();
                 match migrated_result {
@@ -153,17 +180,23 @@ impl ReverseConnector {
                         continue;
                     }
                     Ok(None) => {
+                        if let Some(next_migrated) =
+                            migration_controller.wait_for_promoted(&self.bridge)
+                        {
+                            pending_migrated = Some(next_migrated);
+                            wss_failures = 0;
+                            backoff = Duration::from_secs(1);
+                            continue;
+                        }
                         if !self.wait_for_reconnect() {
                             return;
                         }
                         continue;
                     }
                     Err(error) => {
-                        if let Some(next_migrated) = recv_promoted(
-                            &migration_rx,
-                            &migration_in_flight,
-                            &self.bridge,
-                        ) {
+                        if let Some(next_migrated) =
+                            migration_controller.wait_for_promoted(&self.bridge)
+                        {
                             pending_migrated = Some(next_migrated);
                             wss_failures = 0;
                             backoff = Duration::from_secs(1);
@@ -224,8 +257,6 @@ impl ReverseConnector {
                         promoted.generation,
                     ),
                 );
-                let (migration_tx, migration_rx) = mpsc::channel::<PromotedMigratedWss>();
-                let migration_in_flight = Arc::new(AtomicBool::new(false));
                 let direct_result = self.run_wss_session(
                     Arc::clone(&promoted.bridge),
                     promoted.socket,
@@ -235,11 +266,7 @@ impl ReverseConnector {
                     true,
                     promoted.sent_through,
                     None,
-                    MigrationChannel {
-                        tx: migration_tx,
-                        rx: &migration_rx,
-                        in_flight: Arc::clone(&migration_in_flight),
-                    },
+                    &mut migration_controller,
                 );
                 promoted.bridge.close();
                 match direct_result {
@@ -250,17 +277,23 @@ impl ReverseConnector {
                         continue;
                     }
                     Ok(_) => {
+                        if let Some(migrated) =
+                            migration_controller.wait_for_promoted(&self.bridge)
+                        {
+                            pending_migrated = Some(migrated);
+                            wss_failures = 0;
+                            backoff = Duration::from_secs(1);
+                            continue;
+                        }
                         if !self.wait_for_reconnect() {
                             return;
                         }
                         continue;
                     }
                     Err(error) => {
-                        if let Some(migrated) = recv_promoted(
-                            &migration_rx,
-                            &migration_in_flight,
-                            &self.bridge,
-                        ) {
+                        if let Some(migrated) =
+                            migration_controller.wait_for_promoted(&self.bridge)
+                        {
                             pending_migrated = Some(migrated);
                             wss_failures = 0;
                             backoff = Duration::from_secs(1);
@@ -338,8 +371,6 @@ impl ReverseConnector {
             let _ = state::write(&self.paths, "connecting", None, None);
             let (upgrade_tx, upgrade_rx) = mpsc::channel::<PromotedDirectWss>();
             let upgrade_in_flight = Arc::new(AtomicBool::new(false));
-            let (migration_tx, migration_rx) = mpsc::channel::<PromotedMigratedWss>();
-            let migration_in_flight = Arc::new(AtomicBool::new(false));
             let (transport, established, result) = if wss_failures < WSS_FAILURES_BEFORE_SSE {
                 match self.connect_wss_with_bridge(&self.bridge, generation, WssTarget::Relay) {
                     Ok((socket, protocol)) => (
@@ -358,11 +389,7 @@ impl ReverseConnector {
                                 rx: &upgrade_rx,
                                 in_flight: Arc::clone(&upgrade_in_flight),
                             }),
-                            MigrationChannel {
-                                tx: migration_tx,
-                                rx: &migration_rx,
-                                in_flight: Arc::clone(&migration_in_flight),
-                            },
+                            &mut migration_controller,
                         ),
                     ),
                     Err(error) => ("wss", false, Err(error)),
@@ -379,8 +406,8 @@ impl ReverseConnector {
                             rx: &upgrade_rx,
                             in_flight: Arc::clone(&upgrade_in_flight),
                         },
+                        &mut migration_controller,
                     )
-                    .map(|opt| opt.map(PromotedSession::Direct)),
                 )
             };
 
@@ -402,7 +429,7 @@ impl ReverseConnector {
                 continue;
             }
             if let Some(migrated) =
-                recv_promoted(&migration_rx, &migration_in_flight, &self.bridge)
+                migration_controller.wait_for_promoted(&self.bridge)
             {
                 pending_migrated = Some(migrated);
                 wss_failures = 0;

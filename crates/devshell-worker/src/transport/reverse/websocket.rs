@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -70,7 +71,7 @@ pub(super) enum WssTarget<'a> {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct MigrateDirective {
+pub(in crate::transport::reverse) struct MigrateDirective {
     controller_url: String,
     migration_id: String,
     #[serde(default)]
@@ -79,10 +80,19 @@ struct MigrateDirective {
     version: u32,
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MigrateCancelDirective {
+    migration_id: String,
+    #[allow(dead_code)]
+    version: u32,
+}
+
 pub(super) struct PromotedMigratedWss {
     pub(super) bridge: Arc<ReverseBridge>,
     pub(super) controller_url: String,
     pub(super) generation: u64,
+    pub(super) migration_id: String,
     pub(super) protocol: WssProtocol,
     pub(super) sent_through: u64,
     pub(super) socket: WebSocket<MaybeTlsStream<TcpStream>>,
@@ -113,10 +123,111 @@ pub(super) struct DirectUpgradeChannel<'a> {
     pub(super) in_flight: Arc<AtomicBool>,
 }
 
-pub(super) struct MigrationChannel<'a> {
-    pub(super) tx: mpsc::Sender<PromotedMigratedWss>,
-    pub(super) rx: &'a mpsc::Receiver<PromotedMigratedWss>,
-    pub(super) in_flight: Arc<AtomicBool>,
+/// Connector-owned single-flight migration controller shared across WSS and SSE
+/// sessions. Owns the receiver for the lifetime of ReverseConnector::run() so
+/// migrated connections are never orphaned across old-session teardown, and
+/// defers config persistence + ACK commit to the main loop.
+pub(in crate::transport::reverse) struct MigrationController {
+    tx: mpsc::Sender<PromotedMigratedWss>,
+    rx: mpsc::Receiver<PromotedMigratedWss>,
+    in_flight: Arc<AtomicBool>,
+    pending: Option<MigrateDirective>,
+    cancelled_ids: HashSet<String>,
+}
+
+impl MigrationController {
+    pub(in crate::transport::reverse) fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            tx,
+            rx,
+            in_flight: Arc::new(AtomicBool::new(false)),
+            pending: None,
+            cancelled_ids: HashSet::new(),
+        }
+    }
+
+    pub(in crate::transport::reverse) fn is_cancelled(&self, migration_id: &str) -> bool {
+        self.cancelled_ids.contains(migration_id)
+    }
+
+    pub(in crate::transport::reverse) fn try_take_promoted(&self) -> Option<PromotedMigratedWss> {
+        self.rx.try_recv().ok()
+    }
+
+    pub(in crate::transport::reverse) fn wait_for_promoted(
+        &self,
+        bridge: &ReverseBridge,
+    ) -> Option<PromotedMigratedWss> {
+        if let Ok(migrated) = self.rx.try_recv() {
+            return Some(migrated);
+        }
+        // Bound by WSS_ATTEMPT_TIMEOUT (15s) + DIRECT_CANDIDATE_READY_TIMEOUT (20s) + margin.
+        let deadline = Instant::now() + WSS_ATTEMPT_TIMEOUT + DIRECT_CANDIDATE_READY_TIMEOUT + Duration::from_secs(5);
+        while self.in_flight.load(Ordering::SeqCst)
+            && !bridge.is_stopping()
+            && Instant::now() < deadline
+        {
+            match self.rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(migrated) => return Some(migrated),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        self.rx.try_recv().ok()
+    }
+
+    /// Handles `migrate` and `migrateCancel` control frames. Returns true if consumed.
+    pub(in crate::transport::reverse) fn handle_control_frame(
+        &mut self,
+        connector: &ReverseConnector,
+        data: &str,
+    ) -> bool {
+        if let Some(cancel) = parse_migrate_cancel_control(data) {
+            if self.cancelled_ids.len() >= 64 {
+                self.cancelled_ids.clear();
+            }
+            self.cancelled_ids.insert(cancel.migration_id.clone());
+            if self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.migration_id == cancel.migration_id)
+            {
+                self.pending = None;
+            }
+            let _ = append_log(
+                &connector.paths,
+                &format!("reverse endpoint migration cancelled id={}", cancel.migration_id),
+            );
+            return true;
+        }
+        if let Some(directive) = parse_migrate_control(data) {
+            if self.cancelled_ids.contains(&directive.migration_id) {
+                return true;
+            }
+            self.pending = Some(directive);
+            self.tick(connector);
+            return true;
+        }
+        false
+    }
+
+    pub(in crate::transport::reverse) fn tick(&mut self, connector: &ReverseConnector) {
+        if self.in_flight.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(directive) = self.pending.take() else {
+            return;
+        };
+        if self.cancelled_ids.contains(&directive.migration_id) {
+            return;
+        }
+        connector.spawn_endpoint_migration(
+            directive,
+            self.tx.clone(),
+            Arc::clone(&self.in_flight),
+        );
+    }
 }
 
 /// Unified single-flight controller for Direct candidate lifecycle, cancellation,
@@ -540,7 +651,7 @@ impl ReverseConnector {
         already_ready: bool,
         initial_sent_through: u64,
         upgrade: Option<DirectUpgradeChannel<'_>>,
-        migration: MigrationChannel<'_>,
+        migration: &mut MigrationController,
     ) -> Result<Option<PromotedSession>, String> {
         let acknowledged = protocol.acknowledged();
         let mut remote_frame_received = already_ready;
@@ -559,7 +670,8 @@ impl ReverseConnector {
             // Zero-delay Make-Before-Break handoff: as soon as the background
             // Direct candidate receives DSR2:ready, leave Relay immediately
             // without waiting for the old tunnel to deliver Close.
-            if let Ok(migrated) = migration.rx.try_recv() {
+            migration.tick(self);
+            if let Some(migrated) = migration.try_take_promoted() {
                 let _ = socket.close(None);
                 return Ok(Some(PromotedSession::Migrated(migrated)));
             }
@@ -661,12 +773,7 @@ impl ReverseConnector {
                         if !protocol.supports_control() {
                             return Err("controller sent ctrl without reverse WSS v4".to_string());
                         }
-                        if let Some(directive) = parse_migrate_control(data) {
-                            self.spawn_endpoint_migration(
-                                directive,
-                                migration.tx.clone(),
-                                Arc::clone(&migration.in_flight),
-                            );
+                        if migration.handle_control_frame(self, data) {
                             continue;
                         }
                         if is_direct {
@@ -1084,7 +1191,7 @@ impl ReverseConnector {
             .trim_end_matches('/')
             .to_string();
         if target_url == current_url {
-            self.post_migration_ack(&directive.migration_id, true, None);
+            self.post_migration_ack_to(&current_url, &directive.migration_id, true, None);
             return;
         }
         if let Err(error) = validate_migration_url(&target_url) {
@@ -1095,7 +1202,7 @@ impl ReverseConnector {
                     directive.migration_id
                 ),
             );
-            self.post_migration_ack(&directive.migration_id, false, Some(&error));
+            self.post_migration_ack_to(&current_url, &directive.migration_id, false, Some(&error));
             return;
         }
         if migration_in_flight.swap(true, Ordering::SeqCst) {
@@ -1105,7 +1212,8 @@ impl ReverseConnector {
         thread::spawn(move || {
             let _reset = ResetAtomicBoolOnDrop(Arc::clone(&migration_in_flight));
             let Ok(candidate_gen) = connector.allocate_generation() else {
-                connector.post_migration_ack(
+                connector.post_migration_ack_to(
+                    &current_url,
                     &directive.migration_id,
                     false,
                     Some("failed to allocate generation"),
@@ -1132,7 +1240,12 @@ impl ReverseConnector {
                             super::state::sanitize_endpoint(&target_url),
                         ),
                     );
-                    connector.post_migration_ack(&directive.migration_id, false, Some(&error));
+                    connector.post_migration_ack_to(
+                        &current_url,
+                        &directive.migration_id,
+                        false,
+                        Some(&error),
+                    );
                     candidate_bridge.close();
                     return;
                 }
@@ -1167,35 +1280,22 @@ impl ReverseConnector {
                     }
                     Ok(Message::Text(text)) if acknowledged => {
                         if text.as_str() == "DSR2:ready" {
-                            // Persist new controllerUrl only AFTER the new endpoint
-                            // authenticated our existing identity and reached Ready.
-                            if let Err(error) = connector.persist_migrated_controller_url(&target_url)
-                            {
-                                let _ = append_log(
-                                    &connector.paths,
-                                    &format!(
-                                        "reverse endpoint migration config persist failed id={}: {error}",
-                                        directive.migration_id
-                                    ),
-                                );
-                                connector.post_migration_ack(
-                                    &directive.migration_id,
-                                    false,
-                                    Some(&error),
-                                );
-                                candidate_bridge.close();
-                                let _ = socket.close(None);
-                                return;
-                            }
-                            connector.post_migration_ack(&directive.migration_id, true, None);
-                            let _ = migration_tx.send(PromotedMigratedWss {
+                            // Defer config persistence and ACK commit to the main loop
+                            // (owner of ReverseConnector) so disk, memory, and Control ACK
+                            // can never diverge if handoff is cancelled or rejected.
+                            let send_result = migration_tx.send(PromotedMigratedWss {
                                 bridge: candidate_bridge,
                                 controller_url: target_url,
                                 generation: candidate_gen,
+                                migration_id: directive.migration_id,
                                 protocol,
                                 sent_through,
                                 socket,
                             });
+                            if let Err(mpsc::SendError(mut orphaned)) = send_result {
+                                orphaned.bridge.close();
+                                let _ = orphaned.socket.close(None);
+                            }
                             return;
                         } else if text.starts_with("DSR2:state:") || text.starts_with("DSR2:ctrl:")
                         {
@@ -1228,13 +1328,21 @@ impl ReverseConnector {
                     directive.migration_id
                 ),
             );
-            connector.post_migration_ack(&directive.migration_id, false, Some(reason));
+            connector.post_migration_ack_to(
+                &current_url,
+                &directive.migration_id,
+                false,
+                Some(reason),
+            );
             candidate_bridge.close();
             let _ = socket.close(None);
         });
     }
 
-    fn persist_migrated_controller_url(&self, new_controller_url: &str) -> Result<(), String> {
+    pub(in crate::transport::reverse) fn persist_migrated_controller_url(
+        &self,
+        new_controller_url: &str,
+    ) -> Result<(), String> {
         let _lock = crate::instance::InstanceLock::acquire(&self.paths)?;
         let mut config = crate::instance::read_config(&self.paths, &self.instance)?;
         let Some(ref mut reverse) = config.reverse else {
@@ -1244,8 +1352,15 @@ impl ReverseConnector {
         crate::instance::write_config(&self.paths, &config)
     }
 
-    fn post_migration_ack(&self, migration_id: &str, ok: bool, error: Option<&str>) {
+    pub(in crate::transport::reverse) fn post_migration_ack_to(
+        &self,
+        controller_url: &str,
+        migration_id: &str,
+        ok: bool,
+        error: Option<&str>,
+    ) {
         let connector = self.clone();
+        let controller_url = controller_url.to_string();
         let migration_id = migration_id.to_string();
         let error = error.map(ToString::to_string);
         thread::spawn(move || {
@@ -1253,7 +1368,7 @@ impl ReverseConnector {
                 return;
             };
             let Ok(endpoint) = reverse_endpoint(
-                &connector.config.controller_url,
+                &controller_url,
                 "/reverse/v1/migration-ack",
                 false,
             ) else {
@@ -1366,6 +1481,14 @@ fn parse_migrate_control(data: &str) -> Option<MigrateDirective> {
         return None;
     }
     serde_json::from_value::<MigrateDirective>(value).ok()
+}
+
+fn parse_migrate_cancel_control(data: &str) -> Option<MigrateCancelDirective> {
+    let value = serde_json::from_str::<serde_json::Value>(data).ok()?;
+    if value.get("type").and_then(|v| v.as_str()) != Some("migrateCancel") {
+        return None;
+    }
+    serde_json::from_value::<MigrateCancelDirective>(value).ok()
 }
 
 fn validate_migration_url(raw: &str) -> Result<(), String> {
