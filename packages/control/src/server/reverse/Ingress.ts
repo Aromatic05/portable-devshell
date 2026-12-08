@@ -49,6 +49,7 @@ export class ReverseIngress {
     readonly #connections: ReverseConnections;
     readonly #credentials: ReverseCredentials;
     #directEndpoints?: () => ReverseDirectEndpointsControlMessage | undefined;
+    readonly #endpointPushers = new Set<() => void>();
     #publicBaseUrl: string;
     #unregisterRoutes: Array<() => void> = [];
     readonly #webSocketServer = new WebSocketServer({
@@ -81,6 +82,15 @@ export class ReverseIngress {
         provider: (() => ReverseDirectEndpointsControlMessage | undefined) | undefined,
     ): void {
         this.#directEndpoints = provider;
+    }
+
+    broadcastDirectEndpoints(): number {
+        let delivered = 0;
+        for (const push of [...this.#endpointPushers]) {
+            push();
+            delivered += 1;
+        }
+        return delivered;
     }
 
     async handleDirectWebSocketUpgrade(
@@ -191,11 +201,13 @@ export class ReverseIngress {
             if (endpoints === undefined) return;
             deliver(endpoints);
         };
+        this.#endpointPushers.add(push);
         push();
         const interval = setInterval(push, DIRECT_ENDPOINTS_REFRESH_INTERVAL_MS);
         interval.unref();
         channel.onClose(() => {
             clearInterval(interval);
+            this.#endpointPushers.delete(push);
         });
     }
 

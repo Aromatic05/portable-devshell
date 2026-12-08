@@ -133,8 +133,10 @@ export function createCoreConfigRegistry(): ConfigRegistry {
         },
         {
             exports: {
-                advertisePorts: "read",
+                advertisePorts: "read-write",
                 direct: "read",
+                excludeInterfaces: "read-write",
+                includeInterfaces: "read-write",
                 listenHost: "read",
                 listenPort: "read",
                 mode: "read",
