@@ -4,6 +4,7 @@ use crate::capability::rpc::bridge::send_request;
 use crate::capability::rpc::request::RpcRequest;
 use crate::cli::InstanceArgs;
 use crate::daemon::process::{self, DaemonState};
+use crate::host::lifecycle::service::{self, ServiceStatus};
 use crate::instance::{InstanceName, read_config};
 use crate::instance::storage::InstancePaths;
 use crate::transport::endpoint::channel::EndpointPaths;
@@ -26,6 +27,8 @@ struct StatusResponse {
     worker_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reverse: Option<ReverseConnectionState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service: Option<ServiceStatus>,
 }
 
 pub(crate) fn local_hostname() -> String {
@@ -105,6 +108,7 @@ pub fn run(args: InstanceArgs) -> Result<String, String> {
         } else {
             None
         },
+        service: service::status_if_installed(&instance),
     })
     .map_err(|error| error.to_string())
 }

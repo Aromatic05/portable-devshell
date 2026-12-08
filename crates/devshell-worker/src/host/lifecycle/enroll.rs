@@ -9,6 +9,7 @@ use crate::capability::rpc::path::protocol_path;
 use crate::cli::instance::observe::status::local_hostname;
 use crate::daemon::process::{self, DaemonState};
 use crate::host::lifecycle::install::{install_current_binary, start_installed_worker};
+use crate::host::lifecycle::service::{self, ServiceStatus};
 use crate::instance::storage::InstancePaths;
 use crate::instance::storage::ensure_dir;
 use crate::instance::{
@@ -25,6 +26,7 @@ pub struct EnrollOptions {
     pub instance: Option<String>,
     pub proxy_url: Option<String>,
     pub replace_running: bool,
+    pub no_service: bool,
 }
 
 #[derive(Serialize)]
@@ -71,6 +73,8 @@ struct EnrollResult {
     retrying: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     next_step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    service: Option<ServiceStatus>,
 }
 
 pub fn run(options: EnrollOptions) -> Result<String, String> {
@@ -312,6 +316,24 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
             ),
         });
     }
+    let service_status = if options.no_service {
+        None
+    } else {
+        let status = service::install_for_enroll(&instance, &installed_binary);
+        if status.installed {
+            eprintln!(
+                "Installed user service ({}): {}",
+                status.manager, status.service_name
+            );
+        }
+        if let Some(warning) = &status.warning {
+            eprintln!("warning: {warning}");
+        }
+        if let Some(step) = &status.next_step {
+            eprintln!("hint: {step}");
+        }
+        Some(status)
+    };
     eprintln!("[5/5] Checking Reverse connection (the worker will keep retrying)...");
     let deadline = Instant::now() + Duration::from_secs(5);
     let connection = loop {
@@ -363,6 +385,7 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
         },
         retrying: !connected,
         next_step,
+        service: service_status,
     })
     .map_err(|error| error.to_string())
 }

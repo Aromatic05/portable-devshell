@@ -1,5 +1,6 @@
 pub mod enroll;
 pub mod instance;
+pub mod service;
 mod terminal;
 
 use clap::{Args, Parser, Subcommand};
@@ -21,6 +22,8 @@ enum Command {
     Transport(InstanceArgs),
     Retire(InstanceArgs),
     Gc(GcArgs),
+    /// Manage the native OS user service for an instance (systemd --user, LaunchAgent, Scheduled Task).
+    Service(service::ServiceArgs),
     Terminal(terminal::TerminalArgs),
     /// Probe OS-level process sandbox capabilities on this host.
     #[command(name = "probe-sandbox")]
@@ -54,6 +57,9 @@ pub struct EnrollArgs {
     /// Allow replacing a running Worker, terminating its managed processes.
     #[arg(long)]
     pub replace_running: bool,
+    /// Skip installing the native OS user service (auto-start on boot/login).
+    #[arg(long)]
+    pub no_service: bool,
 }
 
 #[derive(Args, Debug)]
@@ -83,6 +89,7 @@ pub fn run() -> Result<String, String> {
         Command::Transport(args) => crate::transport::run(&args.instance),
         Command::Retire(args) => instance::maintain::retire::run(args),
         Command::Gc(args) => instance::maintain::gc::run(args),
+        Command::Service(args) => service::run(args),
         Command::Terminal(args) => terminal::run(args),
         Command::ProbeSandbox => {
             let report = crate::capability::sandbox::probe::probe_sandbox();
@@ -147,5 +154,34 @@ mod tests {
             panic!("expected enroll");
         };
         assert!(args.replace_running);
+        assert!(!args.no_service);
+    }
+
+    #[test]
+    fn enroll_accepts_no_service_flag_and_service_subcommand_parses() {
+        let cli = Cli::try_parse_from([
+            "devshell-worker",
+            "enroll",
+            "--controller",
+            "https://controller.example",
+            "--invite",
+            "inv-123",
+            "--no-service",
+        ])
+        .unwrap();
+        let Command::Enroll(args) = cli.command else {
+            panic!("expected enroll");
+        };
+        assert!(args.no_service);
+
+        let svc = Cli::try_parse_from([
+            "devshell-worker",
+            "service",
+            "status",
+            "--instance",
+            "dev",
+        ])
+        .unwrap();
+        assert!(matches!(svc.command, Command::Service(_)));
     }
 }
