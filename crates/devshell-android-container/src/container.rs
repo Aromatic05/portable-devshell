@@ -473,6 +473,18 @@ fn run_supervisor(
         None,
     )?;
 
+    // Validate all mount target directories via O_NOFOLLOW before mounting so a
+    // symlink inside rootfs can never redirect a mount onto the Android host.
+    {
+        let root_dir = crate::rootfs_fs::RootfsDir::open(rootfs)?;
+        for rel in ["proc", "sys", "dev", "tmp", "run"] {
+            root_dir.ensure_dir(rel, 0o755)?;
+        }
+        if bind_storage {
+            root_dir.ensure_dir("storage/emulated/0", 0o755)?;
+        }
+    }
+
     // Mount virtual filesystems inside rootfs.
     raw_mount(
         Some(Path::new("proc")),
