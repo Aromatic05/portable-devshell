@@ -104,6 +104,7 @@ enum BridgeEvent {
 struct BoundSocket {
     local_addr: SocketAddr,
     socket: Arc<UdpSocket>,
+    publish_host: bool,
 }
 
 enum SessionMsg {
@@ -593,7 +594,8 @@ fn prepare_rtc_with_candidates(
     let mut rtc = Rtc::new(Instant::now());
     let mut added_addrs: HashSet<SocketAddr> = HashSet::new();
     for bound in &bound_sockets {
-        if !bound.local_addr.ip().is_unspecified()
+        if bound.publish_host
+            && !bound.local_addr.ip().is_unspecified()
             && let Ok(candidate) = Candidate::host(bound.local_addr, Protocol::Udp)
         {
             rtc.add_local_candidate(candidate);
@@ -826,29 +828,7 @@ fn run_rtc_session(
             match rtc.poll_output() {
                 Ok(Output::Timeout(at)) => break at,
                 Ok(Output::Transmit(transmit)) => {
-                    if let Some(bound) = bound_sockets
-                        .iter()
-                        .find(|entry| entry.local_addr == transmit.source)
-                        .or_else(|| {
-                            bound_sockets
-                                .iter()
-                                .find(|entry| entry.local_addr.ip() == transmit.source.ip())
-                        })
-                        .or_else(|| {
-                            bound_sockets.iter().find(|entry| {
-                                entry.local_addr.port() == transmit.source.port()
-                                    && entry.local_addr.ip().is_ipv4()
-                                        == transmit.destination.ip().is_ipv4()
-                            })
-                        })
-                        .or_else(|| {
-                            bound_sockets.iter().find(|entry| {
-                                entry.local_addr.ip().is_ipv4()
-                                    == transmit.destination.ip().is_ipv4()
-                            })
-                        })
-                        .or_else(|| bound_sockets.first())
-                    {
+                    if let Some(bound) = select_transmit_socket(&bound_sockets, &transmit) {
                         let _ = bound
                             .socket
                             .send_to(&transmit.contents, transmit.destination);
@@ -1012,15 +992,8 @@ fn run_rtc_session(
                     for _ in 0..32 {
                         match rtc.poll_output() {
                             Ok(Output::Transmit(transmit)) => {
-                                if let Some(bound) = bound_sockets
-                                    .iter()
-                                    .find(|entry| entry.local_addr == transmit.source)
-                                    .or_else(|| {
-                                        bound_sockets.iter().find(|entry| {
-                                            entry.local_addr.ip() == transmit.source.ip()
-                                        })
-                                    })
-                                    .or_else(|| bound_sockets.first())
+                                if let Some(bound) =
+                                    select_transmit_socket(&bound_sockets, &transmit)
                                 {
                                     let _ = bound
                                         .socket
@@ -1082,6 +1055,7 @@ fn bind_local_udp_sockets(
             bound.push(BoundSocket {
                 local_addr,
                 socket: Arc::new(socket),
+                publish_host: true,
             });
         }
     }
@@ -1101,6 +1075,7 @@ fn bind_local_udp_sockets(
         bound.push(BoundSocket {
             local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
             socket: Arc::new(socket),
+            publish_host: true,
         });
     }
 
@@ -1109,13 +1084,45 @@ fn bind_local_udp_sockets(
             .or_else(|| bind_udp_on_ip(IpAddr::V6(Ipv6Addr::LOCALHOST), udp_port_range))
         && let Ok(local_addr) = socket.local_addr()
     {
+        let normalized_addr = if local_addr.ip().is_unspecified() {
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), local_addr.port())
+        } else {
+            local_addr
+        };
         bound.push(BoundSocket {
-            local_addr,
+            local_addr: normalized_addr,
             socket: Arc::new(socket),
+            publish_host: false,
         });
     }
 
     Ok(bound)
+}
+
+fn select_transmit_socket<'a>(
+    bound_sockets: &'a [BoundSocket],
+    transmit: &str0m::net::Transmit,
+) -> Option<&'a BoundSocket> {
+    bound_sockets
+        .iter()
+        .find(|entry| entry.local_addr == transmit.source)
+        .or_else(|| {
+            bound_sockets
+                .iter()
+                .find(|entry| entry.local_addr.ip() == transmit.source.ip())
+        })
+        .or_else(|| {
+            bound_sockets.iter().find(|entry| {
+                entry.local_addr.port() == transmit.source.port()
+                    && entry.local_addr.ip().is_ipv4() == transmit.destination.ip().is_ipv4()
+            })
+        })
+        .or_else(|| {
+            bound_sockets
+                .iter()
+                .find(|entry| entry.local_addr.ip().is_ipv4() == transmit.destination.ip().is_ipv4())
+        })
+        .or_else(|| bound_sockets.first())
 }
 
 fn bind_udp_on_ip(ip: IpAddr, udp_port_range: Option<(u16, u16)>) -> Option<UdpSocket> {
@@ -1155,13 +1162,7 @@ fn add_explicit_ice_candidates(
                     bound_sockets
                         .iter()
                         .find(|entry| entry.local_addr.ip().is_ipv4() == ip.is_ipv4())
-                })
-                .or_else(|| {
-                    bound_sockets
-                        .iter()
-                        .find(|entry| !entry.local_addr.ip().is_loopback())
-                })
-                .or_else(|| bound_sockets.first());
+                });
             let Some(base) = base else {
                 continue;
             };
@@ -1170,24 +1171,11 @@ fn add_explicit_ice_candidates(
                 continue;
             }
             let addr = SocketAddr::new(*ip, port);
-            let base_addr = if base.local_addr.ip().is_unspecified() {
-                SocketAddr::new(
-                    if ip.is_ipv4() {
-                        IpAddr::V4(Ipv4Addr::LOCALHOST)
-                    } else {
-                        IpAddr::V6(Ipv6Addr::LOCALHOST)
-                    },
-                    base.local_addr.port(),
-                )
-            } else {
-                base.local_addr
-            };
-            if added_addrs.insert(addr) {
-                let candidate = Candidate::server_reflexive(addr, base_addr, Protocol::Udp)
-                    .or_else(|_| Candidate::host(addr, Protocol::Udp));
-                if let Ok(candidate) = candidate {
-                    rtc.add_local_candidate(candidate);
-                }
+            if added_addrs.insert(addr)
+                && let Ok(candidate) =
+                    Candidate::server_reflexive(addr, base.local_addr, Protocol::Udp)
+            {
+                rtc.add_local_candidate(candidate);
             }
         }
     }
