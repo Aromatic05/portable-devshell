@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 
 use super::{PathError, PathErrorKind};
 #[cfg(unix)]
-#[path = "unix.rs"]
+#[path = "syntax/unix.rs"]
 mod platform;
 #[cfg(windows)]
-#[path = "windows.rs"]
+#[path = "syntax/windows.rs"]
 mod platform;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -1,10 +1,10 @@
 use std::path::PathBuf;
 
 #[cfg(unix)]
-#[path = "unix.rs"]
+#[path = "home/unix.rs"]
 mod platform;
 #[cfg(windows)]
-#[path = "windows.rs"]
+#[path = "home/windows.rs"]
 mod platform;
 
 pub fn devshell_home() -> Result<PathBuf, String> {
