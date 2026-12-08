@@ -221,7 +221,7 @@ impl FileReadTool {
                 if offset % 256 == 0 {
                     call.check_cancelled()?;
                 }
-                if !content.is_empty() {
+                if offset > 0 {
                     content.push('\n');
                 }
                 if raw_view {
@@ -358,7 +358,7 @@ impl FileReadTool {
             if offset % 256 == 0 {
                 call.check_cancelled()?;
             }
-            if !content.is_empty() {
+            if offset > 0 {
                 content.push('\n');
             }
             if raw_view {

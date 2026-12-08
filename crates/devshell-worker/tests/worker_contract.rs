@@ -1139,9 +1139,10 @@ fn bash_run_returns_success_for_timeout_and_capture_truncation() {
     // Medium-sized streams must already have a recovery artifact at the
     // Worker boundary, even when the Worker itself did not truncate them.
     #[cfg(unix)]
-    let medium_command = "awk 'BEGIN { for (i = 1; i <= 800; i++) print \"line-\" i }'";
+    let medium_command =
+        r#"awk 'BEGIN { printf "\n\n"; for (i = 1; i <= 800; i++) print "line-" i }'"#;
     #[cfg(windows)]
-    let medium_command = "1..800 | ForEach-Object { [Console]::Out.WriteLine(('line-{0}' -f $_)) }";
+    let medium_command = "[Console]::Out.WriteLine(); [Console]::Out.WriteLine(); 1..800 | ForEach-Object { [Console]::Out.WriteLine(('line-{0}' -f $_)) }";
     let medium = env.rpc(
         instance,
         "tool",
@@ -1166,14 +1167,35 @@ fn bash_run_returns_success_for_timeout_and_capture_truncation() {
             "method": "file_read",
             "message": { "input": { "files": [{
                 "path": medium_path, "view": "content",
-                "selector": "300-300:raw"
+                "selector": "302-302:raw"
             }] }, "context": { "workspace": env.workspace() } }
         }),
     );
     assert_eq!(medium_recovered["type"], "reply", "{medium_recovered}");
     assert_eq!(
         medium_recovered["message"]["files"][0]["content"],
-        "300:line-300"
+        "302:line-300"
+    );
+
+    let raw_recovered = env.rpc(
+        instance,
+        "tool",
+        &serde_json::json!({
+            "protocol": "rpc",
+            "type": "request",
+            "id": "6-medium-read-raw",
+            "method": "file_read",
+            "message": { "input": { "files": [{
+                "path": medium_path,
+                "view": "raw",
+                "selector": "1-3:raw"
+            }] }, "context": { "workspace": env.workspace() } }
+        }),
+    );
+    assert_eq!(raw_recovered["type"], "reply", "{raw_recovered}");
+    assert_eq!(
+        raw_recovered["message"]["files"][0]["content"], "\n\nline-1",
+        "{raw_recovered}"
     );
 
     #[cfg(unix)]
