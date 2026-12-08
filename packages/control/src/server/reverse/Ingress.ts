@@ -7,12 +7,14 @@ import {
     controlErrorCodes,
     WebServerChannel,
     type JsonValue,
+    type ReverseControlMessage,
     type ReverseDirectEndpointsControlMessage,
     type ReverseDirectProbeCandidateResult,
     type ReverseDirectProbeSummary,
     type ReverseEndpointScope,
     type ReverseEnrollmentRequest,
     type ReverseLinkMode,
+    type ReverseMigrateControlMessage,
     type ReverseUpstreamBatch,
     ReverseSseChannel,
     runtimeErrorCodes,
@@ -31,6 +33,7 @@ const WSS_SUFFIX = "/reverse/v1/connect";
 const SSE_SUFFIX = "/reverse/v1/events";
 const UPSTREAM_SUFFIX = "/reverse/v1/frames";
 const DIAG_SUFFIX = "/reverse/v1/diagnostics";
+const MIGRATION_ACK_SUFFIX = "/reverse/v1/migration-ack";
 const MAX_JSON_BODY_BYTES = 1024 * 1024;
 const WSS_RTT_INITIAL_DELAY_MS = 2_000;
 const WSS_RTT_INTERVAL_MS = 15_000;
@@ -57,6 +60,7 @@ export class ReverseIngress {
         options?: { allowEmpty?: boolean },
     ) => ReverseDirectEndpointsControlMessage | undefined;
     readonly #endpointPushers = new Set<(allowEmpty: boolean) => void>();
+    readonly #controlSenders = new Set<(message: ReverseControlMessage) => void>();
     #publicBaseUrl: string;
     #unregisterRoutes: Array<() => void> = [];
     readonly #webSocketServer = new WebSocketServer({
@@ -102,6 +106,15 @@ export class ReverseIngress {
         return delivered;
     }
 
+    broadcastMigration(message: ReverseMigrateControlMessage): number {
+        let delivered = 0;
+        for (const send of [...this.#controlSenders]) {
+            send(message);
+            delivered += 1;
+        }
+        return delivered;
+    }
+
     async handleDirectWebSocketUpgrade(
         request: IncomingMessage,
         socket: Duplex,
@@ -117,6 +130,10 @@ export class ReverseIngress {
             const ssePath = reverseRoute(this.#publicBaseUrl, SSE_SUFFIX);
             const upstreamPath = reverseRoute(this.#publicBaseUrl, UPSTREAM_SUFFIX);
             const diagPath = reverseRoute(this.#publicBaseUrl, DIAG_SUFFIX);
+            const migrationAckPath = reverseRoute(
+                this.#publicBaseUrl,
+                MIGRATION_ACK_SUFFIX,
+            );
             const wssPath = reverseRoute(this.#publicBaseUrl, WSS_SUFFIX);
 
             this.#unregisterRoutes.push(server.registerRawRoute(
@@ -141,6 +158,13 @@ export class ReverseIngress {
                 diagPath,
                 async (request, response) => {
                     await this.#handleDiagnostics(request, response);
+                },
+            ));
+            this.#unregisterRoutes.push(server.registerRawRoute(
+                "post",
+                migrationAckPath,
+                async (request, response) => {
+                    await this.#handleMigrationAck(request, response);
                 },
             ));
             this.#unregisterRoutes.push(server.registerUpgradeHandler(
@@ -239,9 +263,20 @@ export class ReverseIngress {
     ): Promise<void> {
         try {
             const body = asEnrollmentRequest(await readJsonBody(request));
-            const credential = await this.#credentials.consumeDeviceCode(
-                body.deviceCode,
-            );
+            const credential =
+                body.inviteCode !== undefined
+                    ? await this.#credentials.enrollWithInvite({
+                          ...(body.hostname === undefined
+                              ? {}
+                              : { hostname: body.hostname }),
+                          ...(body.instance === undefined
+                              ? {}
+                              : { instance: body.instance }),
+                          inviteCode: body.inviteCode,
+                      })
+                    : await this.#credentials.consumeDeviceCode(
+                          body.deviceCode!,
+                      );
             sendJson(response, 200, {
                 controllerUrl: this.#publicBaseUrl,
                 ...credential,
@@ -387,23 +422,49 @@ export class ReverseIngress {
                                 });
                             });
                             if (supportsControl) {
+                                const sendControl = (message: ReverseControlMessage) => {
+                                    if (
+                                        channel.closed ||
+                                        webSocket.readyState !== 1 ||
+                                        !this.#connections.isActive(
+                                            authentication.identity,
+                                            channel,
+                                        )
+                                    ) {
+                                        return;
+                                    }
+                                    webSocket.send(
+                                        `DSR2:ctrl:${JSON.stringify(message)}`,
+                                        { binary: false },
+                                        (error) => {
+                                            if (error != null) {
+                                                console.warn(
+                                                    "Reverse WSS control delivery failed:",
+                                                    error,
+                                                );
+                                            }
+                                        },
+                                    );
+                                };
+                                this.#controlSenders.add(sendControl);
+                                channel.onClose(() => {
+                                    this.#controlSenders.delete(sendControl);
+                                });
                                 this.#startEndpointsRefresher(
                                     authentication.identity,
                                     channel,
                                     (endpoints) => {
-                                        if (webSocket.readyState !== 1) return;
-                                        webSocket.send(
-                                            `DSR2:ctrl:${JSON.stringify(endpoints)}`,
-                                            { binary: false },
-                                            (error) => {
-                                                if (error != null) {
-                                                    console.warn("Reverse WSS control delivery failed:", error);
-                                                }
-                                            },
-                                        );
+                                        sendControl(endpoints);
                                     },
                                     !isDirect,
                                 );
+                                const pendingMigration =
+                                    await this.#credentials.activeMigrationMessage(
+                                        authentication.identity.descriptor.config.name,
+                                    );
+                                if (pendingMigration !== undefined) {
+                                    sendControl(pendingMigration);
+                                }
                             }
                         }
                         if (ready && this.#connections.isActive(authentication.identity, channel)) {
@@ -524,6 +585,38 @@ export class ReverseIngress {
         }
     }
 
+    async #handleMigrationAck(
+        request: IncomingMessage,
+        response: ServerResponse,
+    ): Promise<void> {
+        try {
+            const authentication = await this.#authenticateRequest(request);
+            const body = await readJsonBody(request);
+            if (
+                !isRecord(body) ||
+                typeof body.migrationId !== "string" ||
+                body.migrationId.length === 0 ||
+                typeof body.ok !== "boolean"
+            ) {
+                throw createRemoteError({
+                    code: runtimeErrorCodes.reverseFrameInvalid,
+                    message: "Migration ack requires migrationId and ok boolean.",
+                    retryable: false,
+                });
+            }
+            await this.#credentials.recordMigrationOutcome(
+                body.migrationId,
+                authentication.identity.descriptor.config.name,
+                body.ok,
+                typeof body.error === "string" ? body.error : undefined,
+            );
+            response.statusCode = 204;
+            response.end();
+        } catch (error) {
+            sendGatewayError(response, error);
+        }
+    }
+
     async #authenticateRequest(
         request: IncomingMessage,
     ): Promise<ReverseAuthentication> {
@@ -547,9 +640,23 @@ function asEnrollmentRequest(value: JsonValue): ReverseEnrollmentRequest {
     if (!isRecord(value)) {
         throw new Error("Enrollment body must be an object.");
     }
+    const deviceCode =
+        typeof value.deviceCode === "string" && value.deviceCode.trim().length > 0
+            ? value.deviceCode
+            : undefined;
+    const inviteCode =
+        typeof value.inviteCode === "string" && value.inviteCode.trim().length > 0
+            ? value.inviteCode
+            : undefined;
+    if (deviceCode === undefined && inviteCode === undefined) {
+        throw new Error("Enrollment requires deviceCode or inviteCode.");
+    }
     return {
         arch: readString(value.arch, "arch"),
-        deviceCode: readString(value.deviceCode, "deviceCode"),
+        ...(deviceCode === undefined ? {} : { deviceCode }),
+        ...(typeof value.hostname === "string" ? { hostname: value.hostname } : {}),
+        ...(typeof value.instance === "string" ? { instance: value.instance } : {}),
+        ...(inviteCode === undefined ? {} : { inviteCode }),
         os: readString(value.os, "os"),
         workerVersion: readString(value.workerVersion, "workerVersion"),
     };

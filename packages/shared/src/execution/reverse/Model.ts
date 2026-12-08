@@ -33,8 +33,17 @@ export interface ReverseDirectEndpointsControlMessage {
     version: 1;
 }
 
+export interface ReverseMigrateControlMessage {
+    controllerUrl: string;
+    migrationId: string;
+    spkiSha256?: string;
+    type: "migrate";
+    version: 1;
+}
+
 export type ReverseControlMessage =
     | ReverseDirectEndpointsControlMessage
+    | ReverseMigrateControlMessage
     | {
           [key: string]: unknown;
           type: string;
@@ -47,9 +56,52 @@ export interface ReverseDeviceCodeResult {
     instance: InstanceName;
 }
 
+export interface ReverseInviteRecord {
+    codePrefix: string;
+    createdAt: string;
+    enrolledInstances: string[];
+    expiresAt: string;
+    inviteId: string;
+    label?: string;
+    maxUses: number;
+    revoked: boolean;
+    revokedAt?: string;
+    usedCount: number;
+}
+
+export interface ReverseInviteCreateInput {
+    label?: string;
+    maxUses?: number;
+    ttlSeconds?: number;
+}
+
+export interface ReverseInviteCreateResult {
+    commands: {
+        linux: string;
+        macos: string;
+        windows: string;
+    };
+    controllerUrl: string;
+    invite: ReverseInviteRecord;
+    inviteCode: string;
+    shareUrl: string;
+}
+
+export interface ReverseMigrationDirective {
+    completedInstances: string[];
+    controllerUrl: string;
+    createdAt: string;
+    failedInstances: Record<string, string>;
+    migrationId: string;
+    spkiSha256?: string;
+}
+
 export interface ReverseEnrollmentRequest {
     arch: string;
-    deviceCode: string;
+    deviceCode?: string;
+    hostname?: string;
+    instance?: string;
+    inviteCode?: string;
     os: string;
     workerVersion: string;
 }

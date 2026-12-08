@@ -1,0 +1,125 @@
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { ReverseCredentials } from "../../src/instance/reverse/Credentials.js";
+import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.js";
+import { ReverseInviteStore } from "../../src/instance/reverse/invite/Store.js";
+import { ReverseMigrationStore } from "../../src/instance/reverse/migration/Store.js";
+
+test("multi-device invite enrolls distinct instances with independent tokens and respects limits/revocation", async () => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-invite-test-"));
+    try {
+        const instances = new Map<string, { config: { name: string; provider: "reverse" } }>();
+        const credentials = new ReverseCredentials({
+            createReverseInstance: async (name) => {
+                instances.set(name, { config: { name, provider: "reverse" } });
+            },
+            credentialStore: new ReverseCredentialStore(home),
+            homeDirectory: home,
+            instanceRegistry: {
+                get: (name) => instances.get(name) as never,
+            },
+            publicBaseUrl: "https://ctrl.example.test",
+        });
+
+        // Default TTL is 1 day (86400s) and default maxUses is 1.
+        const single = await credentials.createInvite({ label: "default-1d" });
+        const ttlMs = Date.parse(single.invite.expiresAt) - Date.parse(single.invite.createdAt);
+        assert.ok(ttlMs >= 86_395_000 && ttlMs <= 86_405_000);
+        assert.equal(single.invite.maxUses, 1);
+        assert.ok(single.shareUrl.includes("#connect?invite="));
+        assert.ok(single.commands.linux.includes("DEVSHELL_INVITE_CODE="));
+
+        // Multi-use invite (maxUses: 2) generates unique instances and distinct tokens.
+        const multi = await credentials.createInvite({ label: "team", maxUses: 2 });
+        const first = await credentials.enrollWithInvite({
+            hostname: "MacBook-Air.local",
+            inviteCode: multi.inviteCode,
+        });
+        const second = await credentials.enrollWithInvite({
+            hostname: "MacBook-Air.local",
+            inviteCode: multi.inviteCode,
+        });
+        assert.equal(first.instance, "macbook-air");
+        assert.equal(second.instance, "macbook-air-2");
+        assert.notEqual(first.deviceToken, second.deviceToken);
+
+        // Third use exceeds maxUses.
+        await assert.rejects(
+            () =>
+                credentials.enrollWithInvite({
+                    hostname: "MacBook-Air.local",
+                    inviteCode: multi.inviteCode,
+                }),
+            /usage limit/iu,
+        );
+
+        // Explicit duplicate instance name is rejected without consuming invite.
+        await assert.rejects(
+            () =>
+                credentials.enrollWithInvite({
+                    instance: "macbook-air",
+                    inviteCode: single.inviteCode,
+                }),
+            /already exists/iu,
+        );
+
+        // Revoking an invite prevents subsequent enrollment.
+        await credentials.revokeInvite(single.invite.inviteId);
+        await assert.rejects(
+            () =>
+                credentials.enrollWithInvite({
+                    hostname: "linux-box",
+                    inviteCode: single.inviteCode,
+                }),
+            /revoked/iu,
+        );
+    } finally {
+        await rm(home, { force: true, recursive: true });
+    }
+});
+
+test("ReverseMigrationStore persists directive and records per-instance completion/failure", async () => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-migration-test-"));
+    try {
+        const store = new ReverseMigrationStore(home);
+        assert.equal(await store.getDirective(), null);
+
+        const started = await store.startMigration({
+            controllerUrl: "https://new-ctrl.example.test/",
+            spkiSha256: "abc123",
+        });
+        assert.equal(started.controllerUrl, "https://new-ctrl.example.test");
+        assert.equal(started.spkiSha256, "abc123");
+
+        await store.recordInstanceOutcome(started.migrationId, "reverse-mac", true);
+        await store.recordInstanceOutcome(started.migrationId, "reverse-win", false, "TLS timeout");
+
+        // Reload from disk with a new store instance.
+        const reloaded = await new ReverseMigrationStore(home).getDirective();
+        assert.ok(reloaded !== null);
+        assert.deepEqual(reloaded.completedInstances, ["reverse-mac"]);
+        assert.equal(reloaded.failedInstances["reverse-win"], "TLS timeout");
+
+        const cancelled = await store.cancelMigration();
+        assert.equal(cancelled.cancelled, true);
+        assert.equal(await store.getDirective(), null);
+    } finally {
+        await rm(home, { force: true, recursive: true });
+    }
+});
+
+test("ReverseInviteStore validates TTL and maxUses bounds", async () => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-invite-bounds-"));
+    try {
+        const store = new ReverseInviteStore(home);
+        await assert.rejects(() => store.createInvite({ ttlSeconds: 10 }), /ttlSeconds/iu);
+        await assert.rejects(() => store.createInvite({ ttlSeconds: 8 * 86400 }), /ttlSeconds/iu);
+        await assert.rejects(() => store.createInvite({ maxUses: 0 }), /maxUses/iu);
+    } finally {
+        await rm(home, { force: true, recursive: true });
+    }
+});
