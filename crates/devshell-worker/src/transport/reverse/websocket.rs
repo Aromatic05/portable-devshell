@@ -113,6 +113,12 @@ pub(super) struct DirectUpgradeChannel<'a> {
     pub(super) in_flight: Arc<AtomicBool>,
 }
 
+pub(super) struct MigrationChannel<'a> {
+    pub(super) tx: mpsc::Sender<PromotedMigratedWss>,
+    pub(super) rx: &'a mpsc::Receiver<PromotedMigratedWss>,
+    pub(super) in_flight: Arc<AtomicBool>,
+}
+
 /// Unified single-flight controller for Direct candidate lifecycle, cancellation,
 /// and diagnostic reporting shared by both WSS and SSE relay sessions.
 pub(in crate::transport::reverse) struct DirectUpgradeController<'a> {
@@ -534,6 +540,7 @@ impl ReverseConnector {
         already_ready: bool,
         initial_sent_through: u64,
         upgrade: Option<DirectUpgradeChannel<'_>>,
+        migration: MigrationChannel<'_>,
     ) -> Result<Option<PromotedSession>, String> {
         let acknowledged = protocol.acknowledged();
         let mut remote_frame_received = already_ready;
@@ -548,13 +555,11 @@ impl ReverseConnector {
         let mut heartbeat = WssHeartbeat::new(session_started);
         let mut controller = upgrade.map(|up| DirectUpgradeController::new(up, false));
         let mut direct_cached_sig: Option<CandidateSignature> = None;
-        let (migration_tx, migration_rx) = mpsc::channel::<PromotedMigratedWss>();
-        let migration_in_flight = Arc::new(AtomicBool::new(false));
         while !bridge.is_stopping() {
             // Zero-delay Make-Before-Break handoff: as soon as the background
             // Direct candidate receives DSR2:ready, leave Relay immediately
             // without waiting for the old tunnel to deliver Close.
-            if let Ok(migrated) = migration_rx.try_recv() {
+            if let Ok(migrated) = migration.rx.try_recv() {
                 let _ = socket.close(None);
                 return Ok(Some(PromotedSession::Migrated(migrated)));
             }
@@ -659,8 +664,8 @@ impl ReverseConnector {
                         if let Some(directive) = parse_migrate_control(data) {
                             self.spawn_endpoint_migration(
                                 directive,
-                                migration_tx.clone(),
-                                Arc::clone(&migration_in_flight),
+                                migration.tx.clone(),
+                                Arc::clone(&migration.in_flight),
                             );
                             continue;
                         }
