@@ -340,6 +340,7 @@ export class ControlServer {
                 if (config.network !== undefined) {
                     this.#reverseDirectHost?.updateConfig(config.network);
                     this.#reverseIngress?.broadcastDirectEndpoints();
+                    this.#web.updateNetwork(config.network);
                 }
             },
             mcp: this.#mcp,

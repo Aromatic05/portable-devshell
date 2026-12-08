@@ -434,6 +434,119 @@ function validateNetwork(config: ControlConfig): void {
             }
         }
     }
+    if (
+        (network.udpPortMin !== undefined) !==
+        (network.udpPortMax !== undefined)
+    ) {
+        throw configInputError(
+            "semantic",
+            [
+                "network",
+                network.udpPortMin === undefined ? "udpPortMin" : "udpPortMax",
+            ],
+            "config.network.udpPortRange",
+            "udpPortMin and udpPortMax must be configured together",
+        );
+    }
+    if (
+        network.udpPortMin !== undefined &&
+        network.udpPortMax !== undefined
+    ) {
+        if (
+            !Number.isSafeInteger(network.udpPortMin) ||
+            network.udpPortMin < 1 ||
+            network.udpPortMin > 65535
+        ) {
+            throw configInputError(
+                "semantic",
+                ["network", "udpPortMin"],
+                "config.network.udpPortMin",
+                "must be an integer between 1 and 65535",
+            );
+        }
+        if (
+            !Number.isSafeInteger(network.udpPortMax) ||
+            network.udpPortMax < 1 ||
+            network.udpPortMax > 65535
+        ) {
+            throw configInputError(
+                "semantic",
+                ["network", "udpPortMax"],
+                "config.network.udpPortMax",
+                "must be an integer between 1 and 65535",
+            );
+        }
+        if (network.udpPortMin > network.udpPortMax) {
+            throw configInputError(
+                "semantic",
+                ["network", "udpPortMin"],
+                "config.network.udpPortRange",
+                "udpPortMin must be less than or equal to udpPortMax",
+            );
+        }
+    }
+    for (const [index, entry] of (network.iceCandidates ?? []).entries()) {
+        const trimmed = entry.trim();
+        if (trimmed.length === 0) {
+            throw configInputError(
+                "semantic",
+                ["network", "iceCandidates", index],
+                "config.network.iceCandidates",
+                "must not be empty",
+            );
+        }
+        if (trimmed.includes("://")) {
+            throw configInputError(
+                "semantic",
+                ["network", "iceCandidates", index],
+                "config.network.iceCandidates",
+                "must be an IP, hostname, host:port, or [ipv6]:port without a URL scheme",
+            );
+        }
+        const withScheme =
+            trimmed.includes(":") &&
+            !trimmed.startsWith("[") &&
+            trimmed.indexOf(":") !== trimmed.lastIndexOf(":")
+                ? `udp://[${trimmed}]`
+                : `udp://${trimmed}`;
+        let parsed: URL;
+        try {
+            parsed = new URL(withScheme);
+        } catch {
+            throw configInputError(
+                "semantic",
+                ["network", "iceCandidates", index],
+                "config.network.iceCandidates",
+                "must be a valid IP, hostname, host:port, or [ipv6]:port",
+            );
+        }
+        if (
+            parsed.hostname.length === 0 ||
+            (parsed.pathname !== "" && parsed.pathname !== "/") ||
+            parsed.search !== "" ||
+            parsed.hash !== "" ||
+            parsed.username !== "" ||
+            parsed.password !== ""
+        ) {
+            throw configInputError(
+                "semantic",
+                ["network", "iceCandidates", index],
+                "config.network.iceCandidates",
+                "must not include a path, query, fragment, or credentials",
+            );
+        }
+        if (parsed.port.length > 0) {
+            const port = Number(parsed.port);
+            if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+                throw configInputError(
+                    "semantic",
+                    ["network", "iceCandidates", index],
+                    "config.network.iceCandidates",
+                    "port must be an integer between 1 and 65535",
+                );
+            }
+        }
+    }
 }
 
 function validateMcpAuth(

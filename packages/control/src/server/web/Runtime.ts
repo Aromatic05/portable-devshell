@@ -108,6 +108,20 @@ export class ControlWebRuntime {
         return this.#listener;
     }
 
+    updateNetwork(network?: ControlNetworkConfig): void {
+        this.#network = network;
+        this.#listener?.updateWebRtcNetwork({
+            excludeInterfaces: network?.excludeInterfaces ?? [],
+            iceCandidates: network?.iceCandidates ?? [],
+            includeInterfaces: network?.includeInterfaces ?? [],
+            udpPortRange:
+                network?.udpPortMin !== undefined &&
+                network?.udpPortMax !== undefined
+                    ? [network.udpPortMin, network.udpPortMax]
+                    : undefined,
+        });
+    }
+
     createMobilePair(config: ControlConfig): ControlMobilePairResult {
         if (!this.#enabled || this.#sessions === undefined) {
             throw createRemoteError({
@@ -295,11 +309,21 @@ export class ControlWebRuntime {
                     ...(this.#homeDirectory === undefined
                         ? {}
                         : { homeDirectory: this.#homeDirectory }),
+                    iceCandidates: this.#network?.iceCandidates ?? [],
                     includeInterfaces: this.#network?.includeInterfaces ?? [],
                     stunServers:
                         (this.#network?.stunServers.length ?? 0) > 0
                             ? [...this.#network!.stunServers]
                             : [...DEFAULT_WEBRTC_STUN_SERVERS],
+                    ...(this.#network?.udpPortMin !== undefined &&
+                    this.#network?.udpPortMax !== undefined
+                        ? {
+                              udpPortRange: [
+                                  this.#network.udpPortMin,
+                                  this.#network.udpPortMax,
+                              ] as const,
+                          }
+                        : {}),
                 },
             }),
             sessions,
