@@ -309,7 +309,16 @@ export class ReverseIngress {
                                 : {}),
                             ...(supportsControl
                                 ? {
-                                      onControlMessage: (text: string) => {
+                                      onTextMessage: (text: string) => {
+                                          if (!text.startsWith("DSR2:diag:")) {
+                                              return false;
+                                          }
+                                          if (text.length > 16_384) {
+                                              console.warn(
+                                                  `Reverse WSS diagnostic frame dropped (length=${text.length})`,
+                                              );
+                                              return true;
+                                          }
                                           const summary = parseDirectProbeDiagnostic(text);
                                           if (summary !== undefined) {
                                               this.#connections.updateProbeSummary(
@@ -318,6 +327,7 @@ export class ReverseIngress {
                                                   summary,
                                               );
                                           }
+                                          return true;
                                       },
                                   }
                                 : {}),

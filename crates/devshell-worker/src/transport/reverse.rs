@@ -108,9 +108,11 @@ impl ReverseConnector {
                 if promoted.accepts_diag
                     && let Ok(payload) = serde_json::to_string(&promoted.probe_summary)
                 {
-                    let _ = promoted
-                        .socket
-                        .send(tungstenite::Message::Text(format!("DSR2:diag:{payload}").into()));
+                    let _ = self.send_wss_with_bridge(
+                        &promoted.bridge,
+                        &mut promoted.socket,
+                        tungstenite::Message::Text(format!("DSR2:diag:{payload}").into()),
+                    );
                 }
                 let _ = append_log(
                     &self.paths,

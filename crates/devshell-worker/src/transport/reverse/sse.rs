@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::daemon::log::append_log;
 
-use super::websocket::{DirectUpgradeChannel, PromotedDirectWss};
+use super::websocket::{DirectUpgradeChannel, DirectUpgradeController, PromotedDirectWss};
 use super::{ReverseConnector, reverse_endpoint};
 
 impl ReverseConnector {
@@ -62,11 +62,14 @@ impl ReverseConnector {
         let mut event_name = String::new();
         let mut data = String::new();
         let reader = BufReader::new(response);
+        let mut controller = DirectUpgradeController::new(upgrade, true);
 
         for line in reader.lines() {
-            if let Ok(promoted) = upgrade.rx.try_recv() {
+            if let Some(promoted) = controller.try_take_promoted() {
                 return Ok(Some(promoted));
             }
+            controller.drain_diagnostics(&self.paths, generation, |_| {});
+            controller.tick(self, None, session_started, &self.bridge);
             if self.bridge.is_stopping() {
                 return Ok(None);
             }
@@ -101,12 +104,12 @@ impl ReverseConnector {
                     return Ok(None);
                 }
                 if event_name == "ctrl" && !data.is_empty() {
-                    self.handle_sse_control_frame(
+                    controller.handle_control_frame(
+                        self,
                         &data,
+                        None,
                         session_started,
-                        Arc::clone(&self.bridge),
-                        upgrade.tx.clone(),
-                        Arc::clone(&upgrade.in_flight),
+                        &self.bridge,
                     );
                 }
                 if event_name == "frame" && !data.is_empty() {
@@ -135,7 +138,8 @@ impl ReverseConnector {
         }
 
         drop(uploader);
-        if let Ok(promoted) = upgrade.rx.try_recv() {
+        controller.drain_diagnostics(&self.paths, generation, |_| {});
+        if let Some(promoted) = controller.try_take_promoted() {
             return Ok(Some(promoted));
         }
         if let Some(error) = take_upload_error(&upload_error)? {
