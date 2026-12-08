@@ -112,6 +112,7 @@ export function normalizeConfigGlobalDraft(
                       advertisePorts: [...(draft.network.advertisePorts ?? [])],
                       direct: draft.network.direct ?? false,
                       excludeInterfaces: [...(draft.network.excludeInterfaces ?? [])],
+                      iceCandidates: [...(draft.network.iceCandidates ?? [])],
                       includeInterfaces: [...(draft.network.includeInterfaces ?? [])],
                       ...(networkListenHost === undefined
                           ? {}
@@ -124,6 +125,14 @@ export function normalizeConfigGlobalDraft(
                           ? {}
                           : { publicBaseUrl: networkPublicBaseUrl }),
                       stunServers: [...(draft.network.stunServers ?? [])],
+                      ...(draft.network.udpPortMax === undefined ||
+                      draft.network.udpPortMax === null
+                          ? {}
+                          : { udpPortMax: draft.network.udpPortMax }),
+                      ...(draft.network.udpPortMin === undefined ||
+                      draft.network.udpPortMin === null
+                          ? {}
+                          : { udpPortMin: draft.network.udpPortMin }),
                   },
               }),
         web: {
@@ -475,6 +484,7 @@ export function toConfigView(
                       ...config.network,
                       advertisePorts: [...config.network.advertisePorts],
                       excludeInterfaces: [...config.network.excludeInterfaces],
+                      iceCandidates: [...(config.network.iceCandidates ?? [])],
                       includeInterfaces: [...config.network.includeInterfaces],
                       stunServers: [...config.network.stunServers],
                   },

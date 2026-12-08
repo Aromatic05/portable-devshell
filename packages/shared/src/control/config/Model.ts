@@ -186,12 +186,15 @@ export interface ControlNetworkConfig {
     advertisePorts: string[];
     direct: boolean;
     excludeInterfaces: string[];
+    iceCandidates?: string[];
     includeInterfaces: string[];
     listenHost?: string;
     listenPort?: number;
     mode: ControlNetworkMode;
     publicBaseUrl?: string;
     stunServers: string[];
+    udpPortMax?: number;
+    udpPortMin?: number;
 }
 export interface ControlGlobalConfig {
     control: {
@@ -433,12 +436,15 @@ export interface ConfigGlobalDraft {
         advertisePorts?: string[];
         direct?: boolean;
         excludeInterfaces?: string[];
+        iceCandidates?: string[];
         includeInterfaces?: string[];
         listenHost?: string;
         listenPort?: number;
         mode?: ControlNetworkMode;
         publicBaseUrl?: string | null;
         stunServers?: string[];
+        udpPortMax?: number | null;
+        udpPortMin?: number | null;
     };
     web?: {
         auth?: ControlWebAuthMode;

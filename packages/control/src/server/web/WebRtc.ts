@@ -17,10 +17,12 @@ const MAX_FRAME_BYTES = 16 * 1024 * 1024 + 4096;
 
 export interface ControlWebRtcOfferInput {
     readonly excludeInterfaces?: readonly string[];
+    readonly iceCandidates?: readonly string[];
     readonly includeInterfaces?: readonly string[];
     readonly onOpen: (channel: Channel) => void;
     readonly sdp: string;
     readonly stunServers?: readonly string[];
+    readonly udpPortRange?: readonly [number, number];
 }
 
 export interface ControlWebRtcOfferResult {
@@ -191,11 +193,15 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
         try {
             await this.#writeControl(child, {
                 excludeInterfaces: [...(input.excludeInterfaces ?? [])],
+                iceCandidates: [...(input.iceCandidates ?? [])],
                 includeInterfaces: [...(input.includeInterfaces ?? [])],
                 op: "offer",
                 sdp: input.sdp,
                 sessionId,
                 stunServers: [...(input.stunServers ?? [])],
+                ...(input.udpPortRange === undefined
+                    ? {}
+                    : { udpPortRange: [input.udpPortRange[0], input.udpPortRange[1]] }),
             });
             const sdp = await answerPromise;
             return { sdp, sessionId };

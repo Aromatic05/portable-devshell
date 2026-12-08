@@ -35,8 +35,10 @@ export interface ControlWebRtcOptions {
     readonly enabled: boolean;
     readonly excludeInterfaces?: readonly string[];
     readonly homeDirectory?: string;
+    readonly iceCandidates?: readonly string[];
     readonly includeInterfaces?: readonly string[];
     readonly stunServers?: readonly string[];
+    readonly udpPortRange?: readonly [number, number];
     readonly workerExecutable?: string;
 }
 
@@ -68,7 +70,7 @@ export class ControlWebSocketListener implements ControlTransportListener {
     readonly #pendingWebRtcByAccess = new Map<string, Set<{ cancel(): void }>>();
     readonly #routeInstaller?: ControlWebSocketListenerOptions["routeInstaller"];
     readonly #sessions: ControlWebSessionService;
-    readonly #webrtc?: ControlWebRtcOptions;
+    #webrtc?: ControlWebRtcOptions;
     readonly #webrtcBridge?: ControlWebRtcBridgeLike;
     readonly #ownsWebRtcBridge: boolean;
     #unsubscribeRevocation?: () => void;
@@ -327,6 +329,22 @@ export class ControlWebSocketListener implements ControlTransportListener {
         });
     }
 
+    updateWebRtcNetwork(options: {
+        readonly excludeInterfaces?: readonly string[];
+        readonly iceCandidates?: readonly string[];
+        readonly includeInterfaces?: readonly string[];
+        readonly udpPortRange?: readonly [number, number];
+    }): void {
+        if (this.#webrtc === undefined) return;
+        this.#webrtc = {
+            ...this.#webrtc,
+            excludeInterfaces: options.excludeInterfaces,
+            iceCandidates: options.iceCandidates,
+            includeInterfaces: options.includeInterfaces,
+            udpPortRange: options.udpPortRange,
+        };
+    }
+
     async #handleWebRtcOffer(
         request: IncomingMessage,
         response: ServerResponse,
@@ -404,7 +422,11 @@ export class ControlWebSocketListener implements ControlTransportListener {
         try {
             const result = await bridge.acceptOffer({
                 excludeInterfaces: this.#webrtc.excludeInterfaces,
+                iceCandidates: this.#webrtc.iceCandidates,
                 includeInterfaces: this.#webrtc.includeInterfaces,
+                ...(this.#webrtc.udpPortRange === undefined
+                    ? {}
+                    : { udpPortRange: this.#webrtc.udpPortRange }),
                 onOpen: (channel) => {
                     openedChannel = channel;
                     cleanupPending();

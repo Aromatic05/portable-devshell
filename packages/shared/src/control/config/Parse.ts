@@ -428,12 +428,15 @@ function parseGlobalNetworkDraft(
             "advertisePorts",
             "direct",
             "excludeInterfaces",
+            "iceCandidates",
             "includeInterfaces",
             "listenHost",
             "listenPort",
             "mode",
             "publicBaseUrl",
             "stunServers",
+            "udpPortMax",
+            "udpPortMin",
         ],
         path,
     );
@@ -461,6 +464,13 @@ function parseGlobalNetworkDraft(
                 : readStringArray(record.excludeInterfaces, [
                       ...path,
                       "excludeInterfaces",
+                  ]),
+        iceCandidates:
+            record.iceCandidates === undefined
+                ? undefined
+                : readStringArray(record.iceCandidates, [
+                      ...path,
+                      "iceCandidates",
                   ]),
         includeInterfaces:
             record.includeInterfaces === undefined
@@ -491,6 +501,20 @@ function parseGlobalNetworkDraft(
                 : readStringArray(record.stunServers, [
                       ...path,
                       "stunServers",
+                  ]),
+        udpPortMax:
+            record.udpPortMax === null
+                ? null
+                : readOptionalInteger(record.udpPortMax, [
+                      ...path,
+                      "udpPortMax",
+                  ]),
+        udpPortMin:
+            record.udpPortMin === null
+                ? null
+                : readOptionalInteger(record.udpPortMin, [
+                      ...path,
+                      "udpPortMin",
                   ]),
     };
 }

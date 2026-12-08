@@ -208,3 +208,81 @@ test(
         }
     },
 );
+
+test(
+    "Control WebRTC bridge honors udpPortRange and explicit iceCandidates end-to-end",
+    { timeout: 25_000 },
+    async (t) => {
+        if (!(await hasWorkerBinary())) {
+            t.skip(`devshell-worker binary not built at ${WORKER_BIN}`);
+            return;
+        }
+        const serverBridge = new ControlWebRtcBridge({
+            workerExecutable: WORKER_BIN,
+        });
+        const clientBridge = new ControlWebRtcBridge({
+            workerExecutable: WORKER_BIN,
+        });
+        try {
+            // Reserve a free local UDP port range block.
+            const minPort = 46_200 + Math.floor(Math.random() * 2_000);
+            const maxPort = minPort + 20;
+
+            let resolveServerChannel!: (channel: Channel) => void;
+            const serverChannelPromise = new Promise<Channel>((resolve) => {
+                resolveServerChannel = resolve;
+            });
+            let resolveClientChannel!: (channel: Channel) => void;
+            const clientChannelPromise = new Promise<Channel>((resolve) => {
+                resolveClientChannel = resolve;
+            });
+
+            const dial = await clientBridge.dial({
+                onOpen: (ch) => resolveClientChannel(ch),
+                stunServers: [],
+            });
+            const answer = await serverBridge.acceptOffer({
+                iceCandidates: ["203.0.113.55", "198.51.100.77:46999"],
+                onOpen: (ch) => resolveServerChannel(ch),
+                sdp: dial.sdp,
+                stunServers: [],
+                udpPortRange: [minPort, maxPort],
+            });
+
+            // Verify explicit srflx candidates appear in the SDP answer.
+            assert.ok(
+                answer.sdp.includes("203.0.113.55"),
+                "expected IP-only explicit ICE candidate in SDP answer",
+            );
+            assert.ok(
+                answer.sdp.includes("198.51.100.77 46999"),
+                "expected IP:port explicit ICE candidate in SDP answer",
+            );
+            // Verify all host UDP candidates bound strictly within [minPort, maxPort].
+            const hostCandidates = [
+                ...answer.sdp.matchAll(
+                    /^a=candidate:\S+\s+\d+\s+udp\s+\d+\s+\S+\s+(\d+)\s+typ\s+host\b/gim,
+                ),
+            ];
+            assert.ok(hostCandidates.length > 0, "expected host UDP candidates");
+            for (const match of hostCandidates) {
+                const port = Number(match[1]);
+                assert.ok(
+                    port >= minPort && port <= maxPort,
+                    `host UDP port ${port} outside ${minPort}..=${maxPort}`,
+                );
+            }
+
+            await dial.acceptAnswer(answer.sdp);
+            const [clientCh, serverCh] = await Promise.all([
+                clientChannelPromise,
+                serverChannelPromise,
+            ]);
+            clientCh.close();
+            serverCh.close();
+        } finally {
+            await clientBridge.close();
+            await serverBridge.close();
+        }
+    },
+);
