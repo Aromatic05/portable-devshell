@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use reqwest::header::AUTHORIZATION;
 use rustls::{ClientConnection, StreamOwned};
 use rustls_pki_types::ServerName;
+use serde::Deserialize;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
 use tungstenite::stream::MaybeTlsStream;
@@ -61,6 +62,35 @@ pub(super) enum WssTarget<'a> {
         spki_sha256: &'a str,
         url: &'a str,
     },
+    Migration {
+        controller_url: &'a str,
+        spki_sha256: Option<&'a str>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MigrateDirective {
+    controller_url: String,
+    migration_id: String,
+    #[serde(default)]
+    spki_sha256: Option<String>,
+    #[allow(dead_code)]
+    version: u32,
+}
+
+pub(super) struct PromotedMigratedWss {
+    pub(super) bridge: Arc<ReverseBridge>,
+    pub(super) controller_url: String,
+    pub(super) generation: u64,
+    pub(super) protocol: WssProtocol,
+    pub(super) sent_through: u64,
+    pub(super) socket: WebSocket<MaybeTlsStream<TcpStream>>,
+}
+
+pub(super) enum PromotedSession {
+    Direct(PromotedDirectWss),
+    Migrated(PromotedMigratedWss),
 }
 
 pub(super) struct PromotedDirectWss {
@@ -362,10 +392,12 @@ impl ReverseConnector {
         generation: u64,
         target: WssTarget<'_>,
     ) -> Result<(WebSocket<MaybeTlsStream<TcpStream>>, WssProtocol), String> {
-        let (endpoint, direct_info) = match target {
+        let (endpoint, direct_scope, pinned_spki, use_proxy) = match target {
             WssTarget::Relay => (
                 reverse_endpoint(&self.config.controller_url, "/reverse/v1/connect", true)?,
                 None,
+                None,
+                true,
             ),
             WssTarget::Direct {
                 scope,
@@ -377,7 +409,14 @@ impl ReverseConnector {
                 if parsed.scheme() != "wss" {
                     return Err("direct reverse websocket URL must use wss://".to_string());
                 }
-                (parsed, Some((scope, spki_sha256)))
+                (parsed, Some(scope), Some(spki_sha256), false)
+            }
+            WssTarget::Migration {
+                controller_url,
+                spki_sha256,
+            } => {
+                let parsed = reverse_endpoint(controller_url, "/reverse/v1/connect", true)?;
+                (parsed, None, spki_sha256, true)
             }
         };
         let mut request = endpoint
@@ -404,7 +443,7 @@ impl ReverseConnector {
                 "devshell-worker-transport.v4, devshell-worker-transport.v3, devshell-worker-transport.v2, devshell-worker-transport.v1",
             ),
         );
-        if let Some((scope, _)) = direct_info {
+        if let Some(scope) = direct_scope {
             headers.insert("x-devshell-link-mode", HeaderValue::from_static("direct"));
             headers.insert(
                 "x-devshell-endpoint-scope",
@@ -413,10 +452,10 @@ impl ReverseConnector {
         }
 
         let stop_bridge = Arc::clone(bridge);
-        let proxy_url = if direct_info.is_some() {
-            None
-        } else {
+        let proxy_url = if use_proxy {
             self.config.proxy_url.as_deref()
+        } else {
+            None
         };
         let (stream, attempt) = proxy::connect_tcp(
             proxy_url,
@@ -424,7 +463,7 @@ impl ReverseConnector {
             Instant::now() + WSS_ATTEMPT_TIMEOUT,
             move || stop_bridge.is_stopping(),
         )?;
-        let result = if let Some((_, spki_sha256)) = direct_info {
+        let result = if let Some(spki_sha256) = pinned_spki {
             let tls_config = build_pinned_tls_config(spki_sha256)?;
             // Wrap with rustls directly instead of tungstenite::client_tls_with_config,
             // because tungstenite passes bracketed IPv6 hosts ("[fd00::1]") into
@@ -470,7 +509,7 @@ impl ReverseConnector {
                 ),
             );
         }
-        let mode = if direct_info.is_some() {
+        let mode = if direct_scope.is_some() {
             "direct"
         } else {
             "relay"
@@ -495,7 +534,7 @@ impl ReverseConnector {
         already_ready: bool,
         initial_sent_through: u64,
         upgrade: Option<DirectUpgradeChannel<'_>>,
-    ) -> Result<Option<PromotedDirectWss>, String> {
+    ) -> Result<Option<PromotedSession>, String> {
         let acknowledged = protocol.acknowledged();
         let mut remote_frame_received = already_ready;
         // Progress is sent after staging so older Workers can finish the
@@ -509,15 +548,21 @@ impl ReverseConnector {
         let mut heartbeat = WssHeartbeat::new(session_started);
         let mut controller = upgrade.map(|up| DirectUpgradeController::new(up, false));
         let mut direct_cached_sig: Option<CandidateSignature> = None;
+        let (migration_tx, migration_rx) = mpsc::channel::<PromotedMigratedWss>();
+        let migration_in_flight = Arc::new(AtomicBool::new(false));
         while !bridge.is_stopping() {
             // Zero-delay Make-Before-Break handoff: as soon as the background
             // Direct candidate receives DSR2:ready, leave Relay immediately
             // without waiting for the old tunnel to deliver Close.
+            if let Ok(migrated) = migration_rx.try_recv() {
+                let _ = socket.close(None);
+                return Ok(Some(PromotedSession::Migrated(migrated)));
+            }
             if let Some(ref mut ctrl) = controller
                 && let Some(promoted) = ctrl.try_take_promoted()
             {
                 let _ = socket.close(None);
-                return Ok(Some(promoted));
+                return Ok(Some(PromotedSession::Direct(promoted)));
             }
             if let Some(ref mut ctrl) = controller {
                 let can_send_diag =
@@ -610,6 +655,14 @@ impl ReverseConnector {
                     } else if let Some(data) = text.as_str().strip_prefix("DSR2:ctrl:") {
                         if !protocol.supports_control() {
                             return Err("controller sent ctrl without reverse WSS v4".to_string());
+                        }
+                        if let Some(directive) = parse_migrate_control(data) {
+                            self.spawn_endpoint_migration(
+                                directive,
+                                migration_tx.clone(),
+                                Arc::clone(&migration_in_flight),
+                            );
+                            continue;
                         }
                         if is_direct {
                             if let Some(announcement) = parse_endpoints_control(data) {
@@ -1012,6 +1065,217 @@ impl ReverseConnector {
         UpgradeStart::Started
     }
 
+    fn spawn_endpoint_migration(
+        &self,
+        directive: MigrateDirective,
+        migration_tx: mpsc::Sender<PromotedMigratedWss>,
+        migration_in_flight: Arc<AtomicBool>,
+    ) {
+        let target_url = directive.controller_url.trim().trim_end_matches('/').to_string();
+        let current_url = self
+            .config
+            .controller_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if target_url == current_url {
+            self.post_migration_ack(&directive.migration_id, true, None);
+            return;
+        }
+        if let Err(error) = validate_migration_url(&target_url) {
+            let _ = append_log(
+                &self.paths,
+                &format!(
+                    "reverse endpoint migration rejected id={}: {error}",
+                    directive.migration_id
+                ),
+            );
+            self.post_migration_ack(&directive.migration_id, false, Some(&error));
+            return;
+        }
+        if migration_in_flight.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let connector = self.clone();
+        thread::spawn(move || {
+            let _reset = ResetAtomicBoolOnDrop(Arc::clone(&migration_in_flight));
+            let Ok(candidate_gen) = connector.allocate_generation() else {
+                connector.post_migration_ack(
+                    &directive.migration_id,
+                    false,
+                    Some("failed to allocate generation"),
+                );
+                return;
+            };
+            let candidate_bridge = connector.new_bridge();
+            let connect_result = connector.connect_wss_with_bridge(
+                &candidate_bridge,
+                candidate_gen,
+                WssTarget::Migration {
+                    controller_url: &target_url,
+                    spki_sha256: directive.spki_sha256.as_deref(),
+                },
+            );
+            let (mut socket, protocol) = match connect_result {
+                Ok(pair) => pair,
+                Err(error) => {
+                    let _ = append_log(
+                        &connector.paths,
+                        &format!(
+                            "reverse endpoint migration connect failed id={} url={}: {error}",
+                            directive.migration_id,
+                            super::state::sanitize_endpoint(&target_url),
+                        ),
+                    );
+                    connector.post_migration_ack(&directive.migration_id, false, Some(&error));
+                    candidate_bridge.close();
+                    return;
+                }
+            };
+            let acknowledged = protocol.acknowledged();
+            let mut sent_through = 0_u64;
+            let deadline = Instant::now() + DIRECT_CANDIDATE_READY_TIMEOUT;
+            while !candidate_bridge.is_stopping() && Instant::now() < deadline {
+                if connector
+                    .flush_wss_responses_with_bridge(
+                        &candidate_bridge,
+                        &mut socket,
+                        acknowledged,
+                        &mut sent_through,
+                    )
+                    .is_err()
+                {
+                    break;
+                }
+                match socket.read() {
+                    Ok(Message::Binary(frame)) => {
+                        if let Ok(Some(response)) = candidate_bridge.accept_inbound(&frame) {
+                            let _ = candidate_bridge.requeue_front(response);
+                        }
+                    }
+                    Ok(Message::Ping(payload)) => {
+                        let _ = connector.send_wss_with_bridge(
+                            &candidate_bridge,
+                            &mut socket,
+                            Message::Pong(payload),
+                        );
+                    }
+                    Ok(Message::Text(text)) if acknowledged => {
+                        if text.as_str() == "DSR2:ready" {
+                            // Persist new controllerUrl only AFTER the new endpoint
+                            // authenticated our existing identity and reached Ready.
+                            if let Err(error) = connector.persist_migrated_controller_url(&target_url)
+                            {
+                                let _ = append_log(
+                                    &connector.paths,
+                                    &format!(
+                                        "reverse endpoint migration config persist failed id={}: {error}",
+                                        directive.migration_id
+                                    ),
+                                );
+                                connector.post_migration_ack(
+                                    &directive.migration_id,
+                                    false,
+                                    Some(&error),
+                                );
+                                candidate_bridge.close();
+                                let _ = socket.close(None);
+                                return;
+                            }
+                            connector.post_migration_ack(&directive.migration_id, true, None);
+                            let _ = migration_tx.send(PromotedMigratedWss {
+                                bridge: candidate_bridge,
+                                controller_url: target_url,
+                                generation: candidate_gen,
+                                protocol,
+                                sent_through,
+                                socket,
+                            });
+                            return;
+                        } else if text.starts_with("DSR2:state:") || text.starts_with("DSR2:ctrl:")
+                        {
+                        } else if connector
+                            .accept_wss_ack_with_bridge(
+                                &candidate_bridge,
+                                text.as_str(),
+                                sent_through,
+                            )
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Ok(Message::Close(_)) | Err(WebSocketError::ConnectionClosed) => break,
+                    Err(WebSocketError::Io(error))
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) => {}
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+            let reason = "migrated Control endpoint did not reach DSR2:ready in time";
+            let _ = append_log(
+                &connector.paths,
+                &format!(
+                    "reverse endpoint migration failed id={}: {reason}",
+                    directive.migration_id
+                ),
+            );
+            connector.post_migration_ack(&directive.migration_id, false, Some(reason));
+            candidate_bridge.close();
+            let _ = socket.close(None);
+        });
+    }
+
+    fn persist_migrated_controller_url(&self, new_controller_url: &str) -> Result<(), String> {
+        let _lock = crate::instance::InstanceLock::acquire(&self.paths)?;
+        let mut config = crate::instance::read_config(&self.paths, &self.instance)?;
+        let Some(ref mut reverse) = config.reverse else {
+            return Err("instance has no reverse configuration".to_string());
+        };
+        reverse.controller_url = new_controller_url.to_string();
+        crate::instance::write_config(&self.paths, &config)
+    }
+
+    fn post_migration_ack(&self, migration_id: &str, ok: bool, error: Option<&str>) {
+        let connector = self.clone();
+        let migration_id = migration_id.to_string();
+        let error = error.map(ToString::to_string);
+        thread::spawn(move || {
+            let Ok(client) = super::build_http_client(&connector.config) else {
+                return;
+            };
+            let Ok(endpoint) = reverse_endpoint(
+                &connector.config.controller_url,
+                "/reverse/v1/migration-ack",
+                false,
+            ) else {
+                return;
+            };
+            let body = serde_json::json!({
+                "migrationId": migration_id,
+                "ok": ok,
+                "error": error,
+            });
+            let _ = client
+                .post(endpoint)
+                .timeout(Duration::from_secs(5))
+                .header(
+                    AUTHORIZATION,
+                    format!("Bearer {}", connector.config.device_token),
+                )
+                .header("x-devshell-instance", connector.instance.as_str())
+                .header(
+                    "x-devshell-generation",
+                    super::state::generation(&connector.paths).to_string(),
+                )
+                .json(&body)
+                .send();
+        });
+    }
+
     fn flush_wss_responses_with_bridge(
         &self,
         bridge: &Arc<ReverseBridge>,
@@ -1089,6 +1353,27 @@ fn parse_endpoints_control(data: &str) -> Option<DirectEndpointsAnnouncement> {
         return None;
     }
     serde_json::from_value::<DirectEndpointsAnnouncement>(value).ok()
+}
+
+fn parse_migrate_control(data: &str) -> Option<MigrateDirective> {
+    let value = serde_json::from_str::<serde_json::Value>(data).ok()?;
+    if value.get("type").and_then(|v| v.as_str()) != Some("migrate") {
+        return None;
+    }
+    serde_json::from_value::<MigrateDirective>(value).ok()
+}
+
+fn validate_migration_url(raw: &str) -> Result<(), String> {
+    let parsed = Url::parse(raw).map_err(|error| format!("invalid migration URL: {error}"))?;
+    let loopback = matches!(
+        parsed.host_str(),
+        Some("127.0.0.1" | "localhost" | "::1" | "[::1]")
+    );
+    if parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback) {
+        Ok(())
+    } else {
+        Err("migration URL must use https:// (or http:// for loopback)".to_string())
+    }
 }
 
 type CandidateSignature = (String, Vec<(String, String, String, u32)>);
