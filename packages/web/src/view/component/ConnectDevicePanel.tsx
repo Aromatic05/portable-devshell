@@ -15,10 +15,12 @@ const TTL_OPTIONS = [
 
 export function ConnectDevicePanel({
     disabled,
+    initialInviteCode,
     onClose,
     store,
 }: {
     disabled: boolean;
+    initialInviteCode?: string;
     onClose(): void;
     store: WebStore;
 }) {
@@ -31,6 +33,16 @@ export function ConnectDevicePanel({
     const [invites, setInvites] = useState<ReverseInviteRecord[]>([]);
     const [error, setError] = useState<string>();
     const [copiedKey, setCopiedKey] = useState<string>();
+    const sharedOrigin =
+        typeof window !== "undefined" ? window.location.origin : "";
+    const sharedCommands =
+        initialInviteCode !== undefined && initialInviteCode.length > 0
+            ? {
+                  linux: `DEVSHELL_INVITE_CODE='${initialInviteCode.replaceAll("'", "'\\''")}' devshell-worker enroll --controller '${sharedOrigin.replaceAll("'", "'\\''")}'`,
+                  macos: `DEVSHELL_INVITE_CODE='${initialInviteCode.replaceAll("'", "'\\''")}' devshell-worker enroll --controller '${sharedOrigin.replaceAll("'", "'\\''")}'`,
+                  windows: `$env:DEVSHELL_INVITE_CODE='${initialInviteCode}'; devshell-worker enroll --controller '${sharedOrigin}'`,
+              }
+            : undefined;
 
     const refreshInvites = useCallback(async () => {
         try {
@@ -97,6 +109,39 @@ export function ConnectDevicePanel({
                 <p className="error" role="alert">
                     {error}
                 </p>
+            )}
+            {sharedCommands === undefined ? null : (
+                <div className="card">
+                    <p>
+                        <strong>Shared device invite</strong> · run the command below on the
+                        target machine to enroll it with this Control server.
+                    </p>
+                    <div className="actions">
+                        {(["macos", "linux", "windows"] as const).map((target) => (
+                            <button
+                                className={platform === target ? "primary" : undefined}
+                                key={target}
+                                onClick={() => setPlatform(target)}
+                                type="button"
+                            >
+                                {target === "macos"
+                                    ? "macOS"
+                                    : target === "linux"
+                                      ? "Linux"
+                                      : "Windows"}
+                            </button>
+                        ))}
+                    </div>
+                    <pre>
+                        <code>{sharedCommands[platform]}</code>
+                    </pre>
+                    <button
+                        onClick={() => copyText("shared-cmd", sharedCommands[platform])}
+                        type="button"
+                    >
+                        {copiedKey === "shared-cmd" ? "Copied" : "Copy command"}
+                    </button>
+                </div>
             )}
             <div className="actions">
                 <label>

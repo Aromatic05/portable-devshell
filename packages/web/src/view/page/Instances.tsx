@@ -55,8 +55,16 @@ export function Instances({
     }>();
     const [confirmationFailure, setConfirmationFailure] = useState<string>();
     const [creating, setCreating] = useState(false);
-    const [connectingDevice, setConnectingDevice] = useState(false);
+    const [connectingDevice, setConnectingDevice] = useState(
+        route.connectInvite !== undefined,
+    );
     const [createNotice, setCreateNotice] = useState<string>();
+    useEffect(() => {
+        if (route.connectInvite !== undefined) {
+            setCreating(false);
+            setConnectingDevice(true);
+        }
+    }, [route.connectInvite]);
     const [artifactConfirmation, setArtifactConfirmation] = useState<
         { kind: "share"; id: string } | { kind: "transfer"; id: string }
     >();
@@ -121,6 +129,7 @@ export function Instances({
             {connectingDevice ? (
                 <ConnectDevicePanel
                     disabled={!interactive}
+                    initialInviteCode={route.connectInvite}
                     onClose={() => setConnectingDevice(false)}
                     store={store}
                 />
