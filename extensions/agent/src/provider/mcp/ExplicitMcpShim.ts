@@ -126,6 +126,8 @@ export class ExplicitMcpShim {
     readonly #version: string;
     readonly #workspaceExplicit: boolean;
     #cachedTools?: readonly AgentModelToolDefinitionLike[];
+    #rebindGeneration = 0;
+    #rebindQueue: Promise<void> = Promise.resolve();
 
     private constructor(options: {
         backend: ShimBackend;
@@ -239,12 +241,33 @@ export class ExplicitMcpShim {
     ): Promise<boolean> {
         if (this.#workspaceExplicit) return false;
         const candidate = resolveWorkspaceFromMcpRoots(roots);
-        if (candidate === undefined || candidate === this.workspace) {
+        if (candidate === undefined) {
             return false;
         }
-        await this.#backend.rebindWorkspace(candidate, signal);
-        this.#taskHandles.clear();
-        return true;
+        const generation = ++this.#rebindGeneration;
+        const run = this.#rebindQueue.then(async () => {
+            if (generation !== this.#rebindGeneration) {
+                return false;
+            }
+            if (candidate === this.workspace) {
+                return false;
+            }
+            const previousWorkspace = this.workspace;
+            const rebound = await this.#backend.rebindWorkspace(
+                candidate,
+                signal,
+            );
+            if (rebound !== previousWorkspace) {
+                this.#taskHandles.clear();
+                return true;
+            }
+            return false;
+        });
+        this.#rebindQueue = run.then(
+            () => undefined,
+            () => undefined,
+        );
+        return await run;
     }
 
     async listProjectedTools(
@@ -335,17 +358,23 @@ export class ExplicitMcpShim {
         );
 
         let pendingRootSync: Promise<void> | undefined;
+        let rootSyncGeneration = 0;
+        let rootSyncQueue: Promise<void> = Promise.resolve();
         const triggerRootSync = (): void => {
             if (this.#workspaceExplicit) return;
             if (server.getClientCapabilities()?.roots === undefined) return;
-            const task = (async () => {
+            const generation = ++rootSyncGeneration;
+            const task = rootSyncQueue.then(async () => {
+                if (generation !== rootSyncGeneration) return;
                 try {
                     const response = await server.listRoots();
+                    if (generation !== rootSyncGeneration) return;
                     await this.syncWorkspaceFromRoots(response.roots);
                 } catch {
                     // Progressive enhancement: fall back to current workspace on any client error.
                 }
-            })();
+            });
+            rootSyncQueue = task;
             pendingRootSync = task;
             void task.finally(() => {
                 if (pendingRootSync === task) pendingRootSync = undefined;
@@ -369,7 +398,7 @@ export class ExplicitMcpShim {
         });
 
         server.setRequestHandler("tools/call", async (request, ctx) => {
-            if (pendingRootSync !== undefined) {
+            while (pendingRootSync !== undefined) {
                 await pendingRootSync;
             }
             const rawArgs =
@@ -589,10 +618,13 @@ function createClientShimBackend(options: {
     let currentCtxId: string | undefined;
     let contextPromise: Promise<string> | undefined;
 
-    const openContext = async (signal?: AbortSignal): Promise<string> => {
+    const openContextForWorkspace = async (
+        workspace: string,
+        signal?: AbortSignal,
+    ): Promise<string> => {
         const result = await options.client.callTool(
             "environ_info",
-            { workspace: currentWorkspace },
+            { workspace },
             signal,
         );
         if (result.isError === true) {
@@ -603,27 +635,34 @@ function createClientShimBackend(options: {
                 .filter(Boolean)
                 .join("\n");
             throw new Error(
-                `Failed to initialize DevShell Context for workspace ${currentWorkspace}: ${detail || "unknown error"}`,
+                `Failed to initialize DevShell Context for workspace ${workspace}: ${detail || "unknown error"}`,
             );
         }
         const ctxId = extractContextIdFromToolResult(result);
         if (ctxId === undefined) {
             throw new Error(
-                `Upstream environ_info did not return a ctxId for workspace ${options.workspace}.`,
+                `Upstream environ_info did not return a ctxId for workspace ${workspace}.`,
             );
         }
-        currentCtxId = ctxId;
         return ctxId;
     };
 
     const ensureContext = async (signal?: AbortSignal): Promise<string> => {
         if (currentCtxId !== undefined) return currentCtxId;
         if (contextPromise !== undefined) return await contextPromise;
-        const promise = openContext(signal).finally(() => {
-            if (contextPromise === promise) {
-                contextPromise = undefined;
-            }
-        });
+        const targetWorkspace = currentWorkspace;
+        const promise = openContextForWorkspace(targetWorkspace, signal)
+            .then((ctxId) => {
+                if (currentWorkspace === targetWorkspace) {
+                    currentCtxId = ctxId;
+                }
+                return ctxId;
+            })
+            .finally(() => {
+                if (contextPromise === promise) {
+                    contextPromise = undefined;
+                }
+            });
         contextPromise = promise;
         return await promise;
     };
@@ -643,10 +682,13 @@ function createClientShimBackend(options: {
         ensureContext,
         async rebindWorkspace(nextWorkspace, signal) {
             if (nextWorkspace === currentWorkspace) return currentWorkspace;
+            const nextCtxId = await openContextForWorkspace(
+                nextWorkspace,
+                signal,
+            );
             currentWorkspace = nextWorkspace;
-            currentCtxId = undefined;
+            currentCtxId = nextCtxId;
             contextPromise = undefined;
-            await ensureContext(signal);
             return currentWorkspace;
         },
         async listUpstreamTools(signal) {

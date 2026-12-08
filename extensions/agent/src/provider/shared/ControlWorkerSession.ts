@@ -175,6 +175,7 @@ export async function openControlWorkerSession(
             });
         let currentWorkspace = opened.workspace;
         let currentAutoSession = createAutoSession(currentWorkspace);
+        let rebindChain: Promise<void> = Promise.resolve();
 
         return {
             ...(entryConfig?.extensions.model === undefined
@@ -197,12 +198,32 @@ export async function openControlWorkerSession(
                 return currentWorkspace;
             },
             async rebindWorkspace(nextWorkspace, signal) {
-                if (nextWorkspace === currentWorkspace) return currentWorkspace;
-                const reopened = await primaryTool.openSession(nextWorkspace);
-                currentWorkspace = reopened.workspace;
-                currentAutoSession = createAutoSession(currentWorkspace);
-                await currentAutoSession.ensureContext(signal);
-                return currentWorkspace;
+                const run = rebindChain.then(async () => {
+                    if (nextWorkspace === currentWorkspace) {
+                        return currentWorkspace;
+                    }
+                    const previousWorkspace = currentWorkspace;
+                    const reopened = await primaryTool.openSession(nextWorkspace);
+                    const nextAutoSession = createAutoSession(reopened.workspace);
+                    try {
+                        await nextAutoSession.ensureContext(signal);
+                    } catch (error) {
+                        if (reopened.workspace !== previousWorkspace) {
+                            await primaryTool
+                                .openSession(previousWorkspace)
+                                .catch(() => undefined);
+                        }
+                        throw error;
+                    }
+                    currentWorkspace = reopened.workspace;
+                    currentAutoSession = nextAutoSession;
+                    return currentWorkspace;
+                });
+                rebindChain = run.then(
+                    () => undefined,
+                    () => undefined,
+                );
+                return await run;
             },
             tool: (instanceName) => createToolTransport(endpoint, instanceName),
             async close() {

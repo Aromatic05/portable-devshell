@@ -596,3 +596,73 @@ test("ExplicitMcpShim rebinds workspace from MCP roots when implicit, but preser
     assert.equal(ignored, false);
     assert.equal(explicitShim.workspace, "/tmp/explicit-workspace");
 });
+
+test("ExplicitMcpShim serializes concurrent root rebinds and keeps previous state on rebind failure", async () => {
+    let ctxCounter = 0;
+    let releaseFirstRebind: (() => void) | undefined;
+    const firstRebindStarted = new Promise<void>((resolve) => {
+        releaseFirstRebind = resolve;
+    });
+    let unblockFirstRebind: (() => void) | undefined;
+    const firstRebindGate = new Promise<void>((resolve) => {
+        unblockFirstRebind = resolve;
+    });
+
+    const client: ExplicitMcpClientLike = {
+        async initialize() {},
+        async listTools() {
+            return fakeUpstreamTools();
+        },
+        async callTool(name, args) {
+            if (name === "environ_info") {
+                const workspace = String(args.workspace);
+                if (workspace === "/tmp/fail-root") {
+                    return {
+                        content: [{ text: "access denied", type: "text" }],
+                        isError: true,
+                    };
+                }
+                if (workspace === "/tmp/slow-root") {
+                    releaseFirstRebind?.();
+                    await firstRebindGate;
+                }
+                ctxCounter += 1;
+                return {
+                    content: [{ text: `ctxId=ctx-${ctxCounter}`, type: "text" }],
+                };
+            }
+            return { content: [{ text: `called:${String(args.ctxId)}`, type: "text" }] };
+        },
+    };
+
+    const taskHandles = new AgentTaskHandleRegistry();
+    const shim = await ExplicitMcpShim.createForClient(client, {
+        cwd: "/tmp/initial-cwd",
+        taskHandles,
+    });
+    taskHandles.register("proc-keep", "cur-1", true, "local");
+
+    // Failed rebind must not mutate workspace, ctxId, or taskHandles.
+    await assert.rejects(
+        () => shim.syncWorkspaceFromRoots([{ uri: "file:///tmp/fail-root" }]),
+        /access denied/u,
+    );
+    assert.equal(shim.workspace, "/tmp/initial-cwd");
+    assert.equal(shim.ctxId, "ctx-1");
+    assert.notEqual(taskHandles.getById(1), undefined);
+
+    // Concurrent rebinds: slow older rebind followed by newer rebind -> newer wins cleanly.
+    const slowPromise = shim.syncWorkspaceFromRoots([
+        { uri: "file:///tmp/slow-root" },
+    ]);
+    await firstRebindStarted;
+    const newerPromise = shim.syncWorkspaceFromRoots([
+        { uri: "file:///tmp/final-root" },
+    ]);
+    unblockFirstRebind?.();
+    await Promise.all([slowPromise, newerPromise]);
+
+    assert.equal(shim.workspace, "/tmp/final-root");
+    assert.equal(shim.ctxId, "ctx-3");
+    assert.equal(taskHandles.getById(1), undefined);
+});
