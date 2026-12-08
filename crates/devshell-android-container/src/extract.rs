@@ -378,4 +378,35 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&staging);
     }
+
+    #[test]
+    fn extract_rootfs_preserves_existing_dest_on_invalid_archive() {
+        let root = temp_test_dir("tx-preserve");
+        let dest = root.join("arch-rootfs");
+        fs::create_dir_all(dest.join("etc")).unwrap();
+        fs::write(dest.join("etc/marker"), "old-rootfs").unwrap();
+
+        let bad_archive = root.join("corrupt.tar");
+        let mut bytes = Vec::new();
+        {
+            let mut builder = Builder::new(&mut bytes);
+            let mut header = Header::new_gnu();
+            header.set_entry_type(EntryType::Directory);
+            header.set_size(0);
+            header.set_mode(0o755);
+            let raw_name = b"../escape";
+            header.as_gnu_mut().unwrap().name[..raw_name.len()].copy_from_slice(raw_name);
+            header.set_cksum();
+            builder.append(&header, Cursor::new(&[][..])).unwrap();
+            builder.finish().unwrap();
+        }
+        fs::write(&bad_archive, &bytes).unwrap();
+
+        assert!(extract_rootfs(&bad_archive, &dest).is_err());
+        assert_eq!(
+            fs::read_to_string(dest.join("etc/marker")).unwrap(),
+            "old-rootfs"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 }

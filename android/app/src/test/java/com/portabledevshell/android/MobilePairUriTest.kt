@@ -73,4 +73,14 @@ class MobilePairUriTest {
         assertFalse(MobilePairUri.isTransportAllowed("http://dev.example.com/web/"))
         assertFalse(MobilePairUri.isTransportAllowed("http://8.8.8.8:43110/web/"))
     }
+
+    @Test
+    fun rejectsUnsupportedPairProtocolVersions() {
+        assertNull(MobilePairUri.parse("devshell://pair?v=2&url=https%3A%2F%2Fdev.example.com"))
+        assertNull(MobilePairUri.parse("devshell://pair?v=abc&url=https%3A%2F%2Fdev.example.com"))
+        assertEquals(
+            "https://dev.example.com/web/",
+            MobilePairUri.parse("devshell://pair?v=1&url=https%3A%2F%2Fdev.example.com")?.webUrl,
+        )
+    }
 }
