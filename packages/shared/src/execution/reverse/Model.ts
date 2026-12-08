@@ -41,9 +41,16 @@ export interface ReverseMigrateControlMessage {
     version: 1;
 }
 
+export interface ReverseMigrateCancelControlMessage {
+    migrationId: string;
+    type: "migrateCancel";
+    version: 1;
+}
+
 export type ReverseControlMessage =
     | ReverseDirectEndpointsControlMessage
     | ReverseMigrateControlMessage
+    | ReverseMigrateCancelControlMessage
     | {
           [key: string]: unknown;
           type: string;

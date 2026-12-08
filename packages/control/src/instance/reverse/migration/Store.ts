@@ -57,12 +57,12 @@ export class ReverseMigrationStore {
         });
     }
 
-    async cancelMigration(): Promise<{ cancelled: boolean }> {
+    async cancelMigration(): Promise<{ cancelled: boolean; migrationId?: string }> {
         return await this.#exclusive(async () => {
             const existing = await this.#read();
             if (existing === null) return { cancelled: false };
             await rm(this.#filePath, { force: true });
-            return { cancelled: true };
+            return { cancelled: true, migrationId: existing.migrationId };
         });
     }
 

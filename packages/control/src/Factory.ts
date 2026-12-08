@@ -466,6 +466,9 @@ export class ControlFactory {
                             provider: "reverse",
                         });
                     },
+                    deleteReverseInstance: async (name) => {
+                        await instanceEditor.deleteInstance({ instance: name });
+                    },
                     homeDirectory: options.homeDirectory,
                     instanceRegistry: options.instances.registry,
                     publicBaseUrl: reversePublicBaseUrl,

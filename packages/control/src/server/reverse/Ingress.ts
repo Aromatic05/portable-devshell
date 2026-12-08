@@ -14,6 +14,7 @@ import {
     type ReverseEndpointScope,
     type ReverseEnrollmentRequest,
     type ReverseLinkMode,
+    type ReverseMigrateCancelControlMessage,
     type ReverseMigrateControlMessage,
     type ReverseUpstreamBatch,
     ReverseSseChannel,
@@ -106,7 +107,9 @@ export class ReverseIngress {
         return delivered;
     }
 
-    broadcastMigration(message: ReverseMigrateControlMessage): number {
+    broadcastMigration(
+        message: ReverseMigrateControlMessage | ReverseMigrateCancelControlMessage,
+    ): number {
         let delivered = 0;
         for (const send of [...this.#controlSenders]) {
             send(message);
@@ -519,17 +522,37 @@ export class ReverseIngress {
             );
             if (ready && this.#connections.isActive(authentication.identity, channel)) {
                 channel.signalReady();
+                const sendSseControl = (message: ReverseControlMessage) => {
+                    if (
+                        channel.closed ||
+                        !this.#connections.isActive(authentication.identity, channel)
+                    ) {
+                        return;
+                    }
+                    try {
+                        channel.signalControl(message);
+                    } catch (error) {
+                        console.warn("Reverse SSE control delivery failed:", error);
+                    }
+                };
+                this.#controlSenders.add(sendSseControl);
+                channel.onClose(() => {
+                    this.#controlSenders.delete(sendSseControl);
+                });
                 this.#startEndpointsRefresher(
                     authentication.identity,
                     channel,
                     (endpoints) => {
-                        try {
-                            channel.signalControl(endpoints);
-                        } catch (error) {
-                            console.warn("Reverse SSE control delivery failed:", error);
-                        }
+                        sendSseControl(endpoints);
                     },
                 );
+                const pendingMigration =
+                    await this.#credentials.activeMigrationMessage(
+                        authentication.identity.descriptor.config.name,
+                    );
+                if (pendingMigration !== undefined) {
+                    sendSseControl(pendingMigration);
+                }
             }
         } catch (error) {
             if (!response.headersSent) {

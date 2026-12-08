@@ -6,6 +6,7 @@ import {
     type ReverseInviteCreateInput,
     type ReverseInviteCreateResult,
     type ReverseInviteRecord,
+    type ReverseMigrateCancelControlMessage,
     type ReverseMigrateControlMessage,
     type ReverseMigrationDirective,
     runtimeErrorCodes,
@@ -26,13 +27,17 @@ export class ReverseCredentials {
     readonly #migrationStore: ReverseMigrationStore;
     readonly #instanceRegistry: ReverseInstanceLookup;
     readonly #createReverseInstance?: (instance: string) => Promise<void>;
+    readonly #deleteReverseInstance?: (instance: string) => Promise<void>;
     #publicBaseUrl: string;
     #disconnect?: (instance: string) => void;
-    #broadcastMigration?: (message: ReverseMigrateControlMessage) => void;
+    #broadcastControl?: (
+        message: ReverseMigrateControlMessage | ReverseMigrateCancelControlMessage,
+    ) => void;
 
     constructor(options: {
         credentialStore: ReverseCredentialStore;
         createReverseInstance?: (instance: string) => Promise<void>;
+        deleteReverseInstance?: (instance: string) => Promise<void>;
         homeDirectory?: string;
         instanceRegistry: ReverseInstanceLookup;
         inviteStore?: ReverseInviteStore;
@@ -41,6 +46,7 @@ export class ReverseCredentials {
     }) {
         this.#credentialStore = options.credentialStore;
         this.#createReverseInstance = options.createReverseInstance;
+        this.#deleteReverseInstance = options.deleteReverseInstance;
         this.#instanceRegistry = options.instanceRegistry;
         this.#inviteStore =
             options.inviteStore ?? new ReverseInviteStore(options.homeDirectory);
@@ -59,9 +65,11 @@ export class ReverseCredentials {
     }
 
     setMigrationBroadcaster(
-        handler: (message: ReverseMigrateControlMessage) => void,
+        handler: (
+            message: ReverseMigrateControlMessage | ReverseMigrateCancelControlMessage,
+        ) => void,
     ): void {
-        this.#broadcastMigration = handler;
+        this.#broadcastControl = handler;
     }
 
     async createDeviceCode(instance: string): Promise<ReverseDeviceCodeResult> {
@@ -125,15 +133,53 @@ export class ReverseCredentials {
                 retryable: false,
             });
         }
-        await this.#inviteStore.validateInvite(input.inviteCode);
-        const instanceName = this.#resolveInviteInstanceName(
-            input.instance,
-            input.hostname,
-        );
-        await this.#createReverseInstance(instanceName);
-        const credential = await this.#credentialStore.issueDeviceToken(instanceName);
-        await this.#inviteStore.consumeInvite(input.inviteCode, instanceName);
-        return credential;
+        const reservation = await this.#inviteStore.reserveInvite(input.inviteCode);
+        let instanceName: string | undefined;
+        let instanceCreated = false;
+        let credentialIssued = false;
+        let committed = false;
+        try {
+            instanceName = this.#resolveInviteInstanceName(
+                input.instance,
+                input.hostname,
+            );
+            await this.#createReverseInstance(instanceName);
+            instanceCreated = true;
+            const credential =
+                await this.#credentialStore.issueDeviceToken(instanceName);
+            credentialIssued = true;
+            await this.#inviteStore.commitReservation(
+                reservation.inviteId,
+                reservation.reservationId,
+                instanceName,
+            );
+            committed = true;
+            return credential;
+        } catch (error) {
+            if (!committed) {
+                await this.#inviteStore
+                    .releaseReservation(
+                        reservation.inviteId,
+                        reservation.reservationId,
+                    )
+                    .catch(() => undefined);
+                if (credentialIssued && instanceName !== undefined) {
+                    await this.#credentialStore
+                        .retire(instanceName)
+                        .catch(() => undefined);
+                }
+                if (
+                    instanceCreated &&
+                    instanceName !== undefined &&
+                    this.#deleteReverseInstance !== undefined
+                ) {
+                    await this.#deleteReverseInstance(instanceName).catch(
+                        () => undefined,
+                    );
+                }
+            }
+            throw error;
+        }
     }
 
     async startMigration(input: {
@@ -141,7 +187,7 @@ export class ReverseCredentials {
         spkiSha256?: string;
     }): Promise<ReverseMigrationDirective> {
         const directive = await this.#migrationStore.startMigration(input);
-        this.#broadcastMigration?.({
+        this.#broadcastControl?.({
             controllerUrl: directive.controllerUrl,
             migrationId: directive.migrationId,
             ...(directive.spkiSha256 === undefined
@@ -160,7 +206,15 @@ export class ReverseCredentials {
     }
 
     async cancelMigration(): Promise<{ cancelled: boolean }> {
-        return await this.#migrationStore.cancelMigration();
+        const result = await this.#migrationStore.cancelMigration();
+        if (result.cancelled && result.migrationId !== undefined) {
+            this.#broadcastControl?.({
+                migrationId: result.migrationId,
+                type: "migrateCancel",
+                version: 1,
+            });
+        }
+        return { cancelled: result.cancelled };
     }
 
     async activeMigrationMessage(

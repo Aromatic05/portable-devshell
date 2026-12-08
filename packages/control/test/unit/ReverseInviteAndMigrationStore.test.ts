@@ -123,3 +123,70 @@ test("ReverseInviteStore validates TTL and maxUses bounds", async () => {
         await rm(home, { force: true, recursive: true });
     }
 });
+
+test("concurrent single-use invite enrollment allows only one winner and leaves zero orphans", async () => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-invite-race-"));
+    try {
+        const instances = new Map<string, { config: { name: string; provider: "reverse" } }>();
+        const deleted: string[] = [];
+        const credentials = new ReverseCredentials({
+            createReverseInstance: async (name) => {
+                await new Promise((resolve) => setTimeout(resolve, 25));
+                instances.set(name, { config: { name, provider: "reverse" } });
+            },
+            credentialStore: new ReverseCredentialStore(home),
+            deleteReverseInstance: async (name) => {
+                deleted.push(name);
+                instances.delete(name);
+            },
+            homeDirectory: home,
+            instanceRegistry: {
+                get: (name) => instances.get(name) as never,
+            },
+            publicBaseUrl: "https://ctrl.example.test",
+        });
+
+        const single = await credentials.createInvite({ label: "race", maxUses: 1 });
+        const results = await Promise.allSettled([
+            credentials.enrollWithInvite({ hostname: "host-a", inviteCode: single.inviteCode }),
+            credentials.enrollWithInvite({ hostname: "host-b", inviteCode: single.inviteCode }),
+        ]);
+        const fulfilled = results.filter((r) => r.status === "fulfilled");
+        const rejected = results.filter((r) => r.status === "rejected");
+        assert.equal(fulfilled.length, 1);
+        assert.equal(rejected.length, 1);
+        assert.equal(instances.size, 1);
+        assert.equal(deleted.length, 0);
+
+        // If revocation happens mid-enrollment, compensation deletes the newly created instance.
+        const second = await credentials.createInvite({ label: "revoke-mid", maxUses: 1 });
+        const midCredentials = new ReverseCredentials({
+            createReverseInstance: async (name) => {
+                instances.set(name, { config: { name, provider: "reverse" } });
+                await credentials.revokeInvite(second.invite.inviteId);
+            },
+            credentialStore: new ReverseCredentialStore(home),
+            deleteReverseInstance: async (name) => {
+                deleted.push(name);
+                instances.delete(name);
+            },
+            homeDirectory: home,
+            instanceRegistry: {
+                get: (name) => instances.get(name) as never,
+            },
+            publicBaseUrl: "https://ctrl.example.test",
+        });
+        await assert.rejects(
+            () =>
+                midCredentials.enrollWithInvite({
+                    hostname: "host-c",
+                    inviteCode: second.inviteCode,
+                }),
+            /revoked/iu,
+        );
+        assert.equal(instances.has("host-c"), false);
+        assert.deepEqual(deleted, ["host-c"]);
+    } finally {
+        await rm(home, { force: true, recursive: true });
+    }
+});
