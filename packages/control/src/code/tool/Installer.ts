@@ -107,7 +107,8 @@ export function installCodeTools(
             if (
                 isStateless &&
                 parsed.source !== undefined &&
-                effectiveWorkspace === undefined
+                (effectiveWorkspace === undefined ||
+                    !isAbsoluteWorkerPath(effectiveWorkspace))
             ) {
                 throw invalid(
                     'code_eval in stateless mode requires an absolute "workspace" path when evaluating source.',
@@ -214,6 +215,12 @@ function readCodeEvalToolInput(
     if (options.allowWorkspace && input.workspace !== undefined && input.workspace !== null && rawWorkspace === "") {
         throw invalid("code_eval workspace must be a non-empty string.");
     }
+    if (
+        rawWorkspace !== undefined &&
+        !isAbsoluteWorkerPath(rawWorkspace)
+    ) {
+        throw invalid("code_eval workspace must be an absolute path.");
+    }
     const rawDescribe =
         input.describe === undefined || input.describe === null
             ? undefined
@@ -260,6 +267,15 @@ function readCodeEvalToolInput(
     }
 
     throw invalid('code_eval requires exactly one of "source" or "describe".');
+}
+
+function isAbsoluteWorkerPath(value: string): boolean {
+    if (value.includes("\0")) return false;
+    return (
+        value.startsWith("/") ||
+        /^[a-zA-Z]:[\\/]/u.test(value) ||
+        value.startsWith("\\\\")
+    );
 }
 
 function expectString(value: JsonValue, field: string): string {

@@ -139,16 +139,37 @@ test("installCodeTools supports stateless describe without workspace and statele
             () => harness.invoke({ source: "1 + 1" }, statelessCtx),
             /requires an absolute "workspace" path/u,
         );
+        for (const badWorkspace of ["relative/path", "./app", "../app", "~/app", "/srv/app\0"]) {
+            await assert.rejects(
+                () =>
+                    harness.invoke(
+                        { source: "1 + 1", workspace: badWorkspace },
+                        statelessCtx,
+                    ),
+                /must be an absolute path/u,
+            );
+        }
+
+        // Windows absolute paths are also accepted for cross-platform Workers
+        await harness.invoke(
+            { source: "1 + 1", workspace: "C:\\Users\\dev\\repo" },
+            statelessCtx,
+        );
+        assert.equal(harness.evalCalls.length, 1);
+        assert.equal(
+            harness.evalCalls[0]!.principal.workspace,
+            "C:\\Users\\dev\\repo",
+        );
 
         // 3. eval with workspace passes workspace on principal
         await harness.invoke(
             { source: "1 + 1", workspace: "/srv/app" },
             statelessCtx,
         );
-        assert.equal(harness.evalCalls.length, 1);
-        assert.equal(harness.evalCalls[0]!.principal.workspace, "/srv/app");
-        assert.equal(harness.evalCalls[0]!.principal.ctxId, undefined);
-        assert.equal(harness.evalCalls[0]!.principal.autoRemote, true);
+        assert.equal(harness.evalCalls.length, 2);
+        assert.equal(harness.evalCalls[1]!.principal.workspace, "/srv/app");
+        assert.equal(harness.evalCalls[1]!.principal.ctxId, undefined);
+        assert.equal(harness.evalCalls[1]!.principal.autoRemote, true);
 
         // 4. non-stateless mode still rejects workspace as unknown field
         await assert.rejects(
