@@ -2043,6 +2043,52 @@ fn file_grep_exact_file_reports_non_text_input() {
 }
 
 #[test]
+fn file_grep_matches_blank_lines_but_skips_empty_and_bom_only_files() {
+    let env = TestEnv::new();
+    let instance = "file-grep-bom";
+    let cases: [(&str, &[u8], Option<&str>); 4] = [
+        ("empty.txt", b"", None),
+        ("bom.txt", b"\xef\xbb\xbf", None),
+        ("bom-lf.txt", b"\xef\xbb\xbf\n", Some("*1:")),
+        ("bom-crlf.txt", b"\xef\xbb\xbf\r\n", Some("*1:")),
+    ];
+    for (name, bytes, _) in cases {
+        fs::write(env.workspace().join(name), bytes).unwrap();
+    }
+    start(&env, instance);
+
+    for (name, _, expected) in cases {
+        let response = call(
+            &env,
+            instance,
+            name,
+            "ctx-a",
+            "file_grep",
+            json!({
+                "paths": [format!("./{name}")],
+                "pattern": "^$",
+                "syntax": "regex",
+                "context": 0
+            }),
+        );
+
+        assert_eq!(response["type"], "reply", "{name}: {response}");
+        let files = response["message"]["files"]
+            .as_array()
+            .expect("file_grep reply contains a files array");
+        match expected {
+            Some(content) => {
+                assert_eq!(files.len(), 1, "{name}: {response}");
+                assert_eq!(files[0]["content"], content, "{name}: {response}");
+            }
+            None => assert!(files.is_empty(), "{name}: {response}"),
+        }
+    }
+
+    env.json_command(&["stop", "--instance", instance]);
+}
+
+#[test]
 fn file_grep_cursor_continuation_rejects_repeated_query_fields() {
     let env = TestEnv::new();
     let instance = "aromatic-file-search-cursor-v2";
