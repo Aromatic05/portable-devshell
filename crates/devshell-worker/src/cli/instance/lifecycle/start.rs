@@ -4,6 +4,7 @@ use crate::capability::rpc::bridge::send_request_with_timeout;
 use crate::capability::rpc::codec::PROTOCOL_VERSION;
 use crate::capability::rpc::request::RpcRequest;
 use crate::cli::InstanceArgs;
+use crate::cli::instance::observe::status::local_hostname;
 use crate::daemon::process;
 use crate::daemon::process::DaemonState;
 use crate::daemon::process::lifecycle::{readiness, shutdown};
@@ -11,14 +12,20 @@ use crate::instance::storage::InstancePaths;
 use crate::instance::storage::ensure_dir;
 use crate::instance::{InstanceLock, InstanceName, build_config, read_config, write_config};
 use crate::transport::endpoint::channel::EndpointPaths;
-use crate::transport::reverse::state;
+use crate::transport::reverse::state::{self, ReverseConnectionState};
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct StartResponse {
     ok: bool,
     instance: String,
+    host: String,
+    mode: &'static str,
+    enrolled: bool,
     started: bool,
     pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reverse: Option<ReverseConnectionState>,
 }
 
 pub fn run(args: InstanceArgs) -> Result<String, String> {
@@ -116,14 +123,28 @@ pub fn run(args: InstanceArgs) -> Result<String, String> {
     // hold it while waiting for the Control-side final Ready handshake.
     if reverse {
         eprintln!("Waiting for Reverse Worker {instance} to become Ready...");
-        wait_for_reverse_ready(&instance_paths, &socket_paths, previous_generation, started)?;
+        wait_for_reverse_ready(
+            instance.as_str(),
+            &instance_paths,
+            &socket_paths,
+            previous_generation,
+            started,
+        )?;
     }
 
     serde_json::to_string_pretty(&StartResponse {
         ok: true,
         instance: instance.as_str().to_string(),
+        host: local_hostname(),
+        mode: if reverse { "reverse" } else { "local" },
+        enrolled: reverse,
         started,
         pid: process::read_pid(&instance_paths),
+        reverse: if reverse {
+            state::read(&instance_paths)
+        } else {
+            None
+        },
     })
     .map_err(|error| error.to_string())
 }
@@ -256,6 +277,7 @@ pub(crate) fn start_daemon_executable(
 }
 
 fn wait_for_reverse_ready(
+    instance: &str,
     paths: &InstancePaths,
     sockets: &EndpointPaths,
     previous_generation: u64,
@@ -264,6 +286,7 @@ fn wait_for_reverse_ready(
     // Bound only an observed Control upgrade, including a stalled helper.
     // Ordinary offline reconnects may wait indefinitely and remain interruptible.
     let mut upgrade_deadline: Option<std::time::Instant> = None;
+    let mut last_reported: Option<(String, Option<String>, Option<String>)> = None;
     loop {
         // The lifecycle lock also covers replacement and rollback. Observe only
         // completed lifecycle operations, never their temporary stopped state.
@@ -277,6 +300,28 @@ fn wait_for_reverse_ready(
                     && (started || connection.generation > previous_generation)
             });
             if let Some(connection) = connection {
+                let fingerprint = (
+                    connection.state.clone(),
+                    connection.transport.clone(),
+                    connection.last_error.clone(),
+                );
+                if last_reported.as_ref() != Some(&fingerprint) {
+                    let transport_label = connection
+                        .transport
+                        .as_deref()
+                        .map(|transport| format!(" via {transport}"))
+                        .unwrap_or_default();
+                    let error_label = connection
+                        .last_error
+                        .as_deref()
+                        .map(|error| format!(" ({error})"))
+                        .unwrap_or_default();
+                    eprintln!(
+                        "Reverse Worker {instance}: {}{transport_label}{error_label}",
+                        connection.state
+                    );
+                    last_reported = Some(fingerprint);
+                }
                 if connection.state == "failed" {
                     return Err(connection
                         .last_error

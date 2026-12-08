@@ -92,11 +92,16 @@ impl ReverseConnector {
             if let Some(promoted) = pending_direct.take() {
                 let direct_started = promoted.connected_at;
                 let direct_url = promoted.url.clone();
-                let _ = state::write_connection(
+                let direct_endpoint = state::sanitize_endpoint(&promoted.url);
+                let _ = state::write_connection_details(
                     &self.paths,
                     promoted.generation,
                     "connected",
                     Some("wss"),
+                    Some("direct"),
+                    Some(&promoted.scope),
+                    Some(&direct_endpoint),
+                    Some(promoted.rtt.as_millis().min(u64::MAX as u128) as u64),
                     None,
                 );
                 let _ = append_log(

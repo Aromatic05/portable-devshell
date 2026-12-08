@@ -79,11 +79,16 @@ impl ReverseConnector {
             let line = line.map_err(|error| format!("failed to read reverse SSE: {error}"))?;
             if line.is_empty() {
                 if event_name == "ready" {
-                    super::state::write_connection(
+                    let endpoint = super::state::sanitize_endpoint(&self.config.controller_url);
+                    super::state::write_connection_details(
                         &self.paths,
                         generation,
                         "connected",
                         Some("sse"),
+                        Some("relay"),
+                        None,
+                        Some(&endpoint),
+                        None,
                         None,
                     )?;
                 }

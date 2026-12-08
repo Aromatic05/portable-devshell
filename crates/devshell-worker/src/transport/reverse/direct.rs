@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use url::Url;
 
 use super::proxy::deadline::SocketDeadline;
+use super::state::{DirectProbeCandidateResult, sanitize_endpoint};
 
 const MAX_PROBE_CANDIDATES: usize = 6;
 const MAX_PROBE_CONCURRENCY: usize = 4;
@@ -57,6 +58,19 @@ pub(super) struct ProbeWinner {
     pub(super) candidate: DirectCandidate,
     pub(super) rtt: Duration,
     pub(super) spki_sha256: String,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ProbeFailure {
+    pub(super) stage: &'static str,
+    pub(super) message: String,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ProbeReport {
+    pub(super) winner: Option<ProbeWinner>,
+    pub(super) results: Vec<DirectProbeCandidateResult>,
+    pub(super) setup_error: Option<String>,
 }
 
 #[derive(Default)]
@@ -215,8 +229,17 @@ pub(super) fn build_pinned_tls_config(
 pub(super) fn probe_candidates(
     announcement: &DirectEndpointsAnnouncement,
     stopping: Arc<dyn Fn() -> bool + Send + Sync>,
-) -> Option<ProbeWinner> {
-    let tls_config = build_pinned_tls_config(&announcement.spki_sha256).ok()?;
+) -> ProbeReport {
+    let tls_config = match build_pinned_tls_config(&announcement.spki_sha256) {
+        Ok(config) => config,
+        Err(error) => {
+            return ProbeReport {
+                winner: None,
+                results: Vec::new(),
+                setup_error: Some(error),
+            };
+        }
+    };
     let candidates: Vec<DirectCandidate> = announcement
         .candidates
         .iter()
@@ -227,29 +250,32 @@ pub(super) fn probe_candidates(
         .cloned()
         .collect();
     if candidates.is_empty() {
-        return None;
+        return ProbeReport {
+            winner: None,
+            results: Vec::new(),
+            setup_error: Some("no valid wss/https direct candidates".to_string()),
+        };
     }
 
-    let (tx, rx) = mpsc::channel::<Option<(DirectCandidate, Duration)>>();
+    let (tx, rx) = mpsc::channel::<(DirectCandidate, Result<Duration, ProbeFailure>)>();
     let mut tx_opt = Some(tx);
     let mut active = 0usize;
     let mut pending = candidates.into_iter();
     let cancel = Arc::new(AtomicBool::new(false));
     let mut best: Option<(DirectCandidate, Duration)> = None;
     let mut first_success_at: Option<Instant> = None;
+    let mut results = Vec::new();
 
     let spawn_one = |candidate: DirectCandidate,
                      tls_config: Arc<ClientConfig>,
                      probe_token: String,
                      stopping: Arc<dyn Fn() -> bool + Send + Sync>,
                      cancel: Arc<AtomicBool>,
-                     tx: mpsc::Sender<Option<(DirectCandidate, Duration)>>| {
+                     tx: mpsc::Sender<(DirectCandidate, Result<Duration, ProbeFailure>)>| {
         thread::spawn(move || {
             let result =
-                probe_single_candidate(&candidate, &tls_config, &probe_token, stopping, cancel)
-                    .ok()
-                    .map(|rtt| (candidate, rtt));
-            let _ = tx.send(result);
+                probe_single_candidate(&candidate, &tls_config, &probe_token, stopping, cancel);
+            let _ = tx.send((candidate, result));
         });
     };
 
@@ -286,22 +312,47 @@ pub(super) fn probe_candidates(
         };
 
         match rx.recv_timeout(wait) {
-            Ok(outcome) => {
+            Ok((candidate, outcome)) => {
                 active -= 1;
-                if let Some((candidate, rtt)) = outcome {
-                    if first_success_at.is_none() {
-                        first_success_at = Some(Instant::now());
-                    }
-                    let replace = match &best {
-                        None => true,
-                        Some((current, current_rtt)) => {
-                            rtt + Duration::from_millis(2) < *current_rtt
-                                || (rtt.abs_diff(*current_rtt) <= Duration::from_millis(2)
-                                    && candidate.priority > current.priority)
+                match outcome {
+                    Ok(rtt) => {
+                        results.push(DirectProbeCandidateResult {
+                            endpoint: sanitize_endpoint(&candidate.url),
+                            scope: candidate.scope.clone(),
+                            outcome: "ok".to_string(),
+                            stage: None,
+                            rtt_ms: Some(rtt.as_millis().min(u64::MAX as u128) as u64),
+                            error: None,
+                        });
+                        if first_success_at.is_none() {
+                            first_success_at = Some(Instant::now());
                         }
-                    };
-                    if replace {
-                        best = Some((candidate, rtt));
+                        let replace = match &best {
+                            None => true,
+                            Some((current, current_rtt)) => {
+                                rtt + Duration::from_millis(2) < *current_rtt
+                                    || (rtt.abs_diff(*current_rtt) <= Duration::from_millis(2)
+                                        && candidate.priority > current.priority)
+                            }
+                        };
+                        if replace {
+                            best = Some((candidate, rtt));
+                        }
+                    }
+                    Err(failure) => {
+                        let outcome = if failure.stage == "cancelled" {
+                            "cancelled"
+                        } else {
+                            "failed"
+                        };
+                        results.push(DirectProbeCandidateResult {
+                            endpoint: sanitize_endpoint(&candidate.url),
+                            scope: candidate.scope.clone(),
+                            outcome: outcome.to_string(),
+                            stage: Some(failure.stage.to_string()),
+                            rtt_ms: None,
+                            error: Some(failure.message),
+                        });
                     }
                 }
                 if first_success_at.is_none()
@@ -333,11 +384,15 @@ pub(super) fn probe_candidates(
         }
     }
 
-    best.map(|(candidate, rtt)| ProbeWinner {
-        candidate,
-        rtt,
-        spki_sha256: announcement.spki_sha256.clone(),
-    })
+    ProbeReport {
+        winner: best.map(|(candidate, rtt)| ProbeWinner {
+            candidate,
+            rtt,
+            spki_sha256: announcement.spki_sha256.clone(),
+        }),
+        results,
+        setup_error: None,
+    }
 }
 
 pub(super) fn probe_single_candidate(
@@ -346,27 +401,30 @@ pub(super) fn probe_single_candidate(
     probe_token: &str,
     stopping: Arc<dyn Fn() -> bool + Send + Sync>,
     cancel: Arc<AtomicBool>,
-) -> Result<Duration, String> {
-    let url =
-        Url::parse(&candidate.probe_url).map_err(|error| format!("invalid probe URL: {error}"))?;
+) -> Result<Duration, ProbeFailure> {
+    let fail = |stage: &'static str, message: String| ProbeFailure { stage, message };
+    let url = Url::parse(&candidate.probe_url)
+        .map_err(|error| fail("url", format!("invalid probe URL: {error}")))?;
     if url.scheme() != "https" {
-        return Err("direct probe URL must use https".to_string());
+        return Err(fail("url", "direct probe URL must use https".to_string()));
     }
-    let host = url.host_str().ok_or("probe URL missing host")?;
+    let host = url
+        .host_str()
+        .ok_or_else(|| fail("url", "probe URL missing host".to_string()))?;
     let port = url
         .port_or_known_default()
-        .ok_or("probe URL missing port")?;
-    let addrs = resolve_all_addrs(&url, port)?;
+        .ok_or_else(|| fail("url", "probe URL missing port".to_string()))?;
+    let addrs = resolve_all_addrs(&url, port).map_err(|message| fail("dns", message))?;
     let deadline = Instant::now() + PROBE_TIMEOUT;
 
     let mut tcp = None;
     let mut last_error = None;
     for addr in addrs {
         if stopping() || cancel.load(Ordering::SeqCst) {
-            return Err("probe cancelled".to_string());
+            return Err(fail("cancelled", "probe cancelled".to_string()));
         }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err("probe TCP connect timed out".to_string());
+            return Err(fail("tcp", "probe TCP connect timed out".to_string()));
         };
         match TcpStream::connect_timeout(&addr, remaining) {
             Ok(stream) => {
@@ -377,30 +435,34 @@ pub(super) fn probe_single_candidate(
         }
     }
     let tcp = tcp.ok_or_else(|| {
-        format!(
-            "probe TCP connect failed: {}",
-            last_error
-                .map(|error| error.to_string())
-                .unwrap_or_else(|| "no reachable address".to_string())
+        fail(
+            "tcp",
+            format!(
+                "probe TCP connect failed: {}",
+                last_error
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "no reachable address".to_string())
+            ),
         )
     })?;
     let _ = tcp.set_nodelay(true);
     let _guard = SocketDeadline::new(&tcp, deadline, move || {
         stopping() || cancel.load(Ordering::SeqCst)
-    })?;
+    })
+    .map_err(|message| fail("tcp", message))?;
 
     let server_name_host = host.trim_start_matches('[').trim_end_matches(']');
     let server_name = ServerName::try_from(server_name_host.to_string())
         .or_else(|_| ServerName::try_from("devshell-reverse-direct.local".to_string()))
-        .map_err(|error| format!("invalid TLS server name: {error}"))?;
+        .map_err(|error| fail("tls", format!("invalid TLS server name: {error}")))?;
     let conn = ClientConnection::new(Arc::clone(tls_config), server_name)
-        .map_err(|error| format!("failed to init TLS client: {error}"))?;
+        .map_err(|error| fail("tls", format!("failed to init TLS client: {error}")))?;
     let mut tls = StreamOwned::new(conn, tcp);
 
     // Measure RTT around the authenticated HTTP probe after TLS handshake + SPKI pin succeeds.
     tls.conn
         .complete_io(&mut tls.sock)
-        .map_err(|error| format!("pinned TLS handshake failed: {error}"))?;
+        .map_err(|error| fail("tls", format!("pinned TLS handshake failed: {error}")))?;
 
     let path = url.path();
     let request = format!(
@@ -408,18 +470,21 @@ pub(super) fn probe_single_candidate(
     );
     let started = Instant::now();
     tls.write_all(request.as_bytes())
-        .map_err(|error| format!("probe write failed: {error}"))?;
+        .map_err(|error| fail("probe", format!("probe write failed: {error}")))?;
     tls.flush()
-        .map_err(|error| format!("probe flush failed: {error}"))?;
+        .map_err(|error| fail("probe", format!("probe flush failed: {error}")))?;
 
-    let head = read_http_status_line(&mut tls)?;
+    let head = read_http_status_line(&mut tls).map_err(|message| fail("probe", message))?;
     let rtt = started.elapsed();
     if head.starts_with("HTTP/1.1 204") || head.starts_with("HTTP/1.0 204") {
         Ok(rtt)
     } else {
-        Err(format!(
-            "probe rejected: {}",
-            head.lines().next().unwrap_or("")
+        Err(fail(
+            "probe",
+            format!(
+                "probe rejected: {}",
+                head.lines().next().unwrap_or("")
+            ),
         ))
     }
 }
@@ -682,5 +747,41 @@ mod tests {
             head.starts_with("HTTP/1.1 204"),
             "unexpected head: {head:?}"
         );
+    }
+
+    #[test]
+    fn probe_candidates_records_failure_stage_without_leaking_probe_token() {
+        // Bind and immediately drop a loopback TCP listener to get an unused port.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let secret_token = "super-secret-probe-token-999";
+        let announcement = DirectEndpointsAnnouncement {
+            candidates: vec![DirectCandidate {
+                url: format!("wss://127.0.0.1:{port}/reverse/v1/connect?token={secret_token}"),
+                probe_url: format!("https://127.0.0.1:{port}/reverse/v1/probe"),
+                scope: "lan".to_string(),
+                priority: 100,
+            }],
+            spki_sha256: URL_SAFE_NO_PAD.encode([0x11_u8; 32]),
+            probe_token: secret_token.to_string(),
+            ttl_sec: 60,
+            version: 1,
+        };
+
+        let report = probe_candidates(&announcement, Arc::new(|| false));
+        assert!(report.winner.is_none());
+        assert!(report.setup_error.is_none());
+        assert_eq!(report.results.len(), 1);
+        let entry = &report.results[0];
+        assert_eq!(entry.endpoint, format!("127.0.0.1:{port}"));
+        assert_eq!(entry.scope, "lan");
+        assert_eq!(entry.outcome, "failed");
+        assert_eq!(entry.stage.as_deref(), Some("tcp"));
+        let err = entry.error.as_deref().unwrap_or("");
+        assert!(!err.is_empty());
+        assert!(!err.contains(secret_token));
+        assert!(!entry.endpoint.contains(secret_token));
     }
 }
