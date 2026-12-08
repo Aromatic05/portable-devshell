@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 #[cfg(all(unix, not(target_os = "android")))]
-#[path = "unix.rs"]
+#[path = "install/unix.rs"]
 mod platform;
 #[cfg(windows)]
-#[path = "windows.rs"]
+#[path = "install/windows.rs"]
 mod platform;
 
 use crate::daemon::process::{self, PlatformInfo, WorkerRuntimeContext};

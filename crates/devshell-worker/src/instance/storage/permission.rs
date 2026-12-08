@@ -1,8 +1,8 @@
 #[cfg(unix)]
-#[path = "unix.rs"]
+#[path = "permission/unix.rs"]
 mod platform;
 #[cfg(windows)]
-#[path = "windows.rs"]
+#[path = "permission/windows.rs"]
 mod platform;
 
 pub use platform::{ensure_dir, ensure_file_mode};
