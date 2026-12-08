@@ -131,7 +131,7 @@ pub fn extract_rootfs(archive_path: &Path, dest: &Path) -> Result<(), String> {
 
     // Arch x86_64 official bootstrap tarballs nest files inside `root.x86_64/`.
     let nested_x64 = staging.join("root.x86_64");
-    let new_root = if nested_x64.is_dir() {
+    let new_root = if fs::symlink_metadata(&nested_x64).is_ok_and(|meta| meta.file_type().is_dir()) {
         nested_x64.clone()
     } else {
         staging.clone()
