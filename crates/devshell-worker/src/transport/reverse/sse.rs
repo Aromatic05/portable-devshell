@@ -115,16 +115,17 @@ impl ReverseConnector {
                 if event_name == "state" && self.accept_control_state(generation, "sse", &data)? {
                     return Ok(None);
                 }
-                if event_name == "ctrl" && !data.is_empty() {
-                    if !migration.handle_control_frame(self, &data) {
-                        controller.handle_control_frame(
-                            self,
-                            &data,
-                            None,
-                            session_started,
-                            &self.bridge,
-                        );
-                    }
+                if event_name == "ctrl"
+                    && !data.is_empty()
+                    && !migration.handle_control_frame(self, &data)
+                {
+                    controller.handle_control_frame(
+                        self,
+                        &data,
+                        None,
+                        session_started,
+                        &self.bridge,
+                    );
                 }
                 if event_name == "frame" && !data.is_empty() {
                     let frame = BASE64

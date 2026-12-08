@@ -103,6 +103,13 @@ pub(super) enum PromotedSession {
     Migrated(PromotedMigratedWss),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::transport::reverse) enum MigrationCommitOutcome {
+    Committed,
+    Rejected,
+    Unreachable,
+}
+
 pub(super) struct PromotedDirectWss {
     pub(super) accepts_diag: bool,
     pub(super) bridge: Arc<ReverseBridge>,
@@ -1313,7 +1320,10 @@ impl ReverseConnector {
             let acknowledged = protocol.acknowledged();
             let mut sent_through = 0_u64;
             let deadline = Instant::now() + DIRECT_CANDIDATE_READY_TIMEOUT;
-            while !candidate_bridge.is_stopping() && Instant::now() < deadline {
+            while !candidate_bridge.is_stopping()
+                && !cancel_flag.load(Ordering::SeqCst)
+                && Instant::now() < deadline
+            {
                 if connector
                     .flush_wss_responses_with_bridge(
                         &candidate_bridge,
@@ -1386,6 +1396,11 @@ impl ReverseConnector {
                 }
             }
             let reason = "migrated Control endpoint did not reach DSR2:ready in time";
+            if cancel_flag.load(Ordering::SeqCst) {
+                candidate_bridge.close();
+                let _ = socket.close(None);
+                return;
+            }
             let _ = append_log(
                 &connector.paths,
                 &format!(
@@ -1431,26 +1446,97 @@ impl ReverseConnector {
             ok,
             error: error.map(ToString::to_string),
         };
+        // Persist atomically to the multi-entry ACK queue BEFORE attempting
+        // delivery so a crash or concurrent migration never loses an ACK.
+        let entry_path = persist_pending_migration_ack_entry(&self.paths.state_dir, &ack);
         thread::spawn(move || {
-            if !connector.deliver_migration_ack_with_retry(&ack) {
-                connector.persist_pending_migration_ack(&ack);
+            if connector.deliver_migration_ack_with_retry(&ack)
+                && let Some(path) = entry_path
+            {
+                let _ = std::fs::remove_file(path);
             }
         });
     }
 
+    pub(in crate::transport::reverse) fn commit_migration_on_control(
+        &self,
+        old_controller_url: &str,
+        migration_id: &str,
+    ) -> MigrationCommitOutcome {
+        let Ok(client) = super::build_http_client(&self.config) else {
+            return MigrationCommitOutcome::Unreachable;
+        };
+        let Ok(endpoint) =
+            reverse_endpoint(old_controller_url, "/reverse/v1/migration-commit", false)
+        else {
+            return MigrationCommitOutcome::Unreachable;
+        };
+        let body = serde_json::json!({ "migrationId": migration_id });
+        for delay_ms in [0_u64, 250] {
+            if delay_ms > 0 {
+                thread::sleep(Duration::from_millis(delay_ms));
+            }
+            match client
+                .post(endpoint.clone())
+                .timeout(Duration::from_secs(5))
+                .header(
+                    AUTHORIZATION,
+                    format!("Bearer {}", self.config.device_token),
+                )
+                .header("x-devshell-instance", self.instance.as_str())
+                .header(
+                    "x-devshell-generation",
+                    super::state::generation(&self.paths).to_string(),
+                )
+                .json(&body)
+                .send()
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    return MigrationCommitOutcome::Committed;
+                }
+                Ok(resp) if resp.status().as_u16() == 409 => {
+                    return MigrationCommitOutcome::Rejected;
+                }
+                Ok(resp) if resp.status().as_u16() == 404 => {
+                    // Older Control without /migration-commit; fall back to ACK queue.
+                    return MigrationCommitOutcome::Unreachable;
+                }
+                _ => {}
+            }
+        }
+        MigrationCommitOutcome::Unreachable
+    }
+
     pub(in crate::transport::reverse) fn flush_pending_migration_ack(&self) {
-        let ack_path = self.paths.state_dir.join("pending-migration-ack.json");
-        let Ok(raw) = std::fs::read_to_string(&ack_path) else {
+        let dir = self.paths.state_dir.join("migration-acks");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
             return;
         };
-        let Ok(ack) = serde_json::from_str::<PendingMigrationAck>(&raw) else {
-            let _ = std::fs::remove_file(&ack_path);
+        let mut pending: Vec<(std::path::PathBuf, PendingMigrationAck)> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            match std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|raw| serde_json::from_str::<PendingMigrationAck>(&raw).ok())
+            {
+                Some(ack) => pending.push((path, ack)),
+                None => {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+        if pending.is_empty() {
             return;
-        };
+        }
         let connector = self.clone();
         thread::spawn(move || {
-            if connector.deliver_migration_ack_with_retry(&ack) {
-                let _ = std::fs::remove_file(&ack_path);
+            for (path, ack) in pending {
+                if connector.deliver_migration_ack_with_retry(&ack) {
+                    let _ = std::fs::remove_file(&path);
+                }
             }
         });
     }
@@ -1506,12 +1592,6 @@ impl ReverseConnector {
         false
     }
 
-    fn persist_pending_migration_ack(&self, ack: &PendingMigrationAck) {
-        let ack_path = self.paths.state_dir.join("pending-migration-ack.json");
-        if let Ok(data) = serde_json::to_vec(ack) {
-            let _ = std::fs::write(&ack_path, data);
-        }
-    }
 
     fn flush_wss_responses_with_bridge(
         &self,
@@ -1609,6 +1689,30 @@ struct PendingMigrationAck {
     error: Option<String>,
 }
 
+static ACK_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn persist_pending_migration_ack_entry(
+    state_dir: &std::path::Path,
+    ack: &PendingMigrationAck,
+) -> Option<std::path::PathBuf> {
+    let dir = state_dir.join("migration-acks");
+    std::fs::create_dir_all(&dir).ok()?;
+    let safe_id: String = ack
+        .migration_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .collect();
+    let target = dir.join(format!("{safe_id}.json"));
+    let seq = ACK_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = dir.join(format!("{safe_id}.{}.{seq}.tmp", std::process::id()));
+    let data = serde_json::to_vec(ack).ok()?;
+    std::fs::write(&temp, data).ok()?;
+    #[cfg(windows)]
+    let _ = std::fs::remove_file(&target);
+    std::fs::rename(&temp, &target).ok()?;
+    Some(target)
+}
+
 fn parse_migrate_cancel_control(data: &str) -> Option<MigrateCancelDirective> {
     let value = serde_json::from_str::<serde_json::Value>(data).ok()?;
     if value.get("type").and_then(|v| v.as_str()) != Some("migrateCancel") {
@@ -1698,6 +1802,36 @@ mod migration_tests {
         )
         .unwrap();
         assert_eq!(c.migration_id, "m1");
+    }
+
+    #[test]
+    fn pending_migration_ack_queue_persists_multiple_entries_atomically() {
+        let temp = tempfile::tempdir().unwrap();
+        let ack1 = PendingMigrationAck {
+            controller_url: "https://old1.example.test".to_string(),
+            migration_id: "mig-1".to_string(),
+            ok: true,
+            error: None,
+        };
+        let ack2 = PendingMigrationAck {
+            controller_url: "https://old2.example.test".to_string(),
+            migration_id: "mig-2".to_string(),
+            ok: false,
+            error: Some("timeout".to_string()),
+        };
+        let path1 = persist_pending_migration_ack_entry(temp.path(), &ack1).unwrap();
+        let path2 = persist_pending_migration_ack_entry(temp.path(), &ack2).unwrap();
+        assert_ne!(path1, path2);
+        assert!(path1.exists());
+        assert!(path2.exists());
+
+        // Removing ack1 leaves ack2 completely intact.
+        std::fs::remove_file(&path1).unwrap();
+        assert!(!path1.exists());
+        let raw2 = std::fs::read_to_string(&path2).unwrap();
+        let parsed2: PendingMigrationAck = serde_json::from_str(&raw2).unwrap();
+        assert_eq!(parsed2.migration_id, "mig-2");
+        assert!(!parsed2.ok);
     }
 }
 

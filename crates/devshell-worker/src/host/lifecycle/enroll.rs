@@ -105,10 +105,18 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
         Some(name) if !name.is_empty() => Some(InstanceName::parse(name)?),
         _ => None,
     };
+    // Hold the instance lock across code redemption when --instance is known
+    // so another process cannot race to start the same Worker in between.
+    let mut held_lock: Option<(InstanceName, InstanceLock)> = None;
     if let Some(ref preflight_instance) = requested_instance {
         let preflight_paths = InstancePaths::resolve(preflight_instance)?;
         let preflight_sockets =
             crate::transport::endpoint::channel::EndpointPaths::resolve(preflight_instance)?;
+        ensure_dir(&preflight_paths.instance_root, 0o700)?;
+        ensure_dir(&preflight_paths.logs_dir, 0o700)?;
+        ensure_dir(&preflight_paths.artifacts_dir, 0o700)?;
+        ensure_dir(&preflight_paths.state_dir, 0o700)?;
+        let lock = InstanceLock::acquire(&preflight_paths)?;
         let running =
             process::daemon_state(&preflight_paths, &preflight_sockets) == DaemonState::Running;
         if running && !options.replace_running {
@@ -116,16 +124,10 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
                 "Worker {preflight_instance} is already running. Re-enrollment stops it and terminates its managed processes. For a normal reconnect, do not enroll again; inspect devshell-worker status --instance {preflight_instance}. To intentionally replace it, rerun enroll with --replace-running (your code has NOT been consumed)."
             ));
         }
-        // Validate local directory writability, existing config readability, and
-        // instance lock acquisition BEFORE redeeming a single-use code on Control.
-        ensure_dir(&preflight_paths.instance_root, 0o700)?;
-        ensure_dir(&preflight_paths.logs_dir, 0o700)?;
-        ensure_dir(&preflight_paths.artifacts_dir, 0o700)?;
-        ensure_dir(&preflight_paths.state_dir, 0o700)?;
         if preflight_paths.config_file.exists() {
             let _ = read_config(&preflight_paths, preflight_instance)?;
         }
-        let _preflight_lock = InstanceLock::acquire(&preflight_paths)?;
+        held_lock = Some((preflight_instance.clone(), lock));
     }
     // Install the binary BEFORE calling Control so local permission/disk errors
     // never waste a single-use Device Code or Invite slot.
@@ -209,7 +211,12 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
     eprintln!("[3/5] Saving device credentials and preparing local runtime for {instance}...");
     let mut credentials_saved = false;
     let mut two_phase_committed = commit_token.is_none();
+    let mut daemon_started = false;
     let switched = (|| -> Result<(), String> {
+        // Release any preflight lock before stop_instance/retire which may acquire it,
+        // then re-acquire for the config write.
+        let preflight_held = held_lock.take();
+        drop(preflight_held);
         crate::cli::instance::lifecycle::stop::stop_instance(&instance)?;
         // Keep persisted user config, logs and artifacts across re-enrollment.
         crate::capability::process::client::retire(&instance, &paths, &socket_paths)?;
@@ -227,29 +234,55 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
         write_config(&paths, &config)?;
         credentials_saved = true;
         drop(_lock);
-        if let Some(tok) = commit_token.as_deref() {
-            let commit_url = reverse_enroll_phase_endpoint(&options.controller, "enroll-commit")?;
-            let commit_resp = client
-                .post(commit_url)
-                .json(&serde_json::json!({ "commitToken": tok }))
-                .send()
-                .map_err(|error| format!("failed to commit invite enrollment: {error}"))?;
-            let commit_status = commit_resp.status();
-            if !commit_status.is_success() {
-                let body = commit_resp.text().unwrap_or_default();
-                return Err(format!(
-                    "Control rejected enrollment commit ({commit_status}): {body}"
-                ));
-            }
-            two_phase_committed = true;
-        }
         eprintln!("[4/5] Starting worker daemon...");
         start_installed_worker(&installed_binary, &instance)?;
+        daemon_started = true;
+        if let Some(tok) = commit_token.as_deref() {
+            let commit_url = reverse_enroll_phase_endpoint(&options.controller, "enroll-commit")?;
+            // Commit AFTER the local daemon starts cleanly. enroll-commit is
+            // idempotent on Control, so retry transient network failures.
+            let mut last_error = None;
+            for delay_ms in [0_u64, 300, 1_000] {
+                if delay_ms > 0 {
+                    thread::sleep(Duration::from_millis(delay_ms));
+                }
+                match client
+                    .post(commit_url.clone())
+                    .json(&serde_json::json!({ "commitToken": tok }))
+                    .send()
+                {
+                    Ok(resp) if resp.status().is_success() => {
+                        two_phase_committed = true;
+                        last_error = None;
+                        break;
+                    }
+                    Ok(resp) => {
+                        let status = resp.status();
+                        let body = resp.text().unwrap_or_default();
+                        last_error = Some(format!(
+                            "Control rejected enrollment commit ({status}): {body}"
+                        ));
+                        if status.is_client_error() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        last_error = Some(format!("failed to commit invite enrollment: {error}"));
+                    }
+                }
+            }
+            if let Some(error) = last_error {
+                return Err(error);
+            }
+        }
         Ok(())
     })();
     if let Err(error) = switched {
         if !two_phase_committed {
             abort_two_phase(&commit_token);
+        }
+        if daemon_started && !two_phase_committed {
+            let _ = crate::cli::instance::lifecycle::stop::stop_instance(&instance);
         }
         if credentials_saved && two_phase_committed && previous_config.is_none() && !previous_running {
             // Preserve newly enrolled credentials on disk so the user can resume

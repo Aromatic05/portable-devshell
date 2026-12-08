@@ -24,8 +24,8 @@ use crate::instance::{InstanceLock, InstanceName, WorkerReverseConfig, read_conf
 use bridge::ReverseBridge;
 use direct::DirectUpgradePolicy;
 use websocket::{
-    DirectUpgradeChannel, MigrationController, PromotedDirectWss, PromotedMigratedWss,
-    PromotedSession, WssTarget,
+    DirectUpgradeChannel, MigrationCommitOutcome, MigrationController, PromotedDirectWss,
+    PromotedMigratedWss, PromotedSession, WssTarget,
 };
 
 const WSS_FAILURES_BEFORE_SSE: u32 = 3;
@@ -95,6 +95,7 @@ impl ReverseConnector {
         self.flush_pending_migration_ack();
 
         while !self.bridge.is_stopping() {
+            self.flush_pending_migration_ack();
             if let Some(mut migrated) = pending_migrated.take() {
                 if !migration_controller.is_authorized(&migrated.migration_id) {
                     let _ = append_log(
@@ -109,6 +110,24 @@ impl ReverseConnector {
                     continue;
                 }
                 let previous_url = self.config.controller_url.clone();
+                // Server-arbitrated commit boundary: confirm with old Control's
+                // serialized migration store that this migration was not cancelled
+                // or superseded before committing locally.
+                let commit_outcome =
+                    self.commit_migration_on_control(&previous_url, &migrated.migration_id);
+                if commit_outcome == MigrationCommitOutcome::Rejected {
+                    let _ = append_log(
+                        &self.paths,
+                        &format!(
+                            "reverse endpoint migration rejected at server commit boundary id={}",
+                            migrated.migration_id
+                        ),
+                    );
+                    migration_controller.mark_committed(&migrated.migration_id);
+                    migrated.bridge.close();
+                    let _ = migrated.socket.close(None);
+                    continue;
+                }
                 if let Err(error) = self.persist_migrated_controller_url(&migrated.controller_url) {
                     let _ = append_log(
                         &self.paths,
@@ -127,7 +146,9 @@ impl ReverseConnector {
                     let _ = migrated.socket.close(None);
                     continue;
                 }
-                self.post_migration_ack_to(&previous_url, &migrated.migration_id, true, None);
+                if commit_outcome == MigrationCommitOutcome::Unreachable {
+                    self.post_migration_ack_to(&previous_url, &migrated.migration_id, true, None);
+                }
                 migration_controller.mark_committed(&migrated.migration_id);
                 self.config.controller_url = migrated.controller_url.clone();
                 client_setup = build_http_client(&self.config);
