@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access, lstat, opendir, rm } from "node:fs/promises";
+import { access, lstat, opendir, rm, stat } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 
