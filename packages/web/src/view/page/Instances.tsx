@@ -497,26 +497,183 @@ function InstanceDetail({
                             {detailFailure}
                         </p>
                     )}
-                    <p>
-                        Runtime: {snapshot.status}; daemon:{" "}
-                        {snapshot.daemonState}
-                    </p>
-                    {selfManaged ? (
-                        <p className="hint">
-                            Self-managed reverse worker ·{" "}
-                            {snapshot.reverse?.availability ?? "unknown"}
-                            {snapshot.reverse?.transport === undefined
-                                ? ""
-                                : ` · ${snapshot.reverse.transport}`}
-                            {snapshot.reverse?.linkMode === undefined
-                                ? ""
-                                : ` · ${snapshot.reverse.linkMode === "direct" ? "Direct" : snapshot.reverse.linkMode === "p2p" ? "P2P" : "Relay"}${snapshot.reverse.endpointScope === undefined ? "" : ` (${snapshot.reverse.endpointScope})`}`}
-                            {snapshot.reverse?.rttMs === undefined
-                                ? ""
-                                : ` · ${snapshot.reverse.rttMs}ms`}
-                            {" · Lifecycle is managed on the remote machine."}
-                        </p>
-                    ) : null}
+                    <div className="instance-runtime-panel">
+                        <div className="instance-runtime-summary">
+                            <p className="instance-runtime-status">
+                                Runtime: {snapshot.status}; daemon:{" "}
+                                {snapshot.daemonState}
+                            </p>
+                            {selfManaged ? (
+                                <p className="hint">
+                                    Self-managed reverse worker ·{" "}
+                                    {snapshot.reverse?.availability ?? "unknown"}
+                                    {snapshot.reverse?.transport === undefined
+                                        ? ""
+                                        : ` · ${snapshot.reverse.transport}`}
+                                    {snapshot.reverse?.linkMode === undefined
+                                        ? ""
+                                        : ` · ${snapshot.reverse.linkMode === "direct" ? "Direct" : snapshot.reverse.linkMode === "p2p" ? "P2P" : "Relay"}${snapshot.reverse.endpointScope === undefined ? "" : ` (${snapshot.reverse.endpointScope})`}`}
+                                    {snapshot.reverse?.rttMs === undefined
+                                        ? ""
+                                        : ` · ${snapshot.reverse.rttMs}ms`}
+                                    {" · Lifecycle is managed on the remote machine."}
+                                </p>
+                            ) : null}
+                        </div>
+                        <div className="actions">
+                            {lifecycleAction === undefined ? null : (
+                                <button
+                                    className={
+                                        lifecycleAction === "Start"
+                                            ? "primary"
+                                            : "danger"
+                                    }
+                                    disabled={
+                                        !interactive ||
+                                        state.operations[
+                                            `start:${entry.name}`
+                                        ] !== undefined ||
+                                        state.operations[
+                                            `stop:${entry.name}`
+                                        ] !== undefined
+                                    }
+                                    onClick={() => {
+                                        if (lifecycleAction === "Start") {
+                                            setLifecycleFailure(undefined);
+                                            void store
+                                                .start(entry.name)
+                                                .then((succeeded) => {
+                                                    if (!succeeded)
+                                                        setLifecycleFailure(
+                                                            store.state.error ??
+                                                                `${entry.name} could not be started.`,
+                                                        );
+                                                });
+                                            return;
+                                        }
+                                        onConfirm("Stop");
+                                    }}
+                                >
+                                    {lifecycleAction === "Start" &&
+                                    state.operations[`start:${entry.name}`] !==
+                                        undefined
+                                        ? "Starting…"
+                                        : lifecycleAction}
+                                </button>
+                            )}
+                            {selfManaged ||
+                            snapshot.status === "stopped" ? null : (
+                                <button
+                                    disabled={
+                                        !interactive ||
+                                        state.operations[
+                                            `restart:${entry.name}`
+                                        ] !== undefined
+                                    }
+                                    onClick={() => onConfirm("Restart")}
+                                    type="button"
+                                >
+                                    Restart
+                                </button>
+                            )}
+                            {enabled === undefined ? null : enabled ? (
+                                <button
+                                    disabled={
+                                        !interactive ||
+                                        state.operations[
+                                            `enabled:${entry.name}`
+                                        ] !== undefined
+                                    }
+                                    onClick={() => onConfirm("Disable")}
+                                    type="button"
+                                >
+                                    Disable
+                                </button>
+                            ) : (
+                                <button
+                                    disabled={
+                                        !interactive ||
+                                        state.operations[
+                                            `enabled:${entry.name}`
+                                        ] !== undefined
+                                    }
+                                    onClick={() => {
+                                        setLifecycleFailure(undefined);
+                                        void store
+                                            .setInstanceEnabled(
+                                                entry.name,
+                                                true,
+                                            )
+                                            .then((succeeded) => {
+                                                if (!succeeded)
+                                                    setLifecycleFailure(
+                                                        store.state.error ??
+                                                            `${entry.name} could not be enabled.`,
+                                                    );
+                                            });
+                                    }}
+                                    type="button"
+                                >
+                                    Enable
+                                </button>
+                            )}
+                            <button
+                                disabled={
+                                    !interactive ||
+                                    refreshingInstance === entry.name
+                                }
+                                onClick={() => {
+                                    const generation =
+                                        ++refreshGeneration.current;
+                                    setDetailFailure(undefined);
+                                    setRefreshingInstance(entry.name);
+                                    void domains
+                                        .runtime(entry.name)
+                                        .load()
+                                        .catch((error: unknown) => {
+                                            if (
+                                                refreshGeneration.current ===
+                                                generation
+                                            )
+                                                setDetailFailure(
+                                                    error instanceof Error
+                                                        ? error.message
+                                                        : "Instance details could not be refreshed.",
+                                                );
+                                        })
+                                        .finally(() => {
+                                            if (
+                                                refreshGeneration.current ===
+                                                generation
+                                            )
+                                                setRefreshingInstance(
+                                                    undefined,
+                                                );
+                                        });
+                                }}
+                                type="button"
+                            >
+                                Refresh
+                            </button>
+                            <button
+                                className="danger"
+                                disabled={
+                                    !interactive ||
+                                    state.operations[`delete:${entry.name}`] !==
+                                        undefined
+                                }
+                                onClick={() => onConfirm("Delete")}
+                                type="button"
+                            >
+                                Delete
+                            </button>
+                        </div>
+                        {lifecycleFailure === undefined ? null : (
+                            <p className="error" role="alert">
+                                {lifecycleFailure}
+                            </p>
+                        )}
+                    </div>
                     <WorkerDiagnostics worker={worker} />
                     {artifactActivity === undefined ? null : (
                         <ArtifactActivity
@@ -546,154 +703,6 @@ function InstanceDetail({
                             }
                             operations={state.operations}
                         />
-                    )}
-                    <div className="actions">
-                        <button
-                            disabled={
-                                !interactive ||
-                                refreshingInstance === entry.name
-                            }
-                            onClick={() => {
-                                const generation =
-                                    ++refreshGeneration.current;
-                                setDetailFailure(undefined);
-                                setRefreshingInstance(entry.name);
-                                void domains
-                                    .runtime(entry.name)
-                                    .load()
-                                    .catch((error: unknown) => {
-                                        if (
-                                            refreshGeneration.current ===
-                                            generation
-                                        )
-                                            setDetailFailure(
-                                                error instanceof Error
-                                                    ? error.message
-                                                    : "Instance details could not be refreshed.",
-                                            );
-                                    })
-                                    .finally(() => {
-                                        if (
-                                            refreshGeneration.current ===
-                                            generation
-                                        )
-                                            setRefreshingInstance(undefined);
-                                    });
-                            }}
-                            type="button"
-                        >
-                            Refresh
-                        </button>
-                        {lifecycleAction === undefined ? null : (
-                            <button
-                                className={
-                                    lifecycleAction === "Start"
-                                        ? "primary"
-                                        : "danger"
-                                }
-                                disabled={
-                                    !interactive ||
-                                    state.operations[
-                                        `start:${entry.name}`
-                                    ] !== undefined ||
-                                    state.operations[
-                                        `stop:${entry.name}`
-                                    ] !== undefined
-                                }
-                                onClick={() => {
-                                    if (lifecycleAction === "Start") {
-                                        setLifecycleFailure(undefined);
-                                        void store
-                                            .start(entry.name)
-                                            .then((succeeded) => {
-                                                if (!succeeded)
-                                                    setLifecycleFailure(
-                                                        store.state.error ??
-                                                            `${entry.name} could not be started.`,
-                                                    );
-                                            });
-                                        return;
-                                    }
-                                    onConfirm("Stop");
-                                }}
-                            >
-                                {lifecycleAction === "Start" &&
-                                state.operations[`start:${entry.name}`] !==
-                                    undefined
-                                    ? "Starting…"
-                                    : lifecycleAction}
-                            </button>
-                        )}
-                        {selfManaged ||
-                        snapshot.status === "stopped" ? null : (
-                            <button
-                                disabled={
-                                    !interactive ||
-                                    state.operations[
-                                        `restart:${entry.name}`
-                                    ] !== undefined
-                                }
-                                onClick={() => onConfirm("Restart")}
-                                type="button"
-                            >
-                                Restart
-                            </button>
-                        )}
-                        {enabled === undefined ? null : enabled ? (
-                            <button
-                                disabled={
-                                    !interactive ||
-                                    state.operations[
-                                        `enabled:${entry.name}`
-                                    ] !== undefined
-                                }
-                                onClick={() => onConfirm("Disable")}
-                                type="button"
-                            >
-                                Disable
-                            </button>
-                        ) : (
-                            <button
-                                disabled={
-                                    !interactive ||
-                                    state.operations[
-                                        `enabled:${entry.name}`
-                                    ] !== undefined
-                                }
-                                onClick={() => {
-                                    setLifecycleFailure(undefined);
-                                    void store
-                                        .setInstanceEnabled(entry.name, true)
-                                        .then((succeeded) => {
-                                            if (!succeeded)
-                                                setLifecycleFailure(
-                                                    store.state.error ??
-                                                        `${entry.name} could not be enabled.`,
-                                                );
-                                        });
-                                }}
-                                type="button"
-                            >
-                                Enable
-                            </button>
-                        )}
-                        <button
-                            className="danger"
-                            disabled={
-                                !interactive ||
-                                state.operations[`delete:${entry.name}`] !==
-                                    undefined
-                            }
-                            onClick={() => onConfirm("Delete")}
-                            type="button"
-                        >
-                            Delete
-                        </button>
-                    </div>
-                    {lifecycleFailure === undefined ? null : (
-                        <p className="error" role="alert">
-                            {lifecycleFailure}
-                        </p>
                     )}
                 </>
             )}
@@ -751,111 +760,150 @@ function ArtifactActivity({
     operations: Record<string, "pending">;
 }) {
     const now = useNow(1_000);
+    const hasActivity =
+        activity.shares.length > 0 ||
+        activity.transfers.length > 0 ||
+        failure !== undefined;
     return (
         <section aria-label="Artifact activity" className="artifact-activity">
-            <div className="artifact-activity-heading">
-                <div>
-                    <h4>Artifact activity</h4>
-                    <span className="hint">
-                        shares={activity.shares.length} · transfers=
-                        {activity.transfers.length} · active={activity.active}
+            <details
+                className="instance-disclosure"
+                open={hasActivity}
+            >
+                <summary className="instance-disclosure-summary">
+                    <span className="instance-disclosure-title">
+                        <h4>Artifact activity</h4>
+                        <span className="hint">
+                            {hasActivity
+                                ? `shares=${activity.shares.length} · transfers=${activity.transfers.length} · active=${activity.active}`
+                                : "No active transfers"}
+                        </span>
                     </span>
+                </summary>
+                <div className="instance-disclosure-body">
+                    <div className="artifact-activity-toolbar">
+                        <span className="hint">
+                            shares={activity.shares.length} · transfers=
+                            {activity.transfers.length} · active=
+                            {activity.active}
+                        </span>
+                        <button
+                            disabled={disabled}
+                            onClick={onRefresh}
+                            type="button"
+                        >
+                            Refresh artifacts
+                        </button>
+                    </div>
+                    {failure === undefined ? null : (
+                        <p className="error" role="alert">
+                            {failure}
+                        </p>
+                    )}
+                    {activity.shares.length === 0 &&
+                    activity.transfers.length === 0 ? (
+                        <p className="empty">
+                            No active or recent artifact activity.
+                        </p>
+                    ) : null}
+                    {activity.shares.map((share) => {
+                        const remainingSeconds = Math.max(
+                            0,
+                            Math.ceil((share.expiresAtMs - now) / 1000),
+                        );
+                        return (
+                            <article
+                                className="artifact-row"
+                                key={share.shareId}
+                            >
+                                <div>
+                                    <strong>
+                                        Share {shortId(share.shareId)} ·{" "}
+                                        {share.downloadName}
+                                    </strong>
+                                    <span>
+                                        {share.state} ·{" "}
+                                        {formatBytes(share.bytes)} · expires{" "}
+                                        {formatDuration(remainingSeconds)}
+                                    </span>
+                                    <span>
+                                        {artifactSourceLabel(share.source)}
+                                    </span>
+                                </div>
+                                {share.state === "active" ? (
+                                    <button
+                                        className="danger"
+                                        disabled={
+                                            disabled ||
+                                            operations[
+                                                `artifact:revoke:${share.shareId}`
+                                            ] !== undefined
+                                        }
+                                        onClick={() =>
+                                            onRevokeShare(share.shareId)
+                                        }
+                                        type="button"
+                                    >
+                                        Revoke share
+                                    </button>
+                                ) : null}
+                            </article>
+                        );
+                    })}
+                    {activity.transfers.map((transfer) => {
+                        const progress =
+                            transfer.totalBytes === undefined
+                                ? formatBytes(transfer.transferredBytes)
+                                : `${formatBytes(transfer.transferredBytes)} / ${formatBytes(transfer.totalBytes)}`;
+                        const cancellable =
+                            !isArtifactTransferTerminal(transfer.status) &&
+                            transfer.status !== "cancelling";
+                        return (
+                            <article
+                                className="artifact-row"
+                                key={transfer.transferId}
+                            >
+                                <div>
+                                    <strong>
+                                        Transfer {shortId(transfer.transferId)}{" "}
+                                        · {transfer.status}
+                                    </strong>
+                                    <span>{progress}</span>
+                                    <span>
+                                        {artifactSourceLabel(transfer.source)}{" "}
+                                        → {artifactTargetLabel(transfer.target)}
+                                    </span>
+                                    {transfer.failure === undefined ? null : (
+                                        <span className="error">
+                                            {transfer.failure.code}:{" "}
+                                            {transfer.failure.message}
+                                        </span>
+                                    )}
+                                </div>
+                                {cancellable ? (
+                                    <button
+                                        className="danger"
+                                        disabled={
+                                            disabled ||
+                                            operations[
+                                                `artifact:cancel:${transfer.transferId}`
+                                            ] !== undefined
+                                        }
+                                        onClick={() =>
+                                            onCancelTransfer(
+                                                transfer.transferId,
+                                            )
+                                        }
+                                        type="button"
+                                    >
+                                        Cancel transfer
+                                    </button>
+                                ) : null}
+                            </article>
+                        );
+                    })}
                 </div>
-                <button disabled={disabled} onClick={onRefresh} type="button">
-                    Refresh artifacts
-                </button>
-            </div>
-            {failure === undefined ? null : (
-                <p className="error" role="alert">
-                    {failure}
-                </p>
-            )}
-            {activity.shares.length === 0 && activity.transfers.length === 0 ? (
-                <p className="empty">No active or recent artifact activity.</p>
-            ) : null}
-            {activity.shares.map((share) => {
-                const remainingSeconds = Math.max(
-                    0,
-                    Math.ceil((share.expiresAtMs - now) / 1000),
-                );
-                return (
-                    <article className="artifact-row" key={share.shareId}>
-                        <div>
-                            <strong>
-                                Share {shortId(share.shareId)} ·{" "}
-                                {share.downloadName}
-                            </strong>
-                            <span>
-                                {share.state} · {formatBytes(share.bytes)} ·
-                                expires {formatDuration(remainingSeconds)}
-                            </span>
-                            <span>{artifactSourceLabel(share.source)}</span>
-                        </div>
-                        {share.state === "active" ? (
-                            <button
-                                className="danger"
-                                disabled={
-                                    disabled ||
-                                    operations[
-                                        `artifact:revoke:${share.shareId}`
-                                    ] !== undefined
-                                }
-                                onClick={() => onRevokeShare(share.shareId)}
-                                type="button"
-                            >
-                                Revoke share
-                            </button>
-                        ) : null}
-                    </article>
-                );
-            })}
-            {activity.transfers.map((transfer) => {
-                const progress =
-                    transfer.totalBytes === undefined
-                        ? formatBytes(transfer.transferredBytes)
-                        : `${formatBytes(transfer.transferredBytes)} / ${formatBytes(transfer.totalBytes)}`;
-                const cancellable =
-                    !isArtifactTransferTerminal(transfer.status) &&
-                    transfer.status !== "cancelling";
-                return (
-                    <article className="artifact-row" key={transfer.transferId}>
-                        <div>
-                            <strong>
-                                Transfer {shortId(transfer.transferId)} ·{" "}
-                                {transfer.status}
-                            </strong>
-                            <span>{progress}</span>
-                            <span>
-                                {artifactSourceLabel(transfer.source)} →{" "}
-                                {artifactTargetLabel(transfer.target)}
-                            </span>
-                            {transfer.failure === undefined ? null : (
-                                <span className="error">
-                                    {transfer.failure.code}:{" "}
-                                    {transfer.failure.message}
-                                </span>
-                            )}
-                        </div>
-                        {cancellable ? (
-                            <button
-                                className="danger"
-                                disabled={
-                                    disabled ||
-                                    operations[
-                                        `artifact:cancel:${transfer.transferId}`
-                                    ] !== undefined
-                                }
-                                onClick={() =>
-                                    onCancelTransfer(transfer.transferId)
-                                }
-                                type="button"
-                            >
-                                Cancel transfer
-                            </button>
-                        ) : null}
-                    </article>
-                );
-            })}
+            </details>
         </section>
     );
 }
@@ -983,31 +1031,51 @@ export function WorkerDiagnostics({
     }
     return (
         <section className="worker-diagnostics">
-            <h4>Worker diagnostics</h4>
-            <dl className="diagnostic-list">
-                <Diagnostic label="Version" value={presentation.version} />
-                <Diagnostic label="Protocol" value={presentation.protocol} />
-                <Diagnostic
-                    label="OS / architecture"
-                    value={presentation.platform}
-                />
-                <Diagnostic
-                    label="Distribution"
-                    value={presentation.distribution}
-                />
-                <Diagnostic
-                    label="Package manager"
-                    value={presentation.packageManager}
-                />
-                <Diagnostic label="Shell" value={presentation.shell} />
-                {presentation.capabilities.map((capability) => (
-                    <Diagnostic
-                        key={capability.label}
-                        label={capability.label}
-                        value={capability.value}
-                    />
-                ))}
-            </dl>
+            <details className="instance-disclosure">
+                <summary className="instance-disclosure-summary">
+                    <span className="instance-disclosure-title">
+                        <h4>Worker diagnostics</h4>
+                        <span className="hint">
+                            v{presentation.version} · {presentation.platform}
+                            {presentation.distribution === "Unavailable"
+                                ? ""
+                                : ` · ${presentation.distribution}`}
+                        </span>
+                    </span>
+                </summary>
+                <div className="instance-disclosure-body">
+                    <dl className="diagnostic-list">
+                        <Diagnostic
+                            label="Version"
+                            value={presentation.version}
+                        />
+                        <Diagnostic
+                            label="Protocol"
+                            value={presentation.protocol}
+                        />
+                        <Diagnostic
+                            label="OS / architecture"
+                            value={presentation.platform}
+                        />
+                        <Diagnostic
+                            label="Distribution"
+                            value={presentation.distribution}
+                        />
+                        <Diagnostic
+                            label="Package manager"
+                            value={presentation.packageManager}
+                        />
+                        <Diagnostic label="Shell" value={presentation.shell} />
+                        {presentation.capabilities.map((capability) => (
+                            <Diagnostic
+                                key={capability.label}
+                                label={capability.label}
+                                value={capability.value}
+                            />
+                        ))}
+                    </dl>
+                </div>
+            </details>
         </section>
     );
 }

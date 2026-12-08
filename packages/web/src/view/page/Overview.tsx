@@ -76,29 +76,45 @@ export function Overview() {
                     value={String(overview.counts.pendingApprovals)}
                 />
             </div>
+            <section
+                className={
+                    currentAlerts.length === 0
+                        ? "overview-alerts-strip"
+                        : "card overview-section-card overview-alerts-banner"
+                }
+            >
+                <div className="overview-alerts-head">
+                    <h3>Alerts</h3>
+                    {currentAlerts.length === 0 ? (
+                        <span className="overview-alerts-nominal">
+                            No current alerts.
+                        </span>
+                    ) : (
+                        <span className="overview-alerts-count">
+                            {currentAlerts.length} active
+                        </span>
+                    )}
+                </div>
+                {currentAlerts.length === 0 ? null : (
+                    <ul className="alerts">
+                        {currentAlerts.map((alert) => (
+                            <li className={alert.severity} key={alert.id}>
+                                <a href={overviewAlertRoute(alert.kind)}>
+                                    <strong>{alert.title}</strong>
+                                    <span className="alert-detail">
+                                        {alert.detail}
+                                    </span>
+                                </a>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+            </section>
             <SystemResources
                 system={overview.controller.system}
                 uptimeSeconds={overview.controller.uptimeSeconds}
             />
             <div className="overview-grid">
-                <section className="card overview-section-card">
-                    <h3>Alerts</h3>
-                    {currentAlerts.length === 0 ? (
-                        <p className="empty">No current alerts.</p>
-                    ) : (
-                        <ul className="alerts">
-                            {currentAlerts.map((alert) => (
-                                <li className={alert.severity} key={alert.id}>
-                                    <a href={overviewAlertRoute(alert.kind)}>
-                                        <strong>{alert.title}</strong>
-                                        <br />
-                                        {alert.detail}
-                                    </a>
-                                </li>
-                            ))}
-                        </ul>
-                    )}
-                </section>
                 <section className="card overview-section-card">
                     <h3>
                         <a href="#/audit">Recent tool calls</a>
@@ -156,8 +172,6 @@ export function Overview() {
                         </ol>
                     )}
                 </section>
-            </div>
-            <div className="overview-grid">
                 <section className="card overview-section-card">
                     <h3>
                         <a href="#/instances">Instances</a>
@@ -182,12 +196,16 @@ export function Overview() {
                                             })}
                                         >
                                             <strong>{instance.name}</strong>
-                                        </a>{" "}
-                                        <span>
+                                        </a>
+                                        <span className="summary-list-meta">
                                             {instance.snapshot.status} ·{" "}
-                                            {instance.snapshot.connectionState}{" "}
-                                            · {instance.pendingApprovals}{" "}
-                                            pending approvals
+                                            {instance.snapshot.connectionState}
+                                            {instance.pendingApprovals > 0 ? (
+                                                <span className="summary-pending-pill">
+                                                    {instance.pendingApprovals}{" "}
+                                                    pending
+                                                </span>
+                                            ) : null}
                                         </span>
                                     </div>
                                     <ChevronRightIcon size={16} />
@@ -261,46 +279,51 @@ export function SystemResources({
     uptimeSeconds: number | undefined;
 }) {
     return (
-        <section aria-label="Controller resources" className="resource-metrics">
-            <ResourceMetric
-                label="CPU"
-                percent={system?.cpuPercent}
-                value={formatPercent(system?.cpuPercent)}
-                detail={
-                    system === undefined
-                        ? "Unavailable"
-                        : `${system.cpuCount} cores`
-                }
-            />
-            <ResourceMetric
-                label="Memory"
-                percent={system?.memoryPercent}
-                value={formatPercent(system?.memoryPercent)}
-                detail={
-                    system === undefined
-                        ? "Unavailable"
-                        : `${formatBytes(system.memoryAvailableBytes)} available of ${formatBytes(system.memoryTotalBytes)}`
-                }
-            />
-            <ResourceMetric
-                label="Disk"
-                percent={system?.diskPercent}
-                value={formatPercent(system?.diskPercent)}
-                detail={
-                    system?.diskTotalBytes === undefined
-                        ? "Unavailable"
-                        : `${formatBytes(system.diskAvailableBytes)} available of ${formatBytes(system.diskTotalBytes)}`
-                }
-            />
-            <ResourceMetric
-                label="Load / uptime"
-                value={
-                    system?.load1m === undefined
-                        ? "Unavailable"
-                        : system.load1m.toFixed(2)
-                }
-                detail={formatDuration(uptimeSeconds)}
-            />
+        <section
+            aria-label="Controller resources"
+            className="card resource-panel"
+        >
+            <div className="resource-metrics">
+                <ResourceMetric
+                    label="CPU"
+                    percent={system?.cpuPercent}
+                    value={formatPercent(system?.cpuPercent)}
+                    detail={
+                        system === undefined
+                            ? "Unavailable"
+                            : `${system.cpuCount} cores`
+                    }
+                />
+                <ResourceMetric
+                    label="Memory"
+                    percent={system?.memoryPercent}
+                    value={formatPercent(system?.memoryPercent)}
+                    detail={
+                        system === undefined
+                            ? "Unavailable"
+                            : `${formatBytes(system.memoryAvailableBytes)} free / ${formatBytes(system.memoryTotalBytes)}`
+                    }
+                />
+                <ResourceMetric
+                    label="Disk"
+                    percent={system?.diskPercent}
+                    value={formatPercent(system?.diskPercent)}
+                    detail={
+                        system?.diskTotalBytes === undefined
+                            ? "Unavailable"
+                            : `${formatBytes(system.diskAvailableBytes)} free / ${formatBytes(system.diskTotalBytes)}`
+                    }
+                />
+                <ResourceMetric
+                    label="Load / uptime"
+                    value={
+                        system?.load1m === undefined
+                            ? "Unavailable"
+                            : system.load1m.toFixed(2)
+                    }
+                    detail={formatDuration(uptimeSeconds)}
+                />
+            </div>
         </section>
     );
 }
@@ -329,9 +352,11 @@ function ResourceMetric({
                 ? " warn"
                 : "";
     return (
-        <div className="card resource-card">
-            <span>{label}</span>
-            <strong>{value}</strong>
+        <div className="resource-cell">
+            <div className="resource-cell-top">
+                <span className="resource-cell-label">{label}</span>
+                <strong className="resource-cell-value">{value}</strong>
+            </div>
             {clamped === undefined ? null : (
                 <div aria-hidden="true" className="md-progress-track">
                     <div
@@ -340,7 +365,7 @@ function ResourceMetric({
                     />
                 </div>
             )}
-            <small>{detail}</small>
+            <small className="resource-cell-detail">{detail}</small>
         </div>
     );
 }

@@ -399,6 +399,44 @@ export function Audit({
                     </button>
                 </div>
             </div>
+            {approvalSnapshots.pending.some((instance) => scope.kind === "all" || scope.instance === instance) ? (
+                <p role="status">Loading pending approvals…</p>
+            ) : null}
+            {Object.entries(approvalSnapshots.failures).filter(([instance]) => scope.kind === "all" || scope.instance === instance).map(([instance, failure]) => (
+                <div key={instance}>
+                    <p className="error" role="alert">Could not load approvals for {instance}: {failure}</p>
+                    <button disabled={!interactive || approvalSnapshots.pending.length > 0} onClick={approvalSnapshots.retry} type="button">Retry approvals</button>
+                </div>
+            ))}
+            {standaloneApprovals.length === 0 ? null : (
+                <section aria-label="Pending approvals" className="audit-approvals-banner">
+                    <div className="audit-approvals-header">
+                        <h3>Pending approvals</h3>
+                        <span className="audit-approvals-count">
+                            {standaloneApprovals.length} awaiting decision
+                        </span>
+                    </div>
+                    <ol className="feed activity-feed">
+                        {standaloneApprovals.map((approval) => (
+                            <li className="activity-record approval-record" key={approvalOperationKey(approval.instance, approval.approvalId)}>
+                                <article>
+                                    <div className="approval-record-head">
+                                        <h4>{approval.toolName} · {approval.instance}</h4>
+                                        <span className={`approval-risk risk-${approval.riskLevel}`}>
+                                            {approval.riskLevel} risk
+                                        </span>
+                                    </div>
+                                    <p className="approval-record-meta">{approval.ctxId === undefined ? "No Context" : approval.ctxId === statelessMcpContextId ? "Stateless" : `ctx ${approval.ctxId}`} · {workspaceFolderName(approval.workspace)}</p>
+                                    <p className="approval-record-reason">{approval.reason}</p>
+                                    <pre>{approval.inputSummary}</pre>
+                                    <ApprovalActions approval={approval} disabled={!interactive}
+                                        pending={storeState.operations[approvalOperationKey(approval.instance, approval.approvalId)] === "pending"} onReview={setReview} />
+                                </article>
+                            </li>
+                        ))}
+                    </ol>
+                </section>
+            )}
             <AuditFilters
                 contextStatus={contextStatus}
                 filters={filters}
@@ -434,35 +472,6 @@ export function Audit({
                     <ContextSecrets ctxId={scope.ctxId} disabled={disabled} />
                 </>
             ) : null}
-            {approvalSnapshots.pending.some((instance) => scope.kind === "all" || scope.instance === instance) ? (
-                <p role="status">Loading pending approvals…</p>
-            ) : null}
-            {Object.entries(approvalSnapshots.failures).filter(([instance]) => scope.kind === "all" || scope.instance === instance).map(([instance, failure]) => (
-                <div key={instance}>
-                    <p className="error" role="alert">Could not load approvals for {instance}: {failure}</p>
-                    <button disabled={!interactive || approvalSnapshots.pending.length > 0} onClick={approvalSnapshots.retry} type="button">Retry approvals</button>
-                </div>
-            ))}
-            {standaloneApprovals.length === 0 ? null : (
-                <section aria-label="Pending approvals">
-                    <h3>Pending approvals</h3>
-                    <p className="hint">These requests are awaiting a decision before execution.</p>
-                    <ol className="feed activity-feed">
-                        {standaloneApprovals.map((approval) => (
-                            <li className="activity-record approval-record" key={approvalOperationKey(approval.instance, approval.approvalId)}>
-                                <article>
-                                    <h4>{approval.toolName} · {approval.instance}</h4>
-                                    <p>{approval.ctxId === undefined ? "No Context" : approval.ctxId === statelessMcpContextId ? "Stateless" : `ctx ${approval.ctxId}`} · {workspaceFolderName(approval.workspace)} · {approval.riskLevel} risk</p>
-                                    <p>{approval.reason}</p>
-                                    <pre>{approval.inputSummary}</pre>
-                                    <ApprovalActions approval={approval} disabled={!interactive}
-                                        pending={storeState.operations[approvalOperationKey(approval.instance, approval.approvalId)] === "pending"} onReview={setReview} />
-                                </article>
-                            </li>
-                        ))}
-                    </ol>
-                </section>
-            )}
             {review === undefined ? null : (
                 <ApprovalReview key={approvalOperationKey(review.approval.instance, review.approval.approvalId)}
                     selection={review} store={store} onClose={() => setReview(undefined)}

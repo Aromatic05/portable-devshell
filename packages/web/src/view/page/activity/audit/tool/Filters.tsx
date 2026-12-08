@@ -54,12 +54,27 @@ export function AuditFilters({
     return (
         <div className="audit-query">
             <div className="audit-query-primary">
+                <label className="audit-search">
+                    <span className="sr-only">Search audit</span>
+                    <input
+                        onChange={(event) =>
+                            onChange({ ...filters, query: event.target.value })
+                        }
+                        placeholder="Search tool, call, input, output, or error…"
+                        type="search"
+                        value={filters.query}
+                    />
+                </label>
                 <div className="audit-scope">
-                    <label htmlFor="audit-scope-select">Scope</label>
+                    <label className="sr-only" htmlFor="audit-scope-select">
+                        Scope
+                    </label>
                     <div className="audit-scope-controls">
                         <input
                             aria-label="Search scopes"
-                            onChange={(event) => setScopeQuery(event.target.value)}
+                            onChange={(event) =>
+                                setScopeQuery(event.target.value)
+                            }
                             placeholder="Filter scopes…"
                             type="search"
                             value={scopeQuery}
@@ -112,25 +127,14 @@ export function AuditFilters({
                     </div>
                 </div>
                 <label className="audit-context-id">
-                    Context ID
+                    <span className="sr-only">Context ID</span>
                     <input
                         onChange={(event) =>
                             onChange({ ...filters, ctxId: event.target.value })
                         }
-                        placeholder="ctxId"
+                        placeholder="Context ID"
                         type="search"
                         value={filters.ctxId}
-                    />
-                </label>
-                <label className="audit-search">
-                    Search audit
-                    <input
-                        onChange={(event) =>
-                            onChange({ ...filters, query: event.target.value })
-                        }
-                        placeholder="Tool, call, input, output, or error"
-                        type="search"
-                        value={filters.query}
                     />
                 </label>
                 <button

@@ -78,6 +78,8 @@ export function Connections({
     const [approvalToken, setApprovalToken] = useState<string>();
     const [confirm, setConfirm] = useState<"revoke">();
     const [restartingControl, setRestartingControl] = useState(false);
+    const [globalMcpOpen, setGlobalMcpOpen] = useState(selectedName === undefined);
+    const [globalWebOpen, setGlobalWebOpen] = useState(selectedName === undefined);
     const [additionalBaseUrlsText, setAdditionalBaseUrlsText] = useState(() =>
         Array.isArray(base.mcp.additionalBaseUrls)
             ? base.mcp.additionalBaseUrls.join(", ")
@@ -314,14 +316,6 @@ export function Connections({
                                 <dd>{base.mcp.additionalBaseUrls.join(", ")}</dd>
                             </>
                         ) : null}
-                        {selectedName === undefined ? null : ([
-                            ["Explicit", "/explicit"],
-                            ["AGY", "/agy-session"],
-                            ["Stateless", "/stateless"],
-                        ] as const).map(([label, suffix]) => (
-                            <ConnectionModeAddresses key={suffix} label={label} suffix={suffix}
-                                local={localMcpEndpoint(selectedName, base)} publicUrl={publicMcpEndpoint(base)} />
-                        ))}
                         <dt>Web UI</dt>
                         <dd>{configView === undefined ? "unknown" : webEndpoint(base)}</dd>
                         <dt>MCP runtime</dt>
@@ -337,6 +331,31 @@ export function Connections({
                                 : configView === undefined ? "unknown" : String(base.instanceMcp?.auth ?? "none")}
                         </dd>
                     </dl>
+                    {selectedName === undefined ? null : (
+                        <details className="connection-alt-endpoints">
+                            <summary>
+                                Alternative client endpoints (Explicit, AGY, Stateless)
+                            </summary>
+                            <dl>
+                                {([
+                                    ["Explicit", "/explicit"],
+                                    ["AGY", "/agy-session"],
+                                    ["Stateless", "/stateless"],
+                                ] as const).map(([label, suffix]) => (
+                                    <ConnectionModeAddresses
+                                        key={suffix}
+                                        label={label}
+                                        suffix={suffix}
+                                        local={localMcpEndpoint(
+                                            selectedName,
+                                            base,
+                                        )}
+                                        publicUrl={publicMcpEndpoint(base)}
+                                    />
+                                ))}
+                            </dl>
+                        </details>
+                    )}
                     {statelessBlocked ? <p className="notice">Stateless requires absolute paths, which workspace security denies.</p> : null}
                     {controlRestartRequired ? (
                         <p className="notice">
@@ -409,8 +428,19 @@ export function Connections({
                     </article>
                 )}
 
-                <article className="card">
+                <article
+                    className={`card collapsible-card${globalMcpOpen ? "" : " is-collapsed"}`}
+                >
                     <h3>[Global] MCP listener</h3>
+                    <button
+                        aria-expanded={globalMcpOpen}
+                        className="card-collapse-toggle"
+                        onClick={() => setGlobalMcpOpen((open) => !open)}
+                        type="button"
+                    >
+                        {globalMcpOpen ? "Hide" : "Configure"}
+                    </button>
+                    <div className="card-collapsible-body">
                     <div className="form-grid">
                         <Check
                             checked={drafts.mcp.enabled !== false}
@@ -562,10 +592,22 @@ export function Connections({
                             />
                         </Field>
                     </div>
+                    </div>
                 </article>
 
-                <article className="card">
+                <article
+                    className={`card collapsible-card${globalWebOpen ? "" : " is-collapsed"}`}
+                >
                     <h3>[Global] Web UI</h3>
+                    <button
+                        aria-expanded={globalWebOpen}
+                        className="card-collapse-toggle"
+                        onClick={() => setGlobalWebOpen((open) => !open)}
+                        type="button"
+                    >
+                        {globalWebOpen ? "Hide" : "Configure"}
+                    </button>
+                    <div className="card-collapsible-body">
                     <div className="form-grid">
                         <Check
                             checked={drafts.web.enabled !== false}
@@ -636,12 +678,15 @@ export function Connections({
                             />
                         </Field>
                     </div>
+                    </div>
                 </article>
             </div>
 
             </fieldset>
 
-            <article className="detail connection-actions">
+            <article
+                className={`detail connection-actions sticky-save-bar${dirty ? " is-dirty" : ""}`}
+            >
                 <h3>Configuration actions</h3>
                 {conflict ? <p role="alert">Connection settings changed on the server. Your unsaved draft is preserved. Cancel to load the latest settings before editing again.</p> : null}
                 {feedback === undefined ? null : (

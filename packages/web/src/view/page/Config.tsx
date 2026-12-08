@@ -669,129 +669,147 @@ export function Config({
                         </div>
                     </article>
 
-                    <article className="card">
-                        <h3>Runtime</h3>
-                        <div className="form-grid">
-                            <NumberField
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="Log retention days"
-                                onChange={(value) =>
-                                    updateDraft("logs.retentionDays", value)
-                                }
-                                value={numberValue(
-                                    parsed.value,
-                                    "logs.retentionDays",
-                                )}
-                            />
-                            <NumberField
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="Log max bytes"
-                                onChange={(value) =>
-                                    updateDraft("logs.maxBytes", value)
-                                }
-                                value={numberValue(
-                                    parsed.value,
-                                    "logs.maxBytes",
-                                )}
-                            />
-                            <NumberField
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="Log event buffer size"
-                                onChange={(value) =>
-                                    updateDraft("logs.eventBufferSize", value)
-                                }
-                                value={numberValue(
-                                    parsed.value,
-                                    "logs.eventBufferSize",
-                                )}
-                            />
-                            <NumberField
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="Max running tools"
-                                onChange={(value) =>
-                                    updateDraft(
+                    <article className="card config-runtime-card">
+                        <details className="config-collapsible-section">
+                            <summary>
+                                <h3>Runtime &amp; scheduler</h3>
+                                <span className="hint">
+                                    Logs, retention &amp; concurrency limits
+                                </span>
+                            </summary>
+                            <div className="form-grid">
+                                <NumberField
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    label="Log retention days"
+                                    onChange={(value) =>
+                                        updateDraft("logs.retentionDays", value)
+                                    }
+                                    value={numberValue(
+                                        parsed.value,
+                                        "logs.retentionDays",
+                                    )}
+                                />
+                                <NumberField
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    label="Log max bytes"
+                                    onChange={(value) =>
+                                        updateDraft("logs.maxBytes", value)
+                                    }
+                                    value={numberValue(
+                                        parsed.value,
+                                        "logs.maxBytes",
+                                    )}
+                                />
+                                <NumberField
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    label="Log event buffer size"
+                                    onChange={(value) =>
+                                        updateDraft(
+                                            "logs.eventBufferSize",
+                                            value,
+                                        )
+                                    }
+                                    value={numberValue(
+                                        parsed.value,
+                                        "logs.eventBufferSize",
+                                    )}
+                                />
+                                <NumberField
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    label="Max running tools"
+                                    onChange={(value) =>
+                                        updateDraft(
+                                            "tools.scheduler.maxRunning",
+                                            value,
+                                        )
+                                    }
+                                    value={numberValue(
+                                        parsed.value,
                                         "tools.scheduler.maxRunning",
-                                        value,
-                                    )
-                                }
-                                value={numberValue(
-                                    parsed.value,
-                                    "tools.scheduler.maxRunning",
-                                )}
-                            />
-                            <NumberField
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="Max running per session"
-                                onChange={(value) =>
-                                    updateDraft(
+                                    )}
+                                />
+                                <NumberField
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    label="Max running per session"
+                                    onChange={(value) =>
+                                        updateDraft(
+                                            "tools.scheduler.maxRunningPerSession",
+                                            value,
+                                        )
+                                    }
+                                    value={numberValue(
+                                        parsed.value,
                                         "tools.scheduler.maxRunningPerSession",
-                                        value,
-                                    )
-                                }
-                                value={numberValue(
-                                    parsed.value,
-                                    "tools.scheduler.maxRunningPerSession",
-                                )}
-                            />
-                            <NumberField
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="Queue depth"
-                                onChange={(value) =>
-                                    updateDraft(
+                                    )}
+                                />
+                                <NumberField
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    label="Queue depth"
+                                    onChange={(value) =>
+                                        updateDraft(
+                                            "tools.scheduler.queueDepth",
+                                            value,
+                                        )
+                                    }
+                                    value={numberValue(
+                                        parsed.value,
                                         "tools.scheduler.queueDepth",
-                                        value,
-                                    )
-                                }
-                                value={numberValue(
-                                    parsed.value,
-                                    "tools.scheduler.queueDepth",
-                                )}
-                            />
-                            <NumberField
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="Queue depth per session"
-                                onChange={(value) =>
-                                    updateDraft(
+                                    )}
+                                />
+                                <NumberField
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    label="Queue depth per session"
+                                    onChange={(value) =>
+                                        updateDraft(
+                                            "tools.scheduler.queueDepthPerSession",
+                                            value,
+                                        )
+                                    }
+                                    value={numberValue(
+                                        parsed.value,
                                         "tools.scheduler.queueDepthPerSession",
-                                        value,
-                                    )
-                                }
-                                value={numberValue(
-                                    parsed.value,
-                                    "tools.scheduler.queueDepthPerSession",
-                                )}
-                            />
-                            <NumberField
-                                disabled={
-                                    !interactive || parsed.value === undefined
-                                }
-                                label="Queue timeout ms"
-                                onChange={(value) =>
-                                    updateDraft(
+                                    )}
+                                />
+                                <NumberField
+                                    disabled={
+                                        !interactive ||
+                                        parsed.value === undefined
+                                    }
+                                    label="Queue timeout ms"
+                                    onChange={(value) =>
+                                        updateDraft(
+                                            "tools.scheduler.queueTimeoutMs",
+                                            value,
+                                        )
+                                    }
+                                    value={numberValue(
+                                        parsed.value,
                                         "tools.scheduler.queueTimeoutMs",
-                                        value,
-                                    )
-                                }
-                                value={numberValue(
-                                    parsed.value,
-                                    "tools.scheduler.queueTimeoutMs",
-                                )}
-                            />
-                        </div>
+                                    )}
+                                />
+                            </div>
+                        </details>
                     </article>
                 </div>
                 <details className="config-advanced-editor">
@@ -840,60 +858,74 @@ export function Config({
                         {feedback.text}
                     </p>
                 )}
-                <div className="actions">
-                    {restartRecovery ? <button disabled={!interactive} onClick={() => void retryStart()} type="button">Retry Start</button> : null}
-                    <button
-                        disabled={!interactive}
-                        onClick={() => {
-                            setRemoteAllowlistOpen(false);
-                            setEditor({ baselineText, text: baselineText });
-                            setFeedback(undefined);
-                        }}
-                        type="button"
-                    >
-                        Cancel
-                    </button>
-                    <button
-                        disabled={!interactive}
-                        onClick={() => void reload()}
-                        type="button"
-                    >
-                        Reload
-                    </button>
-                    <button
-                        disabled={!interactive || parsed.value === undefined}
-                        onClick={() => void runValidation()}
-                        type="button"
-                    >
-                        Validate
-                    </button>
-                    <button
-                        disabled={
-                            !interactive ||
-                            !dirty ||
-                            parsed.value === undefined ||
-                            (restartRequired && running)
-                        }
-                        onClick={() => void save(false)}
-                        type="button"
-                    >
-                        Save Only
-                    </button>
-                    <button
-                        className="primary"
-                        disabled={
-                            !interactive ||
-                            !dirty ||
-                            parsed.value === undefined ||
-                            !restartRequired ||
-                            !running ||
-                            selfManaged === true
-                        }
-                        onClick={() => void save(true)}
-                        type="button"
-                    >
-                        Save & Restart
-                    </button>
+                <div
+                    className={`sticky-save-bar${dirty ? " is-dirty" : ""}`}
+                >
+                    <div className="actions">
+                        {restartRecovery ? (
+                            <button
+                                disabled={!interactive}
+                                onClick={() => void retryStart()}
+                                type="button"
+                            >
+                                Retry Start
+                            </button>
+                        ) : null}
+                        <button
+                            disabled={!interactive}
+                            onClick={() => {
+                                setRemoteAllowlistOpen(false);
+                                setEditor({ baselineText, text: baselineText });
+                                setFeedback(undefined);
+                            }}
+                            type="button"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            disabled={!interactive}
+                            onClick={() => void reload()}
+                            type="button"
+                        >
+                            Reload
+                        </button>
+                        <button
+                            disabled={
+                                !interactive || parsed.value === undefined
+                            }
+                            onClick={() => void runValidation()}
+                            type="button"
+                        >
+                            Validate
+                        </button>
+                        <button
+                            disabled={
+                                !interactive ||
+                                !dirty ||
+                                parsed.value === undefined ||
+                                (restartRequired && running)
+                            }
+                            onClick={() => void save(false)}
+                            type="button"
+                        >
+                            Save Only
+                        </button>
+                        <button
+                            className="primary"
+                            disabled={
+                                !interactive ||
+                                !dirty ||
+                                parsed.value === undefined ||
+                                !restartRequired ||
+                                !running ||
+                                selfManaged === true
+                            }
+                            onClick={() => void save(true)}
+                            type="button"
+                        >
+                            Save &amp; Restart
+                        </button>
+                    </div>
                 </div>
             </article>
         </section>

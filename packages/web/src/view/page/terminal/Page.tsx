@@ -886,15 +886,12 @@ function shortId(terminalId: string): string {
 
 function sessionLabel(session: TerminalSessionDescriptor): string {
     return session.name !== undefined && session.name.length > 0
-        ? `${session.name} (${shortId(session.terminalId)})`
+        ? session.name
         : shortId(session.terminalId);
 }
 
 function formatSessionDetail(session: TerminalSessionDescriptor): string {
     const parts: string[] = [];
-    if (session.pty !== false) {
-        parts.push(`${session.cols}x${session.rows}`);
-    }
     const detail =
         session.command !== undefined && session.command.length > 0
             ? session.command
@@ -906,6 +903,12 @@ function formatSessionDetail(session: TerminalSessionDescriptor): string {
         session.workspace !== detail
     ) {
         parts.push(workspaceFolderName(session.workspace));
+    }
+    if (session.pty !== false) {
+        parts.push(`${session.cols}×${session.rows}`);
+    }
+    if (session.name !== undefined && session.name.length > 0) {
+        parts.push(shortId(session.terminalId));
     }
     return parts.length > 0 ? parts.join(" · ") : session.createdAt;
 }

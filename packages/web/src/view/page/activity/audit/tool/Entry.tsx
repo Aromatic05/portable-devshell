@@ -93,24 +93,45 @@ export function ToolCallEntry({
                         setOpen(next);
                     }}
                 >
-                    <time dateTime={call.startedAt} title={call.startedAt}>
-                        {formatRelativeTime(call.startedAt, now)}
-                    </time>
-                    <strong>{call.toolName}</strong>
-                    <span>
-                        {workspaceFolderName(call.workspace)} · {call.instance}
-                    </span>
-                    <span>{call.ctxId === undefined
-                        ? `${call.extensionId === undefined ? call.source : `extension ${call.extensionId}`} · no Context`
-                        : call.ctxId === statelessMcpContextId
-                          ? "stateless"
-                          : `ctx ${call.ctxId}`}</span>
-                    <span className={`result ${toolCallResult(call)}`}>
-                        {call.status}
-                    </span>
+                    <div className="tool-call-summary-content">
+                        <div className="tool-call-summary-top">
+                            <strong>{call.toolName}</strong>
+                            <span className="tool-call-summary-right">
+                                <span className={`result ${toolCallResult(call)}`}>
+                                    {call.status}
+                                </span>
+                                <time
+                                    dateTime={call.startedAt}
+                                    title={call.startedAt}
+                                >
+                                    {formatRelativeTime(call.startedAt, now)}
+                                </time>
+                            </span>
+                        </div>
+                        <div className="tool-call-summary-sub">
+                            <span>
+                                {workspaceFolderName(call.workspace)} ·{" "}
+                                {call.instance}
+                            </span>
+                            <span className="tool-call-summary-sep" aria-hidden="true">
+                                ·
+                            </span>
+                            <span>
+                                {call.ctxId === undefined
+                                    ? `${call.extensionId === undefined ? call.source : `extension ${call.extensionId}`} · no Context`
+                                    : call.ctxId === statelessMcpContextId
+                                      ? "stateless"
+                                      : `ctx ${call.ctxId}`}
+                            </span>
+                        </div>
+                    </div>
                     {approval === undefined ? null : (
-                        <ApprovalActions approval={approval} disabled={disabled}
-                            pending={approvalPending} onReview={onReviewApproval} />
+                        <ApprovalActions
+                            approval={approval}
+                            disabled={disabled}
+                            pending={approvalPending}
+                            onReview={onReviewApproval}
+                        />
                     )}
                 </summary>
                 {open && loading ? <p>Loading details…</p> : null}
@@ -207,102 +228,70 @@ function ToolCallDetails({
             setRefreshing(false);
         }
     };
+    const inputText = formatToolValue(call.input, call.inputSummary);
+    const outputText = formatToolValue(output);
+    const hasInput = inputText !== "-";
+    const hasOutput = outputText !== "-";
     return (
-        <>
-            <button
-                disabled={disabled || refreshing}
-                onClick={() => void refresh()}
-                type="button"
-            >
-                {refreshing ? "Refreshing…" : "Refresh"}
-            </button>
-            {refreshFailure === undefined ? null : (
-                <p className="error" role="alert">
-                    {refreshFailure}
-                </p>
+        <div className="tool-call-body">
+            {call.error === undefined ? null : (
+                <section className="tool-call-section tool-call-error-section">
+                    <div className="payload-heading">
+                        <h3>Error</h3>
+                        <CopyPayloadButton
+                            label="Copy error"
+                            text={call.error}
+                        />
+                    </div>
+                    <pre className="error">{call.error}</pre>
+                </section>
             )}
-            <dl className="activity-detail">
-                <div>
-                    <dt>Call</dt>
-                    <dd>{call.callId}</dd>
+            {call.purpose !== undefined || call.explanation !== undefined ? (
+                <div className="tool-call-rationale">
+                    {call.purpose === undefined ? null : (
+                        <p>
+                            <strong>Purpose</strong>{" "}
+                            <span>{call.purpose}</span>
+                        </p>
+                    )}
+                    {call.explanation === undefined ? null : (
+                        <p>
+                            <strong>Explanation</strong>{" "}
+                            <span>{call.explanation}</span>
+                        </p>
+                    )}
                 </div>
-                <div>
-                    <dt>Context</dt>
-                    <dd>{call.ctxId === undefined
-                        ? "Not bound"
-                        : call.ctxId === statelessMcpContextId
-                          ? "Stateless"
-                          : call.ctxId}</dd>
+            ) : null}
+            <section className="tool-call-section">
+                <div className="payload-heading">
+                    <h3>Input</h3>
+                    {hasInput ? (
+                        <CopyPayloadButton
+                            label="Copy input"
+                            text={inputText}
+                        />
+                    ) : (
+                        <span className="payload-empty">Empty</span>
+                    )}
                 </div>
-                <div>
-                    <dt>Source</dt>
-                    <dd>{call.source}</dd>
+                {hasInput ? <pre>{inputText}</pre> : null}
+            </section>
+            <section className="tool-call-section">
+                <div className="payload-heading">
+                    <h3>Output</h3>
+                    {hasOutput ? (
+                        <CopyPayloadButton
+                            label="Copy output"
+                            text={outputText}
+                        />
+                    ) : (
+                        <span className="payload-empty">Empty</span>
+                    )}
                 </div>
-                {call.extensionId === undefined ? null : (
-                    <div>
-                        <dt>Extension</dt>
-                        <dd>{call.extensionId}</dd>
-                    </div>
-                )}
-                <div>
-                    <dt>Workspace</dt>
-                    <dd>{call.workspace ?? "-"}</dd>
-                </div>
-                <div>
-                    <dt>Started</dt>
-                    <dd>{call.startedAt}</dd>
-                </div>
-                <div>
-                    <dt>Completed</dt>
-                    <dd>{call.completedAt ?? "-"}</dd>
-                </div>
-                <div>
-                    <dt>Duration</dt>
-                    <dd>{toolCallDuration(call)}</dd>
-                </div>
-                <div>
-                    <dt>Request</dt>
-                    <dd>{call.requestId ?? "-"}</dd>
-                </div>
-                {call.purpose === undefined ? null : (
-                    <div>
-                        <dt>Purpose</dt>
-                        <dd>{call.purpose}</dd>
-                    </div>
-                )}
-                {call.explanation === undefined ? null : (
-                    <div>
-                        <dt>Explanation</dt>
-                        <dd>{call.explanation}</dd>
-                    </div>
-                )}
-                <div>
-                    <dt>Termination</dt>
-                    <dd>{call.termination ?? "-"}</dd>
-                </div>
-                <div>
-                    <dt>Exit code</dt>
-                    <dd>{call.exitCode ?? "-"}</dd>
-                </div>
-            </dl>
-            <div className="payload-heading">
-                <h3>Input</h3>
-                <CopyPayloadButton
-                    label="Copy input"
-                    text={formatToolValue(call.input, call.inputSummary)}
-                />
-            </div>
-            <pre>{formatToolValue(call.input, call.inputSummary)}</pre>
-            <div className="payload-heading">
-                <h3>Output</h3>
-                <CopyPayloadButton
-                    label="Copy output"
-                    text={formatToolValue(output)}
-                />
-            </div>
-            <pre>{formatToolValue(output)}</pre>
+                {hasOutput ? <pre>{outputText}</pre> : null}
+            </section>
             {imageMetadata === undefined ? null : (
-                <>
+                <section className="tool-call-section">
                     <h3>Image</h3>
                     {imageLoading ? <p>Loading image preview…</p> : null}
                     {imageFailure === undefined ? null : (
@@ -317,15 +306,110 @@ function ToolCallDetails({
                             src={`data:${image.mediaType};base64,${image.content}`}
                         />
                     )}
-                </>
+                </section>
             )}
-            {call.error === undefined ? null : (
-                <>
-                    <h3>Error</h3>
-                    <pre className="error">{call.error}</pre>
-                </>
+            {refreshFailure === undefined ? null : (
+                <p className="error" role="alert">
+                    {refreshFailure}
+                </p>
             )}
-        </>
+            <details className="tool-call-meta-disclosure">
+                <summary className="tool-call-meta-summary">
+                    <span className="tool-call-meta-label">
+                        Details &amp; metadata
+                    </span>
+                    <span className="tool-call-meta-chips">
+                        <span className="meta-chip">
+                            {toolCallDuration(call)}
+                        </span>
+                        {call.exitCode === undefined ? null : (
+                            <span
+                                className={`meta-chip${call.exitCode === 0 ? "" : " tone-error"}`}
+                            >
+                                exit {call.exitCode}
+                            </span>
+                        )}
+                        {call.termination === undefined ? null : (
+                            <span className="meta-chip">
+                                {call.termination}
+                            </span>
+                        )}
+                        <span className="meta-chip">{call.source}</span>
+                        {call.extensionId === undefined ? null : (
+                            <span className="meta-chip">
+                                ext {call.extensionId}
+                            </span>
+                        )}
+                    </span>
+                </summary>
+                <div className="tool-call-meta-drawer">
+                    <dl className="activity-detail">
+                        <div>
+                            <dt>Call</dt>
+                            <dd>{call.callId}</dd>
+                        </div>
+                        <div>
+                            <dt>Context</dt>
+                            <dd>
+                                {call.ctxId === undefined
+                                    ? "Not bound"
+                                    : call.ctxId === statelessMcpContextId
+                                      ? "Stateless"
+                                      : call.ctxId}
+                            </dd>
+                        </div>
+                        <div>
+                            <dt>Source</dt>
+                            <dd>{call.source}</dd>
+                        </div>
+                        {call.extensionId === undefined ? null : (
+                            <div>
+                                <dt>Extension</dt>
+                                <dd>{call.extensionId}</dd>
+                            </div>
+                        )}
+                        <div>
+                            <dt>Workspace</dt>
+                            <dd>{call.workspace ?? "-"}</dd>
+                        </div>
+                        <div>
+                            <dt>Started</dt>
+                            <dd>{call.startedAt}</dd>
+                        </div>
+                        <div>
+                            <dt>Completed</dt>
+                            <dd>{call.completedAt ?? "-"}</dd>
+                        </div>
+                        <div>
+                            <dt>Duration</dt>
+                            <dd>{toolCallDuration(call)}</dd>
+                        </div>
+                        <div>
+                            <dt>Request</dt>
+                            <dd>{call.requestId ?? "-"}</dd>
+                        </div>
+                        <div>
+                            <dt>Termination</dt>
+                            <dd>{call.termination ?? "-"}</dd>
+                        </div>
+                        <div>
+                            <dt>Exit code</dt>
+                            <dd>{call.exitCode ?? "-"}</dd>
+                        </div>
+                    </dl>
+                    <div className="tool-call-meta-footer">
+                        <button
+                            className="meta-refresh-btn"
+                            disabled={disabled || refreshing}
+                            onClick={() => void refresh()}
+                            type="button"
+                        >
+                            {refreshing ? "Refreshing…" : "Refresh"}
+                        </button>
+                    </div>
+                </div>
+            </details>
+        </div>
     );
 }
 

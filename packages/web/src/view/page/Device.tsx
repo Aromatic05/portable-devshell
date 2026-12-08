@@ -74,7 +74,7 @@ export function DevicePage({
                     <div>
                         <h3>Paired Control Server</h3>
                         <p className="hint">
-                            This Android device pairs 1-to-1 with one Control server. Native terminals, Web console, and the local worker all share this transport.
+                            Shared transport for terminals, Web console, and local worker.
                         </p>
                     </div>
                     <span className={`connection ${serverStatus}`}>
@@ -86,7 +86,7 @@ export function DevicePage({
                     </span>
                 </div>
                 <dl className="device-meta">
-                    <div>
+                    <div className="device-meta-wide">
                         <dt>Control URL</dt>
                         <dd><code>{boundUrl}</code></dd>
                     </div>
@@ -150,7 +150,7 @@ export function DevicePage({
                     <div>
                         <h3>This Android Device</h3>
                         <p className="hint">
-                            Manage the local Arch Linux container or native Android worker directly on this device.
+                            Local Arch Linux container and native Android worker.
                         </p>
                     </div>
                     <button

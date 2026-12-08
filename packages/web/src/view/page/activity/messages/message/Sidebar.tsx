@@ -491,8 +491,13 @@ export function MessageSidebar({
                             }}
                             type="button"
                         >
-                            <strong>{session.title}</strong>
-                            <span>
+                            <span className="message-open-top">
+                                <strong>{session.title}</strong>
+                                <time dateTime={session.latestAt}>
+                                    {formatMessageDate(session.latestAt)}
+                                </time>
+                            </span>
+                            <span className="message-open-sub">
                                 {session.instance} ·{" "}
                                 {sessionScope === "current"
                                     ? activeMessageKeys.has(key)
@@ -502,9 +507,6 @@ export function MessageSidebar({
                                       ? "hidden"
                                       : (session.status ?? "history")}
                             </span>
-                            <time dateTime={session.latestAt}>
-                                {formatMessageDate(session.latestAt)}
-                            </time>
                         </button>
                         <div className="message-row-actions">
                             <button
