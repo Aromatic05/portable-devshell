@@ -8,6 +8,7 @@ import type {
 } from "./web/Runtime.js";
 
 export interface ControlServerConfigOptions {
+    applyNetworkCandidates?(config: ControlConfig): void;
     mcp: McpControlModule;
     replaceHttpRoutes(config: ControlConfig): Promise<void>;
     transport: ControlWebTransportPort;
@@ -15,12 +16,14 @@ export interface ControlServerConfigOptions {
 }
 
 export class ControlServerConfig {
+    readonly #applyNetworkCandidates?: (config: ControlConfig) => void;
     readonly #mcp: McpControlModule;
     readonly #replaceHttpRoutes: (config: ControlConfig) => Promise<void>;
     readonly #transport: ControlWebTransportPort;
     readonly #web: ControlWebRuntime;
 
     constructor(options: ControlServerConfigOptions) {
+        this.#applyNetworkCandidates = options.applyNetworkCandidates;
         this.#mcp = options.mcp;
         this.#replaceHttpRoutes = options.replaceHttpRoutes;
         this.#transport = options.transport;
@@ -32,7 +35,18 @@ export class ControlServerConfig {
         next: ControlConfig,
         changes: ConfigRuntimeChangeSet,
     ): Promise<boolean> {
-        if (changes.network === true) return false;
+        if (changes.network === true) {
+            if (
+                !changes.mcp &&
+                !changes.web &&
+                isCandidateOnlyNetworkChange(previous, next) &&
+                this.#applyNetworkCandidates !== undefined
+            ) {
+                this.#applyNetworkCandidates(next);
+                return true;
+            }
+            return false;
+        }
         if (
             changes.instanceAuth &&
             !changes.mcp &&
@@ -122,5 +136,23 @@ function sameEndpoint(
     return (
         left.listenHost === right.listenHost &&
         left.listenPort === right.listenPort
+    );
+}
+
+function isCandidateOnlyNetworkChange(
+    previous: ControlConfig,
+    next: ControlConfig,
+): boolean {
+    const prevNet = previous.network;
+    const nextNet = next.network;
+    if (nextNet === undefined) return false;
+    return (
+        prevNet?.mode === nextNet.mode &&
+        prevNet?.listenHost === nextNet.listenHost &&
+        prevNet?.listenPort === nextNet.listenPort &&
+        prevNet?.publicBaseUrl === nextNet.publicBaseUrl &&
+        prevNet?.direct === nextNet.direct &&
+        JSON.stringify(prevNet?.stunServers ?? []) ===
+            JSON.stringify(nextNet.stunServers ?? [])
     );
 }

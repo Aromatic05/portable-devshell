@@ -35,6 +35,9 @@ export class ConfigGlobalPatch {
                         `Config path ${path} is not owned by Core.`,
                     );
                 }
+                if (parsed.domain === "network" && root.network === undefined) {
+                    root.network = {};
+                }
                 const domain = root[parsed.domain];
                 if (
                     typeof domain !== "object" ||

@@ -479,8 +479,8 @@ export class ControlFactory {
                         onUpgrade: (request, socket, head) =>
                             ingress.handleDirectWebSocketUpgrade(request, socket, head),
                     });
-                    ingress.setDirectEndpointsProvider(() =>
-                        reverseDirectHost?.createEndpointsMessage(),
+                    ingress.setDirectEndpointsProvider((options) =>
+                        reverseDirectHost?.createEndpointsMessage(options),
                     );
                 }
             }

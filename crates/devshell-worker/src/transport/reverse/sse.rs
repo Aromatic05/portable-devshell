@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::daemon::log::append_log;
 
-use super::websocket::{DirectUpgradeChannel, PromotedDirectWss};
+use super::websocket::{DirectUpgradeChannel, DirectUpgradeController, PromotedDirectWss};
 use super::{ReverseConnector, reverse_endpoint};
 
 impl ReverseConnector {
@@ -62,11 +62,19 @@ impl ReverseConnector {
         let mut event_name = String::new();
         let mut data = String::new();
         let reader = BufReader::new(response);
+        let mut controller = DirectUpgradeController::new(upgrade, true);
 
         for line in reader.lines() {
-            if let Ok(promoted) = upgrade.rx.try_recv() {
+            if let Some(promoted) = controller.try_take_promoted() {
                 return Ok(Some(promoted));
             }
+            let can_post_diag = controller.accepts_diag();
+            controller.drain_diagnostics(&self.paths, generation, |summary| {
+                if can_post_diag {
+                    self.spawn_post_diagnostics(client.clone(), generation, summary.clone());
+                }
+            });
+            controller.tick(self, None, session_started, &self.bridge);
             if self.bridge.is_stopping() {
                 return Ok(None);
             }
@@ -79,24 +87,34 @@ impl ReverseConnector {
             let line = line.map_err(|error| format!("failed to read reverse SSE: {error}"))?;
             if line.is_empty() {
                 if event_name == "ready" {
-                    super::state::write_connection(
+                    let endpoint = super::state::sanitize_endpoint(&self.config.controller_url);
+                    if let Err(error) = super::state::write_connection_details(
                         &self.paths,
                         generation,
                         "connected",
                         Some("sse"),
+                        Some("relay"),
                         None,
-                    )?;
+                        Some(&endpoint),
+                        None,
+                        None,
+                    ) {
+                        let _ = append_log(
+                            &self.paths,
+                            &format!("reverse SSE ready state persistence skipped: {error}"),
+                        );
+                    }
                 }
                 if event_name == "state" && self.accept_control_state(generation, "sse", &data)? {
                     return Ok(None);
                 }
                 if event_name == "ctrl" && !data.is_empty() {
-                    self.handle_sse_control_frame(
+                    controller.handle_control_frame(
+                        self,
                         &data,
+                        None,
                         session_started,
-                        Arc::clone(&self.bridge),
-                        upgrade.tx.clone(),
-                        Arc::clone(&upgrade.in_flight),
+                        &self.bridge,
                     );
                 }
                 if event_name == "frame" && !data.is_empty() {
@@ -125,7 +143,13 @@ impl ReverseConnector {
         }
 
         drop(uploader);
-        if let Ok(promoted) = upgrade.rx.try_recv() {
+        let can_post_diag = controller.accepts_diag();
+        controller.drain_diagnostics(&self.paths, generation, |summary| {
+            if can_post_diag {
+                self.spawn_post_diagnostics(client.clone(), generation, summary.clone());
+            }
+        });
+        if let Some(promoted) = controller.try_take_promoted() {
             return Ok(Some(promoted));
         }
         if let Some(error) = take_upload_error(&upload_error)? {
@@ -171,6 +195,33 @@ impl ReverseConnector {
             );
         }
         Ok(())
+    }
+
+    fn spawn_post_diagnostics(
+        &self,
+        client: Client,
+        generation: u64,
+        summary: super::state::DirectProbeSummary,
+    ) {
+        let connector = self.clone();
+        thread::spawn(move || {
+            let Ok(endpoint) =
+                reverse_endpoint(&connector.config.controller_url, "/reverse/v1/diagnostics", false)
+            else {
+                return;
+            };
+            let _ = client
+                .post(endpoint)
+                .timeout(Duration::from_secs(5))
+                .header(
+                    AUTHORIZATION,
+                    format!("Bearer {}", connector.config.device_token),
+                )
+                .header("x-devshell-instance", connector.instance.as_str())
+                .header("x-devshell-generation", generation.to_string())
+                .json(&summary)
+                .send();
+        });
     }
 }
 

@@ -24,6 +24,7 @@ export interface ReverseDirectCandidate {
 }
 
 export interface ReverseDirectEndpointsControlMessage {
+    acceptsDiag?: boolean;
     candidates: ReverseDirectCandidate[];
     probeToken: string;
     spkiSha256: string;

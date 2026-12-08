@@ -140,7 +140,9 @@ export class ReverseDirectHost {
         });
     }
 
-    createEndpointsMessage(): ReverseDirectEndpointsControlMessage | undefined {
+    createEndpointsMessage(
+        options?: { allowEmpty?: boolean },
+    ): ReverseDirectEndpointsControlMessage | undefined {
         const spkiSha256 = this.#certificate?.spkiSha256;
         const port = this.listeningPort;
         if (spkiSha256 === undefined || port === undefined) return undefined;
@@ -151,8 +153,9 @@ export class ReverseDirectHost {
             listenHost: this.#config.listenHost,
             listenPort: port,
         });
-        if (candidates.length === 0) return undefined;
+        if (candidates.length === 0 && options?.allowEmpty !== true) return undefined;
         return {
+            acceptsDiag: true,
             candidates,
             probeToken: this.#issueProbeToken(DEFAULT_TTL_SEC),
             spkiSha256,

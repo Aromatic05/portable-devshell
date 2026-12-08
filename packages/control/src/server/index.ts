@@ -336,6 +336,12 @@ export class ControlServer {
             this.#registerPeerWorker(instance);
         }
         this.#config = new ControlServerConfig({
+            applyNetworkCandidates: (config) => {
+                if (config.network !== undefined) {
+                    this.#reverseDirectHost?.updateConfig(config.network);
+                    this.#reverseIngress?.broadcastDirectEndpoints();
+                }
+            },
             mcp: this.#mcp,
             replaceHttpRoutes: (config) => this.#replaceHttpRoutes(config),
             transport: this.#transport,

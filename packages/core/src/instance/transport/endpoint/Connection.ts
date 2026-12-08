@@ -1,5 +1,6 @@
 import type {
     Channel,
+    ReverseDirectProbeSummary,
     ReverseEndpointScope,
     ReverseLinkMode,
     ReverseTransport,
@@ -21,7 +22,8 @@ export interface ReverseAttachment {
 
 export interface ReverseTelemetryUpdate {
     generation: number;
-    rttMs: number;
+    lastProbe?: ReverseDirectProbeSummary;
+    rttMs?: number;
 }
 
 export class TransportConnection {

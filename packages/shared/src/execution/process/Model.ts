@@ -10,6 +10,25 @@ export type ReverseEndpointScope = "public" | "lan" | "campus" | "mesh";
 export type ReverseEnrollmentState = "pending" | "enrolled" | "revoked";
 export type ReverseAvailability = "offline" | "online";
 
+export interface ReverseDirectProbeCandidateResult {
+    endpoint: string;
+    error?: string;
+    outcome: string;
+    rttMs?: number;
+    scope: string;
+    stage?: string;
+}
+
+export interface ReverseDirectProbeSummary {
+    candidates?: ReverseDirectProbeCandidateResult[];
+    outcome: string;
+    reason?: string;
+    relayRttMs?: number;
+    updatedAtMs: number;
+    winnerEndpoint?: string;
+    winnerRttMs?: number;
+}
+
 export interface ReverseInstanceStatus {
     availability: ReverseAvailability;
     connectedAt?: string;
@@ -19,6 +38,7 @@ export interface ReverseInstanceStatus {
     generation?: number;
     lastErrorCode?: string;
     lastErrorMessage?: string;
+    lastProbe?: ReverseDirectProbeSummary;
     lastSeenAt?: string;
     linkMode?: ReverseLinkMode;
     managementMode: "selfManaged";

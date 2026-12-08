@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type { BrowserTransportLinkInfo } from "@portable-devshell/shared";
 
 import {
@@ -103,6 +103,8 @@ function ApplicationBody({
         serverStatus: server.status,
         transportLink,
     });
+    const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+    const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
 
     useEffect(() => {
         if (route.page === "overview" || route.page === "instances") {
@@ -171,13 +173,137 @@ function ApplicationBody({
                 <div className="header-trailing">
                     <div className={`connection ${server.status}`}>
                         <span>{connectionLabel(server.status)}</span>
-                        {server.status === "online" && transportLink !== undefined ? (
-                            <span
-                                className={`connection-link ${transportLink.mode}`}
-                                title={transportLinkTitle(transportLink)}
-                            >
-                                {transportLinkLabel(transportLink)}
-                            </span>
+                        {transportLink !== undefined || server.status !== "online" ? (
+                            <div className="connection-link-wrap">
+                                <button
+                                    aria-expanded={diagnosticsOpen}
+                                    className={`connection-link ${transportLink?.mode ?? "relay"}`}
+                                    onClick={() => {
+                                        setDiagnosticsOpen((open) => !open);
+                                        setCopiedDiagnostics(false);
+                                    }}
+                                    title={
+                                        transportLink !== undefined
+                                            ? transportLinkTitle(transportLink)
+                                            : `Browser → Control (${server.status})`
+                                    }
+                                    type="button"
+                                >
+                                    {transportLink !== undefined
+                                        ? transportLinkLabel(transportLink)
+                                        : "Diagnostics"}
+                                </button>
+                                {diagnosticsOpen ? (
+                                    <div
+                                        className="connection-diagnostics-popover"
+                                        role="dialog"
+                                        aria-label="Browser to Control connection diagnostics"
+                                    >
+                                        <div className="connection-diagnostics-header">
+                                            <strong>Browser → Control</strong>
+                                            <button
+                                                aria-label="Close connection diagnostics"
+                                                onClick={() => setDiagnosticsOpen(false)}
+                                                type="button"
+                                            >
+                                                ×
+                                            </button>
+                                        </div>
+                                        <dl className="connection-diagnostics-list">
+                                            <div>
+                                                <dt>Status</dt>
+                                                <dd>{server.status}</dd>
+                                            </div>
+                                            <div>
+                                                <dt>Transport</dt>
+                                                <dd>
+                                                    {transportLink !== undefined
+                                                        ? transportLinkTitle(transportLink)
+                                                        : "Not connected"}
+                                                </dd>
+                                            </div>
+                                            {transportLink?.candidateType !== undefined ? (
+                                                <div>
+                                                    <dt>Candidate</dt>
+                                                    <dd>{transportLink.candidateType}</dd>
+                                                </div>
+                                            ) : null}
+                                            {transportLink?.rttMs !== undefined ? (
+                                                <div>
+                                                    <dt>RTT</dt>
+                                                    <dd>{transportLink.rttMs} ms</dd>
+                                                </div>
+                                            ) : null}
+                                            {(transportLink?.fallbackReason ?? transportLink?.diagnostics?.reason) !== undefined ? (
+                                                <div>
+                                                    <dt>Fallback</dt>
+                                                    <dd>{transportLink?.fallbackReason ?? transportLink?.diagnostics?.reason}</dd>
+                                                </div>
+                                            ) : null}
+                                            {transportLink?.diagnostics?.iceConnectionState !== undefined ? (
+                                                <div>
+                                                    <dt>ICE state</dt>
+                                                    <dd>{transportLink.diagnostics.iceConnectionState}</dd>
+                                                </div>
+                                            ) : null}
+                                            {transportLink?.diagnostics !== undefined ? (
+                                                <div>
+                                                    <dt>Candidates</dt>
+                                                    <dd>
+                                                        Offer: {transportLink.diagnostics.offerCandidates.length} · Answer:{" "}
+                                                        {transportLink.diagnostics.answerCandidates.length}
+                                                    </dd>
+                                                </div>
+                                            ) : null}
+                                            {transportLink?.diagnostics !== undefined &&
+                                            (transportLink.diagnostics.signalMs !== undefined ||
+                                                transportLink.diagnostics.gatherMs !== undefined ||
+                                                transportLink.diagnostics.iceMs !== undefined) ? (
+                                                <div>
+                                                    <dt>Timings</dt>
+                                                    <dd>
+                                                        {[
+                                                            transportLink.diagnostics.signalMs !== undefined
+                                                                ? `signal ${transportLink.diagnostics.signalMs}ms`
+                                                                : undefined,
+                                                            transportLink.diagnostics.gatherMs !== undefined
+                                                                ? `gather ${transportLink.diagnostics.gatherMs}ms`
+                                                                : undefined,
+                                                            transportLink.diagnostics.iceMs !== undefined
+                                                                ? `ice ${transportLink.diagnostics.iceMs}ms`
+                                                                : undefined,
+                                                        ]
+                                                            .filter((item): item is string => item !== undefined)
+                                                            .join(" · ")}
+                                                    </dd>
+                                                </div>
+                                            ) : null}
+                                        </dl>
+                                        <div className="connection-diagnostics-actions">
+                                            <button
+                                                onClick={() => {
+                                                    const payload = JSON.stringify(
+                                                        {
+                                                            path: "browser->control",
+                                                            status: server.status,
+                                                            ...(transportLink ?? {}),
+                                                        },
+                                                        null,
+                                                        2,
+                                                    );
+                                                    void navigator.clipboard
+                                                        ?.writeText(payload)
+                                                        .then(() => setCopiedDiagnostics(true))
+                                                        .catch(() => undefined);
+                                                }}
+                                                type="button"
+                                            >
+                                                {copiedDiagnostics ? "Copied" : "Copy diagnostics"}
+                                            </button>
+                                        </div>
+                                    </div>
+                                ) : null}
+                            </div>
                         ) : null}
                         {server.status === "online" ? null : (
                             <button
@@ -306,29 +432,29 @@ function connectionLabel(
 }
 
 function transportLinkLabel(link: BrowserTransportLinkInfo): string {
-    if (link.mode === "relay") return "Relay";
+    if (link.mode === "relay") return "Browser: Relay";
     const base =
         link.candidateType === "host"
-            ? "Direct"
+            ? "Browser: Direct"
             : link.candidateType === "srflx" || link.candidateType === "prflx"
-              ? "P2P"
-              : "WebRTC";
+              ? "Browser: P2P"
+              : "Browser: WebRTC";
     return link.rttMs !== undefined ? `${base} · ${link.rttMs}ms` : base;
 }
 
 function transportLinkTitle(link: BrowserTransportLinkInfo): string {
     if (link.mode === "relay") {
         return link.fallbackReason !== undefined
-            ? `Connected via WebSocket relay (${link.fallbackReason})`
-            : "Connected via WebSocket relay";
+            ? `Browser → Control via WebSocket relay (${link.fallbackReason})`
+            : "Browser → Control via WebSocket relay";
     }
     if (link.candidateType === "host") {
-        return "Direct LAN WebRTC DataChannel";
+        return "Browser → Control via Direct WebRTC DataChannel (host candidate)";
     }
     if (link.candidateType === "srflx" || link.candidateType === "prflx") {
-        return "NAT-traversed P2P WebRTC DataChannel";
+        return "Browser → Control via NAT-traversed P2P WebRTC DataChannel";
     }
-    return "WebRTC DataChannel";
+    return "Browser → Control via WebRTC DataChannel";
 }
 
 const pageLabels: Record<WebRoute["page"], string> = {

@@ -247,7 +247,17 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                     attached = true;
                     signal?.throwIfAborted();
                     committed = true;
-                    return { ...connection, instance };
+                    const boundWorkspace = previous?.workspace;
+                    return {
+                        ...connection,
+                        instance,
+                        workspaceBound: boundWorkspace !== undefined,
+                        ...(boundWorkspace === undefined
+                            ? {
+                                  nextStep: `Instance ${instance} is attached without a workspace. Call environ_remote command='attach' with an absolute workspace path on this Worker before running workspace-scoped tools.`,
+                              }
+                            : { workspace: boundWorkspace }),
+                    };
                 }
 
                 if (
@@ -265,6 +275,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                             instance,
                             temporaryDirectory: previous.temporaryDirectory,
                             workspace,
+                            workspaceBound: true,
                             ...(alerts.advice.length > 0
                                 ? {
                                       comment: alerts.advice.map(
@@ -301,6 +312,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                     instance,
                     temporaryDirectory: prepared.temporaryDirectory,
                     workspace: prepared.workspace,
+                    workspaceBound: true,
                     comment: alerts.advice.map(({ text }) => text),
                 };
             } catch (error) {

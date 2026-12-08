@@ -109,7 +109,7 @@ export function buildInstancesPageBoxes(
                                   ? []
                                   : [
                                         formatField(
-                                            "link",
+                                            "worker link",
                                             snapshot.reverse.endpointScope === undefined
                                                 ? snapshot.reverse.linkMode
                                                 : `${snapshot.reverse.linkMode} (${snapshot.reverse.endpointScope})`,
@@ -121,6 +121,16 @@ export function buildInstancesPageBoxes(
                                         formatField(
                                             "rtt",
                                             `${snapshot.reverse.rttMs}ms`,
+                                        ),
+                                    ]),
+                              ...(snapshot.reverse.lastProbe === undefined
+                                  ? []
+                                  : [
+                                        formatField(
+                                            "direct probe",
+                                            snapshot.reverse.lastProbe.reason === undefined
+                                                ? snapshot.reverse.lastProbe.outcome
+                                                : `${snapshot.reverse.lastProbe.outcome} (${snapshot.reverse.lastProbe.reason})`,
                                         ),
                                     ]),
                               formatField(
