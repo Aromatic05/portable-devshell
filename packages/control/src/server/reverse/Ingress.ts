@@ -8,6 +8,8 @@ import {
     WebServerChannel,
     type JsonValue,
     type ReverseDirectEndpointsControlMessage,
+    type ReverseDirectProbeCandidateResult,
+    type ReverseDirectProbeSummary,
     type ReverseEndpointScope,
     type ReverseEnrollmentRequest,
     type ReverseLinkMode,
@@ -41,15 +43,19 @@ interface ReverseAuthentication {
 export interface ReverseIngressOptions {
     connections: ReverseConnections;
     credentials: ReverseCredentials;
-    directEndpoints?: () => ReverseDirectEndpointsControlMessage | undefined;
+    directEndpoints?: (
+        options?: { allowEmpty?: boolean },
+    ) => ReverseDirectEndpointsControlMessage | undefined;
     publicBaseUrl: string;
 }
 
 export class ReverseIngress {
     readonly #connections: ReverseConnections;
     readonly #credentials: ReverseCredentials;
-    #directEndpoints?: () => ReverseDirectEndpointsControlMessage | undefined;
-    readonly #endpointPushers = new Set<() => void>();
+    #directEndpoints?: (
+        options?: { allowEmpty?: boolean },
+    ) => ReverseDirectEndpointsControlMessage | undefined;
+    readonly #endpointPushers = new Set<(allowEmpty: boolean) => void>();
     #publicBaseUrl: string;
     #unregisterRoutes: Array<() => void> = [];
     readonly #webSocketServer = new WebSocketServer({
@@ -79,7 +85,9 @@ export class ReverseIngress {
     }
 
     setDirectEndpointsProvider(
-        provider: (() => ReverseDirectEndpointsControlMessage | undefined) | undefined,
+        provider:
+            | ((options?: { allowEmpty?: boolean }) => ReverseDirectEndpointsControlMessage | undefined)
+            | undefined,
     ): void {
         this.#directEndpoints = provider;
     }
@@ -87,7 +95,7 @@ export class ReverseIngress {
     broadcastDirectEndpoints(): number {
         let delivered = 0;
         for (const push of [...this.#endpointPushers]) {
-            push();
+            push(true);
             delivered += 1;
         }
         return delivered;
@@ -194,19 +202,24 @@ export class ReverseIngress {
         identity: ReverseConnectionIdentity,
         channel: WebServerChannel | ReverseSseChannel,
         deliver: (endpoints: ReverseDirectEndpointsControlMessage) => void,
+        periodic = true,
     ): void {
-        const push = () => {
+        const push = (allowEmpty = false) => {
             if (channel.closed || !this.#connections.isActive(identity, channel)) return;
-            const endpoints = this.#directEndpoints?.();
+            const endpoints = this.#directEndpoints?.({ allowEmpty });
             if (endpoints === undefined) return;
             deliver(endpoints);
         };
         this.#endpointPushers.add(push);
-        push();
-        const interval = setInterval(push, DIRECT_ENDPOINTS_REFRESH_INTERVAL_MS);
-        interval.unref();
+        if (periodic) {
+            push(false);
+        }
+        const interval = periodic
+            ? setInterval(() => push(false), DIRECT_ENDPOINTS_REFRESH_INTERVAL_MS)
+            : undefined;
+        interval?.unref();
         channel.onClose(() => {
-            clearInterval(interval);
+            if (interval !== undefined) clearInterval(interval);
             this.#endpointPushers.delete(push);
         });
     }
@@ -274,25 +287,41 @@ export class ReverseIngress {
                     let accepted: { session: string; acceptedThrough: bigint } | undefined;
                     const channel = new WebServerChannel(
                         webSocket as never,
-                        acknowledged
-                            ? {
-                                reliableFrames: (session, seq) => {
-                                    if (accepted !== undefined) {
-                                        if (accepted.session !== session)
-                                            throw new Error("Reverse WSS session changed on a live connection.");
-                                        if (seq <= accepted.acceptedThrough)
-                                            return undefined;
-                                        if (seq !== accepted.acceptedThrough + 1n)
-                                            throw new Error("Reverse WSS acknowledgement sequence gap.");
-                                    } else if (seq !== 1n) {
-                                        throw new Error("Reverse WSS session must start at sequence one.");
-                                    }
-                                    // Commit only bytes accepted by this channel's
-                                    // FrameProtocol, preserving its contiguous ACK.
-                                    return () => { accepted = { session, acceptedThrough: seq }; };
-                                },
-                            }
-                            : {},
+                        {
+                            ...(acknowledged
+                                ? {
+                                      reliableFrames: (session, seq) => {
+                                          if (accepted !== undefined) {
+                                              if (accepted.session !== session)
+                                                  throw new Error("Reverse WSS session changed on a live connection.");
+                                              if (seq <= accepted.acceptedThrough)
+                                                  return undefined;
+                                              if (seq !== accepted.acceptedThrough + 1n)
+                                                  throw new Error("Reverse WSS acknowledgement sequence gap.");
+                                          } else if (seq !== 1n) {
+                                              throw new Error("Reverse WSS session must start at sequence one.");
+                                          }
+                                          // Commit only bytes accepted by this channel's
+                                          // FrameProtocol, preserving its contiguous ACK.
+                                          return () => { accepted = { session, acceptedThrough: seq }; };
+                                      },
+                                  }
+                                : {}),
+                            ...(supportsControl
+                                ? {
+                                      onControlMessage: (text: string) => {
+                                          const summary = parseDirectProbeDiagnostic(text);
+                                          if (summary !== undefined) {
+                                              this.#connections.updateProbeSummary(
+                                                  authentication.identity,
+                                                  channel,
+                                                  summary,
+                                              );
+                                          }
+                                      },
+                                  }
+                                : {}),
+                        },
                     );
                     channel.onClose((error) => {
                         if (error !== undefined)
@@ -338,7 +367,7 @@ export class ReverseIngress {
                                     else reject(error);
                                 });
                             });
-                            if (supportsControl && !isDirect) {
+                            if (supportsControl) {
                                 this.#startEndpointsRefresher(
                                     authentication.identity,
                                     channel,
@@ -354,6 +383,7 @@ export class ReverseIngress {
                                             },
                                         );
                                     },
+                                    !isDirect,
                                 );
                             }
                         }
@@ -643,6 +673,77 @@ function readErrorCode(error: unknown): string {
         typeof error.code === "string"
         ? error.code
         : runtimeErrorCodes.reverseFrameInvalid;
+}
+
+function parseDirectProbeDiagnostic(
+    text: string,
+): ReverseDirectProbeSummary | undefined {
+    if (!text.startsWith("DSR2:diag:")) return undefined;
+    try {
+        const parsed = JSON.parse(text.slice("DSR2:diag:".length)) as unknown;
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            return undefined;
+        }
+        const record = parsed as Record<string, unknown>;
+        if (
+            typeof record.outcome !== "string" ||
+            typeof record.updatedAtMs !== "number" ||
+            !Number.isFinite(record.updatedAtMs)
+        ) {
+            return undefined;
+        }
+        const candidates: ReverseDirectProbeCandidateResult[] = [];
+        if (Array.isArray(record.candidates)) {
+            for (const entry of record.candidates.slice(0, 12)) {
+                if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+                    continue;
+                }
+                const item = entry as Record<string, unknown>;
+                if (
+                    typeof item.endpoint !== "string" ||
+                    typeof item.scope !== "string" ||
+                    typeof item.outcome !== "string"
+                ) {
+                    continue;
+                }
+                candidates.push({
+                    endpoint: item.endpoint.slice(0, 200),
+                    outcome: item.outcome.slice(0, 40),
+                    scope: item.scope.slice(0, 40),
+                    ...(typeof item.stage === "string"
+                        ? { stage: item.stage.slice(0, 40) }
+                        : {}),
+                    ...(typeof item.rttMs === "number" && Number.isFinite(item.rttMs)
+                        ? { rttMs: Math.max(0, Math.round(item.rttMs)) }
+                        : {}),
+                    ...(typeof item.error === "string"
+                        ? { error: item.error.slice(0, 240) }
+                        : {}),
+                });
+            }
+        }
+        return {
+            ...(candidates.length > 0 ? { candidates } : {}),
+            outcome: record.outcome.slice(0, 40),
+            ...(typeof record.reason === "string"
+                ? { reason: record.reason.slice(0, 240) }
+                : {}),
+            ...(typeof record.relayRttMs === "number" &&
+            Number.isFinite(record.relayRttMs)
+                ? { relayRttMs: Math.max(0, Math.round(record.relayRttMs)) }
+                : {}),
+            updatedAtMs: Math.max(0, Math.round(record.updatedAtMs)),
+            ...(typeof record.winnerEndpoint === "string"
+                ? { winnerEndpoint: record.winnerEndpoint.slice(0, 200) }
+                : {}),
+            ...(typeof record.winnerRttMs === "number" &&
+            Number.isFinite(record.winnerRttMs)
+                ? { winnerRttMs: Math.max(0, Math.round(record.winnerRttMs)) }
+                : {}),
+        };
+    } catch {
+        return undefined;
+    }
 }
 
 export function reverseRoute(publicBaseUrl: string, suffix: string): string {

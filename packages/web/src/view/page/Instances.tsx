@@ -519,6 +519,36 @@ function InstanceDetail({
                                     {" · Lifecycle is managed on the remote machine."}
                                 </p>
                             ) : null}
+                            {selfManaged && snapshot.reverse?.lastProbe !== undefined ? (
+                                <details className="hint">
+                                    <summary>
+                                        Direct probe: {snapshot.reverse.lastProbe.outcome}
+                                        {snapshot.reverse.lastProbe.reason === undefined
+                                            ? ""
+                                            : ` — ${snapshot.reverse.lastProbe.reason}`}
+                                    </summary>
+                                    {snapshot.reverse.lastProbe.candidates !== undefined &&
+                                    snapshot.reverse.lastProbe.candidates.length > 0 ? (
+                                        <ul>
+                                            {snapshot.reverse.lastProbe.candidates.map((candidate, index) => (
+                                                <li key={`${candidate.endpoint}-${index}`}>
+                                                    <code>{candidate.endpoint}</code> ({candidate.scope}):{" "}
+                                                    {candidate.outcome}
+                                                    {candidate.stage === undefined
+                                                        ? ""
+                                                        : ` [${candidate.stage}]`}
+                                                    {candidate.rttMs === undefined
+                                                        ? ""
+                                                        : ` ${candidate.rttMs}ms`}
+                                                    {candidate.error === undefined
+                                                        ? ""
+                                                        : ` — ${candidate.error}`}
+                                                </li>
+                                            ))}
+                                        </ul>
+                                    ) : null}
+                                </details>
+                            ) : null}
                         </div>
                         <div className="actions">
                             {lifecycleAction === undefined ? null : (

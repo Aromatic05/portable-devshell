@@ -103,12 +103,19 @@ export class WorkerInstanceConnection {
                 this.#reverseStatus.generation === update.generation
             ) {
                 const previousRtt = this.#reverseStatus.rttMs;
+                const previousProbe = this.#reverseStatus.lastProbe;
                 this.#reverseStatus = {
                     ...this.#reverseStatus,
                     lastSeenAt: new Date().toISOString(),
-                    rttMs: update.rttMs,
+                    ...(update.rttMs === undefined ? {} : { rttMs: update.rttMs }),
+                    ...(update.lastProbe === undefined
+                        ? {}
+                        : { lastProbe: update.lastProbe }),
                 };
-                if (previousRtt !== update.rttMs) {
+                if (
+                    (update.rttMs !== undefined && previousRtt !== update.rttMs) ||
+                    (update.lastProbe !== undefined && previousProbe !== update.lastProbe)
+                ) {
                     this.#metadataChanged();
                 }
             }

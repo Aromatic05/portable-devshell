@@ -123,6 +123,16 @@ export function buildInstancesPageBoxes(
                                             `${snapshot.reverse.rttMs}ms`,
                                         ),
                                     ]),
+                              ...(snapshot.reverse.lastProbe === undefined
+                                  ? []
+                                  : [
+                                        formatField(
+                                            "direct probe",
+                                            snapshot.reverse.lastProbe.reason === undefined
+                                                ? snapshot.reverse.lastProbe.outcome
+                                                : `${snapshot.reverse.lastProbe.outcome} (${snapshot.reverse.lastProbe.reason})`,
+                                        ),
+                                    ]),
                               formatField(
                                   "generation",
                                   String(snapshot.reverse.generation ?? "-"),

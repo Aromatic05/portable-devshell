@@ -2,6 +2,7 @@ import {
     createRemoteError,
     type Channel,
     type JsonValue,
+    type ReverseDirectProbeSummary,
     type ReverseEndpointScope,
     type ReverseLinkMode,
     ReverseSseChannel,
@@ -196,6 +197,19 @@ export class ReverseConnections {
         connection.reportTelemetry({
             generation: identity.generation,
             rttMs: Math.round(rttMs * 10) / 10,
+        });
+    }
+
+    updateProbeSummary(
+        identity: ReverseConnectionIdentity,
+        channel: Channel,
+        lastProbe: ReverseDirectProbeSummary,
+    ): void {
+        if (!this.isActive(identity, channel)) return;
+        const connection = this.#requireReverseConnection(identity.descriptor);
+        connection.reportTelemetry({
+            generation: identity.generation,
+            lastProbe,
         });
     }
 

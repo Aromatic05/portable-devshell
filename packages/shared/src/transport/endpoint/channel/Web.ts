@@ -305,6 +305,8 @@ export interface WebServerChannelOptions {
     /** WSS v2/v3: deduplicate acknowledged Worker result frames per instance. */
     /** Return a commit callback for a new frame, or undefined for a duplicate. */
     reliableFrames?: (session: string, seq: bigint) => (() => void) | undefined;
+    /** Optional handler for bounded non-binary control/diagnostic text frames (e.g. DSR2:diag:). */
+    onControlMessage?: (text: string) => void;
     deadConnectionMs?: number;
     heartbeatIntervalMs?: number;
     now?: () => number;
@@ -313,6 +315,7 @@ export interface WebServerChannelOptions {
 export class WebServerChannel extends ChannelBase {
     readonly #socket: WebSocketServerLike;
     readonly #reliableFrames?: WebServerChannelOptions["reliableFrames"];
+    readonly #onControlMessage?: (text: string) => void;
     readonly #pendingReliableFrames: Uint8Array[] = [];
     #reliableSubscribed = false;
     readonly #deadConnectionMs: number;
@@ -328,6 +331,7 @@ export class WebServerChannel extends ChannelBase {
         super();
         this.#socket = socket;
         this.#reliableFrames = options.reliableFrames;
+        this.#onControlMessage = options.onControlMessage;
         this.#deadConnectionMs =
             options.deadConnectionMs ?? SERVER_DEAD_CONNECTION_MS;
         this.#now = options.now ?? Date.now;
@@ -410,6 +414,19 @@ export class WebServerChannel extends ChannelBase {
     readonly #message = (data: unknown, isBinary: boolean): void => {
         this.#lastSeenAt = this.#now();
         if (!isBinary) {
+            if (this.#onControlMessage !== undefined) {
+                const text = typeof data === "string"
+                    ? data
+                    : Buffer.from(toServerBytes(data)).toString("utf8");
+                if (text.startsWith("DSR2:diag:") && text.length <= 16_384) {
+                    try {
+                        this.#onControlMessage(text);
+                    } catch {
+                        // Diagnostic frames are best-effort and must never tear down the channel.
+                    }
+                    return;
+                }
+            }
             try {
                 this.#socket.close(1003, "binary frame required");
             } catch {
