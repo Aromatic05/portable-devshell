@@ -12,6 +12,8 @@ use crate::daemon::process::{self, DaemonState};
 #[cfg(not(target_os = "android"))]
 use crate::host::lifecycle::install;
 #[cfg(not(target_os = "android"))]
+use crate::host::lifecycle::service;
+#[cfg(not(target_os = "android"))]
 use crate::instance::InstanceLock;
 #[cfg(not(target_os = "android"))]
 use crate::instance::InstanceName;
@@ -112,6 +114,7 @@ fn restart_locked(
     // The daemon derives its identity from its own executable's contents.
     match start::start_daemon_executable(instance, paths, sockets, &runtime, &installed) {
         Ok(()) => {
+            service::refresh_after_update(instance, &installed);
             let _ = append_log(paths, "reverse Worker update daemon started");
             Ok(String::new())
         }

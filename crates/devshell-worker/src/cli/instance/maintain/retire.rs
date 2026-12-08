@@ -2,6 +2,7 @@ use serde::Serialize;
 
 use crate::cli::InstanceArgs;
 use crate::daemon::process::{self, DaemonState};
+use crate::host::lifecycle::service;
 use crate::instance::storage::InstancePaths;
 use crate::instance::storage::ensure_dir;
 use crate::instance::{InstanceLock, InstanceName};
@@ -52,6 +53,7 @@ pub fn retire_instance(instance: &InstanceName) -> Result<bool, String> {
 
     crate::capability::process::client::retire(instance, &instance_paths, &socket_paths)?;
     process::clear_runtime_files(&instance_paths, &socket_paths)?;
+    service::uninstall_on_retire(instance)?;
     remove_file(&instance_paths.config_file)?;
     remove_tree(&instance_paths.artifacts_dir)?;
     remove_tree(&instance_paths.logs_dir)?;

@@ -8,6 +8,7 @@ use crate::cli::instance::observe::status::local_hostname;
 use crate::daemon::process;
 use crate::daemon::process::DaemonState;
 use crate::daemon::process::lifecycle::{readiness, shutdown};
+use crate::host::lifecycle::service::supervisor;
 use crate::instance::storage::InstancePaths;
 use crate::instance::storage::ensure_dir;
 use crate::instance::{InstanceLock, InstanceName, build_config, read_config, write_config};
@@ -255,6 +256,7 @@ pub(crate) fn start_daemon_executable(
     runtime: &process::WorkerRuntimeContext,
     executable: &std::path::Path,
 ) -> Result<(), String> {
+    supervisor::clear_stopped_by_user(instance_paths);
     let mut daemon = process::spawn_executable(instance, instance_paths, runtime, executable)?;
     let readiness_timeout = std::env::var("DEVSHELL_WORKER_TEST_READY_TIMEOUT_MS")
         .ok()
