@@ -71,7 +71,7 @@ data class AndroidDeviceInfoSnapshot(
 
 data class BridgeTerminalCallbacks(
     val onOutput: (ByteArray) -> Unit,
-    val onState: (status: String, error: String?, exitCode: Int?) -> Unit,
+    val onState: (status: String, error: String?, exitCode: Int?, terminalId: String?) -> Unit,
 )
 
 /**
@@ -85,6 +85,7 @@ class WebControlBridge(
     private val onRequestUnbind: () -> Unit,
     private val onRequestRescan: () -> Unit,
     private val onOpenLocalArch: () -> Unit,
+    private val onBridgeReady: (generation: Int) -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val json = Json { ignoreUnknownKeys = true }
@@ -276,6 +277,24 @@ class WebControlBridge(
         }
     }
 
+    /**
+     * Best-effort server-side session revocation before clearing local WebView cookies on Unbind.
+     */
+    suspend fun revokeServerSession(webUrl: String) = withContext(Dispatchers.IO) {
+        if (webUrl.isBlank() || !MobilePairUri.isTransportAllowed(webUrl)) return@withContext
+        runCatching {
+            val cookieHeader = CookieManager.getInstance().getCookie(webUrl).orEmpty()
+            val endpoint = webUrl.trimEnd('/') + "/session"
+            val builder = Request.Builder()
+                .url(endpoint)
+                .delete()
+            if (cookieHeader.isNotBlank()) {
+                builder.header("Cookie", cookieHeader)
+            }
+            http.newCall(builder.build()).execute().use { }
+        }
+    }
+
     private fun applySetCookies(webUrl: String, cookies: List<String>) {
         if (cookies.isEmpty()) return
         val cm = CookieManager.getInstance()
@@ -311,6 +330,12 @@ class WebControlBridge(
         fun getDeviceInfo(): String {
             if (!isTrustedOrigin()) return "{}"
             return runCatching { json.encodeToString(deviceInfoProvider()) }.getOrDefault("{}")
+        }
+
+        @JavascriptInterface
+        fun onBridgeReady(generation: Int) {
+            if (!isTrustedOrigin()) return
+            mainHandler.post { onBridgeReady(generation) }
         }
 
         @JavascriptInterface
@@ -357,7 +382,8 @@ class WebControlBridge(
                 val status = obj["status"]?.jsonPrimitive?.contentOrNull ?: return
                 val error = obj["error"]?.jsonPrimitive?.contentOrNull
                 val exitCode = obj["exitCode"]?.jsonPrimitive?.intOrNull
-                cb.onState(status, error, exitCode)
+                val terminalId = obj["terminalId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                cb.onState(status, error, exitCode, terminalId)
             }
         }
 

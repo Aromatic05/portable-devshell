@@ -381,7 +381,11 @@ class ContainerManager(private val context: Context) {
 
     suspend fun resetRootfs(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            stopContainer()
+            stopContainer().getOrThrow()
+            val postStop = queryStatus()
+            if (postStop.running) {
+                error("Refusing to remove rootfs while container (PID ${postStop.pid}) is still running.")
+            }
             val res = Shell.cmd("rm -rf ${shellQuote(DEFAULT_ROOTFS_DIR)}").exec()
             if (!res.isSuccess) {
                 error("Failed to remove rootfs: ${(res.err + res.out).joinToString("\n")}")

@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.portabledevshell.android.BuildConfig
+import com.portabledevshell.android.DevShellApp
 import com.portabledevshell.android.bridge.AndroidDeviceInfoSnapshot
 import com.portabledevshell.android.bridge.MobilePairUri
 import com.portabledevshell.android.bridge.ParsedMobilePair
@@ -30,10 +31,22 @@ import com.portabledevshell.android.ui.theme.TerminalPalettes
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+private data class PersistedRemoteTab(
+    val instance: String,
+    val workspace: String,
+    val terminalId: String? = null,
+)
 
 data class ArchUiState(
     val hasRoot: Boolean? = null,
@@ -54,8 +67,9 @@ data class ArchUiState(
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("devshell_android_prefs", Context.MODE_PRIVATE)
     private val credentialStore = CredentialStore(application)
-    val containerManager = ContainerManager(application)
-    private val dnsMonitor = DnsMonitor(application, containerManager)
+    private val appInstance = application as DevShellApp
+    val containerManager: ContainerManager = appInstance.containerManager
+    private val dnsMonitor: DnsMonitor = appInstance.dnsMonitor
 
     private val _selectedDestination = MutableStateFlow(1)
     val selectedDestination: StateFlow<Int> = _selectedDestination.asStateFlow()
@@ -123,6 +137,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingPairConfirmation = MutableStateFlow<ParsedMobilePair?>(null)
     val pendingPairConfirmation: StateFlow<ParsedMobilePair?> = _pendingPairConfirmation.asStateFlow()
+    private var pendingManualBearerToken: String? = null
+    private val pairGeneration = AtomicLong(0L)
 
     // Incremented to trigger a clean reload of the persistent WebView after pairing/redeem.
     private val _webReloadNonce = MutableStateFlow(0L)
@@ -135,6 +151,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     private var measuredTerminalRows: Int = 26
+
+    private val archOpBusy = AtomicBoolean(false)
+
+    private fun launchExclusiveArchOp(
+        initialBusyMessage: String,
+        block: suspend () -> Unit,
+    ) {
+        if (!archOpBusy.compareAndSet(false, true)) {
+            _archState.value = _archState.value.copy(
+                lastOutput = "Another rootfs/container operation is already in progress.",
+            )
+            return
+        }
+        viewModelScope.launch {
+            try {
+                _archState.value = _archState.value.copy(busyMessage = initialBusyMessage)
+                block()
+            } finally {
+                archOpBusy.set(false)
+                if (_archState.value.busyMessage != null) {
+                    _archState.value = _archState.value.copy(busyMessage = null)
+                }
+            }
+        }
+    }
 
     var onTerminalInvalidate: (() -> Unit)? = null
 
@@ -172,7 +213,61 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         onOpenLocalArch = {
             _selectedDestination.value = 2
         },
+        onBridgeReady = { generation ->
+            handleWebBridgeReady(generation)
+        },
     )
+
+    private val tabStateJson = Json { ignoreUnknownKeys = true }
+    @Volatile
+    private var lastBridgeGeneration: Int = 0
+    @Volatile
+    private var restoredPersistedTabs: Boolean = false
+
+    private fun persistRemoteTabsSnapshot(tabs: List<ManagedTerminalTab>) {
+        val remote = tabs.mapNotNull { tab ->
+            val kind = tab.kind as? TerminalTabKind.RemoteInstance ?: return@mapNotNull null
+            PersistedRemoteTab(
+                instance = kind.instance,
+                workspace = kind.workspace,
+                terminalId = tab.remoteTerminalId,
+            )
+        }
+        val encoded = runCatching { tabStateJson.encodeToString(remote) }.getOrNull() ?: "[]"
+        prefs.edit().putString("persisted_remote_tabs", encoded).apply()
+    }
+
+    private fun handleWebBridgeReady(generation: Int) {
+        val previousGen = lastBridgeGeneration
+        lastBridgeGeneration = generation
+        if (!restoredPersistedTabs && _tabs.value.none { it.kind is TerminalTabKind.RemoteInstance }) {
+            restoredPersistedTabs = true
+            val raw = prefs.getString("persisted_remote_tabs", null)
+            if (!raw.isNullOrBlank() && _savedControlUrl.value.isNotBlank()) {
+                val saved = runCatching { tabStateJson.decodeFromString<List<PersistedRemoteTab>>(raw) }.getOrDefault(emptyList())
+                for (entry in saved) {
+                    val tab = createManagedRemoteTab(entry.instance, entry.workspace, entry.terminalId)
+                    _tabs.value = _tabs.value + tab
+                    if (_activeTabId.value == null) {
+                        _activeTabId.value = tab.id
+                    }
+                }
+                if (saved.isNotEmpty()) {
+                    updateForegroundServiceState()
+                }
+            }
+            return
+        }
+        // WebView reloaded / renderer recovered while remote tabs were open: reattach existing remote tabs.
+        if (previousGen != 0 && previousGen != generation) {
+            val remoteIds = _tabs.value
+                .filter { it.kind is TerminalTabKind.RemoteInstance }
+                .map { it.id }
+            for (tabId in remoteIds) {
+                reconnectTab(tabId)
+            }
+        }
+    }
 
     val connectionStatus: StateFlow<WebConnectionStatus> = webBridge.connectionStatus
     val remoteInstances: StateFlow<List<RemoteInstanceSummary>> = webBridge.instances
@@ -239,7 +334,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
-        refreshArchEnvironment()
+        // Defer root probe until the user opens the Local Runtime tab (avoids unexpected root prompts on first launch).
+        viewModelScope.launch {
+            appInstance.runtimeStopEvents.collect {
+                closeAllRemoteTabs()
+                _archState.value = _archState.value.copy(
+                    containerStatus = ContainerStatusInfo(),
+                    workerRunning = false,
+                    workerPid = null,
+                    nativeWorkerRunning = false,
+                    nativeWorkerPid = null,
+                )
+            }
+        }
         val initialUrl = _savedControlUrl.value
         if (initialUrl.isNotEmpty()) {
             webBridge.setBoundWebUrl(initialUrl)
@@ -247,8 +354,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val savedToken = _savedControlToken.value
             if (savedToken.isNotEmpty()) {
                 viewModelScope.launch {
-                    webBridge.syncBearerSessionCookie(initialUrl, savedToken)
-                    _webReloadNonce.value += 1
+                    val synced = webBridge.syncBearerSessionCookie(initialUrl, savedToken)
+                    synced.onFailure { err ->
+                        _controlError.value = "Session sync failed: ${err.message ?: "unable to authenticate"}"
+                    }
+                    if (synced.isSuccess) {
+                        _webReloadNonce.value += 1
+                    }
                 }
             }
         }
@@ -256,6 +368,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectDestination(index: Int) {
         _selectedDestination.value = index
+        if (index == 2 && _archState.value.hasRoot == null) {
+            refreshArchEnvironment()
+        }
     }
 
     fun openQrScanner() {
@@ -325,25 +440,35 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmPendingPair() {
         val pending = _pendingPairConfirmation.value ?: return
+        val manualToken = pendingManualBearerToken
         _pendingPairConfirmation.value = null
-        executePair(pending)
+        pendingManualBearerToken = null
+        if (manualToken != null) {
+            executeManualBind(pending.webUrl, manualToken)
+        } else {
+            executePair(pending)
+        }
     }
 
     fun dismissPendingPair() {
         _pendingPairConfirmation.value = null
+        pendingManualBearerToken = null
     }
 
     private fun executePair(parsed: ParsedMobilePair) {
+        val gen = pairGeneration.incrementAndGet()
         viewModelScope.launch {
             _pairingBusy.value = true
             try {
                 if (parsed.pairCode != null) {
                     val redeemed = webBridge.redeemMobilePairCode(parsed.webUrl, parsed.pairCode)
+                    if (pairGeneration.get() != gen) return@launch
                     redeemed.onFailure { err ->
                         _controlError.value = err.message ?: "Pairing code rejected."
                         return@launch
                     }
                 }
+                if (pairGeneration.get() != gen) return@launch
                 closeAllRemoteTabs()
                 // Single-use pairing code exchanged into persistent HttpOnly session cookie;
                 // no need to keep any master token on device.
@@ -356,29 +481,56 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _selectedDestination.value = 1
                 updateForegroundServiceState()
             } finally {
-                _pairingBusy.value = false
+                if (pairGeneration.get() == gen) {
+                    _pairingBusy.value = false
+                }
             }
         }
     }
 
-    fun bindManualControl(rawUrl: String, bearerToken: String) {
+    fun bindManualControl(rawUrl: String, bearerToken: String, forceReplace: Boolean = false) {
         val webUrl = MobilePairUri.normalizeControlWebUrl(rawUrl)
         if (webUrl == null) {
             _controlError.value = "Enter a valid http:// or https:// Control URL."
             return
         }
+        if (!MobilePairUri.isTransportAllowed(webUrl)) {
+            _controlError.value = "Refusing public plaintext HTTP Control URL. Use HTTPS or a private LAN address."
+            return
+        }
         _controlError.value = null
+        val token = bearerToken.trim()
+        val currentUrl = _savedControlUrl.value
+        val hasRemoteTabs = _tabs.value.any { it.kind is TerminalTabKind.RemoteInstance }
+        val switchingOrigin = currentUrl.isNotBlank() &&
+            MobilePairUri.extractOrigin(currentUrl) != MobilePairUri.extractOrigin(webUrl)
+        val needsHttpAck = MobilePairUri.isPlainHttp(webUrl)
+        if (!forceReplace && (needsHttpAck || (currentUrl.isNotBlank() && (switchingOrigin || hasRemoteTabs)))) {
+            pendingManualBearerToken = token
+            _pendingPairConfirmation.value = ParsedMobilePair(
+                webUrl = webUrl,
+                authMode = if (token.isNotEmpty()) "token" else "none",
+            )
+            return
+        }
+        executeManualBind(webUrl, token)
+    }
+
+    private fun executeManualBind(webUrl: String, token: String) {
+        val gen = pairGeneration.incrementAndGet()
         viewModelScope.launch {
             _pairingBusy.value = true
             try {
-                val token = bearerToken.trim()
                 if (token.isNotEmpty()) {
                     val synced = webBridge.syncBearerSessionCookie(webUrl, token)
+                    if (pairGeneration.get() != gen) return@launch
                     synced.onFailure { err ->
                         _controlError.value = err.message ?: "Authentication failed."
                         return@launch
                     }
                 }
+                if (pairGeneration.get() != gen) return@launch
+                closeAllRemoteTabs()
                 credentialStore.saveControlUrl(webUrl)
                 credentialStore.saveControlToken(token)
                 _savedControlUrl.value = webUrl
@@ -386,24 +538,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 webBridge.setBoundWebUrl(webUrl)
                 _webReloadNonce.value += 1
                 _selectedDestination.value = 1
+                updateForegroundServiceState()
             } finally {
-                _pairingBusy.value = false
+                if (pairGeneration.get() == gen) {
+                    _pairingBusy.value = false
+                }
             }
         }
     }
 
     fun unbindControl(clearCookies: Boolean = true) {
+        val previousUrl = _savedControlUrl.value
         _controlError.value = null
         _showQrScanner.value = false
         closeAllRemoteTabs()
-        if (clearCookies) {
-            webBridge.clearWebCookies()
-        }
         webBridge.setBoundWebUrl(null)
         credentialStore.clearBinding()
         _savedControlUrl.value = ""
         _savedControlToken.value = ""
         updateForegroundServiceState()
+        if (clearCookies) {
+            viewModelScope.launch {
+                webBridge.revokeServerSession(previousUrl)
+                webBridge.clearWebCookies()
+            }
+        }
     }
 
     fun refreshControlInstances() {
@@ -429,7 +588,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         terminalId: String? = null,
     ) {
         val tab = createManagedRemoteTab(instance, workspace, terminalId)
-        _tabs.value = _tabs.value + tab
+        val nextTabs = _tabs.value + tab
+        _tabs.value = nextTabs
+        persistRemoteTabsSnapshot(nextTabs)
         _activeTabId.value = tab.id
         _selectedDestination.value = 0
         updateForegroundServiceState()
@@ -443,10 +604,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val kind = existing.kind as? TerminalTabKind.RemoteInstance ?: return
         runCatching { existing.session.finishIfRunning() }
         runCatching { existing.onCloseResources() }
-        val replacement = createManagedRemoteTab(kind.instance, kind.workspace, terminalId = null)
+        // Reattach to the saved remote terminalId when available instead of always spawning a new PTY.
+        val replacement = createManagedRemoteTab(kind.instance, kind.workspace, terminalId = existing.remoteTerminalId)
         val updated = current.toMutableList()
         updated[index] = replacement
         _tabs.value = updated
+        persistRemoteTabsSnapshot(updated)
         if (_activeTabId.value == tabId) {
             _activeTabId.value = replacement.id
         }
@@ -468,9 +631,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             terminalId = terminalId,
             scope = viewModelScope,
             sessionClient = terminalSessionClient,
-            onStatusChanged = { id, status, note ->
-                _tabs.value = _tabs.value.map { tab ->
-                    if (tab.id == id) tab.copy(status = status, statusNote = note) else tab
+            onStatusChanged = { id, status, note, remoteTid ->
+                val nextTabs = _tabs.value.map { tab ->
+                    if (tab.id == id) {
+                        tab.copy(
+                            status = status,
+                            statusNote = note,
+                            remoteTerminalId = remoteTid ?: tab.remoteTerminalId,
+                        )
+                    } else {
+                        tab
+                    }
+                }
+                _tabs.value = nextTabs
+                if (remoteTid != null) {
+                    persistRemoteTabsSnapshot(nextTabs)
                 }
             },
         )
@@ -516,6 +691,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         runCatching { target.onCloseResources() }
         val remaining = current.filterNot { it.id == tabId }
         _tabs.value = remaining
+        persistRemoteTabsSnapshot(remaining)
         if (_activeTabId.value == tabId) {
             _activeTabId.value = remaining.lastOrNull()?.id
         }
@@ -530,6 +706,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { tab.onCloseResources() }
         }
         _tabs.value = local
+        persistRemoteTabsSnapshot(local)
         if (_activeTabId.value != null && local.none { it.id == _activeTabId.value }) {
             _activeTabId.value = local.lastOrNull()?.id
         }
@@ -592,8 +769,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resetArchRootfs() {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Stopping container and removing rootfs...")
+        launchExclusiveArchOp("Stopping container and removing rootfs...") {
             dnsMonitor.stop()
             val result = containerManager.resetRootfs()
             _archState.value = _archState.value.copy(
@@ -620,7 +796,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         mirror: String,
         sha256SumsUrl: String? = null,
     ) {
-        viewModelScope.launch {
+        launchExclusiveArchOp("Preparing Arch container...") {
             val instanceName = _archState.value.workerInstance
             if (!_archState.value.rootfsInstalled) {
                 _archState.value = _archState.value.copy(busyMessage = "Downloading Arch rootfs...")
@@ -637,7 +813,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         lastOutput = "Rootfs download failed: ${dl.exceptionOrNull()?.message}",
                     )
                     refreshArchEnvironment()
-                    return@launch
+                    return@launchExclusiveArchOp
                 }
             }
 
@@ -654,7 +830,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         lastOutput = "Container start failed: ${started.exceptionOrNull()?.message}",
                     )
                     refreshArchEnvironment()
-                    return@launch
+                    return@launchExclusiveArchOp
                 }
                 startDnsSyncLoop()
                 _archState.value = _archState.value.copy(
@@ -670,7 +846,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     lastOutput = "Arch container started (offline standalone mode). Bind Control to auto-connect Worker.",
                 )
                 refreshArchEnvironment()
-                return@launch
+                return@launchExclusiveArchOp
             }
 
             _archState.value = _archState.value.copy(busyMessage = "Creating reverse instance '$instanceName' on Control...")
@@ -681,7 +857,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     lastOutput = "Control reverse setup failed: ${provision.exceptionOrNull()?.message}",
                 )
                 refreshArchEnvironment()
-                return@launch
+                return@launchExclusiveArchOp
             }
             val code = provision.getOrThrow()
 
@@ -700,7 +876,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     lastOutput = "Worker enroll failed:\n$out",
                 )
                 refreshArchEnvironment()
-                return@launch
+                return@launchExclusiveArchOp
             }
 
             _archState.value = _archState.value.copy(busyMessage = "Starting reverse Worker '$instanceName'...")
@@ -817,8 +993,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sha256SumsUrl: String? = null,
         allowInsecureHttp: Boolean = false,
     ) {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Starting Arch rootfs download...")
+        launchExclusiveArchOp("Starting Arch rootfs download...") {
             val result = containerManager.downloadAndExtractRootfs(
                 url = url,
                 mirror = mirror,
@@ -840,8 +1015,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importLocalRootfs(uri: android.net.Uri, mirror: String) {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Importing local Arch tarball...")
+        launchExclusiveArchOp("Importing local Arch tarball...") {
             val result = containerManager.importLocalRootfs(uri, mirror) { progress ->
                 _archState.value = _archState.value.copy(busyMessage = progress)
             }
@@ -857,8 +1031,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startContainer(mirror: String?) {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Starting rootful Arch container...")
+        launchExclusiveArchOp("Starting rootful Arch container...") {
             val result = containerManager.startContainer(
                 bindStorage = true,
                 optimizeAndroid = false,
@@ -890,8 +1063,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopContainer() {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Stopping container...")
+        launchExclusiveArchOp("Stopping container...") {
             dnsMonitor.stop()
             val result = containerManager.stopContainer()
             _archState.value = _archState.value.copy(
@@ -972,7 +1144,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
-        dnsMonitor.close()
         for (tab in _tabs.value) {
             runCatching { tab.session.finishIfRunning() }
             runCatching { tab.onCloseResources() }
