@@ -182,6 +182,7 @@ export class ArtifactHttpRoute {
                 }
                 offset = nextOffset;
             }
+            downloadFinished = true;
             await this.#service.finishShareDownload(
                 token,
                 true,
@@ -192,7 +193,6 @@ export class ArtifactHttpRoute {
                 },
                 { consumesQuota },
             );
-            downloadFinished = true;
             if (finalBytes !== undefined && !response.write(finalBytes)) {
                 await waitForDrain(response);
             }
