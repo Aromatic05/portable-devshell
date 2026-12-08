@@ -336,3 +336,32 @@ test("artifact HTTP route follows a publicBaseUrl path prefix", async (t) => {
     assert.equal(response.status, 200);
     assert.equal(await response.text(), "0123456789abcdef");
 });
+
+test("artifact HTTP route streams multi-chunk (>512 KiB) full and resumed Range downloads cleanly", async (t) => {
+    const payload = Buffer.alloc(600 * 1024);
+    for (let i = 0; i < payload.length; i += 1) {
+        payload[i] = i & 0xff;
+    }
+    const endpoint = new MemoryShareEndpoint(payload);
+    const { downloadUrl, service } = await fixture(t, undefined, 1, endpoint);
+
+    const head = await fetch(downloadUrl, { method: "HEAD" });
+    const etag = head.headers.get("etag")!;
+
+    const part1 = await fetch(downloadUrl, {
+        headers: { "if-range": etag, range: "bytes=0-550000" },
+    });
+    assert.equal(part1.status, 206);
+    const buf1 = Buffer.from(await part1.arrayBuffer());
+    assert.equal(buf1.length, 550_001);
+    assert.equal(service.listShares()[0]?.downloadCount, 0);
+
+    const part2 = await fetch(downloadUrl, {
+        headers: { "if-range": etag, range: `bytes=550001-${payload.length - 1}` },
+    });
+    assert.equal(part2.status, 206);
+    const buf2 = Buffer.from(await part2.arrayBuffer());
+    assert.deepEqual(Buffer.concat([buf1, buf2]), payload);
+    assert.equal(service.listShares()[0]?.downloadCount, 1);
+    assert.equal(service.listShares()[0]?.state, "exhausted");
+});

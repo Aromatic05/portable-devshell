@@ -398,17 +398,22 @@ export class ArtifactShareService {
             share.result.state = "exhausted";
             share.terminalAtMs = this.#nextTerminalAtMs();
         }
-        this.#releaseDownload(shareId, consumesQuota);
         if (consumesQuota || exhausted) {
             try {
                 await this.#recordStore.persistShare(share);
             } catch (error) {
-                share.result.downloadCount = previousDownloadCount;
+                if (consumesQuota) {
+                    share.result.downloadCount = Math.max(
+                        0,
+                        (share.result.downloadCount ?? 1) - 1,
+                    );
+                }
                 share.result.state = previousState;
                 share.terminalAtMs = previousTerminalAtMs;
                 throw error;
             }
         }
+        this.#releaseDownload(shareId, consumesQuota);
 
         const downloadData = {
             ...(isJsonRecord(details) ? details : {}),

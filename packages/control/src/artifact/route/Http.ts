@@ -1,4 +1,3 @@
-import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
@@ -139,7 +138,10 @@ export class ArtifactHttpRoute {
         let finalBytes: Buffer | undefined;
         try {
             while (offset < exclusiveEnd && length > 0) {
-                if (response.destroyed || request.destroyed) {
+                if (
+                    response.destroyed ||
+                    (request.destroyed && !request.complete)
+                ) {
                     throw new Error(
                         "Client disconnected before artifact download completed.",
                     );
@@ -176,7 +178,7 @@ export class ArtifactHttpRoute {
                     break;
                 }
                 if (!response.write(bytes)) {
-                    await once(response, "drain");
+                    await waitForDrain(response);
                 }
                 offset = nextOffset;
             }
@@ -192,7 +194,7 @@ export class ArtifactHttpRoute {
             );
             downloadFinished = true;
             if (finalBytes !== undefined && !response.write(finalBytes)) {
-                await once(response, "drain");
+                await waitForDrain(response);
             }
             response.end();
         } catch (error) {
@@ -219,6 +221,35 @@ function shareEtag(blake3: string): string {
     return `"blake3-${blake3}"`;
 }
 
+async function waitForDrain(response: ServerResponse): Promise<void> {
+    if (response.destroyed) {
+        throw new Error(
+            "Client disconnected before artifact download completed.",
+        );
+    }
+    await new Promise<void>((resolve, reject) => {
+        const onDrain = () => {
+            cleanup();
+            resolve();
+        };
+        const onClose = () => {
+            cleanup();
+            reject(
+                new Error(
+                    "Client disconnected before artifact download completed.",
+                ),
+            );
+        };
+        const cleanup = () => {
+            response.off("drain", onDrain);
+            response.off("close", onClose);
+            response.off("error", onClose);
+        };
+        response.once("drain", onDrain);
+        response.once("close", onClose);
+        response.once("error", onClose);
+    });
+}
 function resolveRangeHeader(
     rangeHeader: string | undefined,
     ifRangeHeader: string | string[] | undefined,
