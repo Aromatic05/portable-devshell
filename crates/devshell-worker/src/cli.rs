@@ -32,6 +32,8 @@ enum Command {
     ProcessHost(InstanceArgs),
     #[command(name = "_upgrade-restart", hide = true)]
     UpgradeRestart(UpgradeRestartArgs),
+    #[command(name = "_service-run", hide = true)]
+    ServiceRun(ServiceRunArgs),
     #[command(name = "_webrtc-bridge", hide = true)]
     WebRtcBridge,
 }
@@ -78,6 +80,14 @@ pub struct UpgradeRestartArgs {
     pub expected_generation: u64,
 }
 
+#[derive(Args, Debug)]
+pub struct ServiceRunArgs {
+    #[arg(long)]
+    pub instance: String,
+    #[arg(long)]
+    pub home: Option<String>,
+}
+
 pub fn run() -> Result<String, String> {
     let cli = Cli::parse();
     match cli.command {
@@ -102,6 +112,9 @@ pub fn run() -> Result<String, String> {
             Ok(String::new())
         }
         Command::UpgradeRestart(args) => crate::host::lifecycle::update::restart(args),
+        Command::ServiceRun(args) => {
+            crate::host::lifecycle::service::supervisor::run(&args.instance, args.home.as_deref())
+        }
         Command::WebRtcBridge => crate::transport::webrtc_bridge::run_stdio(),
     }
 }

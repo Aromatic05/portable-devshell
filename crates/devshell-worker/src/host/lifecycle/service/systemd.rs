@@ -29,8 +29,11 @@ pub fn unit_path(unit_dir: &Path, instance: &str) -> PathBuf {
 
 pub fn render_unit_file(spec: &ServiceInstallSpec) -> String {
     let binary = systemd_quote_arg(&spec.binary_path.display().to_string());
-    let pid_file = systemd_escape_value(&spec.pid_file.display().to_string());
     let instance_arg = systemd_quote_arg(&spec.instance);
+    let home_arg = match &spec.devshell_home_override {
+        Some(home) => format!(" --home {}", systemd_quote_arg(&home.display().to_string())),
+        None => String::new(),
+    };
     let mut env_lines = String::new();
     if let Some(home_override) = &spec.devshell_home_override {
         let escaped = systemd_escape_env_value(&home_override.display().to_string());
@@ -45,10 +48,8 @@ After=network-online.target\n\
 Wants=network-online.target\n\
 \n\
 [Service]\n\
-Type=forking\n\
-PIDFile={pid_file}\n\
-ExecStart={binary} start --instance {instance_arg}\n\
-ExecStop={binary} stop --instance {instance_arg}\n\
+Type=simple\n\
+ExecStart={binary} _service-run --instance {instance_arg}{home_arg}\n\
 Restart=on-failure\n\
 RestartSec=5s\n\
 KillMode=process\n\
@@ -134,7 +135,7 @@ pub fn install(
     }
 
     let mut active = false;
-    if spec.start_if_stopped && !spec.daemon_already_running {
+    if spec.activate_now {
         let start = runner.run("systemctl", &["--user", "start", &unit])?;
         if !start.success {
             return Err(format!(
@@ -171,9 +172,35 @@ pub fn uninstall(
 ) -> Result<ServiceStatus, String> {
     let unit = service_name(instance);
     let path = unit_path(unit_dir, instance);
-    let available = is_available(runner).is_ok();
-    if available {
-        let _ = runner.run("systemctl", &["--user", "disable", "--now", &unit]);
+    let existed = path.exists();
+    let availability = is_available(runner);
+    if let Err(reason) = &availability {
+        if existed {
+            return Err(format!(
+                "cannot uninstall {unit} cleanly because {reason}; unit file preserved at {}",
+                path.display()
+            ));
+        }
+        return Ok(ServiceStatus {
+            manager: MANAGER_NAME,
+            supported: false,
+            installed: false,
+            enabled: false,
+            active: false,
+            service_name: unit,
+            definition_path: Some(path.display().to_string()),
+            linger: None,
+            warning: Some(reason.clone()),
+            next_step: None,
+        });
+    }
+
+    let disable = runner.run("systemctl", &["--user", "disable", "--now", &unit])?;
+    if !disable.success && !is_unit_not_found_error(&disable.stderr_or_stdout()) {
+        return Err(format!(
+            "systemctl --user disable --now {unit} failed: {}",
+            disable.stderr_or_stdout()
+        ));
     }
     match fs::remove_file(&path) {
         Ok(()) => {}
@@ -182,12 +209,16 @@ pub fn uninstall(
             return Err(format!("failed to remove {}: {error}", path.display()));
         }
     }
-    if available {
-        let _ = runner.run("systemctl", &["--user", "daemon-reload"]);
+    let reload = runner.run("systemctl", &["--user", "daemon-reload"])?;
+    if !reload.success {
+        return Err(format!(
+            "systemctl --user daemon-reload failed after removing {unit}: {}",
+            reload.stderr_or_stdout()
+        ));
     }
     Ok(ServiceStatus {
         manager: MANAGER_NAME,
-        supported: available,
+        supported: true,
         installed: false,
         enabled: false,
         active: false,
@@ -266,8 +297,12 @@ fn linger_advisory(linger: Option<bool>, user: Option<&str>) -> (Option<String>,
     }
 }
 
-fn systemd_escape_value(raw: &str) -> String {
-    raw.replace('%', "%%")
+fn is_unit_not_found_error(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("does not exist")
+        || lower.contains("not loaded")
+        || lower.contains("not found")
+        || lower.contains("no such file")
 }
 
 fn systemd_escape_env_value(raw: &str) -> String {

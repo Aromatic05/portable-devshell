@@ -4,6 +4,7 @@ use crate::cli::InstanceArgs;
 use crate::daemon::process;
 use crate::daemon::process::DaemonState;
 use crate::daemon::process::lifecycle::shutdown;
+use crate::host::lifecycle::service::supervisor;
 use crate::instance::storage::InstancePaths;
 use crate::instance::storage::ensure_dir;
 use crate::instance::{InstanceLock, InstanceName};
@@ -37,6 +38,10 @@ pub fn stop_instance(instance: &InstanceName) -> Result<bool, String> {
     } else {
         None
     };
+
+    if instance_paths.instance_root.exists() {
+        supervisor::mark_stopped_by_user(&instance_paths);
+    }
 
     let stopped = match process::daemon_state(&instance_paths, &socket_paths) {
         DaemonState::Running => stop_running_daemon(&instance_paths, &socket_paths)?,

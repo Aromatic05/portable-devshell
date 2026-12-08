@@ -1,5 +1,6 @@
 #[allow(dead_code)]
 mod launchd;
+pub mod supervisor;
 #[allow(dead_code)]
 mod systemd;
 #[allow(dead_code)]
@@ -13,7 +14,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
-use crate::daemon::process::{self, DaemonState};
 #[cfg(all(unix, not(target_os = "android")))]
 use crate::host::home::devshell_home;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -21,7 +21,6 @@ use crate::host::home::user_home_directory;
 use crate::host::lifecycle::install::install_current_binary;
 use crate::instance::InstanceName;
 use crate::instance::storage::InstancePaths;
-use crate::transport::endpoint::channel::EndpointPaths;
 
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -48,11 +47,9 @@ pub struct ServiceStatus {
 pub struct ServiceInstallSpec {
     pub instance: String,
     pub binary_path: PathBuf,
-    pub pid_file: PathBuf,
     pub service_log_file: PathBuf,
     pub devshell_home_override: Option<PathBuf>,
-    pub daemon_already_running: bool,
-    pub start_if_stopped: bool,
+    pub activate_now: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -94,11 +91,9 @@ impl CommandRunner for SystemCommandRunner {
 
 pub fn install_service(instance: &InstanceName) -> Result<ServiceStatus, String> {
     let paths = InstancePaths::resolve(instance)?;
-    let sockets = EndpointPaths::resolve(instance)?;
-    let daemon_already_running = process::daemon_state(&paths, &sockets) == DaemonState::Running;
     let installed = install_current_binary()?;
     let binary_path = resolve_service_binary(&installed);
-    let spec = build_spec(instance, &paths, binary_path, daemon_already_running, true);
+    let spec = build_spec(instance, &paths, binary_path, true);
     install_with_runner(&SystemCommandRunner, &paths, &spec)
 }
 
@@ -133,7 +128,7 @@ pub fn install_for_enroll(instance: &InstanceName, installed_binary: &Path) -> S
         }
     };
     let binary_path = resolve_service_binary(installed_binary);
-    let spec = build_spec(instance, &paths, binary_path, true, false);
+    let spec = build_spec(instance, &paths, binary_path, true);
     match install_with_runner(&SystemCommandRunner, &paths, &spec) {
         Ok(status) => status,
         Err(error) => fallback_status(instance.as_str(), error),
@@ -145,13 +140,19 @@ pub fn uninstall_service(instance: &InstanceName) -> Result<ServiceStatus, Strin
     uninstall_with_runner(&SystemCommandRunner, &paths, instance.as_str())
 }
 
-pub fn uninstall_best_effort(instance: &InstanceName) {
-    if is_isolated_home_without_service_dir() {
-        return;
+/// Uninstall a matching user service during `devshell-worker retire`.
+/// If no service definition matching this home is installed, returns `Ok(())`.
+/// If a matching service IS installed and uninstall fails, propagates the error
+/// so retirement does not orphan an active OS service.
+pub fn uninstall_on_retire(instance: &InstanceName) -> Result<(), String> {
+    let paths = InstancePaths::resolve(instance)?;
+    let Some(def_path) = expected_definition_path(&paths, instance.as_str()) else {
+        return Ok(());
+    };
+    if !def_path.exists() || !definition_matches_current_home(&def_path) {
+        return Ok(());
     }
-    if let Ok(paths) = InstancePaths::resolve(instance) {
-        let _ = uninstall_with_runner(&SystemCommandRunner, &paths, instance.as_str());
-    }
+    uninstall_with_runner(&SystemCommandRunner, &paths, instance.as_str()).map(|_| ())
 }
 
 pub fn service_status(instance: &InstanceName) -> Result<ServiceStatus, String> {
@@ -166,12 +167,9 @@ pub fn service_status(instance: &InstanceName) -> Result<ServiceStatus, String> 
 /// Lightweight status probe used by `devshell-worker status`: avoids spawning
 /// external service manager commands unless a definition file is present.
 pub fn status_if_installed(instance: &InstanceName) -> Option<ServiceStatus> {
-    if is_isolated_home_without_service_dir() {
-        return None;
-    }
     let paths = InstancePaths::resolve(instance).ok()?;
     let def_path = expected_definition_path(&paths, instance.as_str())?;
-    if !def_path.exists() {
+    if !def_path.exists() || !definition_matches_current_home(&def_path) {
         return None;
     }
     Some(status_with_runner(
@@ -192,13 +190,7 @@ pub fn refresh_after_update(instance: &InstanceName, installed_binary: &Path) {
         if let Ok(paths) = InstancePaths::resolve(instance)
             && windows_task::xml_path(&paths.state_dir).exists()
         {
-            let spec = build_spec(
-                instance,
-                &paths,
-                installed_binary.to_path_buf(),
-                true,
-                false,
-            );
+            let spec = build_spec(instance, &paths, installed_binary.to_path_buf(), false);
             let _ = windows_task::install(&SystemCommandRunner, &paths.state_dir, &spec);
         }
     }
@@ -212,8 +204,7 @@ fn build_spec(
     instance: &InstanceName,
     paths: &InstancePaths,
     binary_path: PathBuf,
-    daemon_already_running: bool,
-    start_if_stopped: bool,
+    activate_now: bool,
 ) -> ServiceInstallSpec {
     let devshell_home_override = std::env::var_os("PORTABLE_DEVSHELL_HOME")
         .filter(|value| !value.is_empty())
@@ -221,15 +212,13 @@ fn build_spec(
     ServiceInstallSpec {
         instance: instance.as_str().to_string(),
         binary_path,
-        pid_file: paths.pid_file.clone(),
         service_log_file: paths.logs_dir.join("service.log"),
         devshell_home_override,
-        daemon_already_running,
-        start_if_stopped,
+        activate_now,
     }
 }
 
-fn resolve_service_binary(installed_binary: &Path) -> PathBuf {
+pub(crate) fn resolve_service_binary(installed_binary: &Path) -> PathBuf {
     #[cfg(all(unix, not(target_os = "android")))]
     {
         if let Ok(home) = devshell_home() {
@@ -245,6 +234,26 @@ fn resolve_service_binary(installed_binary: &Path) -> PathBuf {
 fn is_isolated_home_without_service_dir() -> bool {
     std::env::var_os("PORTABLE_DEVSHELL_HOME").is_some()
         && std::env::var_os("DEVSHELL_WORKER_SERVICE_DIR").is_none()
+}
+
+/// When `PORTABLE_DEVSHELL_HOME` is overridden without `DEVSHELL_WORKER_SERVICE_DIR`,
+/// verify the definition file actually belongs to this home before inspecting or
+/// removing it (so isolated tests never disturb host services, while explicitly
+/// installed custom-HOME services remain visible to `status` and `retire`).
+fn definition_matches_current_home(def_path: &Path) -> bool {
+    let Some(override_home) = std::env::var_os("PORTABLE_DEVSHELL_HOME")
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string_lossy().into_owned())
+    else {
+        return true;
+    };
+    if std::env::var_os("DEVSHELL_WORKER_SERVICE_DIR").is_some() {
+        return true;
+    }
+    let Ok(content) = fs::read_to_string(def_path) else {
+        return false;
+    };
+    content.contains(&override_home) || content.contains(&xml_escape(&override_home))
 }
 
 fn current_manager_name() -> &'static str {
@@ -586,11 +595,9 @@ mod tests {
         ServiceInstallSpec {
             instance: "mac-studio".to_string(),
             binary_path: base.join("bin/devshell worker%1"),
-            pid_file: base.join("instances/mac-studio/state/daemon.pid"),
             service_log_file: base.join("instances/mac-studio/logs/service.log"),
             devshell_home_override: None,
-            daemon_already_running: false,
-            start_if_stopped: true,
+            activate_now: true,
         }
     }
 
@@ -599,10 +606,10 @@ mod tests {
         let dir = crate::testing::temp_dir();
         let spec = sample_spec(dir.path());
         let unit_text = systemd::render_unit_file(&spec);
-        assert!(unit_text.contains("Type=forking"));
+        assert!(unit_text.contains("Type=simple"));
         assert!(unit_text.contains("KillMode=process"));
         assert!(unit_text.contains("Restart=on-failure"));
-        assert!(unit_text.contains("devshell worker%%1\" start --instance mac-studio"));
+        assert!(unit_text.contains("devshell worker%%1\" _service-run --instance mac-studio"));
 
         let runner = MockRunner::new(|prog, args| match (prog, args) {
             ("systemctl", ["--user", "show-environment"]) => ok_out("HOME=/home/alice\n"),
@@ -647,40 +654,49 @@ mod tests {
     }
 
     #[test]
-    fn systemd_enroll_install_does_not_start_when_daemon_already_running() {
+    fn systemd_uninstall_preserves_unit_and_errors_on_real_failure() {
         let dir = crate::testing::temp_dir();
-        let mut spec = sample_spec(dir.path());
-        spec.daemon_already_running = true;
-        spec.start_if_stopped = false;
-        let runner = MockRunner::new(|prog, args| match (prog, args) {
+        let spec = sample_spec(dir.path());
+        let install_runner = MockRunner::new(|prog, args| match (prog, args) {
             ("systemctl", ["--user", "show-environment"]) => ok_out(""),
             ("systemctl", ["--user", "daemon-reload"]) => ok_out(""),
             ("systemctl", ["--user", "enable", _]) => ok_out(""),
-            ("systemctl", ["--user", "is-active", _]) => err_out("inactive"),
+            ("systemctl", ["--user", "start", _]) => ok_out(""),
             ("loginctl", ["show-user", "alice", "--property=Linger"]) => ok_out("Linger=yes\n"),
             _ => ok_out(""),
         });
-        let status = systemd::install(&runner, dir.path(), &spec, Some("alice")).unwrap();
+        let status = systemd::install(&install_runner, dir.path(), &spec, Some("alice")).unwrap();
         assert!(status.installed);
-        assert!(status.enabled);
-        assert_eq!(status.linger, Some(true));
-        assert!(status.warning.is_none());
+        assert!(status.active);
         assert!(
-            !runner
+            install_runner
                 .recorded()
                 .iter()
                 .any(|(_, args)| args.iter().any(|a| a == "start"))
         );
+
+        let failing_runner = MockRunner::new(|prog, args| match (prog, args) {
+            ("systemctl", ["--user", "show-environment"]) => ok_out(""),
+            ("systemctl", ["--user", "disable", "--now", _]) => err_out("Access denied"),
+            _ => ok_out(""),
+        });
+        let err = systemd::uninstall(&failing_runner, dir.path(), "mac-studio").unwrap_err();
+        assert!(err.contains("Access denied"));
+        assert!(systemd::unit_path(dir.path(), "mac-studio").exists());
     }
 
     #[test]
-    fn launchd_plist_renders_abandon_process_group_and_xml_escapes() {
+    fn launchd_plist_renders_supervisor_home_and_reports_uninstall_error() {
         let dir = crate::testing::temp_dir();
         let mut spec = sample_spec(dir.path());
         spec.binary_path = PathBuf::from("/Users/a&b/bin/devshell-worker");
+        spec.devshell_home_override = Some(PathBuf::from("/Users/a&b/custom-home"));
         let plist = launchd::render_plist(&spec);
         assert!(plist.contains("<string>dev.portable-devshell.worker.mac-studio</string>"));
         assert!(plist.contains("<string>/Users/a&amp;b/bin/devshell-worker</string>"));
+        assert!(plist.contains("<string>_service-run</string>"));
+        assert!(plist.contains("<string>--home</string>"));
+        assert!(plist.contains("<string>/Users/a&amp;b/custom-home</string>"));
         assert!(plist.contains("<key>AbandonProcessGroup</key>"));
         assert!(plist.contains("<key>RunAtLoad</key>"));
 
@@ -690,37 +706,52 @@ mod tests {
         assert!(status.active);
         assert!(launchd::plist_path(dir.path(), "mac-studio").exists());
 
+        let failing = MockRunner::new(|_, _| err_out("Operation not permitted"));
+        let err = launchd::uninstall(&failing, dir.path(), "mac-studio", 501).unwrap_err();
+        assert!(err.contains("Operation not permitted"));
+        assert!(launchd::plist_path(dir.path(), "mac-studio").exists());
+
         let removed = launchd::uninstall(&runner, dir.path(), "mac-studio", 501).unwrap();
         assert!(!removed.installed);
         assert!(!launchd::plist_path(dir.path(), "mac-studio").exists());
     }
 
     #[test]
-    fn windows_task_renders_valid_xml_and_manages_lifecycle() {
+    fn windows_task_preserves_custom_home_and_reports_uninstall_error() {
         let dir = crate::testing::temp_dir();
         let mut spec = sample_spec(dir.path());
         spec.binary_path = PathBuf::from(r"C:\Users\Alice & Bob\devshell-worker.exe");
+        spec.devshell_home_override = Some(PathBuf::from(r"D:\Portable DevShell\Home"));
         let xml = windows_task::render_task_xml(&spec);
         assert!(xml.contains("<LogonTrigger>"));
         assert!(xml.contains("<Hidden>true</Hidden>"));
         assert!(xml.contains("Alice &amp; Bob"));
-        assert!(xml.contains("<Arguments>start --instance mac-studio</Arguments>"));
+        assert!(xml.contains(
+            "<Arguments>_service-run --instance mac-studio --home &quot;D:\\Portable DevShell\\Home&quot;</Arguments>"
+        ));
 
         let runner = MockRunner::new(|prog, args| match (prog, args) {
             ("schtasks", ["/Create", ..]) => ok_out("SUCCESS"),
             ("schtasks", ["/Run", ..]) => ok_out("SUCCESS"),
-            ("schtasks", ["/Query", ..]) => ok_out("TaskName: \\PortableDevshell\\Worker-mac-studio\nStatus: Ready\n"),
+            ("schtasks", ["/Query", ..]) => ok_out("TaskName: \\PortableDevshell\\Worker-mac-studio\nStatus: Running\n"),
             ("schtasks", ["/Delete", ..]) => ok_out("SUCCESS"),
             _ => ok_out(""),
         });
         let status = windows_task::install(&runner, dir.path(), &spec).unwrap();
         assert!(status.installed);
         assert!(status.enabled);
+        assert!(status.active);
         assert!(windows_task::xml_path(dir.path()).exists());
 
         let queried = windows_task::status(&runner, dir.path(), "mac-studio");
         assert!(queried.installed);
         assert!(queried.enabled);
+        assert!(queried.active);
+
+        let failing = MockRunner::new(|_, _| err_out("ERROR: Access is denied."));
+        let err = windows_task::uninstall(&failing, dir.path(), "mac-studio").unwrap_err();
+        assert!(err.contains("Access is denied"));
+        assert!(windows_task::xml_path(dir.path()).exists());
 
         let removed = windows_task::uninstall(&runner, dir.path(), "mac-studio").unwrap();
         assert!(!removed.installed);

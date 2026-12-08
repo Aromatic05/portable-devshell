@@ -20,7 +20,15 @@ pub fn xml_path(state_dir: &Path) -> PathBuf {
 
 pub fn render_task_xml(spec: &ServiceInstallSpec) -> String {
     let binary = xml_escape(&spec.binary_path.display().to_string());
-    let args = xml_escape(&format!("start --instance {}", spec.instance));
+    let raw_args = match &spec.devshell_home_override {
+        Some(home) => format!(
+            "_service-run --instance {} --home {}",
+            spec.instance,
+            windows_quote_arg(&home.display().to_string())
+        ),
+        None => format!("_service-run --instance {}", spec.instance),
+    };
+    let args = xml_escape(&raw_args);
     let description = xml_escape(&format!("Portable Devshell Worker ({})", spec.instance));
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -90,8 +98,7 @@ pub fn install(
     }
 
     let mut active = false;
-    if spec.start_if_stopped
-        && !spec.daemon_already_running
+    if spec.activate_now
         && let Ok(run_out) = runner.run("schtasks", &["/Run", "/TN", &name])
     {
         active = run_out.success;
@@ -119,7 +126,13 @@ pub fn uninstall(
     let name = task_name(instance);
     let path = xml_path(state_dir);
 
-    let _ = runner.run("schtasks", &["/Delete", "/TN", &name, "/F"]);
+    let delete = runner.run("schtasks", &["/Delete", "/TN", &name, "/F"])?;
+    if !delete.success && !is_task_not_found_error(&delete.stderr_or_stdout()) {
+        return Err(format!(
+            "schtasks /Delete failed for {name}: {}",
+            delete.stderr_or_stdout()
+        ));
+    }
     match fs::remove_file(&path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -166,5 +179,22 @@ pub fn status(runner: &dyn CommandRunner, state_dir: &Path, instance: &str) -> S
         linger: None,
         warning: None,
         next_step: None,
+    }
+}
+
+fn is_task_not_found_error(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("cannot find the file")
+        || lower.contains("cannot find the path")
+        || lower.contains("does not exist")
+        || lower.contains("not found")
+}
+
+fn windows_quote_arg(raw: &str) -> String {
+    if raw.is_empty() || raw.chars().any(|c| c.is_whitespace() || c == '"') {
+        let escaped = raw.replace('"', "\\\"");
+        format!("\"{escaped}\"")
+    } else {
+        raw.to_string()
     }
 }

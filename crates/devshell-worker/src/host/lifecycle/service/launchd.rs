@@ -27,6 +27,13 @@ pub fn render_plist(spec: &ServiceInstallSpec) -> String {
     let binary = xml_escape(&spec.binary_path.display().to_string());
     let instance = xml_escape(&spec.instance);
     let log_path = xml_escape(&spec.service_log_file.display().to_string());
+    let home_args = match &spec.devshell_home_override {
+        Some(home) => {
+            let escaped = xml_escape(&home.display().to_string());
+            format!("    <string>--home</string>\n    <string>{escaped}</string>\n")
+        }
+        None => String::new(),
+    };
     let env_section = match &spec.devshell_home_override {
         Some(home) => {
             let escaped = xml_escape(&home.display().to_string());
@@ -50,9 +57,10 @@ pub fn render_plist(spec: &ServiceInstallSpec) -> String {
   <key>ProgramArguments</key>\n\
   <array>\n\
     <string>{binary}</string>\n\
-    <string>start</string>\n\
+    <string>_service-run</string>\n\
     <string>--instance</string>\n\
     <string>{instance}</string>\n\
+{home_args}\
   </array>\n\
   <key>RunAtLoad</key>\n\
   <true/>\n\
@@ -90,7 +98,7 @@ pub fn install(
 
     let mut active = false;
     let mut warning = None;
-    if spec.start_if_stopped && !spec.daemon_already_running {
+    if spec.activate_now {
         let _ = runner.run("launchctl", &["bootout", &domain, &plist_str]);
         let boot = runner.run("launchctl", &["bootstrap", &domain, &plist_str]);
         match boot {
@@ -148,9 +156,21 @@ pub fn uninstall(
     let path = plist_path(agents_dir, instance);
     let plist_str = path.display().to_string();
     let domain = format!("gui/{uid}");
+    let existed = path.exists();
 
-    let _ = runner.run("launchctl", &["bootout", &domain, &plist_str]);
-    let _ = runner.run("launchctl", &["unload", "-w", &plist_str]);
+    let bootout = runner.run("launchctl", &["bootout", &domain, &plist_str])?;
+    if !bootout.success && !is_launchd_not_loaded_error(&bootout.stderr_or_stdout()) {
+        let unload = runner.run("launchctl", &["unload", "-w", &plist_str])?;
+        if !unload.success
+            && !is_launchd_not_loaded_error(&unload.stderr_or_stdout())
+            && existed
+        {
+            return Err(format!(
+                "launchctl failed to unload {label}: {}",
+                unload.stderr_or_stdout()
+            ));
+        }
+    }
 
     match fs::remove_file(&path) {
         Ok(()) => {}
@@ -203,4 +223,14 @@ pub fn status(
         warning: None,
         next_step: None,
     }
+}
+
+fn is_launchd_not_loaded_error(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("could not find specified service")
+        || lower.contains("no such process")
+        || lower.contains("not found")
+        || lower.contains("no such file")
+        || lower.contains("could not find service")
+        || lower.contains("input/output error")
 }
