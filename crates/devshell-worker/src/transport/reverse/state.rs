@@ -1,4 +1,6 @@
 use std::fs;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -6,6 +8,9 @@ use url::Url;
 
 use crate::instance::storage::InstancePaths;
 use crate::instance::storage::ensure_file_mode;
+
+static STATE_LOCK: Mutex<()> = Mutex::new(());
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -96,12 +101,13 @@ pub fn read(paths: &InstancePaths) -> Option<ReverseConnectionState> {
     serde_json::from_str(&value).ok()
 }
 
-fn persist(paths: &InstancePaths, value: &ReverseConnectionState) -> Result<(), String> {
+fn persist_locked(paths: &InstancePaths, value: &ReverseConnectionState) -> Result<(), String> {
     let data = serde_json::to_vec(value).map_err(|error| error.to_string())?;
     let file = path(paths);
-    // Only one connector writes this state per daemon. A temporary file keeps
-    // observers from reading partially-written status snapshots.
-    let temporary = file.with_extension("tmp");
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temporary = paths
+        .state_dir
+        .join(format!("reverse-connection.{}.{seq}.tmp", std::process::id()));
     fs::write(&temporary, data)
         .map_err(|error| format!("failed to write {}: {error}", temporary.display()))?;
     ensure_file_mode(&temporary, 0o600)?;
@@ -143,7 +149,43 @@ pub(super) fn write_connection_details(
     rtt_ms: Option<u64>,
     error: Option<&str>,
 ) -> Result<(), String> {
+    write_connection_snapshot(
+        paths,
+        generation,
+        state,
+        transport,
+        link_mode,
+        endpoint_scope,
+        endpoint,
+        rtt_ms,
+        error,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_connection_snapshot(
+    paths: &InstancePaths,
+    generation: u64,
+    state: &str,
+    transport: Option<&str>,
+    link_mode: Option<&str>,
+    endpoint_scope: Option<&str>,
+    endpoint: Option<&str>,
+    rtt_ms: Option<u64>,
+    error: Option<&str>,
+    last_probe: Option<DirectProbeSummary>,
+) -> Result<(), String> {
+    let _guard = STATE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let existing = read(paths);
+    // Never carry stale probe diagnostics across a new connection generation.
+    let preserved_probe = last_probe.or_else(|| {
+        existing
+            .filter(|current| current.generation == generation)
+            .and_then(|current| current.last_probe)
+    });
     let updated_at_ms = now_ms();
     let value = ReverseConnectionState {
         state: state.to_string(),
@@ -155,32 +197,51 @@ pub(super) fn write_connection_details(
         endpoint: endpoint.map(ToString::to_string),
         rtt_ms,
         last_error: error.map(ToString::to_string),
-        last_probe: existing.and_then(|current| current.last_probe),
+        last_probe: preserved_probe,
         updated_at_ms,
     };
-    persist(paths, &value)
+    persist_locked(paths, &value)
 }
 
-pub(super) fn update_probe_summary(
+pub(super) fn update_probe_summary_for_generation(
     paths: &InstancePaths,
+    generation: u64,
     summary: DirectProbeSummary,
 ) -> Result<(), String> {
-    let mut current = read(paths).unwrap_or_else(|| ReverseConnectionState {
-        state: "connecting".to_string(),
-        generation: generation(paths),
-        pid: std::process::id(),
-        transport: None,
-        link_mode: None,
-        endpoint_scope: None,
-        endpoint: None,
-        rtt_ms: None,
-        last_error: None,
-        last_probe: None,
-        updated_at_ms: now_ms(),
-    });
+    let _guard = STATE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(mut current) = read(paths) else {
+        return Ok(());
+    };
+    if current.generation != generation {
+        return Ok(());
+    }
     current.last_probe = Some(summary);
     current.updated_at_ms = now_ms();
-    persist(paths, &current)
+    persist_locked(paths, &current)
+}
+
+pub(super) fn update_rtt_for_generation(
+    paths: &InstancePaths,
+    generation: u64,
+    rtt_ms: u64,
+) -> Result<(), String> {
+    let _guard = STATE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(mut current) = read(paths) else {
+        return Ok(());
+    };
+    if current.generation != generation || current.state != "connected" {
+        return Ok(());
+    }
+    if current.rtt_ms == Some(rtt_ms) {
+        return Ok(());
+    }
+    current.rtt_ms = Some(rtt_ms);
+    current.updated_at_ms = now_ms();
+    persist_locked(paths, &current)
 }
 
 pub fn generation(paths: &InstancePaths) -> u64 {

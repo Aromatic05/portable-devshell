@@ -89,11 +89,11 @@ impl ReverseConnector {
         let mut pending_direct: Option<PromotedDirectWss> = None;
 
         while !self.bridge.is_stopping() {
-            if let Some(promoted) = pending_direct.take() {
+            if let Some(mut promoted) = pending_direct.take() {
                 let direct_started = promoted.connected_at;
                 let direct_url = promoted.url.clone();
                 let direct_endpoint = state::sanitize_endpoint(&promoted.url);
-                let _ = state::write_connection_details(
+                let _ = state::write_connection_snapshot(
                     &self.paths,
                     promoted.generation,
                     "connected",
@@ -103,7 +103,15 @@ impl ReverseConnector {
                     Some(&direct_endpoint),
                     Some(promoted.rtt.as_millis().min(u64::MAX as u128) as u64),
                     None,
+                    Some(promoted.probe_summary.clone()),
                 );
+                if promoted.accepts_diag
+                    && let Ok(payload) = serde_json::to_string(&promoted.probe_summary)
+                {
+                    let _ = promoted
+                        .socket
+                        .send(tungstenite::Message::Text(format!("DSR2:diag:{payload}").into()));
+                }
                 let _ = append_log(
                     &self.paths,
                     &format!(

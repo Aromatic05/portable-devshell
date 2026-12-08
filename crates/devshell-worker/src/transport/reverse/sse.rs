@@ -80,7 +80,7 @@ impl ReverseConnector {
             if line.is_empty() {
                 if event_name == "ready" {
                     let endpoint = super::state::sanitize_endpoint(&self.config.controller_url);
-                    super::state::write_connection_details(
+                    if let Err(error) = super::state::write_connection_details(
                         &self.paths,
                         generation,
                         "connected",
@@ -90,7 +90,12 @@ impl ReverseConnector {
                         Some(&endpoint),
                         None,
                         None,
-                    )?;
+                    ) {
+                        let _ = append_log(
+                            &self.paths,
+                            &format!("reverse SSE ready state persistence skipped: {error}"),
+                        );
+                    }
                 }
                 if event_name == "state" && self.accept_control_state(generation, "sse", &data)? {
                     return Ok(None);

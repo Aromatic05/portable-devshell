@@ -19,6 +19,7 @@ use super::bridge::ReverseBridge;
 use super::direct::{
     DirectEndpointsAnnouncement, DirectUpgradePolicy, build_pinned_tls_config, probe_candidates,
 };
+use super::state::DirectProbeSummary;
 use super::{ReverseConnector, proxy, reverse_endpoint};
 
 const WSS_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -63,9 +64,11 @@ pub(super) enum WssTarget<'a> {
 }
 
 pub(super) struct PromotedDirectWss {
+    pub(super) accepts_diag: bool,
     pub(super) bridge: Arc<ReverseBridge>,
     pub(super) connected_at: Instant,
     pub(super) generation: u64,
+    pub(super) probe_summary: DirectProbeSummary,
     pub(super) protocol: WssProtocol,
     pub(super) rtt: Duration,
     pub(super) scope: String,
@@ -296,6 +299,9 @@ impl ReverseConnector {
         let mut heartbeat = WssHeartbeat::new(session_started);
         let mut cached_announcement: Option<(DirectEndpointsAnnouncement, Instant)> = None;
         let mut deferred_for_cooldown = false;
+        let mut accepts_diag = false;
+        let mut active_probe_cancel: Option<Arc<AtomicBool>> = None;
+        let (diag_tx, diag_rx) = mpsc::channel::<DirectProbeSummary>();
         let rtt_reeval_needed = Arc::new(AtomicBool::new(false));
         while !bridge.is_stopping() {
             // Zero-delay Make-Before-Break handoff: as soon as the background
@@ -304,8 +310,32 @@ impl ReverseConnector {
             if let Some(ref up) = upgrade
                 && let Ok(promoted) = up.rx.try_recv()
             {
+                if let Some(cancel) = active_probe_cancel.take() {
+                    cancel.store(true, Ordering::SeqCst);
+                }
                 let _ = socket.close(None);
                 return Ok(Some(promoted));
+            }
+            while let Ok(summary) = diag_rx.try_recv() {
+                if let Err(error) =
+                    super::state::update_probe_summary_for_generation(&self.paths, generation, summary.clone())
+                {
+                    let _ = append_log(
+                        &self.paths,
+                        &format!("reverse probe state persistence skipped: {error}"),
+                    );
+                }
+                if accepts_diag
+                    && protocol.supports_control()
+                    && remote_frame_received
+                    && let Ok(payload) = serde_json::to_string(&summary)
+                {
+                    let _ = self.send_wss_with_bridge(
+                        &bridge,
+                        &mut socket,
+                        Message::Text(format!("DSR2:diag:{payload}").into()),
+                    );
+                }
             }
             if !remote_frame_received && Instant::now() >= ready_deadline {
                 return Err("reverse Ready timed out".to_string());
@@ -329,6 +359,8 @@ impl ReverseConnector {
                         && rtt_reeval_needed.swap(false, Ordering::SeqCst);
                     if retry_cooldown || retry_rtt {
                         deferred_for_cooldown = false;
+                        let probe_cancel = Arc::new(AtomicBool::new(false));
+                        active_probe_cancel = Some(Arc::clone(&probe_cancel));
                         if matches!(
                             self.spawn_direct_upgrade(
                                 announcement.clone(),
@@ -340,6 +372,8 @@ impl ReverseConnector {
                                 Arc::clone(&up.in_flight),
                                 Some(Arc::clone(&rtt_reeval_needed)),
                                 retry_rtt,
+                                Some(diag_tx.clone()),
+                                probe_cancel,
                             ),
                             UpgradeStart::InCooldown
                         ) {
@@ -387,7 +421,7 @@ impl ReverseConnector {
                         let rtt_ms = heartbeat
                             .last_rtt()
                             .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64);
-                        super::state::write_connection_details(
+                        if let Err(error) = super::state::write_connection_details(
                             &self.paths,
                             generation,
                             "connected",
@@ -397,7 +431,12 @@ impl ReverseConnector {
                             Some(&endpoint),
                             rtt_ms,
                             None,
-                        )?;
+                        ) {
+                            let _ = append_log(
+                                &self.paths,
+                                &format!("reverse ready state persistence skipped: {error}"),
+                            );
+                        }
                     } else if let Some(data) = text.as_str().strip_prefix("DSR2:state:") {
                         if !protocol.supports_state() {
                             return Err("controller sent state without reverse WSS v3".to_string());
@@ -413,26 +452,86 @@ impl ReverseConnector {
                         if !protocol.supports_control() {
                             return Err("controller sent ctrl without reverse WSS v4".to_string());
                         }
-                        if !is_direct
-                            && let Some(ref up) = upgrade
-                            && let Some(announcement) = parse_endpoints_control(data)
-                        {
-                            cached_announcement = Some((announcement.clone(), Instant::now()));
-                            rtt_reeval_needed.store(false, Ordering::SeqCst);
-                            deferred_for_cooldown = matches!(
-                                self.spawn_direct_upgrade(
-                                    announcement,
-                                    heartbeat.last_rtt(),
-                                    false,
-                                    session_started,
-                                    Arc::clone(&bridge),
-                                    up.tx.clone(),
-                                    Arc::clone(&up.in_flight),
-                                    Some(Arc::clone(&rtt_reeval_needed)),
-                                    false,
-                                ),
-                                UpgradeStart::InCooldown
-                            );
+                        if let Some(announcement) = parse_endpoints_control(data) {
+                            accepts_diag = announcement.accepts_diag;
+                            let new_urls: Vec<String> = announcement
+                                .candidates
+                                .iter()
+                                .map(|candidate| candidate.url.clone())
+                                .collect();
+                            let previous_urls: Option<Vec<String>> =
+                                cached_announcement.as_ref().map(|(prev, _)| {
+                                    prev.candidates
+                                        .iter()
+                                        .map(|candidate| candidate.url.clone())
+                                        .collect()
+                                });
+                            let candidates_changed = previous_urls.as_ref() != Some(&new_urls);
+
+                            if is_direct {
+                                cached_announcement = if announcement.candidates.is_empty() {
+                                    None
+                                } else {
+                                    Some((announcement, Instant::now()))
+                                };
+                                if candidates_changed {
+                                    let _ = append_log(
+                                        &self.paths,
+                                        &format!(
+                                            "reverse direct session received updated candidate set (count={})",
+                                            new_urls.len()
+                                        ),
+                                    );
+                                }
+                            } else if let Some(ref up) = upgrade {
+                                if announcement.candidates.is_empty() {
+                                    if let Some(cancel) = active_probe_cancel.take() {
+                                        cancel.store(true, Ordering::SeqCst);
+                                    }
+                                    cached_announcement = None;
+                                    deferred_for_cooldown = false;
+                                    let _ = diag_tx.send(DirectProbeSummary {
+                                        outcome: "skipped".to_string(),
+                                        reason: Some("direct candidates cleared by Control".to_string()),
+                                        relay_rtt_ms: heartbeat
+                                            .last_rtt()
+                                            .map(|d| d.as_millis().min(u64::MAX as u128) as u64),
+                                        winner_endpoint: None,
+                                        winner_rtt_ms: None,
+                                        candidates: Vec::new(),
+                                        updated_at_ms: super::state::now_ms(),
+                                    });
+                                } else {
+                                    if candidates_changed {
+                                        if let Some(cancel) = active_probe_cancel.take() {
+                                            cancel.store(true, Ordering::SeqCst);
+                                        }
+                                        if let Ok(mut policy) = self.direct_policy.lock() {
+                                            policy.clear_blacklist_for(&new_urls);
+                                        }
+                                    }
+                                    cached_announcement = Some((announcement.clone(), Instant::now()));
+                                    rtt_reeval_needed.store(false, Ordering::SeqCst);
+                                    let probe_cancel = Arc::new(AtomicBool::new(false));
+                                    active_probe_cancel = Some(Arc::clone(&probe_cancel));
+                                    deferred_for_cooldown = matches!(
+                                        self.spawn_direct_upgrade(
+                                            announcement,
+                                            heartbeat.last_rtt(),
+                                            false,
+                                            session_started,
+                                            Arc::clone(&bridge),
+                                            up.tx.clone(),
+                                            Arc::clone(&up.in_flight),
+                                            Some(Arc::clone(&rtt_reeval_needed)),
+                                            candidates_changed,
+                                            Some(diag_tx.clone()),
+                                            probe_cancel,
+                                        ),
+                                        UpgradeStart::InCooldown
+                                    );
+                                }
+                            }
                         }
                     } else {
                         self.accept_wss_ack_with_bridge(&bridge, text.as_str(), sent_through)?;
@@ -443,6 +542,16 @@ impl ReverseConnector {
                 }
                 Ok(Message::Pong(payload)) => {
                     heartbeat.pong(&payload, Instant::now());
+                    if remote_frame_received
+                        && let Some(rtt) = heartbeat.last_rtt()
+                    {
+                        let rtt_ms = rtt.as_millis().min(u64::MAX as u128) as u64;
+                        let _ = super::state::update_rtt_for_generation(
+                            &self.paths,
+                            generation,
+                            rtt_ms,
+                        );
+                    }
                 }
                 Ok(Message::Frame(_)) => {}
                 Err(WebSocketError::Io(error))
@@ -480,6 +589,8 @@ impl ReverseConnector {
             upgrade_in_flight,
             None,
             false,
+            None,
+            Arc::new(AtomicBool::new(false)),
         );
     }
 
@@ -495,18 +606,25 @@ impl ReverseConnector {
         upgrade_in_flight: Arc<AtomicBool>,
         rtt_reeval_needed: Option<Arc<AtomicBool>>,
         bypass_cooldown: bool,
+        diag_tx: Option<mpsc::Sender<DirectProbeSummary>>,
+        probe_cancel: Arc<AtomicBool>,
     ) -> UpgradeStart {
         let now = Instant::now();
         let relay_rtt_ms =
             relay_rtt.map(|duration| duration.as_millis().min(u64::MAX as u128) as u64);
+        let emit_diag = |tx: &Option<mpsc::Sender<DirectProbeSummary>>, summary: DirectProbeSummary| {
+            if let Some(sender) = tx {
+                let _ = sender.send(summary);
+            }
+        };
         {
             let Ok(mut policy) = self.direct_policy.lock() else {
                 return UpgradeStart::Skipped;
             };
             if !bypass_cooldown && policy.in_cooldown(now) {
-                let _ = super::state::update_probe_summary(
-                    &self.paths,
-                    super::state::DirectProbeSummary {
+                emit_diag(
+                    &diag_tx,
+                    DirectProbeSummary {
                         outcome: "skipped".to_string(),
                         reason: Some("direct probe in cooldown".to_string()),
                         relay_rtt_ms,
@@ -522,9 +640,9 @@ impl ReverseConnector {
                 .candidates
                 .retain(|candidate| !policy.is_blacklisted(&candidate.url, now));
             if announcement.candidates.is_empty() {
-                let _ = super::state::update_probe_summary(
-                    &self.paths,
-                    super::state::DirectProbeSummary {
+                emit_diag(
+                    &diag_tx,
+                    DirectProbeSummary {
                         outcome: "skipped".to_string(),
                         reason: Some("no non-blacklisted direct candidates".to_string()),
                         relay_rtt_ms,
@@ -536,19 +654,24 @@ impl ReverseConnector {
                 );
                 return UpgradeStart::Skipped;
             }
-            if upgrade_in_flight.swap(true, Ordering::SeqCst) {
+            if !bypass_cooldown && upgrade_in_flight.swap(true, Ordering::SeqCst) {
                 return UpgradeStart::Skipped;
             }
+            upgrade_in_flight.store(true, Ordering::SeqCst);
             policy.mark_attempt(now);
         }
 
         let connector = self.clone();
+        let accepts_diag = announcement.accepts_diag;
         thread::spawn(move || {
             let _reset = ResetAtomicBoolOnDrop(Arc::clone(&upgrade_in_flight));
             let stop_bridge = Arc::clone(&connector.bridge);
             let stopping: Arc<dyn Fn() -> bool + Send + Sync> =
                 Arc::new(move || stop_bridge.is_stopping());
-            let report = probe_candidates(&announcement, stopping);
+            let report = probe_candidates(&announcement, stopping, Arc::clone(&probe_cancel));
+            if probe_cancel.load(Ordering::SeqCst) {
+                return;
+            }
             let Some(winner) = report.winner else {
                 let reason = report.setup_error.unwrap_or_else(|| {
                     format!(
@@ -574,9 +697,8 @@ impl ReverseConnector {
                     &connector.paths,
                     &format!("reverse direct probe no winner: {reason}; {detail}"),
                 );
-                let _ = super::state::update_probe_summary(
-                    &connector.paths,
-                    super::state::DirectProbeSummary {
+                if let Some(ref sender) = diag_tx {
+                    let _ = sender.send(DirectProbeSummary {
                         outcome: "no_winner".to_string(),
                         reason: Some(reason),
                         relay_rtt_ms,
@@ -584,8 +706,8 @@ impl ReverseConnector {
                         winner_rtt_ms: None,
                         candidates: report.results,
                         updated_at_ms: super::state::now_ms(),
-                    },
-                );
+                    });
+                }
                 return;
             };
             let winner_endpoint = super::state::sanitize_endpoint(&winner.candidate.url);
@@ -603,9 +725,8 @@ impl ReverseConnector {
                     &connector.paths,
                     &format!("reverse direct upgrade skipped url={winner_endpoint}: {reason}"),
                 );
-                let _ = super::state::update_probe_summary(
-                    &connector.paths,
-                    super::state::DirectProbeSummary {
+                if let Some(ref sender) = diag_tx {
+                    let _ = sender.send(DirectProbeSummary {
                         outcome: "policy_rejected".to_string(),
                         reason: Some(reason),
                         relay_rtt_ms,
@@ -613,8 +734,8 @@ impl ReverseConnector {
                         winner_rtt_ms: Some(winner_rtt_ms),
                         candidates: report.results,
                         updated_at_ms: super::state::now_ms(),
-                    },
-                );
+                    });
+                }
                 if relay_rtt.is_none()
                     && !is_sse
                     && let Some(flag) = rtt_reeval_needed
@@ -623,7 +744,7 @@ impl ReverseConnector {
                 }
                 return;
             }
-            if connector.bridge.is_stopping() {
+            if connector.bridge.is_stopping() || probe_cancel.load(Ordering::SeqCst) {
                 return;
             }
             // Runtime re-probes wait for a brief quiet window so active
@@ -631,16 +752,18 @@ impl ReverseConnector {
             if session_started.elapsed() > INITIAL_IMMEDIATE_UPGRADE_WINDOW {
                 let wait_deadline = Instant::now() + IDLE_WAIT_MAX;
                 while !relay_bridge.quiet_for(IDLE_QUIET_WINDOW) {
-                    if connector.bridge.is_stopping() || Instant::now() >= wait_deadline {
-                        if !connector.bridge.is_stopping() {
+                    if connector.bridge.is_stopping()
+                        || probe_cancel.load(Ordering::SeqCst)
+                        || Instant::now() >= wait_deadline
+                    {
+                        if !connector.bridge.is_stopping() && !probe_cancel.load(Ordering::SeqCst) {
                             let reason = "relay traffic did not reach quiet window before upgrade timeout".to_string();
                             let _ = append_log(
                                 &connector.paths,
                                 &format!("reverse direct upgrade deferred url={winner_endpoint}: {reason}"),
                             );
-                            let _ = super::state::update_probe_summary(
-                                &connector.paths,
-                                super::state::DirectProbeSummary {
+                            if let Some(ref sender) = diag_tx {
+                                let _ = sender.send(DirectProbeSummary {
                                     outcome: "idle_timeout".to_string(),
                                     reason: Some(reason),
                                     relay_rtt_ms,
@@ -648,8 +771,8 @@ impl ReverseConnector {
                                     winner_rtt_ms: Some(winner_rtt_ms),
                                     candidates: report.results,
                                     updated_at_ms: super::state::now_ms(),
-                                },
-                            );
+                                });
+                            }
                         }
                         return;
                     }
@@ -679,9 +802,8 @@ impl ReverseConnector {
                             winner.candidate.url
                         ),
                     );
-                    let _ = super::state::update_probe_summary(
-                        &connector.paths,
-                        super::state::DirectProbeSummary {
+                    if let Some(ref sender) = diag_tx {
+                        let _ = sender.send(DirectProbeSummary {
                             outcome: "connect_failed".to_string(),
                             reason: Some(error),
                             relay_rtt_ms,
@@ -689,8 +811,8 @@ impl ReverseConnector {
                             winner_rtt_ms: Some(winner_rtt_ms),
                             candidates: report.results,
                             updated_at_ms: super::state::now_ms(),
-                        },
-                    );
+                        });
+                    }
                     candidate_bridge.close();
                     return;
                 }
@@ -730,22 +852,21 @@ impl ReverseConnector {
                             // Hand off immediately before disk I/O so the main loop
                             // receives PromotedDirectWss without racing Control's close
                             // of the superseded Relay connection.
-                            let _ = super::state::update_probe_summary(
-                                &connector.paths,
-                                super::state::DirectProbeSummary {
-                                    outcome: "upgraded".to_string(),
-                                    reason: None,
-                                    relay_rtt_ms,
-                                    winner_endpoint: Some(winner_endpoint),
-                                    winner_rtt_ms: Some(winner_rtt_ms),
-                                    candidates: report.results,
-                                    updated_at_ms: super::state::now_ms(),
-                                },
-                            );
+                            let probe_summary = DirectProbeSummary {
+                                outcome: "upgraded".to_string(),
+                                reason: None,
+                                relay_rtt_ms,
+                                winner_endpoint: Some(winner_endpoint),
+                                winner_rtt_ms: Some(winner_rtt_ms),
+                                candidates: report.results,
+                                updated_at_ms: super::state::now_ms(),
+                            };
                             let _ = upgrade_tx.send(PromotedDirectWss {
+                                accepts_diag,
                                 bridge: candidate_bridge,
                                 connected_at: Instant::now(),
                                 generation: candidate_gen,
+                                probe_summary,
                                 protocol,
                                 rtt: winner.rtt,
                                 scope: winner.candidate.scope,
@@ -786,15 +907,14 @@ impl ReverseConnector {
                     }
                 }
             }
-            if !candidate_bridge.is_stopping() {
+            if !candidate_bridge.is_stopping() && !probe_cancel.load(Ordering::SeqCst) {
                 let reason = "direct candidate timed out waiting for DSR2:ready".to_string();
                 let _ = append_log(
                     &connector.paths,
                     &format!("reverse direct upgrade ready timeout url={winner_endpoint}"),
                 );
-                let _ = super::state::update_probe_summary(
-                    &connector.paths,
-                    super::state::DirectProbeSummary {
+                if let Some(ref sender) = diag_tx {
+                    let _ = sender.send(DirectProbeSummary {
                         outcome: "ready_timeout".to_string(),
                         reason: Some(reason),
                         relay_rtt_ms,
@@ -802,8 +922,8 @@ impl ReverseConnector {
                         winner_rtt_ms: Some(winner_rtt_ms),
                         candidates: report.results,
                         updated_at_ms: super::state::now_ms(),
-                    },
-                );
+                    });
+                }
             }
             candidate_bridge.close();
             let _ = socket.close(None);

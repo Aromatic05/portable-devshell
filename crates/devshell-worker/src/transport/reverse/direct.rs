@@ -44,6 +44,8 @@ pub(super) struct DirectCandidate {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DirectEndpointsAnnouncement {
+    #[serde(default)]
+    pub(super) accepts_diag: bool,
     pub(super) candidates: Vec<DirectCandidate>,
     pub(super) probe_token: String,
     pub(super) spki_sha256: String,
@@ -93,6 +95,12 @@ impl DirectUpgradePolicy {
         self.blacklist
             .get(url)
             .is_some_and(|(until, _)| now < *until)
+    }
+
+    pub(super) fn clear_blacklist_for(&mut self, urls: &[String]) {
+        for url in urls {
+            self.blacklist.remove(url);
+        }
     }
 
     pub(super) fn record_direct_disconnect(&mut self, url: &str, lifetime: Duration, now: Instant) {
@@ -229,6 +237,7 @@ pub(super) fn build_pinned_tls_config(
 pub(super) fn probe_candidates(
     announcement: &DirectEndpointsAnnouncement,
     stopping: Arc<dyn Fn() -> bool + Send + Sync>,
+    external_cancel: Arc<AtomicBool>,
 ) -> ProbeReport {
     let tls_config = match build_pinned_tls_config(&announcement.spki_sha256) {
         Ok(config) => config,
@@ -257,39 +266,47 @@ pub(super) fn probe_candidates(
         };
     }
 
-    let (tx, rx) = mpsc::channel::<(DirectCandidate, Result<Duration, ProbeFailure>)>();
+    let (tx, rx) = mpsc::channel::<(usize, DirectCandidate, Result<Duration, ProbeFailure>)>();
     let mut tx_opt = Some(tx);
     let mut active = 0usize;
-    let mut pending = candidates.into_iter();
+    let mut pending = candidates.into_iter().enumerate();
     let cancel = Arc::new(AtomicBool::new(false));
     let mut best: Option<(DirectCandidate, Duration)> = None;
     let mut first_success_at: Option<Instant> = None;
     let mut results = Vec::new();
+    let mut in_flight: HashMap<usize, DirectCandidate> = HashMap::new();
 
-    let spawn_one = |candidate: DirectCandidate,
+    let spawn_one = |index: usize,
+                     candidate: DirectCandidate,
                      tls_config: Arc<ClientConfig>,
                      probe_token: String,
                      stopping: Arc<dyn Fn() -> bool + Send + Sync>,
                      cancel: Arc<AtomicBool>,
-                     tx: mpsc::Sender<(DirectCandidate, Result<Duration, ProbeFailure>)>| {
+                     external_cancel: Arc<AtomicBool>,
+                     tx: mpsc::Sender<(usize, DirectCandidate, Result<Duration, ProbeFailure>)>| {
         thread::spawn(move || {
+            let combined_stopping: Arc<dyn Fn() -> bool + Send + Sync> =
+                Arc::new(move || stopping() || external_cancel.load(Ordering::SeqCst));
             let result =
-                probe_single_candidate(&candidate, &tls_config, &probe_token, stopping, cancel);
-            let _ = tx.send((candidate, result));
+                probe_single_candidate(&candidate, &tls_config, &probe_token, combined_stopping, cancel);
+            let _ = tx.send((index, candidate, result));
         });
     };
 
     while active < MAX_PROBE_CONCURRENCY {
-        let Some(candidate) = pending.next() else {
+        let Some((index, candidate)) = pending.next() else {
             break;
         };
         if let Some(sender) = tx_opt.as_ref() {
+            in_flight.insert(index, candidate.clone());
             spawn_one(
+                index,
                 candidate,
                 Arc::clone(&tls_config),
                 announcement.probe_token.clone(),
                 Arc::clone(&stopping),
                 Arc::clone(&cancel),
+                Arc::clone(&external_cancel),
                 sender.clone(),
             );
         }
@@ -300,6 +317,10 @@ pub(super) fn probe_candidates(
     }
 
     while active > 0 {
+        if stopping() || external_cancel.load(Ordering::SeqCst) {
+            cancel.store(true, Ordering::SeqCst);
+            break;
+        }
         let wait = if let Some(at) = first_success_at {
             let remaining = HAPPY_EYEBALLS_SETTLE.saturating_sub(at.elapsed());
             if remaining.is_zero() {
@@ -312,8 +333,9 @@ pub(super) fn probe_candidates(
         };
 
         match rx.recv_timeout(wait) {
-            Ok((candidate, outcome)) => {
+            Ok((index, candidate, outcome)) => {
                 active -= 1;
+                in_flight.remove(&index);
                 match outcome {
                     Ok(rtt) => {
                         results.push(DirectProbeCandidateResult {
@@ -357,15 +379,19 @@ pub(super) fn probe_candidates(
                 }
                 if first_success_at.is_none()
                     && !stopping()
-                    && let Some(next_candidate) = pending.next()
+                    && !external_cancel.load(Ordering::SeqCst)
+                    && let Some((next_index, next_candidate)) = pending.next()
                 {
                     if let Some(sender) = tx_opt.as_ref() {
+                        in_flight.insert(next_index, next_candidate.clone());
                         spawn_one(
+                            next_index,
                             next_candidate,
                             Arc::clone(&tls_config),
                             announcement.probe_token.clone(),
                             Arc::clone(&stopping),
                             Arc::clone(&cancel),
+                            Arc::clone(&external_cancel),
                             sender.clone(),
                         );
                         active += 1;
@@ -382,6 +408,43 @@ pub(super) fn probe_candidates(
                 break;
             }
         }
+    }
+
+    let cancelled_reason = if external_cancel.load(Ordering::SeqCst) {
+        "cancelled by updated candidate announcement"
+    } else if best.is_some() {
+        "cancelled after faster winner settled"
+    } else {
+        "probe timed out"
+    };
+    let mut remaining_in_flight: Vec<(usize, DirectCandidate)> = in_flight.into_iter().collect();
+    remaining_in_flight.sort_by_key(|(idx, _)| *idx);
+    for (_, candidate) in remaining_in_flight {
+        results.push(DirectProbeCandidateResult {
+            endpoint: sanitize_endpoint(&candidate.url),
+            scope: candidate.scope,
+            outcome: "cancelled".to_string(),
+            stage: Some("cancelled".to_string()),
+            rtt_ms: None,
+            error: Some(cancelled_reason.to_string()),
+        });
+    }
+    let skipped_reason = if external_cancel.load(Ordering::SeqCst) {
+        "not started because candidates were updated"
+    } else if best.is_some() {
+        "not started after winner settled"
+    } else {
+        "not started because probe stopped"
+    };
+    for (_, candidate) in pending {
+        results.push(DirectProbeCandidateResult {
+            endpoint: sanitize_endpoint(&candidate.url),
+            scope: candidate.scope,
+            outcome: "skipped".to_string(),
+            stage: Some("policy".to_string()),
+            rtt_ms: None,
+            error: Some(skipped_reason.to_string()),
+        });
     }
 
     ProbeReport {
@@ -758,6 +821,7 @@ mod tests {
 
         let secret_token = "super-secret-probe-token-999";
         let announcement = DirectEndpointsAnnouncement {
+            accepts_diag: false,
             candidates: vec![DirectCandidate {
                 url: format!("wss://127.0.0.1:{port}/reverse/v1/connect?token={secret_token}"),
                 probe_url: format!("https://127.0.0.1:{port}/reverse/v1/probe"),
@@ -770,7 +834,11 @@ mod tests {
             version: 1,
         };
 
-        let report = probe_candidates(&announcement, Arc::new(|| false));
+        let report = probe_candidates(
+            &announcement,
+            Arc::new(|| false),
+            Arc::new(AtomicBool::new(false)),
+        );
         assert!(report.winner.is_none());
         assert!(report.setup_error.is_none());
         assert_eq!(report.results.len(), 1);
