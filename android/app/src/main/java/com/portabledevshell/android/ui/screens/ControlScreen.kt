@@ -3,7 +3,9 @@ package com.portabledevshell.android.ui.screens
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -161,7 +163,7 @@ fun ControlScreen(
                     visibility = if (visible && webUrl != null) View.VISIBLE else View.INVISIBLE
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     settings.useWideViewPort = true
                     settings.loadWithOverviewMode = true
                     settings.setSupportZoom(false)
@@ -170,7 +172,7 @@ fun ControlScreen(
 
                     val cm = CookieManager.getInstance()
                     cm.setAcceptCookie(true)
-                    cm.setAcceptThirdPartyCookies(this, true)
+                    cm.setAcceptThirdPartyCookies(this, false)
 
                     addJavascriptInterface(viewModel.webBridge.jsInterface, "__devshellAndroid")
 
@@ -184,7 +186,42 @@ fun ControlScreen(
                                 viewModel.pairFromUri(target)
                                 return true
                             }
-                            return false
+                            if (viewModel.webBridge.isAllowedOrigin(target)) {
+                                return false
+                            }
+                            // Block cross-origin subframes from loading inside the privileged WebView,
+                            // and open external main-frame links in the system browser instead.
+                            if (request?.isForMainFrame == true &&
+                                (target.startsWith("https://", ignoreCase = true) ||
+                                    target.startsWith("http://", ignoreCase = true))
+                            ) {
+                                runCatching {
+                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+                                }
+                            }
+                            return true
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                        ): WebResourceResponse? {
+                            val req = request ?: return null
+                            val target = req.url?.toString().orEmpty()
+                            val dest = req.requestHeaders["Sec-Fetch-Dest"]?.lowercase()
+                            val isSubframeDoc = !req.isForMainFrame &&
+                                (dest == "iframe" || dest == "frame" || dest == "document")
+                            if (isSubframeDoc && !viewModel.webBridge.isAllowedOrigin(target)) {
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    403,
+                                    "Forbidden",
+                                    emptyMap(),
+                                    "".byteInputStream(),
+                                )
+                            }
+                            return null
                         }
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {

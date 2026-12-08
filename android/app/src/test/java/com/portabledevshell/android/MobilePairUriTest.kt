@@ -3,7 +3,9 @@ package com.portabledevshell.android
 import com.portabledevshell.android.bridge.MobilePairUri
 import com.portabledevshell.android.bridge.ParsedMobilePair
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MobilePairUriTest {
@@ -58,5 +60,17 @@ class MobilePairUriTest {
         assertNull(MobilePairUri.parse("javascript:alert(1)"))
         assertNull(MobilePairUri.parse("devshell://other?url=https://a.com"))
         assertNull(MobilePairUri.parse("devshell://pair?url=file:///etc/passwd"))
+    }
+
+    @Test
+    fun enforcesHttpsOrPrivateLanForTransport() {
+        assertTrue(MobilePairUri.isTransportAllowed("https://dev.example.com/web/"))
+        assertTrue(MobilePairUri.isTransportAllowed("http://127.0.0.1:43110/web/"))
+        assertTrue(MobilePairUri.isTransportAllowed("http://192.168.1.50:43110/web/"))
+        assertTrue(MobilePairUri.isTransportAllowed("http://10.0.0.5:43110/web/"))
+        assertTrue(MobilePairUri.isTransportAllowed("http://100.64.1.2:43110/web/"))
+        assertTrue(MobilePairUri.isTransportAllowed("http://mybox.local:43110/web/"))
+        assertFalse(MobilePairUri.isTransportAllowed("http://dev.example.com/web/"))
+        assertFalse(MobilePairUri.isTransportAllowed("http://8.8.8.8:43110/web/"))
     }
 }
