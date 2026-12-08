@@ -46,15 +46,27 @@ android {
     signingConfigs {
         val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
             ?: (project.findProperty("androidKeystorePath") as String?)
-        if (!keystorePath.isNullOrBlank() && file(keystorePath).isFile) {
+        val releaseStorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            ?: (project.findProperty("androidKeystorePassword") as String?)
+        val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+            ?: (project.findProperty("androidKeyAlias") as String?)
+        val releaseKeyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            ?: (project.findProperty("androidKeyPassword") as String?)
+        if (!keystorePath.isNullOrBlank()) {
+            val ksFile = file(keystorePath)
+            if (!ksFile.isFile) {
+                throw GradleException("ANDROID_KEYSTORE_PATH does not point to an existing file: $keystorePath")
+            }
+            if (releaseStorePassword.isNullOrBlank() || releaseKeyAlias.isNullOrBlank() || releaseKeyPassword.isNullOrBlank()) {
+                throw GradleException(
+                    "Release keystore is configured, but ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, or ANDROID_KEY_PASSWORD is missing.",
+                )
+            }
             create("release") {
-                storeFile = file(keystorePath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                    ?: (project.findProperty("androidKeystorePassword") as String?)
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
-                    ?: (project.findProperty("androidKeyAlias") as String?)
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
-                    ?: (project.findProperty("androidKeyPassword") as String?)
+                storeFile = ksFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
             }
         }
     }
@@ -62,7 +74,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -101,6 +113,19 @@ android {
 
 val generatedJniDir = layout.buildDirectory.dir("generated/devshellJniLibs")
 android.sourceSets["main"].jniLibs.srcDir(generatedJniDir)
+
+tasks.matching {
+    it.name == "assembleRelease" || it.name == "bundleRelease" || it.name == "packageRelease"
+}.configureEach {
+    doFirst {
+        if (android.signingConfigs.findByName("release") == null) {
+            throw GradleException(
+                "Release signing configuration is required for ${name}. " +
+                    "Provide ANDROID_KEYSTORE_PATH, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD.",
+            )
+        }
+    }
+}
 
 val requireNativeBinaries =
     (project.findProperty("requireNativeBinaries") as String?)?.equals("true", ignoreCase = true) == true

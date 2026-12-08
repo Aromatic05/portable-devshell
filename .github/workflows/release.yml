@@ -259,15 +259,23 @@ jobs:
                   pnpm build:android-container android-arm64 --verify-elf --output-dir ./native-assets
                   pnpm build:android-container android-x64 --verify-elf --output-dir ./native-assets
 
-            - name: 配置可选的 Release 签名密钥库
+            - name: 配置 Release 签名密钥库
               env:
                   ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+                  ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+                  ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+                  ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
               run: |
                   set -euo pipefail
-                  if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-                    printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
-                    echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_ENV"
+                  if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] \
+                    || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] \
+                    || [ -z "${ANDROID_KEY_ALIAS:-}" ] \
+                    || [ -z "${ANDROID_KEY_PASSWORD:-}" ]; then
+                    echo "Release Android APK build requires ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD secrets." >&2
+                    exit 1
                   fi
+                  printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
+                  echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_ENV"
 
             - name: 测试、Lint 并构建 Android APK (内嵌全部 6 个原生二进制)
               env:
