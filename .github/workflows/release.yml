@@ -167,9 +167,147 @@ jobs:
                   name: release-assets-${{ matrix.target }}
                   path: release-assets/*
 
+    build-android-worker:
+        needs: verify-development-ci
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - target: android-arm64
+                      rust_target: aarch64-linux-android
+                    - target: android-x64
+                      rust_target: x86_64-linux-android
+        runs-on: ubuntu-24.04
+
+        steps:
+            - uses: actions/checkout@v5
+
+            - uses: pnpm/action-setup@v5
+              with:
+                  version: 10.13.1
+
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: 24
+                  package-manager-cache: false
+
+            - name: 安装 Rust 工具链
+              run: |
+                  rustup toolchain install stable --profile minimal
+                  rustup default stable
+                  rustup target add "${{ matrix.rust_target }}"
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  prefix-key: release-android-${{ matrix.target }}
+                  cache-on-failure: true
+
+            - name: 构建并校验 Android Worker 资产 (16KB 对齐)
+              run: pnpm build:worker "${{ matrix.target }}" --verify-elf --output-dir ./release-assets
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: release-assets-${{ matrix.target }}
+                  path: release-assets/*
+
+    build-android-app:
+        needs:
+            - verify-development-ci
+            - build-worker
+            - build-android-worker
+        runs-on: ubuntu-24.04
+
+        steps:
+            - uses: actions/checkout@v5
+
+            - uses: pnpm/action-setup@v5
+              with:
+                  version: 10.13.1
+
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: 24
+                  package-manager-cache: false
+
+            - uses: actions/setup-java@v4
+              with:
+                  distribution: temurin
+                  java-version: "17"
+
+            - name: 安装 Rust Android 交叉编译目标
+              run: |
+                  rustup toolchain install stable --profile minimal
+                  rustup default stable
+                  rustup target add aarch64-linux-android x86_64-linux-android
+
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  prefix-key: release-android-container
+                  cache-on-failure: true
+
+            - uses: gradle/actions/setup-gradle@v4
+
+            - name: 下载已构建的 Linux 与 Android Worker 资产
+              uses: actions/download-artifact@v8
+              with:
+                  pattern: release-assets-@(linux|android)-@(arm64|x64)
+                  merge-multiple: true
+                  path: native-assets
+
+            - name: 构建并校验 Android 容器运行时 (arm64 + x64, 16KB 对齐)
+              run: |
+                  pnpm build:android-container android-arm64 --verify-elf --output-dir ./native-assets
+                  pnpm build:android-container android-x64 --verify-elf --output-dir ./native-assets
+
+            - name: 配置可选的 Release 签名密钥库
+              env:
+                  ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+              run: |
+                  set -euo pipefail
+                  if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+                    printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
+                    echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_ENV"
+                  fi
+
+            - name: 测试、Lint 并构建 Android APK (内嵌全部 6 个原生二进制)
+              env:
+                  ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+                  ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+                  ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+              run: |
+                  set -euo pipefail
+                  ./android/gradlew -p android testDebugUnitTest lintDebug assembleRelease \
+                    -PrequireNativeBinaries=true \
+                    -PnativeAssetsDir="$PWD/native-assets" \
+                    --stacktrace
+                  mkdir -p ./release-assets
+                  cp android/app/build/outputs/apk/release/app-release.apk ./release-assets/portable-devshell-android.apk
+                  (cd ./release-assets && sha256sum portable-devshell-android.apk > portable-devshell-android.apk.sha256)
+
+            - name: 校验 Release APK 内嵌 6 个原生二进制
+              run: |
+                  set -euo pipefail
+                  listing=$(unzip -l ./release-assets/portable-devshell-android.apk)
+                  for entry in \
+                    lib/arm64-v8a/libdevshell_container.so \
+                    lib/x86_64/libdevshell_container.so \
+                    lib/arm64-v8a/libdevshell_worker_linux.so \
+                    lib/x86_64/libdevshell_worker_linux.so \
+                    lib/arm64-v8a/libdevshell_worker_android.so \
+                    lib/x86_64/libdevshell_worker_android.so; do
+                    echo "$listing" | grep -q "$entry" || { echo "Missing $entry in Release APK" >&2; exit 1; }
+                  done
+
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: release-assets-android-app
+                  path: release-assets/*
+
     publish:
         needs:
             - build-worker
+            - build-android-worker
+            - build-android-app
         runs-on: ubuntu-24.04
 
         steps:

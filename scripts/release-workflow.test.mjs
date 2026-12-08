@@ -86,3 +86,30 @@ test("release automation writes a scoped conventional version bump commit", asyn
         /git commit -m "chore\(release\): bump version to \$next_version"/u,
     );
 });
+
+test("release workflow builds Android workers, verifies 16KB ELF alignment, and publishes Android APK", async () => {
+    const workflow = await readReleaseWorkflow();
+    const androidWorkerStart = workflow.indexOf("    build-android-worker:\n");
+    const androidAppStart = workflow.indexOf("    build-android-app:\n");
+    const publishStart = workflow.indexOf("    publish:\n");
+    assert.ok(
+        androidWorkerStart > 0 &&
+            androidAppStart > androidWorkerStart &&
+            publishStart > androidAppStart,
+        "release workflow must include build-android-worker and build-android-app before publish",
+    );
+    const androidWorkerJob = workflow.slice(androidWorkerStart, androidAppStart);
+    assert.match(androidWorkerJob, /target: android-arm64/u);
+    assert.match(androidWorkerJob, /target: android-x64/u);
+    assert.match(androidWorkerJob, /--verify-elf/u);
+
+    const androidAppJob = workflow.slice(androidAppStart, publishStart);
+    assert.match(androidAppJob, /pnpm build:android-container android-arm64 --verify-elf/u);
+    assert.match(androidAppJob, /pnpm build:android-container android-x64 --verify-elf/u);
+    assert.match(androidAppJob, /-PrequireNativeBinaries=true/u);
+    assert.match(androidAppJob, /portable-devshell-android\.apk/u);
+
+    const publishJob = workflow.slice(publishStart);
+    assert.match(publishJob, /- build-android-worker/u);
+    assert.match(publishJob, /- build-android-app/u);
+});

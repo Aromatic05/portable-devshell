@@ -187,3 +187,65 @@ jobs:
                   name: release-assets-${{ matrix.target }}-${{ github.sha }}
                   path: ci-artifacts/*
                   if-no-files-found: ignore
+
+    verify-android:
+        name: android-arm64-x64-apk
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v5
+              with:
+                  fetch-depth: 0
+            - uses: pnpm/action-setup@v5
+              with:
+                  version: 10.13.1
+            - uses: actions/setup-node@v5
+              with:
+                  node-version: 24
+                  package-manager-cache: false
+            - uses: actions/setup-java@v4
+              with:
+                  distribution: temurin
+                  java-version: "17"
+            - name: 安装 Rust Android 交叉编译目标
+              run: |
+                  rustup toolchain install stable --profile minimal
+                  rustup default stable
+                  rustup target add aarch64-linux-android x86_64-linux-android
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  prefix-key: ci-android-rust
+                  cache-on-failure: true
+            - uses: gradle/actions/setup-gradle@v4
+              with:
+                  cache-read-only: false
+            - run: node ./scripts/version-state.mjs check-development && node ./scripts/check-compat-expiry.mjs
+            - name: 构建并校验 Android Worker 与容器运行时 (arm64 + x64, 16KB 对齐)
+              timeout-minutes: 30
+              run: |
+                  pnpm build:worker android-arm64 --verify-elf --output-dir ./ci-artifacts
+                  pnpm build:worker android-x64 --verify-elf --output-dir ./ci-artifacts
+                  pnpm build:android-container android-arm64 --verify-elf --output-dir ./ci-artifacts
+                  pnpm build:android-container android-x64 --verify-elf --output-dir ./ci-artifacts
+            - name: 运行 Android 单元测试、Lint 并构建 Debug APK
+              timeout-minutes: 25
+              run: |
+                  ./android/gradlew -p android testDebugUnitTest lintDebug assembleDebug --stacktrace
+                  cp android/app/build/outputs/apk/debug/app-debug.apk ./ci-artifacts/portable-devshell-android-debug.apk
+                  (cd ./ci-artifacts && sha256sum portable-devshell-android-debug.apk > portable-devshell-android-debug.apk.sha256)
+            - name: 校验 APK 内嵌原生二进制
+              run: |
+                  set -euo pipefail
+                  listing=$(unzip -l ./ci-artifacts/portable-devshell-android-debug.apk)
+                  for entry in \
+                    lib/arm64-v8a/libdevshell_container.so \
+                    lib/x86_64/libdevshell_container.so \
+                    lib/arm64-v8a/libdevshell_worker_android.so \
+                    lib/x86_64/libdevshell_worker_android.so; do
+                    echo "$listing" | grep -q "$entry" || { echo "Missing $entry in APK" >&2; exit 1; }
+                  done
+            - uses: actions/upload-artifact@v7
+              if: always()
+              with:
+                  name: android-ci-assets-${{ github.sha }}
+                  path: ci-artifacts/*
+                  if-no-files-found: ignore

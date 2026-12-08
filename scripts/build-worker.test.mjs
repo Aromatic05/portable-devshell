@@ -9,6 +9,7 @@ import { createTestTempDirectory } from "../test/TestTempDirectory.mjs";
 
 const sourceRoot = fileURLToPath(new URL("../", import.meta.url));
 const sourceScript = resolve(sourceRoot, "scripts", "build-worker.mjs");
+const sourceAndroidNdk = resolve(sourceRoot, "scripts", "android-ndk.mjs");
 
 for (const target of [
     {
@@ -26,11 +27,33 @@ for (const target of [
         key: "windows-x64",
         rustTarget: "x86_64-pc-windows-msvc",
     },
+    {
+        cargoSubcommand: "build",
+        extraEnv: {
+            AR_aarch64_linux_android: "/fake/ndk/llvm-ar",
+            CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER:
+                "/fake/ndk/aarch64-linux-android28-clang",
+            CC_aarch64_linux_android: "/fake/ndk/aarch64-linux-android28-clang",
+        },
+        key: "android-arm64",
+        rustTarget: "aarch64-linux-android",
+    },
+    {
+        cargoSubcommand: "build",
+        extraEnv: {
+            AR_x86_64_linux_android: "/fake/ndk/llvm-ar",
+            CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER:
+                "/fake/ndk/x86_64-linux-android28-clang",
+            CC_x86_64_linux_android: "/fake/ndk/x86_64-linux-android28-clang",
+        },
+        key: "android-x64",
+        rustTarget: "x86_64-linux-android",
+    },
 ]) {
     test(`build-worker uses cargo ${target.cargoSubcommand} for ${target.key}`, async () => {
         const fixture = await createFixture();
         try {
-            const result = runFixture(fixture, [target.key]);
+            const result = runFixture(fixture, [target.key], target.extraEnv);
             assert.equal(result.status, 0, result.stderr || result.stdout);
             const cargoArgs = await readArgs(fixture.argsPath);
             assert.equal(cargoArgs[0], target.cargoSubcommand);
@@ -101,18 +124,20 @@ async function createFixture() {
     const argsPath = resolve(root, "cargo-args");
     await mkdir(scriptsDirectory, { recursive: true });
     await copyFile(sourceScript, script);
+    await copyFile(sourceAndroidNdk, resolve(scriptsDirectory, "android-ndk.mjs"));
     await writeFile(resolve(root, "Cargo.toml"), "[workspace]\n", "utf8");
     await writeFakeCargo(cargoScript);
     await writeFile(zigScript, 'process.stdout.write("0.14.1\\n");\n', "utf8");
     return { argsPath, cargoScript, root, script, zigScript };
 }
 
-function runFixture(fixture, args) {
+function runFixture(fixture, args, extraEnv = {}) {
     return spawnSync(process.execPath, [fixture.script, ...args], {
         cwd: fixture.root,
         encoding: "utf8",
         env: {
             ...process.env,
+            ...extraEnv,
             BUILD_WORKER_TEST_ROOT: fixture.root,
             PORTABLE_DEVSHELL_BUILD_CARGO: JSON.stringify([
                 process.execPath,

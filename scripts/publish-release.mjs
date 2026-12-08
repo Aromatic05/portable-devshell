@@ -16,6 +16,8 @@ const TARGETS = [
     "windows-arm64",
 ];
 
+const WORKER_ONLY_TARGETS = ["android-x64", "android-arm64"];
+
 export function expectedReleaseAssetNames() {
     const assets = [];
     for (const target of TARGETS) {
@@ -33,9 +35,15 @@ export function expectedReleaseAssetNames() {
             `${worker}.sha256`,
         );
     }
+    for (const target of WORKER_ONLY_TARGETS) {
+        const worker = `devshell-worker-${target}`;
+        assets.push(worker, `${worker}.sha256`);
+    }
     assets.push(
         "portable-devshell-agent.dsext",
         "portable-devshell-agent.dsext.sha256",
+        "portable-devshell-android.apk",
+        "portable-devshell-android.apk.sha256",
         "install-release.sh",
         "install-release.sh.sha256",
         "install-release.ps1",

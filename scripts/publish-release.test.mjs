@@ -90,6 +90,13 @@ test("Core release assets include the platform-neutral Agent Extension and no Pr
         assert.equal(names.includes(worker), true, worker);
         assert.equal(names.includes(`${worker}.sha256`), true, `${worker}.sha256`);
     }
+    for (const target of ["android-x64", "android-arm64"]) {
+        const worker = `devshell-worker-${target}`;
+        assert.equal(names.includes(worker), true, worker);
+        assert.equal(names.includes(`${worker}.sha256`), true, `${worker}.sha256`);
+    }
+    assert.equal(names.includes("portable-devshell-android.apk"), true);
+    assert.equal(names.includes("portable-devshell-android.apk.sha256"), true);
     assert.equal(names.includes("portable-devshell-agent.dsext"), true);
     assert.equal(
         names.includes("portable-devshell-agent.dsext.sha256"),

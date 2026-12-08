@@ -12,6 +12,11 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { spawnSync } from "node:child_process";
 
+import {
+    ensureAndroidNdkBuild,
+    verifyElf16KbAlignment,
+} from "./android-ndk.mjs";
+
 const CARGO_ZIGBUILD_VERSION = "0.23.0";
 const ZIG_VERSION = "0.14.1";
 const CARGO_COMMAND = readCommandSpec("PORTABLE_DEVSHELL_BUILD_CARGO", "cargo");
@@ -25,6 +30,18 @@ const TARGETS = {
     "linux-arm64": {
         key: "linux-arm64",
         rustTarget: "aarch64-unknown-linux-musl",
+    },
+    "android-x64": {
+        androidTriple: "x86_64-linux-android",
+        arch: "x64",
+        key: "android-x64",
+        rustTarget: "x86_64-linux-android",
+    },
+    "android-arm64": {
+        androidTriple: "aarch64-linux-android",
+        arch: "arm64",
+        key: "android-arm64",
+        rustTarget: "aarch64-linux-android",
     },
     "darwin-x64": {
         key: "darwin-x64",
@@ -50,7 +67,8 @@ const explicitTarget =
     args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
 const optionArgs = explicitTarget === undefined ? args : args.slice(1);
 const outputDirectory = readOption(optionArgs, "--output-dir");
-assertNoUnknownOptions(optionArgs, ["--output-dir"]);
+const verifyElf = optionArgs.includes("--verify-elf");
+assertNoUnknownOptions(optionArgs, ["--output-dir", "--verify-elf"]);
 
 const target =
     explicitTarget === undefined
@@ -60,7 +78,9 @@ const workerSource = resolveSourcePath(target, "release");
 const cargoSubcommand = target.key.startsWith("linux-") ? "zigbuild" : "build";
 const buildEnvironment = target.key.startsWith("linux-")
     ? ensureZigBuild(process.env)
-    : process.env;
+    : target.key.startsWith("android-")
+      ? ensureAndroidNdkBuild(process.env, target)
+      : process.env;
 
 run(
     CARGO_COMMAND,
@@ -80,6 +100,13 @@ run(
 
 if (!existsSync(workerSource)) {
     throw new Error(`worker binary is missing at ${workerSource}`);
+}
+
+if (verifyElf && target.arch !== undefined) {
+    const info = verifyElf16KbAlignment(workerSource, target.arch);
+    process.stdout.write(
+        `verified ${target.key} ELF64 (${info.loadCount} PT_LOAD, min p_align=${info.minAlign})\n`,
+    );
 }
 
 if (outputDirectory !== undefined) {
@@ -276,7 +303,9 @@ function assertNoUnknownOptions(values, supportedOptions) {
         if (!supportedOptions.includes(value)) {
             throw new Error(`unsupported option: ${value}`);
         }
-        index += 1;
+        if (value === "--output-dir") {
+            index += 1;
+        }
     }
 }
 
@@ -329,6 +358,8 @@ function normalizeOs(platform) {
     switch (platform) {
         case "linux":
             return "linux";
+        case "android":
+            return "android";
         case "darwin":
             return "darwin";
         case "win32":
