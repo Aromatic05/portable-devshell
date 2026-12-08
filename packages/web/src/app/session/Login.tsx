@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from "react";
 
 import { getAndroidHost } from "../android/Bridge.js";
+import { BrandMarkIcon } from "../../view/component/Icons.js";
 import type { WebAuthMode } from "./Session.js";
 
 function AndroidLoginEscape({ disabled }: { disabled: boolean }) {
@@ -54,7 +55,10 @@ export function Login({
         return (
             <main className="session">
                 <form onSubmit={(event) => void submit(event)}>
-                    <h1>portable-devshell</h1>
+                    <div className="session-brand">
+                        <BrandMarkIcon size={28} />
+                        <h1>portable-devshell</h1>
+                    </div>
                     <p>{authMode === "none" ? "Authentication is disabled. Reconnect to restore this session." : "Retry connecting to the Web UI."}</p>
                     {error === undefined ? null : <p className="error" role="alert">{error}</p>}
                     <button disabled={submitting} type="submit">
@@ -69,7 +73,10 @@ export function Login({
     return (
         <main className="session">
             <form onSubmit={(event) => void submit(event)}>
-                <h1>portable-devshell</h1>
+                <div className="session-brand">
+                    <BrandMarkIcon size={28} />
+                    <h1>portable-devshell</h1>
+                </div>
                 <p className="hint">
                     Enter the access token configured for the Web UI in TUI →
                     Connections → Connector.

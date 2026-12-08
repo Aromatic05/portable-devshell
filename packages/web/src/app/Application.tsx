@@ -8,6 +8,8 @@ import {
 } from "./domain/Context.js";
 import { PageSwitcher } from "../view/component/Navigation.js";
 import { PartialFailures } from "../view/component/Feedback.js";
+import { BrandMarkIcon } from "../view/component/Icons.js";
+import { ThemeMenu } from "../view/component/ThemeMenu.js";
 import { useHashRoute, type WebRoute } from "./Route.js";
 import type { WebStore } from "../state/Store.js";
 import type { WebAuthMode } from "./session/Session.js";
@@ -150,7 +152,10 @@ function ApplicationBody({
     return (
         <div className="app">
             <header className="app-header">
-                <strong className="app-name">portable-devshell</strong>
+                <span className="app-brand">
+                    <BrandMarkIcon size={22} />
+                    <strong className="app-name">portable-devshell</strong>
+                </span>
                 <PageSwitcher
                     active={route}
                     applications={extension.webApplications}
@@ -158,34 +163,37 @@ function ApplicationBody({
                     counts={counts}
                     navigate={navigate}
                 />
-                <div className={`connection ${server.status}`}>
-                    <span>{connectionLabel(server.status)}</span>
-                    {server.status === "online" && transportLink !== undefined ? (
-                        <span
-                            className={`connection-link ${transportLink.mode}`}
-                            title={transportLinkTitle(transportLink)}
-                        >
-                            {transportLinkLabel(transportLink)}
-                        </span>
-                    ) : null}
-                    {server.status === "online" ? null : (
-                        <button
-                            disabled={busy !== undefined}
-                            onClick={() => void onReconnect()}
-                        >
-                            {busy === "reconnect"
-                                ? "Reconnecting…"
-                                : "Reconnect"}
-                        </button>
-                    )}
+                <div className="header-trailing">
+                    <div className={`connection ${server.status}`}>
+                        <span>{connectionLabel(server.status)}</span>
+                        {server.status === "online" && transportLink !== undefined ? (
+                            <span
+                                className={`connection-link ${transportLink.mode}`}
+                                title={transportLinkTitle(transportLink)}
+                            >
+                                {transportLinkLabel(transportLink)}
+                            </span>
+                        ) : null}
+                        {server.status === "online" ? null : (
+                            <button
+                                disabled={busy !== undefined}
+                                onClick={() => void onReconnect()}
+                            >
+                                {busy === "reconnect"
+                                    ? "Reconnecting…"
+                                    : "Reconnect"}
+                            </button>
+                        )}
+                    </div>
+                    <ThemeMenu />
+                    {authMode === undefined || authMode === "none" || getAndroidHost() !== undefined ? null : <button
+                        className="header-logout"
+                        disabled={busy !== undefined}
+                        onClick={() => void onLogout()}
+                    >
+                        {busy === "logout" ? "Logging out…" : "Log out"}
+                    </button>}
                 </div>
-                {authMode === undefined || authMode === "none" || getAndroidHost() !== undefined ? null : <button
-                    className="header-logout"
-                    disabled={busy !== undefined}
-                    onClick={() => void onLogout()}
-                >
-                    {busy === "logout" ? "Logging out…" : "Log out"}
-                </button>}
             </header>
             <main className={`page page-${route.page}`}>
                 <PartialFailures failures={failures} />

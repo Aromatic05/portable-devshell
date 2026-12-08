@@ -48,7 +48,11 @@ export function Overview() {
         <section>
             <h2>Overview</h2>
             <div className="metrics" aria-label="Operational summary">
-                <Metric label="Health" value={overview.health} />
+                <Metric
+                    className={`health-${overview.health}`}
+                    label="Health"
+                    value={overview.health}
+                />
                 <Metric
                     label="Instances"
                     value={String(overview.counts.instancesTotal)}
@@ -70,7 +74,7 @@ export function Overview() {
                 uptimeSeconds={overview.controller.uptimeSeconds}
             />
             <div className="overview-grid">
-                <section>
+                <section className="card overview-section-card">
                     <h3>Alerts</h3>
                     {currentAlerts.length === 0 ? (
                         <p className="empty">No current alerts.</p>
@@ -88,7 +92,7 @@ export function Overview() {
                         </ul>
                     )}
                 </section>
-                <section>
+                <section className="card overview-section-card">
                     <h3>
                         <a href="#/audit">Recent tool calls</a>
                     </h3>
@@ -120,7 +124,7 @@ export function Overview() {
                 </section>
             </div>
             <div className="overview-grid">
-                <section>
+                <section className="card overview-section-card">
                     <h3>
                         <a href="#/instances">Instances</a>
                     </h3>
@@ -156,11 +160,13 @@ export function Overview() {
 }
 
 function Metric({
+    className,
     detail,
     href,
     label,
     value,
 }: {
+    className?: string;
     detail?: ReactNode;
     href?: string;
     label: string;
@@ -173,8 +179,9 @@ function Metric({
             {detail}
         </>
     );
-    return href === undefined ? <div className="card">{content}</div> :
-        <a className="card" href={href} aria-label={`${label}: ${value}; open Audit`}>{content}</a>;
+    const cardClass = className === undefined ? "card metric-card" : `card metric-card ${className}`;
+    return href === undefined ? <div className={cardClass}>{content}</div> :
+        <a className={cardClass} href={href} aria-label={`${label}: ${value}; open Audit`}>{content}</a>;
 }
 
 function InstanceAttention({
@@ -209,6 +216,7 @@ export function SystemResources({
         <section aria-label="Controller resources" className="resource-metrics">
             <ResourceMetric
                 label="CPU"
+                percent={system?.cpuPercent}
                 value={formatPercent(system?.cpuPercent)}
                 detail={
                     system === undefined
@@ -218,6 +226,7 @@ export function SystemResources({
             />
             <ResourceMetric
                 label="Memory"
+                percent={system?.memoryPercent}
                 value={formatPercent(system?.memoryPercent)}
                 detail={
                     system === undefined
@@ -227,6 +236,7 @@ export function SystemResources({
             />
             <ResourceMetric
                 label="Disk"
+                percent={system?.diskPercent}
                 value={formatPercent(system?.diskPercent)}
                 detail={
                     system?.diskTotalBytes === undefined
@@ -250,16 +260,38 @@ export function SystemResources({
 function ResourceMetric({
     detail,
     label,
+    percent,
     value,
 }: {
     detail: string;
     label: string;
+    percent?: number;
     value: string;
 }) {
+    const clamped =
+        percent === undefined || !Number.isFinite(percent)
+            ? undefined
+            : Math.max(0, Math.min(100, percent));
+    const toneClass =
+        clamped === undefined
+            ? ""
+            : clamped >= 85
+              ? " high"
+              : clamped >= 70
+                ? " warn"
+                : "";
     return (
         <div className="card resource-card">
             <span>{label}</span>
             <strong>{value}</strong>
+            {clamped === undefined ? null : (
+                <div aria-hidden="true" className="md-progress-track">
+                    <div
+                        className={`md-progress-bar${toneClass}`}
+                        style={{ width: `${clamped}%` }}
+                    />
+                </div>
+            )}
             <small>{detail}</small>
         </div>
     );

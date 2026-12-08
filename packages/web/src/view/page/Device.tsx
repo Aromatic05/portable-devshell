@@ -69,7 +69,7 @@ export function DevicePage({
     return (
         <section className="device-page">
             <h2>Local Connection</h2>
-            <article className="detail device-card">
+            <article className="card device-card">
                 <div className="device-card-header">
                     <div>
                         <h3>Paired Control Server</h3>
@@ -145,7 +145,7 @@ export function DevicePage({
                 </div>
             </article>
 
-            <article className="detail device-card">
+            <article className="card device-card">
                 <div className="device-card-header">
                     <div>
                         <h3>This Android Device</h3>

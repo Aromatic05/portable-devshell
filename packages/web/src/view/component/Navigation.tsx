@@ -7,6 +7,7 @@ import type {
 
 import { pageRoute, type WebPage, type WebRoute } from "../../app/Route.js";
 import { isAndroidHost } from "../../app/android/Bridge.js";
+import { ChevronDownIcon, ExtensionIcon, PageIcon } from "./Icons.js";
 
 const basePages: Array<{ page: WebPage; label: string }> = [
     { page: "overview", label: "Overview" },
@@ -89,6 +90,7 @@ export function PageSwitcher({
                             onClick={() => navigate(pageRoute(item.page))}
                             type="button"
                         >
+                            <PageIcon page={item.page} size={16} />
                             <span>{item.label}</span>
                             {badge === undefined || badge === 0 ? null : (
                                 <span className="badge">{badge}</span>
@@ -109,8 +111,13 @@ export function PageSwitcher({
                     }}
                     type="button"
                 >
+                    {extensionPage === undefined ? (
+                        <PageIcon page={current.page} size={16} />
+                    ) : (
+                        <ExtensionIcon size={16} />
+                    )}
                     <span>{currentLabel}</span>
-                    <span aria-hidden="true">⌄</span>
+                    <ChevronDownIcon size={15} />
                 </button>
                 {extensionPages.length === 0 && standaloneApplications.length === 0 ? null : (
                     <button
@@ -124,7 +131,9 @@ export function PageSwitcher({
                         }}
                         type="button"
                     >
-                        Extensions <span aria-hidden="true">⌄</span>
+                        <ExtensionIcon size={16} />
+                        <span>Extensions</span>
+                        <ChevronDownIcon size={14} />
                     </button>
                 )}
             </div>
@@ -156,7 +165,10 @@ export function PageSwitcher({
                                     }}
                                     type="button"
                                 >
-                                    <span>{item.label}</span>
+                                    <span className="nav-item-label">
+                                        <PageIcon page={item.page} size={17} />
+                                        <span>{item.label}</span>
+                                    </span>
                                     {badge === undefined ||
                                     badge === 0 ? null : (
                                         <span className="badge">{badge}</span>
