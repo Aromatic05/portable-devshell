@@ -25,12 +25,30 @@ static SHELL_STARTUP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 pub(in crate::capability::process) fn default_interactive_shell() -> String {
     if cfg!(test) {
-        "/bin/sh".to_string()
+        if cfg!(target_os = "android") && std::path::Path::new("/system/bin/sh").is_file() {
+            "/system/bin/sh".to_string()
+        } else {
+            "/bin/sh".to_string()
+        }
     } else {
         std::env::var("SHELL")
             .ok()
             .filter(|value| !value.is_empty())
-            .unwrap_or_else(|| "/bin/sh".to_string())
+            .unwrap_or_else(|| {
+                #[cfg(target_os = "android")]
+                {
+                    if let Some(prefix) = std::env::var_os("PREFIX") {
+                        let bash = PathBuf::from(prefix).join("bin/bash");
+                        if bash.is_file() {
+                            return bash.to_string_lossy().into_owned();
+                        }
+                    }
+                    if std::path::Path::new("/system/bin/sh").is_file() {
+                        return "/system/bin/sh".to_string();
+                    }
+                }
+                "/bin/sh".to_string()
+            })
     }
 }
 

@@ -312,9 +312,15 @@ fn linux_context_temp_base() -> Result<PathBuf, WorkspaceError> {
             return Ok(candidate.to_path_buf());
         }
     }
+    // Containerized or Android Linux environments may not mount /tmp or
+    // /dev/shm as tmpfs; fall back to the configured temporary directory.
+    let fallback = std::env::temp_dir();
+    if fallback.is_dir() {
+        return Ok(fallback);
+    }
     Err(WorkspaceError::new(
         "workspace.temporaryUnavailable",
-        "neither /tmp nor /dev/shm provides tmpfs storage for Context temporary files",
+        "neither /tmp nor /dev/shm provides tmpfs storage and no fallback temporary directory is available",
     ))
 }
 

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 #[path = "unix.rs"]
 mod platform;
 #[cfg(windows)]
@@ -21,9 +21,17 @@ use crate::transport::endpoint::channel::EndpointPaths;
 pub fn install_current_binary() -> Result<PathBuf, String> {
     let source = std::env::current_exe()
         .map_err(|error| format!("failed to resolve current worker executable: {error}"))?;
+    // Android 10+ (targetSdk >= 29) enforces W^X SELinux policy forbidding execve()
+    // from writable app_data_file paths; keep executing the packaged/Termux binary in place.
+    #[cfg(target_os = "android")]
+    {
+        return Ok(source);
+    }
+    #[cfg(not(target_os = "android"))]
     install_from_path(&source)
 }
 
+#[cfg(not(target_os = "android"))]
 pub fn install_from_path(source: &Path) -> Result<PathBuf, String> {
     let bytes = fs::read(source)
         .map_err(|error| format!("failed to read {}: {error}", source.display()))?;
@@ -31,6 +39,12 @@ pub fn install_from_path(source: &Path) -> Result<PathBuf, String> {
     let home = devshell_home()?;
     let target = target_key()?;
     platform::install(&bytes, &home, target, &sha)
+}
+
+#[cfg(target_os = "android")]
+#[allow(dead_code)]
+pub fn install_from_path(source: &Path) -> Result<PathBuf, String> {
+    Ok(source.to_path_buf())
 }
 
 /// Resolve rollback ownership from the daemon's content identity. The shared
@@ -137,6 +151,8 @@ fn target_key() -> Result<&'static str, String> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => Ok("linux-x64"),
         ("linux", "aarch64") => Ok("linux-arm64"),
+        ("android", "x86_64") => Ok("android-x64"),
+        ("android", "aarch64") => Ok("android-arm64"),
         ("macos", "x86_64") => Ok("darwin-x64"),
         ("macos", "aarch64") => Ok("darwin-arm64"),
         ("windows", "x86_64") => Ok("windows-x64"),

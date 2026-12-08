@@ -11,7 +11,7 @@ pub fn process_is_running(pid: u32) -> bool {
             // kill(pid, 0) also succeeds for zombies. In particular, a start
             // CLI waiting for Reverse Ready can still be the exited daemon's
             // parent, so waiting for that CLI to reap it would deadlock stop.
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
                 return !proc_stat_has_exited(&stat);
             }
@@ -47,7 +47,7 @@ fn macos_process_has_exited(pid: u32) -> Option<bool> {
     (count == size && info.pbi_pid == pid).then_some(info.pbi_status == libc::SZOMB)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn proc_stat_has_exited(stat: &str) -> bool {
     // comm is parenthesized and can itself contain spaces and parentheses.
     matches!(
@@ -198,8 +198,10 @@ pub fn configure_daemon_command(command: &mut Command) {
     }
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub const SYSTEMD_SCOPE_ENV: &str = "DEVSHELL_SYSTEMD_SCOPE";
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn is_systemd_scope_disabled(value: Option<&str>) -> bool {
     matches!(
         value
@@ -209,6 +211,7 @@ fn is_systemd_scope_disabled(value: Option<&str>) -> bool {
     )
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn sanitize_systemd_unit_segment(raw: &str, max_len: usize, fallback: &str) -> String {
     let mut sanitized = String::with_capacity(raw.len().min(max_len));
     let mut previous_dash = false;
@@ -233,6 +236,7 @@ fn sanitize_systemd_unit_segment(raw: &str, max_len: usize, fallback: &str) -> S
     }
 }
 
+#[cfg_attr(target_os = "android", allow(dead_code))]
 fn format_systemd_scope_unit_name(role: &str, instance: &str, pid: u32, suffix: u128) -> String {
     let role_part = sanitize_systemd_unit_segment(role, 32, "daemon");
     let instance_part = sanitize_systemd_unit_segment(instance, 64, "default");

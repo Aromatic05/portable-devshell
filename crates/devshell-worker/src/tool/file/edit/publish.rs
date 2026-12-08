@@ -268,7 +268,7 @@ pub(super) fn atomic_move_no_replace_resolved(
         .map_err(|error| ToolError::new("file.writeFailed", error.to_string()))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(super) fn atomic_move_no_replace(source: &Path, target: &Path) -> Result<(), ToolError> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
@@ -333,7 +333,10 @@ pub(super) fn atomic_move_no_replace(source: &Path, target: &Path) -> Result<(),
     Err(map_move_error(io::Error::last_os_error()))
 }
 
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+))]
 pub(super) fn atomic_move_no_replace(_source: &Path, _target: &Path) -> Result<(), ToolError> {
     Err(ToolError::new(
         "file.atomicMoveUnsupported",

@@ -42,26 +42,90 @@ pub fn powershell_command(command_text: &str) -> String {
 
 #[cfg(unix)]
 fn detect_shell_runtime() -> Result<ShellRuntime, ToolError> {
-    let executable = PathBuf::from("/bin/bash");
-    if !executable.is_file() {
-        return Err(ToolError::new(
-            "bash.shellUnavailable",
-            "/bin/bash is unavailable",
-        ));
+    let candidates = unix_shell_candidates();
+    for (executable, kind) in candidates {
+        if !executable.is_file() {
+            continue;
+        }
+        let version = probe_unix_shell_version(&executable, kind);
+        return Ok(ShellRuntime {
+            executable,
+            kind: kind.to_string(),
+            version,
+        });
     }
-    let version = Command::new(&executable)
+    Err(ToolError::new(
+        "bash.shellUnavailable",
+        if cfg!(target_os = "android") {
+            "no supported shell (bash or /system/bin/sh) is available"
+        } else {
+            "/bin/bash is unavailable"
+        },
+    ))
+}
+
+#[cfg(unix)]
+fn unix_shell_candidates() -> Vec<(PathBuf, &'static str)> {
+    let mut candidates = Vec::new();
+    #[cfg(target_os = "android")]
+    {
+        if let Some(prefix) = std::env::var_os("PREFIX") {
+            let prefix_path = PathBuf::from(prefix);
+            candidates.push((prefix_path.join("bin/bash"), "bash"));
+        }
+        if let Some(found) = find_executable_in_path("bash") {
+            candidates.push((found, "bash"));
+        }
+        candidates.push((PathBuf::from("/bin/bash"), "bash"));
+        if let Some(prefix) = std::env::var_os("PREFIX") {
+            let prefix_path = PathBuf::from(prefix);
+            candidates.push((prefix_path.join("bin/sh"), "sh"));
+        }
+        candidates.push((PathBuf::from("/system/bin/sh"), "sh"));
+        candidates.push((PathBuf::from("/bin/sh"), "sh"));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        candidates.push((PathBuf::from("/bin/bash"), "bash"));
+        if let Some(found) = find_executable_in_path("bash")
+            && found != std::path::Path::new("/bin/bash")
+        {
+            candidates.push((found, "bash"));
+        }
+    }
+    candidates
+}
+
+#[cfg(unix)]
+fn find_executable_in_path(name: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path_var = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if let Ok(meta) = std::fs::metadata(&candidate)
+            && meta.is_file()
+            && (meta.permissions().mode() & 0o111 != 0)
+        {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[cfg(unix)]
+fn probe_unix_shell_version(executable: &PathBuf, kind: &str) -> String {
+    if kind != "bash" {
+        return "unknown".to_string();
+    }
+    Command::new(executable)
         .arg("--version")
         .output()
         .ok()
         .filter(|output| output.status.success())
         .and_then(|output| String::from_utf8(output.stdout).ok())
         .and_then(|output| output.lines().next().map(str::to_string))
-        .unwrap_or_else(|| "unknown".to_string());
-    Ok(ShellRuntime {
-        executable,
-        kind: "bash".to_string(),
-        version,
-    })
+        .unwrap_or_else(|| "unknown".to_string())
 }
 
 #[cfg(windows)]
@@ -128,7 +192,11 @@ impl ShellCommand {
         let mut args = Vec::new();
         #[cfg(unix)]
         {
-            args.extend(["--noprofile", "--norc", "-c"].map(OsString::from));
+            if shell.kind == "bash" {
+                args.extend(["--noprofile", "--norc", "-c"].map(OsString::from));
+            } else {
+                args.push("-c".into());
+            }
             args.push(command.into());
         }
         #[cfg(windows)]
@@ -356,6 +424,44 @@ mod tests {
         assert_eq!(
             prepared_pipe.env.get("TERM"),
             Some(&Some("dumb".to_string()))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn posix_sh_uses_dash_c_while_bash_uses_noprofile_norc() {
+        use super::ShellRuntime;
+        use std::ffi::OsString;
+
+        let bash = ShellRuntime {
+            executable: PathBuf::from("/bin/bash"),
+            kind: "bash".to_string(),
+            version: "5.2".to_string(),
+        };
+        let prepared_bash =
+            ShellCommand::prepare(&bash, "echo hi", None, None, None, &BTreeMap::new(), None, false)
+                .expect("prepare bash");
+        assert_eq!(
+            prepared_bash.args,
+            vec![
+                OsString::from("--noprofile"),
+                OsString::from("--norc"),
+                OsString::from("-c"),
+                OsString::from("echo hi"),
+            ]
+        );
+
+        let sh = ShellRuntime {
+            executable: PathBuf::from("/system/bin/sh"),
+            kind: "sh".to_string(),
+            version: "unknown".to_string(),
+        };
+        let prepared_sh =
+            ShellCommand::prepare(&sh, "echo hi", None, None, None, &BTreeMap::new(), None, false)
+                .expect("prepare sh");
+        assert_eq!(
+            prepared_sh.args,
+            vec![OsString::from("-c"), OsString::from("echo hi")]
         );
     }
 }

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/devshell-worker"]
+members = ["crates/devshell-worker", "crates/devshell-android-container"]
 resolver = "2"
 
 # Full executable identity is on the daemon readiness path, including in Debug.

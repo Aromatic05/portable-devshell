@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "android", allow(dead_code))]
+
 pub mod landlock;
 pub mod probe;
 pub mod seatbelt;
@@ -431,7 +433,13 @@ pub fn resolve_builtin_sandbox(
             {
                 "seatbelt"
             }
-            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            #[cfg(target_os = "android")]
+            {
+                return Err(
+                    "OS-level process sandbox is unavailable on Android; Android targets run without an OS process sandbox".into(),
+                );
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "android")))]
             {
                 return Err(
                     "OS-level process sandbox is unavailable on native Windows; use WSL2 with a Linux Worker for Landlock sandboxing".into(),
@@ -443,7 +451,12 @@ pub fn resolve_builtin_sandbox(
 
     match effective {
         "landlock" => {
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(target_os = "android")]
+            {
+                let _ = (content, ctx);
+                Err("landlock process sandbox is unavailable on Android".into())
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
             {
                 let _ = (content, ctx);
                 Err("landlock process sandbox is only supported on Linux (on Windows, use WSL2 with a Linux Worker)".into())

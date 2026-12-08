@@ -122,7 +122,17 @@ fn probe_landlock() -> LandlockProbe {
             },
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "android")]
+    {
+        LandlockProbe {
+            supported: false,
+            abi_version: None,
+            network_tcp_supported: false,
+            network_scope: None,
+            reason: Some("OS-level process sandbox is unavailable on Android".to_string()),
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         LandlockProbe {
             supported: false,

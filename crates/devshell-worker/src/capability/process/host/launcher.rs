@@ -6,9 +6,9 @@ pub(in crate::capability::process) fn spawn(
     paths: &InstancePaths,
     mode: &SecurityMode,
 ) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let executable = std::path::PathBuf::from("/proc/self/exe");
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     #[cfg(windows)]
     let security = match mode {

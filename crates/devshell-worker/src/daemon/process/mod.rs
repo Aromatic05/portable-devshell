@@ -223,9 +223,9 @@ pub fn current_worker_sha256() -> Option<String> {
     use std::io::Read;
     static SHA: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     SHA.get_or_init(|| {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let executable = std::path::PathBuf::from("/proc/self/exe");
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let executable = std::env::current_exe().ok()?;
         let mut file = fs::File::open(executable).ok()?;
         let mut digest = Sha256::new();

@@ -50,7 +50,7 @@ export async function updateReverseWorker(
     if (desiredVersion === undefined || !isNewerWorkerVersion(handshake.workerVersion, desiredVersion))
         return undefined;
     const os = handshake.platform.os === "macos" ? "darwin" : handshake.platform.os;
-    if (os !== "darwin" && os !== "linux")
+    if (os !== "darwin" && os !== "linux" && os !== "android")
         throw new Error(`Reverse Worker updates are unsupported on ${os}.`);
     const arch = handshake.platform.arch === "aarch64"
         ? "arm64"
@@ -70,7 +70,8 @@ export async function updateReverseWorker(
     const target = { version, sha256: asset.sha256 };
     const script = unixUpdateScript(instance, key, asset.sha256, size, options.generation);
     assertCurrent();
-    const stream = await tunnel.execProcess({ executable: "/bin/sh", args: ["-c", script] }, signal);
+    const shellExecutable = os === "android" ? "sh" : "/bin/sh";
+    const stream = await tunnel.execProcess({ executable: shellExecutable, args: ["-c", script] }, signal);
     try {
         for await (const bytes of createReadStream(asset.binaryPath)) {
             assertCurrent();

@@ -9,11 +9,13 @@ import type { CommandOptions, ProviderCommandContext } from "../../transport/end
 import { createCommandContext } from "../../transport/endpoint/channel/worker/Error.js";
 import type { WorkerConnection } from "../../transport/endpoint/channel/worker/index.js";
 
-export type WorkerTargetOs = "linux" | "darwin" | "windows";
+export type WorkerTargetOs = "linux" | "android" | "darwin" | "windows";
 export type WorkerTargetArch = "x64" | "arm64";
 export type WorkerTargetKey =
     | "linux-x64"
     | "linux-arm64"
+    | "android-x64"
+    | "android-arm64"
     | "darwin-x64"
     | "darwin-arm64"
     | "windows-x64"
@@ -29,6 +31,8 @@ export interface WorkerTarget {
 export const supportedWorkerTargets = Object.freeze<readonly WorkerTarget[]>([
     { os: "linux", arch: "x64", key: "linux-x64", rustTarget: "x86_64-unknown-linux-musl" },
     { os: "linux", arch: "arm64", key: "linux-arm64", rustTarget: "aarch64-unknown-linux-musl" },
+    { os: "android", arch: "x64", key: "android-x64", rustTarget: "x86_64-linux-android" },
+    { os: "android", arch: "arm64", key: "android-arm64", rustTarget: "aarch64-linux-android" },
     { os: "darwin", arch: "x64", key: "darwin-x64", rustTarget: "x86_64-apple-darwin" },
     { os: "darwin", arch: "arm64", key: "darwin-arm64", rustTarget: "aarch64-apple-darwin" },
     { os: "windows", arch: "x64", key: "windows-x64", rustTarget: "x86_64-pc-windows-msvc" },
@@ -211,6 +215,7 @@ function resolveWorkerTarget(input: {
 function normalizeNodeOs(rawOs: string): WorkerTargetOs | undefined {
     switch (rawOs) {
         case "linux": return "linux";
+        case "android": return "android";
         case "darwin": return "darwin";
         case "win32": return "windows";
         default: return undefined;
@@ -228,6 +233,7 @@ function normalizeNodeArch(rawArch: string): WorkerTargetArch | undefined {
 function normalizeUnameOs(rawOs: string): WorkerTargetOs | undefined {
     switch (rawOs.toLowerCase()) {
         case "linux": return "linux";
+        case "android": return "android";
         case "darwin": return "darwin";
         default: return undefined;
     }

@@ -62,7 +62,31 @@ fn detect_distribution() -> DistributionInfo {
         }
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "android")]
+    {
+        let is_termux = env::var_os("TERMUX_VERSION").is_some()
+            || env::var_os("PREFIX").is_some_and(|p| p.to_string_lossy().contains("com.termux"));
+        DistributionInfo {
+            id: if is_termux {
+                "termux".to_string()
+            } else {
+                "android".to_string()
+            },
+            name: if is_termux {
+                "Android (Termux)".to_string()
+            } else {
+                "Android".to_string()
+            },
+            version: None,
+        }
+    }
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "windows"
+    )))]
     {
         DistributionInfo {
             id: env::consts::OS.to_string(),
@@ -72,6 +96,7 @@ fn detect_distribution() -> DistributionInfo {
     }
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn parse_os_release(contents: &str) -> Option<DistributionInfo> {
     let mut id = None;
     let mut name = None;
@@ -103,6 +128,7 @@ fn parse_os_release(contents: &str) -> Option<DistributionInfo> {
     })
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn unquote(value: &str) -> String {
     if value.len() >= 2 {
         let bytes = value.as_bytes();
@@ -122,6 +148,8 @@ fn detect_package_manager() -> Option<String> {
         &["winget", "choco", "scoop"]
     } else if cfg!(target_os = "macos") {
         &["brew", "port", "nix"]
+    } else if cfg!(target_os = "android") {
+        &["pkg", "apt-get", "pacman", "apk"]
     } else {
         &[
             "apt-get", "dnf", "yum", "pacman", "apk", "zypper", "emerge", "nix",

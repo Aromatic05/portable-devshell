@@ -57,6 +57,16 @@ test("WorkerTargetMapper maps supported uname values to canonical keys", () => {
             .key,
         "windows-arm64",
     );
+    assert.equal(
+        probeLocalWorkerTarget("local", "resolveExecutable", "android", "arm64")
+            .key,
+        "android-arm64",
+    );
+    assert.equal(
+        probeLocalWorkerTarget("local", "resolveExecutable", "android", "x64")
+            .key,
+        "android-x64",
+    );
 });
 
 test("WorkerTargetMapper rejects unsupported uname values with structured error", () => {
@@ -80,6 +90,8 @@ test("WorkerTargetMapper rejects unsupported uname values with structured error"
                 [
                     "linux-x64",
                     "linux-arm64",
+                    "android-x64",
+                    "android-arm64",
                     "darwin-x64",
                     "darwin-arm64",
                     "windows-x64",

@@ -63,7 +63,8 @@ impl EndpointPaths {
 fn short_runtime_dir(instance: &InstanceName) -> Result<PathBuf, String> {
     let identity = format!("{}:{}", devshell_home()?.display(), instance.as_str());
     let hash = blake3::hash(identity.as_bytes()).to_hex();
-    Ok(PathBuf::from("/tmp").join(format!("devshell-worker-{}", &hash[..16])))
+    let base = std::env::temp_dir();
+    Ok(base.join(format!("devshell-worker-{}", &hash[..16])))
 }
 
 #[cfg(windows)]

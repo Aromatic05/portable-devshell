@@ -412,7 +412,7 @@ fn allocated_file_bytes(metadata: &std::fs::Metadata) -> u64 {
     metadata.len()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn worker_rss_bytes() -> Option<u64> {
     std::fs::read_to_string("/proc/self/status")
         .ok()?
@@ -427,7 +427,7 @@ fn worker_rss_bytes() -> Option<u64> {
         })
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 fn worker_rss_bytes() -> Option<u64> {
     let output = Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
@@ -462,11 +462,15 @@ fn worker_rss_bytes() -> Option<u64> {
 }
 
 fn uncommitted_changes(workspace: &Path) -> Result<usize, String> {
-    let repository = Command::new("git")
+    let repository = match Command::new("git")
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(workspace)
         .output()
-        .map_err(|error| error.to_string())?;
+    {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error.to_string()),
+    };
     if !repository.status.success() || String::from_utf8_lossy(&repository.stdout).trim() != "true"
     {
         return Ok(0);
