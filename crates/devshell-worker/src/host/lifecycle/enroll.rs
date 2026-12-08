@@ -40,12 +40,16 @@ struct EnrollmentRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     invite_code: Option<&'a str>,
     os: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    two_phase: bool,
     worker_version: &'a str,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EnrollmentResponse {
+    #[serde(default)]
+    commit_token: Option<String>,
     controller_url: String,
     device_token: String,
     instance: String,
@@ -112,6 +116,16 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
                 "Worker {preflight_instance} is already running. Re-enrollment stops it and terminates its managed processes. For a normal reconnect, do not enroll again; inspect devshell-worker status --instance {preflight_instance}. To intentionally replace it, rerun enroll with --replace-running (your code has NOT been consumed)."
             ));
         }
+        // Validate local directory writability, existing config readability, and
+        // instance lock acquisition BEFORE redeeming a single-use code on Control.
+        ensure_dir(&preflight_paths.instance_root, 0o700)?;
+        ensure_dir(&preflight_paths.logs_dir, 0o700)?;
+        ensure_dir(&preflight_paths.artifacts_dir, 0o700)?;
+        ensure_dir(&preflight_paths.state_dir, 0o700)?;
+        if preflight_paths.config_file.exists() {
+            let _ = read_config(&preflight_paths, preflight_instance)?;
+        }
+        let _preflight_lock = InstanceLock::acquire(&preflight_paths)?;
     }
     // Install the binary BEFORE calling Control so local permission/disk errors
     // never waste a single-use Device Code or Invite slot.
@@ -135,6 +149,7 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
             instance: requested_instance.as_ref().map(InstanceName::as_str),
             invite_code,
             os: std::env::consts::OS,
+            two_phase: invite_code.is_some(),
             worker_version: env!("CARGO_PKG_VERSION"),
         })
         .send()
@@ -150,29 +165,50 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
         .json::<EnrollmentResponse>()
         .map_err(|error| format!("invalid enrollment response: {error}"))?;
     validate_controller_url(&enrollment.controller_url)?;
+    let commit_token = enrollment.commit_token.clone();
+    let abort_two_phase = |token: &Option<String>| {
+        if let Some(tok) = token.as_deref()
+            && let Ok(abort_url) = reverse_enroll_phase_endpoint(&options.controller, "enroll-abort")
+        {
+            let _ = client
+                .post(abort_url)
+                .json(&serde_json::json!({ "commitToken": tok }))
+                .send();
+        }
+    };
 
-    let instance = InstanceName::parse(&enrollment.instance)?;
-    let paths = InstancePaths::resolve(&instance)?;
-    let socket_paths = crate::transport::endpoint::channel::EndpointPaths::resolve(&instance)?;
-    let previous_running = process::daemon_state(&paths, &socket_paths) == DaemonState::Running;
-    require_runtime_replacement(previous_running, options.replace_running, instance.as_str())?;
+    let prepared = (|| -> Result<_, String> {
+        let instance = InstanceName::parse(&enrollment.instance)?;
+        let paths = InstancePaths::resolve(&instance)?;
+        let socket_paths = crate::transport::endpoint::channel::EndpointPaths::resolve(&instance)?;
+        let previous_running = process::daemon_state(&paths, &socket_paths) == DaemonState::Running;
+        require_runtime_replacement(previous_running, options.replace_running, instance.as_str())?;
+        ensure_dir(&paths.instance_root, 0o700)?;
+        ensure_dir(&paths.logs_dir, 0o700)?;
+        ensure_dir(&paths.artifacts_dir, 0o700)?;
+        ensure_dir(&paths.state_dir, 0o700)?;
+        let previous_config = if paths.config_file.exists() {
+            Some(read_config(&paths, &instance)?)
+        } else {
+            None
+        };
+        Ok((instance, paths, socket_paths, previous_running, previous_config))
+    })();
+    let (instance, paths, socket_paths, previous_running, previous_config) = match prepared {
+        Ok(tuple) => tuple,
+        Err(error) => {
+            abort_two_phase(&commit_token);
+            return Err(error);
+        }
+    };
     if previous_running {
         eprintln!(
             "Replacing running Worker {instance}: stopping the Worker and terminating its managed processes (--replace-running)."
         );
     }
-    ensure_dir(&paths.instance_root, 0o700)?;
-    ensure_dir(&paths.logs_dir, 0o700)?;
-    ensure_dir(&paths.artifacts_dir, 0o700)?;
-    ensure_dir(&paths.state_dir, 0o700)?;
-
-    let previous_config = if paths.config_file.exists() {
-        Some(read_config(&paths, &instance)?)
-    } else {
-        None
-    };
     eprintln!("[3/5] Saving device credentials and preparing local runtime for {instance}...");
     let mut credentials_saved = false;
+    let mut two_phase_committed = commit_token.is_none();
     let switched = (|| -> Result<(), String> {
         crate::cli::instance::lifecycle::stop::stop_instance(&instance)?;
         // Keep persisted user config, logs and artifacts across re-enrollment.
@@ -191,12 +227,31 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
         write_config(&paths, &config)?;
         credentials_saved = true;
         drop(_lock);
+        if let Some(tok) = commit_token.as_deref() {
+            let commit_url = reverse_enroll_phase_endpoint(&options.controller, "enroll-commit")?;
+            let commit_resp = client
+                .post(commit_url)
+                .json(&serde_json::json!({ "commitToken": tok }))
+                .send()
+                .map_err(|error| format!("failed to commit invite enrollment: {error}"))?;
+            let commit_status = commit_resp.status();
+            if !commit_status.is_success() {
+                let body = commit_resp.text().unwrap_or_default();
+                return Err(format!(
+                    "Control rejected enrollment commit ({commit_status}): {body}"
+                ));
+            }
+            two_phase_committed = true;
+        }
         eprintln!("[4/5] Starting worker daemon...");
         start_installed_worker(&installed_binary, &instance)?;
         Ok(())
     })();
     if let Err(error) = switched {
-        if credentials_saved && previous_config.is_none() && !previous_running {
+        if !two_phase_committed {
+            abort_two_phase(&commit_token);
+        }
+        if credentials_saved && two_phase_committed && previous_config.is_none() && !previous_running {
             // Preserve newly enrolled credentials on disk so the user can resume
             // with `devshell-worker start` without consuming another Invite/Device Code.
             return Err(format!(
@@ -296,6 +351,15 @@ fn enrollment_endpoint(base: &str) -> Result<Url, String> {
     let mut url = Url::parse(base).map_err(|error| format!("invalid controller URL: {error}"))?;
     let base_path = url.path().trim_end_matches('/');
     url.set_path(&format!("{base_path}/reverse/v1/enroll"));
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+fn reverse_enroll_phase_endpoint(base: &str, suffix: &str) -> Result<Url, String> {
+    let mut url = Url::parse(base).map_err(|error| format!("invalid controller URL: {error}"))?;
+    let base_path = url.path().trim_end_matches('/');
+    url.set_path(&format!("{base_path}/reverse/v1/{suffix}"));
     url.set_query(None);
     url.set_fragment(None);
     Ok(url)

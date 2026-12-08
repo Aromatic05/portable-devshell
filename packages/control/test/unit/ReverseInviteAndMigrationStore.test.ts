@@ -190,3 +190,64 @@ test("concurrent single-use invite enrollment allows only one winner and leaves 
         await rm(home, { force: true, recursive: true });
     }
 });
+
+test("concurrent same-hostname invite enrollment auto-disambiguates and two-phase abort restores invite", async () => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-invite-samehost-"));
+    try {
+        const instances = new Map<string, { config: { name: string; provider: "reverse" } }>();
+        const credentials = new ReverseCredentials({
+            createReverseInstance: async (name) => {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+                if (instances.has(name)) {
+                    throw new Error(`duplicate instance ${name}`);
+                }
+                instances.set(name, { config: { name, provider: "reverse" } });
+            },
+            credentialStore: new ReverseCredentialStore(home),
+            deleteReverseInstance: async (name) => {
+                instances.delete(name);
+            },
+            homeDirectory: home,
+            instanceRegistry: {
+                get: (name) => instances.get(name) as never,
+            },
+            publicBaseUrl: "https://ctrl.example.test",
+        });
+
+        const multi = await credentials.createInvite({ label: "same-host", maxUses: 2 });
+        const [a, b] = await Promise.all([
+            credentials.enrollWithInvite({ hostname: "MacBook-Air.local", inviteCode: multi.inviteCode }),
+            credentials.enrollWithInvite({ hostname: "MacBook-Air.local", inviteCode: multi.inviteCode }),
+        ]);
+        const names = [a.instance, b.instance].sort();
+        assert.deepEqual(names, ["macbook-air", "macbook-air-2"]);
+        assert.notEqual(a.deviceToken, b.deviceToken);
+
+        // Two-phase enrollment: aborting before commit releases the single-use invite and deletes the provisional instance.
+        const single = await credentials.createInvite({ label: "two-phase", maxUses: 1 });
+        const prepared = await credentials.enrollWithInvite({
+            hostname: "laptop",
+            inviteCode: single.inviteCode,
+            twoPhase: true,
+        });
+        assert.ok(prepared.commitToken !== undefined);
+        assert.equal(instances.has("laptop"), true);
+
+        const aborted = await credentials.abortInviteEnrollment(prepared.commitToken);
+        assert.equal(aborted.aborted, true);
+        assert.equal(instances.has("laptop"), false);
+
+        // The single-use invite can now be redeemed again and committed cleanly.
+        const retried = await credentials.enrollWithInvite({
+            hostname: "laptop",
+            inviteCode: single.inviteCode,
+            twoPhase: true,
+        });
+        assert.ok(retried.commitToken !== undefined);
+        const committed = await credentials.commitInviteEnrollment(retried.commitToken);
+        assert.equal(committed.committed, true);
+        assert.equal(committed.instance, "laptop");
+    } finally {
+        await rm(home, { force: true, recursive: true });
+    }
+});

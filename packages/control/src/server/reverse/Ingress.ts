@@ -30,6 +30,8 @@ import type { ReverseCredentials } from "../../instance/Api.js";
 import type { ReverseHttpHost } from "./Api.js";
 
 const ENROLL_SUFFIX = "/reverse/v1/enroll";
+const ENROLL_COMMIT_SUFFIX = "/reverse/v1/enroll-commit";
+const ENROLL_ABORT_SUFFIX = "/reverse/v1/enroll-abort";
 const WSS_SUFFIX = "/reverse/v1/connect";
 const SSE_SUFFIX = "/reverse/v1/events";
 const UPSTREAM_SUFFIX = "/reverse/v1/frames";
@@ -130,6 +132,14 @@ export class ReverseIngress {
         this.#unregister();
         try {
             const enrollPath = reverseRoute(this.#publicBaseUrl, ENROLL_SUFFIX);
+            const enrollCommitPath = reverseRoute(
+                this.#publicBaseUrl,
+                ENROLL_COMMIT_SUFFIX,
+            );
+            const enrollAbortPath = reverseRoute(
+                this.#publicBaseUrl,
+                ENROLL_ABORT_SUFFIX,
+            );
             const ssePath = reverseRoute(this.#publicBaseUrl, SSE_SUFFIX);
             const upstreamPath = reverseRoute(this.#publicBaseUrl, UPSTREAM_SUFFIX);
             const diagPath = reverseRoute(this.#publicBaseUrl, DIAG_SUFFIX);
@@ -144,6 +154,20 @@ export class ReverseIngress {
                 enrollPath,
                 async (request, response) => {
                     await this.#handleEnroll(request, response);
+                },
+            ));
+            this.#unregisterRoutes.push(server.registerRawRoute(
+                "post",
+                enrollCommitPath,
+                async (request, response) => {
+                    await this.#handleEnrollCommit(request, response);
+                },
+            ));
+            this.#unregisterRoutes.push(server.registerRawRoute(
+                "post",
+                enrollAbortPath,
+                async (request, response) => {
+                    await this.#handleEnrollAbort(request, response);
                 },
             ));
             this.#unregisterRoutes.push(server.registerRawRoute("get", ssePath, async (request, response) => {
@@ -265,7 +289,9 @@ export class ReverseIngress {
         response: ServerResponse,
     ): Promise<void> {
         try {
-            const body = asEnrollmentRequest(await readJsonBody(request));
+            const rawBody = await readJsonBody(request);
+            const body = asEnrollmentRequest(rawBody);
+            const twoPhase = isRecord(rawBody) && rawBody.twoPhase === true;
             const credential =
                 body.inviteCode !== undefined
                     ? await this.#credentials.enrollWithInvite({
@@ -276,6 +302,7 @@ export class ReverseIngress {
                               ? {}
                               : { instance: body.instance }),
                           inviteCode: body.inviteCode,
+                          twoPhase,
                       })
                     : await this.#credentials.consumeDeviceCode(
                           body.deviceCode!,
@@ -284,6 +311,58 @@ export class ReverseIngress {
                 controllerUrl: this.#publicBaseUrl,
                 ...credential,
             });
+        } catch (error) {
+            sendGatewayError(response, error);
+        }
+    }
+
+    async #handleEnrollCommit(
+        request: IncomingMessage,
+        response: ServerResponse,
+    ): Promise<void> {
+        try {
+            const body = await readJsonBody(request);
+            if (
+                !isRecord(body) ||
+                typeof body.commitToken !== "string" ||
+                body.commitToken.length === 0
+            ) {
+                throw createRemoteError({
+                    code: runtimeErrorCodes.reverseDeviceCodeInvalid,
+                    message: "enroll-commit requires commitToken.",
+                    retryable: false,
+                });
+            }
+            const result = await this.#credentials.commitInviteEnrollment(
+                body.commitToken,
+            );
+            sendJson(response, 200, result);
+        } catch (error) {
+            sendGatewayError(response, error);
+        }
+    }
+
+    async #handleEnrollAbort(
+        request: IncomingMessage,
+        response: ServerResponse,
+    ): Promise<void> {
+        try {
+            const body = await readJsonBody(request);
+            if (
+                !isRecord(body) ||
+                typeof body.commitToken !== "string" ||
+                body.commitToken.length === 0
+            ) {
+                throw createRemoteError({
+                    code: runtimeErrorCodes.reverseDeviceCodeInvalid,
+                    message: "enroll-abort requires commitToken.",
+                    retryable: false,
+                });
+            }
+            const result = await this.#credentials.abortInviteEnrollment(
+                body.commitToken,
+            );
+            sendJson(response, 200, result);
         } catch (error) {
             sendGatewayError(response, error);
         }

@@ -21,6 +21,16 @@ import { ReverseCredentialStore } from "./credential/Store.js";
 import { ReverseInviteStore } from "./invite/Store.js";
 import { ReverseMigrationStore } from "./migration/Store.js";
 
+interface PendingTwoPhaseEnrollment {
+    credential: ReverseEnrollmentCredential;
+    expiresAtMs: number;
+    instance: string;
+    inviteId: string;
+    reservationId: string;
+}
+
+const TWO_PHASE_ENROLL_TTL_MS = 2 * 60 * 1000;
+
 export class ReverseCredentials {
     readonly #credentialStore: ReverseCredentialStore;
     readonly #inviteStore: ReverseInviteStore;
@@ -28,6 +38,8 @@ export class ReverseCredentials {
     readonly #instanceRegistry: ReverseInstanceLookup;
     readonly #createReverseInstance?: (instance: string) => Promise<void>;
     readonly #deleteReverseInstance?: (instance: string) => Promise<void>;
+    readonly #pendingTwoPhase = new Map<string, PendingTwoPhaseEnrollment>();
+    #allocationQueue: Promise<unknown> = Promise.resolve();
     #publicBaseUrl: string;
     #disconnect?: (instance: string) => void;
     #broadcastControl?: (
@@ -125,7 +137,9 @@ export class ReverseCredentials {
         hostname?: string;
         instance?: string;
         inviteCode: string;
-    }): Promise<ReverseEnrollmentCredential> {
+        twoPhase?: boolean;
+    }): Promise<ReverseEnrollmentCredential & { commitToken?: string }> {
+        await this.#reapExpiredTwoPhase();
         if (this.#createReverseInstance === undefined) {
             throw createRemoteError({
                 code: runtimeErrorCodes.reverseTransportUnavailable,
@@ -139,15 +153,32 @@ export class ReverseCredentials {
         let credentialIssued = false;
         let committed = false;
         try {
-            instanceName = this.#resolveInviteInstanceName(
-                input.instance,
-                input.hostname,
-            );
-            await this.#createReverseInstance(instanceName);
+            // Serialize name allocation + instance creation so concurrent
+            // devices with identical hostnames disambiguate cleanly (-2, -3...).
+            instanceName = await this.#exclusiveAllocation(async () => {
+                const resolved = this.#resolveInviteInstanceName(
+                    input.instance,
+                    input.hostname,
+                );
+                await this.#createReverseInstance!(resolved);
+                return resolved;
+            });
             instanceCreated = true;
             const credential =
                 await this.#credentialStore.issueDeviceToken(instanceName);
             credentialIssued = true;
+            if (input.twoPhase === true) {
+                const commitToken = `${reservation.inviteId}.${reservation.reservationId}`;
+                this.#pendingTwoPhase.set(commitToken, {
+                    credential,
+                    expiresAtMs: Date.now() + TWO_PHASE_ENROLL_TTL_MS,
+                    instance: instanceName,
+                    inviteId: reservation.inviteId,
+                    reservationId: reservation.reservationId,
+                });
+                committed = true;
+                return { ...credential, commitToken };
+            }
             await this.#inviteStore.commitReservation(
                 reservation.inviteId,
                 reservation.reservationId,
@@ -157,29 +188,104 @@ export class ReverseCredentials {
             return credential;
         } catch (error) {
             if (!committed) {
-                await this.#inviteStore
-                    .releaseReservation(
-                        reservation.inviteId,
-                        reservation.reservationId,
-                    )
-                    .catch(() => undefined);
-                if (credentialIssued && instanceName !== undefined) {
-                    await this.#credentialStore
-                        .retire(instanceName)
-                        .catch(() => undefined);
-                }
-                if (
-                    instanceCreated &&
-                    instanceName !== undefined &&
-                    this.#deleteReverseInstance !== undefined
-                ) {
-                    await this.#deleteReverseInstance(instanceName).catch(
-                        () => undefined,
-                    );
-                }
+                await this.#compensateInviteEnrollment(
+                    reservation.inviteId,
+                    reservation.reservationId,
+                    credentialIssued ? instanceName : undefined,
+                    instanceCreated ? instanceName : undefined,
+                );
             }
             throw error;
         }
+    }
+
+    async commitInviteEnrollment(commitToken: string): Promise<{ committed: true; instance: string }> {
+        await this.#reapExpiredTwoPhase();
+        const pending = this.#pendingTwoPhase.get(commitToken);
+        if (pending === undefined) {
+            throw createRemoteError({
+                code: runtimeErrorCodes.reverseDeviceCodeInvalid,
+                message: "Enrollment commit token is invalid or expired.",
+                retryable: false,
+            });
+        }
+        this.#pendingTwoPhase.delete(commitToken);
+        try {
+            await this.#inviteStore.commitReservation(
+                pending.inviteId,
+                pending.reservationId,
+                pending.instance,
+            );
+            return { committed: true, instance: pending.instance };
+        } catch (error) {
+            await this.#compensateInviteEnrollment(
+                pending.inviteId,
+                pending.reservationId,
+                pending.instance,
+                pending.instance,
+            );
+            throw error;
+        }
+    }
+
+    async abortInviteEnrollment(commitToken: string): Promise<{ aborted: boolean }> {
+        const pending = this.#pendingTwoPhase.get(commitToken);
+        if (pending === undefined) {
+            return { aborted: false };
+        }
+        this.#pendingTwoPhase.delete(commitToken);
+        await this.#compensateInviteEnrollment(
+            pending.inviteId,
+            pending.reservationId,
+            pending.instance,
+            pending.instance,
+        );
+        return { aborted: true };
+    }
+
+    async #compensateInviteEnrollment(
+        inviteId: string,
+        reservationId: string,
+        credentialInstance: string | undefined,
+        createdInstance: string | undefined,
+    ): Promise<void> {
+        await this.#inviteStore
+            .releaseReservation(inviteId, reservationId)
+            .catch(() => undefined);
+        if (credentialInstance !== undefined) {
+            await this.#credentialStore
+                .retire(credentialInstance)
+                .catch(() => undefined);
+        }
+        if (
+            createdInstance !== undefined &&
+            this.#deleteReverseInstance !== undefined
+        ) {
+            await this.#deleteReverseInstance(createdInstance).catch(
+                () => undefined,
+            );
+        }
+    }
+
+    async #reapExpiredTwoPhase(): Promise<void> {
+        const now = Date.now();
+        for (const [token, pending] of [...this.#pendingTwoPhase.entries()]) {
+            if (pending.expiresAtMs <= now) {
+                this.#pendingTwoPhase.delete(token);
+                await this.#compensateInviteEnrollment(
+                    pending.inviteId,
+                    pending.reservationId,
+                    pending.instance,
+                    pending.instance,
+                );
+            }
+        }
+    }
+
+    async #exclusiveAllocation<T>(operation: () => Promise<T>): Promise<T> {
+        const next = this.#allocationQueue.then(operation, operation);
+        this.#allocationQueue = next.then(() => undefined, () => undefined);
+        return await next;
     }
 
     async startMigration(input: {
