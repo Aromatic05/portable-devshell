@@ -98,10 +98,17 @@ pub fn install(
     }
 
     let mut active = false;
+    let mut warning = None;
     if spec.activate_now
         && let Ok(run_out) = runner.run("schtasks", &["/Run", "/TN", &name])
     {
         active = run_out.success;
+        if !active {
+            warning = Some(format!(
+                "Scheduled Task was registered for logon, but immediate start failed: {}",
+                run_out.stderr_or_stdout()
+            ));
+        }
     }
 
     Ok(ServiceStatus {
@@ -113,7 +120,7 @@ pub fn install(
         service_name: name,
         definition_path: Some(path_str),
         linger: None,
-        warning: None,
+        warning,
         next_step: None,
     })
 }
@@ -128,10 +135,15 @@ pub fn uninstall(
 
     let delete = runner.run("schtasks", &["/Delete", "/TN", &name, "/F"])?;
     if !delete.success && !is_task_not_found_error(&delete.stderr_or_stdout()) {
-        return Err(format!(
-            "schtasks /Delete failed for {name}: {}",
-            delete.stderr_or_stdout()
-        ));
+        // Locale-independent check: if the task still exists in Task Scheduler
+        // or access was denied, fail and preserve the local XML definition.
+        let detail = delete.stderr_or_stdout();
+        let still_exists = runner
+            .run("schtasks", &["/Query", "/TN", &name])
+            .is_ok_and(|out| out.success);
+        if still_exists || is_access_denied_error(&detail) {
+            return Err(format!("schtasks /Delete failed for {name}: {detail}"));
+        }
     }
     match fs::remove_file(&path) {
         Ok(()) => {}
@@ -162,8 +174,12 @@ pub fn status(runner: &dyn CommandRunner, state_dir: &Path, instance: &str) -> S
     let (installed, enabled, active) = match query {
         Ok(out) if out.success => {
             let lower = out.stdout.to_ascii_lowercase();
-            let disabled = lower.contains("status:") && lower.contains("disabled");
-            let running = lower.contains("status:") && lower.contains("running");
+            let disabled = lower.contains("disabled")
+                || out.stdout.contains("已禁用")
+                || out.stdout.contains("無効");
+            let running = lower.contains("running")
+                || out.stdout.contains("正在运行")
+                || out.stdout.contains("実行中");
             (true, !disabled, running)
         }
         _ => (false, false, false),
@@ -190,11 +206,43 @@ fn is_task_not_found_error(detail: &str) -> bool {
         || lower.contains("not found")
 }
 
+fn is_access_denied_error(detail: &str) -> bool {
+    let lower = detail.to_ascii_lowercase();
+    lower.contains("access is denied")
+        || lower.contains("access denied")
+        || lower.contains("privilege")
+        || detail.contains("拒绝访问")
+        || detail.contains("アクセスが拒否")
+}
+
 fn windows_quote_arg(raw: &str) -> String {
-    if raw.is_empty() || raw.chars().any(|c| c.is_whitespace() || c == '"') {
-        let escaped = raw.replace('"', "\\\"");
-        format!("\"{escaped}\"")
-    } else {
-        raw.to_string()
+    if !raw.is_empty() && !raw.chars().any(|c| c.is_whitespace() || c == '"') {
+        return raw.to_string();
     }
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                for _ in 0..(backslashes * 2 + 1) {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            other => {
+                for _ in 0..backslashes {
+                    out.push('\\');
+                }
+                backslashes = 0;
+                out.push(other);
+            }
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
 }

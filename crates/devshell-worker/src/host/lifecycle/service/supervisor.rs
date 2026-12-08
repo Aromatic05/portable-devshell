@@ -85,26 +85,38 @@ pub fn run(instance_raw: &str, home_override: Option<&str>) -> Result<String, St
     clear_stopped_by_user(&paths);
 
     let executable = current_service_executable()?;
-    ensure_daemon_running(&instance, &paths, &sockets, &executable)?;
+    ensure_daemon_running(&instance, &paths, &sockets, &executable, false)?;
     let _ = append_log(&paths, "service supervisor active");
 
     let mut consecutive_failures: u32 = 0;
+    let mut consecutive_crashes: u32 = 0;
     let mut healthy_since: Option<Instant> = Some(Instant::now());
 
     loop {
         if sleep_interruptible(poll_interval) {
             let _ = append_log(&paths, "service supervisor stopping on termination signal");
-            let _ = stop::stop_instance(&instance);
+            // Avoid acquiring InstanceLock if the daemon is already stopped (e.g. during
+            // `devshell-worker retire`, which holds InstanceLock while stopping the service).
+            if !is_stopped_by_user(&paths)
+                && process::daemon_state(&paths, &sockets) != DaemonState::Stopped
+            {
+                let _ = stop::stop_instance(&instance);
+            }
             return Ok(String::new());
         }
 
-        let lock = InstanceLock::acquire(&paths)?;
+        // Non-blocking lock prevents deadlocking against `retire` / `stop` / `_upgrade-restart`
+        // if a termination signal arrives while another lifecycle command holds InstanceLock.
+        let Some(lock) = InstanceLock::try_acquire(&paths)? else {
+            continue;
+        };
         let state = process::daemon_state(&paths, &sockets);
         match state {
             DaemonState::Running => {
                 if let Some(since) = healthy_since {
                     if since.elapsed() >= Duration::from_secs(HEALTHY_RESET_SECS) {
                         consecutive_failures = 0;
+                        consecutive_crashes = 0;
                     }
                 } else {
                     healthy_since = Some(Instant::now());
@@ -139,22 +151,26 @@ pub fn run(instance_raw: &str, home_override: Option<&str>) -> Result<String, St
                 let _ = process::clear_runtime_files(&paths, &sockets);
                 drop(lock);
 
-                let backoff = restart_backoff(consecutive_failures);
+                let backoff = restart_backoff(consecutive_crashes.max(consecutive_failures));
+                consecutive_crashes = consecutive_crashes.saturating_add(1);
                 if !backoff.is_zero() && sleep_interruptible(backoff) {
                     let _ = append_log(&paths, "service supervisor stopping during restart backoff");
                     return Ok(String::new());
                 }
 
-                // Re-check user stop marker after backoff before restarting.
-                if is_stopped_by_user(&paths) {
-                    return Ok(String::new());
-                }
-
                 let exec_now = current_service_executable().unwrap_or_else(|_| executable.clone());
-                match ensure_daemon_running(&instance, &paths, &sockets, &exec_now) {
-                    Ok(()) => {
+                match ensure_daemon_running(&instance, &paths, &sockets, &exec_now, true) {
+                    Ok(EnsureOutcome::Running) => {
                         let _ = append_log(&paths, "service supervisor restarted worker daemon");
+                        consecutive_failures = 0;
                         healthy_since = Some(Instant::now());
+                    }
+                    Ok(EnsureOutcome::StoppedByUser) => {
+                        let _ = append_log(
+                            &paths,
+                            "service supervisor exiting cleanly after user stop during backoff",
+                        );
+                        return Ok(String::new());
                     }
                     Err(error) => {
                         consecutive_failures = consecutive_failures.saturating_add(1);
@@ -176,23 +192,34 @@ pub fn run(instance_raw: &str, home_override: Option<&str>) -> Result<String, St
     }
 }
 
+enum EnsureOutcome {
+    Running,
+    StoppedByUser,
+}
+
 fn ensure_daemon_running(
     instance: &InstanceName,
     paths: &InstancePaths,
     sockets: &EndpointPaths,
     executable: &Path,
-) -> Result<(), String> {
+    respect_user_stop: bool,
+) -> Result<EnsureOutcome, String> {
     let _lock = InstanceLock::acquire(paths)?;
+    if respect_user_stop && is_stopped_by_user(paths) {
+        return Ok(EnsureOutcome::StoppedByUser);
+    }
     match process::daemon_state(paths, sockets) {
-        DaemonState::Running => Ok(()),
+        DaemonState::Running => Ok(EnsureOutcome::Running),
         DaemonState::Stale => {
             shutdown::stop_stale_daemon(paths, sockets, Duration::from_secs(5))?;
             process::clear_runtime_files(paths, sockets)?;
-            spawn_daemon_local(instance, paths, sockets, executable)
+            spawn_daemon_local(instance, paths, sockets, executable)?;
+            Ok(EnsureOutcome::Running)
         }
         DaemonState::Stopped => {
             process::clear_runtime_files(paths, sockets)?;
-            spawn_daemon_local(instance, paths, sockets, executable)
+            spawn_daemon_local(instance, paths, sockets, executable)?;
+            Ok(EnsureOutcome::Running)
         }
     }
 }

@@ -711,6 +711,18 @@ mod tests {
         assert!(err.contains("Operation not permitted"));
         assert!(launchd::plist_path(dir.path(), "mac-studio").exists());
 
+        // `5: Input/output error` when service is STILL loaded must NOT silently delete plist.
+        let io_err_still_loaded = MockRunner::new(|prog, args| match (prog, args) {
+            ("launchctl", ["bootout", ..]) => err_out("Boot-out failed: 5: Input/output error"),
+            ("launchctl", ["print", ..]) => ok_out("state = running"),
+            ("launchctl", ["unload", ..]) => err_out("Unload failed: 5: Input/output error"),
+            _ => ok_out(""),
+        });
+        let err = launchd::uninstall(&io_err_still_loaded, dir.path(), "mac-studio", 501)
+            .unwrap_err();
+        assert!(err.contains("Input/output error"));
+        assert!(launchd::plist_path(dir.path(), "mac-studio").exists());
+
         let removed = launchd::uninstall(&runner, dir.path(), "mac-studio", 501).unwrap();
         assert!(!removed.installed);
         assert!(!launchd::plist_path(dir.path(), "mac-studio").exists());
@@ -721,13 +733,13 @@ mod tests {
         let dir = crate::testing::temp_dir();
         let mut spec = sample_spec(dir.path());
         spec.binary_path = PathBuf::from(r"C:\Users\Alice & Bob\devshell-worker.exe");
-        spec.devshell_home_override = Some(PathBuf::from(r"D:\Portable DevShell\Home"));
+        spec.devshell_home_override = Some(PathBuf::from(r"D:\Portable DevShell\Home\"));
         let xml = windows_task::render_task_xml(&spec);
         assert!(xml.contains("<LogonTrigger>"));
         assert!(xml.contains("<Hidden>true</Hidden>"));
         assert!(xml.contains("Alice &amp; Bob"));
         assert!(xml.contains(
-            "<Arguments>_service-run --instance mac-studio --home &quot;D:\\Portable DevShell\\Home&quot;</Arguments>"
+            "<Arguments>_service-run --instance mac-studio --home &quot;D:\\Portable DevShell\\Home\\\\&quot;</Arguments>"
         ));
 
         let runner = MockRunner::new(|prog, args| match (prog, args) {

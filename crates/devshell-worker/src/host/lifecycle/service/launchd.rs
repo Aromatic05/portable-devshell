@@ -156,18 +156,33 @@ pub fn uninstall(
     let path = plist_path(agents_dir, instance);
     let plist_str = path.display().to_string();
     let domain = format!("gui/{uid}");
+    let target = format!("{domain}/{label}");
     let existed = path.exists();
 
     let bootout = runner.run("launchctl", &["bootout", &domain, &plist_str])?;
     if !bootout.success && !is_launchd_not_loaded_error(&bootout.stderr_or_stdout()) {
-        let unload = runner.run("launchctl", &["unload", "-w", &plist_str])?;
-        if !unload.success
-            && !is_launchd_not_loaded_error(&unload.stderr_or_stdout())
-            && existed
+        // Verify via `launchctl print` whether the service is actually still loaded
+        // (since `bootout` returns `5: Input/output error` both when not loaded and on real errors).
+        let still_loaded = runner
+            .run("launchctl", &["print", &target])
+            .is_ok_and(|out| out.success);
+        if still_loaded {
+            let unload = runner.run("launchctl", &["unload", "-w", &plist_str])?;
+            if !unload.success && !is_launchd_not_loaded_error(&unload.stderr_or_stdout()) {
+                return Err(format!(
+                    "launchctl failed to unload {label}: {}",
+                    unload.stderr_or_stdout()
+                ));
+            }
+        } else if existed
+            && bootout
+                .stderr_or_stdout()
+                .to_ascii_lowercase()
+                .contains("operation not permitted")
         {
             return Err(format!(
-                "launchctl failed to unload {label}: {}",
-                unload.stderr_or_stdout()
+                "launchctl failed to bootout {label}: {}",
+                bootout.stderr_or_stdout()
             ));
         }
     }
@@ -232,5 +247,4 @@ fn is_launchd_not_loaded_error(detail: &str) -> bool {
         || lower.contains("not found")
         || lower.contains("no such file")
         || lower.contains("could not find service")
-        || lower.contains("input/output error")
 }
