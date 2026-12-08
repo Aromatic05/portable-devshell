@@ -587,12 +587,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * download/patch rootfs (if needed) -> start Arch container -> auto-create/reuse reverse instance
      * & issue device-code via Web Bridge -> enroll worker inside container -> start & verify live.
      */
-    fun deployAndConnectArchWorker(rootfsUrl: String, mirror: String) {
+    fun deployAndConnectArchWorker(
+        rootfsUrl: String,
+        mirror: String,
+        sha256SumsUrl: String? = null,
+    ) {
         viewModelScope.launch {
             val instanceName = _archState.value.workerInstance
             if (!_archState.value.rootfsInstalled) {
                 _archState.value = _archState.value.copy(busyMessage = "Downloading Arch rootfs...")
-                val dl = containerManager.downloadAndExtractRootfs(rootfsUrl, mirror) { progress ->
+                val dl = containerManager.downloadAndExtractRootfs(
+                    url = rootfsUrl,
+                    mirror = mirror,
+                    sha256SumsUrl = sha256SumsUrl,
+                ) { progress ->
                     _archState.value = _archState.value.copy(busyMessage = progress)
                 }
                 if (dl.isFailure) {
@@ -774,10 +782,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun downloadRootfs(url: String, mirror: String) {
+    fun downloadRootfs(
+        url: String,
+        mirror: String,
+        expectedSha256: String? = null,
+        sha256SumsUrl: String? = null,
+        allowInsecureHttp: Boolean = false,
+    ) {
         viewModelScope.launch {
             _archState.value = _archState.value.copy(busyMessage = "Starting Arch rootfs download...")
-            val result = containerManager.downloadAndExtractRootfs(url, mirror) { progress ->
+            val result = containerManager.downloadAndExtractRootfs(
+                url = url,
+                mirror = mirror,
+                expectedSha256 = expectedSha256,
+                sha256SumsUrl = sha256SumsUrl,
+                allowInsecureHttp = allowInsecureHttp,
+            ) { progress ->
                 _archState.value = _archState.value.copy(busyMessage = progress)
             }
             _archState.value = _archState.value.copy(
