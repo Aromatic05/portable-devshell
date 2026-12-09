@@ -159,10 +159,16 @@ async function env(
                 invocation,
             );
             if (visibleMembers.length === 0) continue;
+            const primary =
+                visibleMembers.find(
+                    (entry) => entry.member.instance === record.instance,
+                ) ?? visibleMembers[0]!;
             const entryDesc =
-                record.description === undefined ? "" : `\tdescription=${record.description}`;
+                primary.member.description === undefined
+                    ? ""
+                    : `\tdescription=${primary.member.description}`;
             lines.push(
-                `${record.instance}:${record.workspace}\tmembers=${visibleMembers.length}${entryDesc}`,
+                `${primary.member.instance}:${primary.member.workspace}\tmembers=${visibleMembers.length}${entryDesc}`,
             );
         }
         return text(
@@ -202,7 +208,8 @@ async function env(
                     : info.enabled
                       ? "unavailable"
                       : "disabled");
-            const projection = reference.current
+            const projection =
+                member.instance === invocation.instance || reference.current
                 ? "\tcurrent=true"
                 : reference.handle !== undefined
                   ? `\thandle=${reference.handle}`

@@ -312,6 +312,14 @@ function parseEnvSetCommand(args: readonly string[]): CliParsedCommand {
             "instance env set requires at least one <target-instance>=<abs-workspace> entry or --description",
         );
     }
+    const pairInstances = new Set(pairs.map((pair) => pair.instance));
+    for (const targetInstance of targetDescriptions.keys()) {
+        if (!pairInstances.has(targetInstance)) {
+            throw CliRenderError.usage(
+                `--target-description ${targetInstance}=... must match a <target-instance>=<abs-workspace> argument in the same command`,
+            );
+        }
+    }
     const environments = pairs.map((pair) => {
         const targetDescription = targetDescriptions.get(pair.instance);
         return {

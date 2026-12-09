@@ -449,12 +449,18 @@ class ContextToolRuntime {
                     `Workspace env available: ${peer.instance} (${peer.workspace}${descSuffix}, handle=${reference.handle})`,
                 );
             } catch (error) {
-                const body = toRemoteErrorBody(error);
+                const rootError =
+                    error instanceof AggregateError && error.errors.length > 0
+                        ? error.errors[0]
+                        : error;
+                const body = toRemoteErrorBody(rootError);
                 const reason =
                     body?.code === runtimeErrorCodes.reverseSelfManagedOffline
                         ? "offline"
                         : body?.message ??
-                          (error instanceof Error ? error.message : String(error));
+                          (rootError instanceof Error
+                              ? rootError.message
+                              : String(rootError));
                 comments.push(
                     `Workspace env unavailable: ${peer.instance} (${peer.workspace}${descSuffix}; ${reason})`,
                 );

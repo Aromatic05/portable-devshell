@@ -430,4 +430,31 @@ test("Instance model env show/list respects Context ACL/mask projection and prin
             text: "local-test:/repo\tmembers=2\tdescription=Linux primary dev host\n",
         },
     );
+    const hiddenEntryCap: ExtensionInstanceObserveCapability = {
+        ...base,
+        listEnvs: async () => [
+            {
+                description: "Secret entry host",
+                environments: [
+                    {
+                        description: "Visible local peer",
+                        instance: "local-test",
+                        workspace: "/repo",
+                    },
+                ],
+                filePath: "/tmp/secret-env.toml",
+                instance: "masked-test",
+                key: "def456",
+                version: 1 as const,
+                workspace: "/secret/repo",
+            },
+        ],
+    };
+    assert.deepEqual(
+        await executeInstanceCommand(hiddenEntryCap, ["env", "list"], envInvocation),
+        {
+            kind: "text",
+            text: "local-test:/repo\tmembers=1\tdescription=Visible local peer\n",
+        },
+    );
 });

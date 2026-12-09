@@ -393,4 +393,17 @@ test("CliParser parses instance env subcommands", () => {
             workspace: "/repo",
         },
     );
+    assert.throws(
+        () =>
+            parser.parse([
+                "instance",
+                "env",
+                "set",
+                "--description",
+                "primary",
+                "--target-description",
+                "reverse-mac=macOS build",
+            ]),
+        /--target-description reverse-mac=\.\.\. must match/u,
+    );
 });
