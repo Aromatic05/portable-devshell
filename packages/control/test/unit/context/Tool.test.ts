@@ -20,6 +20,7 @@ import {
     type ProcessTransport,
 } from "@portable-devshell/shared";
 
+import { TargetResolver } from "../../../src/code/TargetResolver.ts";
 import type { ContextApi } from "../../../src/context/Api.ts";
 import { createContextRuntime } from "../../../src/context/index.ts";
 import {
@@ -703,5 +704,63 @@ for (const anchor of ["local", "remote"]) {
         await rm(record.filePath);
         await info();
         assert.equal(await runtime.api.registry.resolveEnvironment(ctxId, "remote"), undefined);
+    });
+}
+
+for (const corruptDeclaration of ["destination", "unrelated"] as const) {
+    test(`switching workspaces drops old automatic peers when the ${corruptDeclaration} declaration is unreadable`, async (t) => {
+        const { registry, toolRuntime, unbind } = createBoundRegistry();
+        const home = await mkdtemp(join(tmpdir(), "pds-env-switch-error-"));
+        const original = join(home, "original");
+        const destination = join(home, "destination");
+        await mkdir(original);
+        await mkdir(destination);
+        const corruptWorkspace = join(home, corruptDeclaration);
+        await mkdir(corruptWorkspace, { recursive: true });
+        const store = new WorkspaceEnvStore(home, instance => instance === "local");
+        await store.set({ instance: "local", workspace: original, environments: [{ instance: "automatic", workspace: "/original" }] });
+        const corrupt = await store.set({ instance: "local", workspace: corruptWorkspace, environments: [{ instance: "automatic", workspace: "/other" }] });
+        const options = {
+            contextFile: join(home, "context.jsonl"),
+            environment: () => environmentTransport,
+            leaseInstance: () => ({ release() {} }),
+            process: () => processTransport,
+            runtime: () => instanceRuntimeTransport,
+        };
+        const runtime = createContextRuntime(options);
+        const uninstall = installContextTools(runtime.api, registry, { ...options, workspaceEnv: { isRemoteAllowed: () => true, resolve: (instance, workspace) => store.resolve(instance, workspace) } });
+        t.after(async () => {
+            uninstall();
+            unbind();
+            runtime.close();
+            await rm(home, { recursive: true, force: true });
+        });
+        await runtime.initialize();
+        const { ctxId } = await runtime.api.registry.create({ environments: [{ instance: "local" }], principal: "local" });
+        const call = (tool: string, input: Record<string, JsonValue>) => toolRuntime.api.call(
+            "local", tool, { ctxId, ...input }, { contextMode: "explicit", source: "mcp" },
+        );
+        await call("environ_info", { workspace: original });
+        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "automatic"))?.workspace, "/original");
+        const automatic = await runtime.api.registry.referenceInstance(ctxId, "automatic");
+        assert.ok(automatic?.handle);
+        const manual = await runtime.api.registry.referenceInstance(ctxId, "manual");
+        assert.ok(manual?.handle);
+        await call("environ_remote", { command: "attach", handle: manual.handle, workspace: "/manual" });
+        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "manual"))?.workspace, "/manual");
+
+        await writeFile(corrupt.filePath, "not = [toml");
+        const result = await call("environ_info", { workspace: destination }) as { comment: string[] };
+        assert.ok(result.comment.includes("Workspace env unavailable: declaration could not be read."));
+        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, destination);
+        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "manual"))?.workspace, "/manual");
+
+        const resolver = new TargetResolver({ contexts: runtime.api });
+        const principal = { audience: "model", ctxId, instance: "local", localOwner: true, requestId: "workspace-switch" } as const;
+        const resolvedInstance = await resolver.resolveTargetInstance(principal, "local", automatic.handle);
+        await assert.rejects(resolver.resolveTargetWorkspace({
+            activeInstance: "local", activeWorkspace: destination, principal, resolvedInstance,
+            signal: new AbortController().signal,
+        }), (error) => toRemoteErrorBody(error)?.code === contextErrorCodes.workspaceRequired);
     });
 }

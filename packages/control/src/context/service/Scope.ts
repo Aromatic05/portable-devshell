@@ -122,7 +122,9 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                     retained.add(target);
                     return true;
                 });
-                if (loaded && await this.#registry.pruneWorkspaceEnv(ctxId, instance, retained)) {
+                // A read failure only preserves automatic peers for the same workspace.
+                const workspaceChanged = previous?.workspace !== prepared.workspace;
+                if ((loaded || workspaceChanged) && await this.#registry.pruneWorkspaceEnv(ctxId, instance, retained)) {
                     // Former peers can be offline; the cleanup ledger retains unfinished work.
                     await this.#cleanup.reconcile(ctxId);
                 }
