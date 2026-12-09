@@ -32,6 +32,33 @@ export function createIntegrationSteps(state) {
                 }),
         },
         {
+            name: "Invite enrollment smoke",
+            run: () =>
+                runCommand(
+                    process.execPath,
+                    ["acceptance/run-invite-enrollment-smoke.mjs"],
+                    { env: state.env, inherit: true },
+                ),
+        },
+        {
+            name: "Reverse migration smoke",
+            run: () =>
+                runCommand(
+                    process.execPath,
+                    ["acceptance/run-reverse-migration-smoke.mjs"],
+                    { env: state.env, inherit: true },
+                ),
+        },
+        {
+            name: "Artifact share smoke",
+            run: () =>
+                runCommand(
+                    process.execPath,
+                    ["acceptance/run-artifact-share-smoke.mjs"],
+                    { env: state.env, inherit: true },
+                ),
+        },
+        {
             name: "Long process handoff smoke",
             run: () =>
                 runCommand(
