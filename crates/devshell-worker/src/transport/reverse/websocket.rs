@@ -1485,14 +1485,19 @@ impl ReverseConnector {
             if self.bridge.is_stopping() {
                 return;
             }
-            let ack = PendingMigrationAck {
-                controller_url: receipt.controller_url.clone(),
+            // The persisted current address is another entrance of the same
+            // Control. Prefer it so retiring the old entrance cannot strand
+            // successful receipts. The old address is only a fallback.
+            let mut ack = PendingMigrationAck {
+                controller_url: reverse.controller_url.clone(),
                 migration_id: receipt.migration_id.clone(),
                 ok: true,
                 error: None,
             };
             if !self.deliver_migration_ack_with_retry(&ack) {
-                continue;
+                if ack.controller_url == receipt.controller_url { continue; }
+                ack.controller_url = receipt.controller_url.clone();
+                if !self.deliver_migration_ack_with_retry(&ack) { continue; }
             }
             let Ok(_lock) = crate::instance::InstanceLock::acquire(&self.paths) else {
                 continue;

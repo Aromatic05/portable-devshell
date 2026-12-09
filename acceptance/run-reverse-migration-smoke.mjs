@@ -15,12 +15,13 @@ import { withTestspaceControlConnection } from "../scripts/testspace/TestspaceRe
 const fixture = await createAcceptanceFixture();
 const exec = promisify(execFile);
 let blockAck = false;
+let blockOldAck = false;
 let rejectTarget = true;
 
-async function entrance(reject = () => false) {
+async function entrance(reject = () => false, rejectAck = () => false) {
     const sockets = new Set();
     const server = createServer((req, res) => {
-        if (blockAck && req.url?.endsWith("/migration-ack")) {
+        if ((blockAck || rejectAck()) && req.url?.endsWith("/migration-ack")) {
             req.resume();
             res.writeHead(503).end();
             return;
@@ -82,7 +83,10 @@ async function entrance(reject = () => false) {
         },
     };
 }
-const old = await entrance();
+const old = await entrance(
+    () => false,
+    () => blockOldAck,
+);
 const target = await entrance(() => rejectTarget);
 const configPath = join(fixture.home, ".devshell", "control", "config.toml");
 await writeFile(
@@ -264,6 +268,9 @@ try {
         (await config(online)).includes("pendingMigrationReceipts"),
         true,
     );
+    // The administrator may retire the old entrance once the new one is
+    // available. Only the new entrance can accept success receipts now.
+    blockOldAck = true;
     blockAck = false;
     await until("persisted receipt delivered", async () =>
         (await current()).completedInstances.includes(online.name),
@@ -274,7 +281,7 @@ try {
             !(await config(online)).includes("pendingMigrationReceipts"),
     );
     console.log(
-        "PASS Control and Worker restart preserve migration directive, persisted address and retryable receipt",
+        "PASS Control and Worker restart preserve migration and deliver/retire the durable receipt through the new entrance while old ACKs remain unavailable",
     );
 
     await worker(offline, ["start"]);
