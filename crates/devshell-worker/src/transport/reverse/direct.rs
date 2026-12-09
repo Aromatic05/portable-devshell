@@ -222,7 +222,7 @@ impl ServerCertVerifier for PinnedSpkiVerifier {
 
 pub(super) fn build_pinned_tls_config(
     expected_spki_sha256: &str,
-) -> Result<Arc<ClientConfig>, String> {
+) -> Result<ClientConfig, String> {
     let verifier = Arc::new(PinnedSpkiVerifier::new(expected_spki_sha256)?);
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
@@ -231,7 +231,7 @@ pub(super) fn build_pinned_tls_config(
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth();
-    Ok(Arc::new(config))
+    Ok(config)
 }
 
 pub(super) fn probe_candidates(
@@ -240,7 +240,7 @@ pub(super) fn probe_candidates(
     external_cancel: Arc<AtomicBool>,
 ) -> ProbeReport {
     let tls_config = match build_pinned_tls_config(&announcement.spki_sha256) {
-        Ok(config) => config,
+        Ok(config) => Arc::new(config),
         Err(error) => {
             return ProbeReport {
                 winner: None,

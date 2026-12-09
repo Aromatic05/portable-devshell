@@ -57,13 +57,12 @@ impl WssProtocol {
 }
 
 pub(super) enum WssTarget<'a> {
-    Relay,
     Direct {
         scope: &'a str,
         spki_sha256: &'a str,
         url: &'a str,
     },
-    Migration {
+    Controller {
         controller_url: &'a str,
         spki_sha256: Option<&'a str>,
     },
@@ -93,6 +92,7 @@ pub(super) struct PromotedMigratedWss {
     pub(super) controller_url: String,
     pub(super) generation: u64,
     pub(super) migration_id: String,
+    pub(super) spki_sha256: Option<String>,
     pub(super) protocol: WssProtocol,
     pub(super) sent_through: u64,
     pub(super) socket: WebSocket<MaybeTlsStream<TcpStream>>,
@@ -567,12 +567,6 @@ impl ReverseConnector {
         target: WssTarget<'_>,
     ) -> Result<(WebSocket<MaybeTlsStream<TcpStream>>, WssProtocol), String> {
         let (endpoint, direct_scope, pinned_spki, use_proxy) = match target {
-            WssTarget::Relay => (
-                reverse_endpoint(&self.config.controller_url, "/reverse/v1/connect", true)?,
-                None,
-                None,
-                true,
-            ),
             WssTarget::Direct {
                 scope,
                 spki_sha256,
@@ -585,13 +579,21 @@ impl ReverseConnector {
                 }
                 (parsed, Some(scope), Some(spki_sha256), false)
             }
-            WssTarget::Migration {
+            WssTarget::Controller {
                 controller_url,
                 spki_sha256,
             } => {
                 let parsed = reverse_endpoint(controller_url, "/reverse/v1/connect", true)?;
                 (parsed, None, spki_sha256, true)
             }
+        };
+        let pinned_tls_config = if let Some(pin) = pinned_spki {
+            if endpoint.scheme() != "wss" {
+                return Err("a pinned reverse websocket URL must use wss://".to_string());
+            }
+            Some(Arc::new(build_pinned_tls_config(pin)?))
+        } else {
+            None
         };
         let mut request = endpoint
             .as_str()
@@ -637,8 +639,7 @@ impl ReverseConnector {
             Instant::now() + WSS_ATTEMPT_TIMEOUT,
             move || stop_bridge.is_stopping(),
         )?;
-        let result = if let Some(spki_sha256) = pinned_spki {
-            let tls_config = build_pinned_tls_config(spki_sha256)?;
+        let result = if let Some(tls_config) = pinned_tls_config {
             // Wrap with rustls directly instead of tungstenite::client_tls_with_config,
             // because tungstenite passes bracketed IPv6 hosts ("[fd00::1]") into
             // ServerName::try_from() which rejects square brackets with InvalidDnsName.
@@ -654,7 +655,7 @@ impl ReverseConnector {
                 .map_err(|error| format!("failed to init direct TLS client: {error}"))?;
             let tls_stream = MaybeTlsStream::Rustls(StreamOwned::new(conn, stream));
             client(request, tls_stream)
-                .map_err(|error| format!("failed to connect direct reverse websocket: {error}"))
+                .map_err(|error| format!("failed to connect pinned reverse websocket: {error}"))
         } else {
             client_tls(request, stream)
                 .map_err(|error| format!("failed to connect reverse websocket: {error}"))
@@ -1261,8 +1262,8 @@ impl ReverseConnector {
             .trim()
             .trim_end_matches('/')
             .to_string();
-        if target_url == current_url {
-            self.post_migration_ack_to(&current_url, &directive.migration_id, true, None);
+        if target_url == current_url && directive.spki_sha256 == self.config.spki_sha256 {
+            self.post_migration_ack(&directive.migration_id, true, None);
             return;
         }
         if let Err(error) = validate_migration_url(&target_url) {
@@ -1273,7 +1274,7 @@ impl ReverseConnector {
                     directive.migration_id
                 ),
             );
-            self.post_migration_ack_to(&current_url, &directive.migration_id, false, Some(&error));
+            self.post_migration_ack(&directive.migration_id, false, Some(&error));
             return;
         }
         if migration_in_flight.swap(true, Ordering::SeqCst) {
@@ -1286,8 +1287,7 @@ impl ReverseConnector {
                 return;
             }
             let Ok(candidate_gen) = connector.allocate_generation() else {
-                connector.post_migration_ack_to(
-                    &current_url,
+                connector.post_migration_ack(
                     &directive.migration_id,
                     false,
                     Some("failed to allocate generation"),
@@ -1298,7 +1298,7 @@ impl ReverseConnector {
             let connect_result = connector.connect_wss_with_bridge(
                 &candidate_bridge,
                 candidate_gen,
-                WssTarget::Migration {
+                WssTarget::Controller {
                     controller_url: &target_url,
                     spki_sha256: directive.spki_sha256.as_deref(),
                 },
@@ -1314,12 +1314,7 @@ impl ReverseConnector {
                             super::state::sanitize_endpoint(&target_url),
                         ),
                     );
-                    connector.post_migration_ack_to(
-                        &current_url,
-                        &directive.migration_id,
-                        false,
-                        Some(&error),
-                    );
+                    connector.post_migration_ack(&directive.migration_id, false, Some(&error));
                     candidate_bridge.close();
                     return;
                 }
@@ -1370,6 +1365,7 @@ impl ReverseConnector {
                                 controller_url: target_url,
                                 generation: candidate_gen,
                                 migration_id: directive.migration_id,
+                                spki_sha256: directive.spki_sha256,
                                 protocol,
                                 sent_through,
                                 socket,
@@ -1415,20 +1411,16 @@ impl ReverseConnector {
                     directive.migration_id
                 ),
             );
-            connector.post_migration_ack_to(
-                &current_url,
-                &directive.migration_id,
-                false,
-                Some(reason),
-            );
+            connector.post_migration_ack(&directive.migration_id, false, Some(reason));
             candidate_bridge.close();
             let _ = socket.close(None);
         });
     }
 
-    pub(in crate::transport::reverse) fn persist_migrated_controller_url(
+    pub(in crate::transport::reverse) fn persist_migrated_controller(
         &self,
         new_controller_url: &str,
+        new_spki_sha256: Option<&str>,
         migration_id: &str,
     ) -> Result<(), String> {
         let _lock = crate::instance::InstanceLock::acquire(&self.paths)?;
@@ -1438,19 +1430,22 @@ impl ReverseConnector {
         };
         if reverse.device_token != self.config.device_token
             || reverse.controller_url != self.config.controller_url
+            || reverse.spki_sha256 != self.config.spki_sha256
         {
             return Err(
-                "local Reverse identity or controller URL changed during migration".to_string(),
+                "local Reverse identity or controller trust settings changed during migration".to_string(),
             );
         }
         let receipt = crate::instance::config::MigrationReceipt {
             controller_url: reverse.controller_url.clone(),
+            spki_sha256: reverse.spki_sha256.clone(),
             migration_id: migration_id.to_string(),
         };
         if !reverse.pending_migration_receipts.contains(&receipt) {
             reverse.pending_migration_receipts.push(receipt);
         }
         reverse.controller_url = new_controller_url.to_string();
+        reverse.spki_sha256 = new_spki_sha256.map(str::to_owned);
         crate::instance::write_config(&self.paths, &config)
     }
 
@@ -1490,14 +1485,20 @@ impl ReverseConnector {
             // successful receipts. The old address is only a fallback.
             let mut ack = PendingMigrationAck {
                 controller_url: reverse.controller_url.clone(),
+                spki_sha256: reverse.spki_sha256.clone(),
                 migration_id: receipt.migration_id.clone(),
                 ok: true,
                 error: None,
             };
             if !self.deliver_migration_ack_with_retry(&ack) {
-                if ack.controller_url == receipt.controller_url { continue; }
+                if ack.controller_url == receipt.controller_url {
+                    continue;
+                }
                 ack.controller_url = receipt.controller_url.clone();
-                if !self.deliver_migration_ack_with_retry(&ack) { continue; }
+                ack.spki_sha256 = receipt.spki_sha256.clone();
+                if !self.deliver_migration_ack_with_retry(&ack) {
+                    continue;
+                }
             }
             let Ok(_lock) = crate::instance::InstanceLock::acquire(&self.paths) else {
                 continue;
@@ -1518,16 +1519,16 @@ impl ReverseConnector {
         }
     }
 
-    pub(in crate::transport::reverse) fn post_migration_ack_to(
+    pub(in crate::transport::reverse) fn post_migration_ack(
         &self,
-        controller_url: &str,
         migration_id: &str,
         ok: bool,
         error: Option<&str>,
     ) {
         let connector = self.clone();
         let ack = PendingMigrationAck {
-            controller_url: controller_url.to_string(),
+            controller_url: self.config.controller_url.clone(),
+            spki_sha256: self.config.spki_sha256.clone(),
             migration_id: migration_id.to_string(),
             ok,
             error: error.map(ToString::to_string),
@@ -1546,15 +1547,16 @@ impl ReverseConnector {
 
     pub(in crate::transport::reverse) fn commit_migration_on_control(
         &self,
-        old_controller_url: &str,
         migration_id: &str,
     ) -> MigrationCommitOutcome {
-        let Ok(client) = super::build_http_client(&self.config) else {
+        let Ok(client) = self.build_controller_http_client() else {
             return MigrationCommitOutcome::Unreachable;
         };
-        let Ok(endpoint) =
-            reverse_endpoint(old_controller_url, "/reverse/v1/migration-commit", false)
-        else {
+        let Ok(endpoint) = reverse_endpoint(
+            &self.config.controller_url,
+            "/reverse/v1/migration-commit",
+            false,
+        ) else {
             return MigrationCommitOutcome::Unreachable;
         };
         let body = serde_json::json!({ "migrationId": migration_id });
@@ -1628,7 +1630,10 @@ impl ReverseConnector {
     }
 
     fn deliver_migration_ack_with_retry(&self, ack: &PendingMigrationAck) -> bool {
-        let Ok(client) = super::build_http_client(&self.config) else {
+        let Ok(client) = super::build_http_client(
+            self.config.proxy_url.as_deref(),
+            ack.spki_sha256.as_deref(),
+        ) else {
             return false;
         };
         let Ok(endpoint) =
@@ -1770,6 +1775,8 @@ fn parse_migrate_control(data: &str) -> Option<MigrateDirective> {
 #[serde(rename_all = "camelCase")]
 struct PendingMigrationAck {
     controller_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spki_sha256: Option<String>,
     migration_id: String,
     ok: bool,
     error: Option<String>,
@@ -1895,12 +1902,14 @@ mod migration_tests {
         let temp = tempfile::tempdir().unwrap();
         let ack1 = PendingMigrationAck {
             controller_url: "https://old1.example.test".to_string(),
+            spki_sha256: None,
             migration_id: "mig-1".to_string(),
             ok: true,
             error: None,
         };
         let ack2 = PendingMigrationAck {
             controller_url: "https://old2.example.test".to_string(),
+            spki_sha256: Some("old-entrance-pin".to_string()),
             migration_id: "mig-2".to_string(),
             ok: false,
             error: Some("timeout".to_string()),
@@ -1917,6 +1926,7 @@ mod migration_tests {
         let raw2 = std::fs::read_to_string(&path2).unwrap();
         let parsed2: PendingMigrationAck = serde_json::from_str(&raw2).unwrap();
         assert_eq!(parsed2.migration_id, "mig-2");
+        assert_eq!(parsed2.spki_sha256, ack2.spki_sha256);
         assert!(!parsed2.ok);
     }
 }

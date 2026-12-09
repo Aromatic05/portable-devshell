@@ -26,6 +26,8 @@ pub struct WorkerConfig {
 #[serde(rename_all = "camelCase")]
 pub struct WorkerReverseConfig {
     pub controller_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spki_sha256: Option<String>,
     pub device_token: String,
     #[serde(default)]
     pub generation: u64,
@@ -36,11 +38,13 @@ pub struct WorkerReverseConfig {
 }
 
 /// A successful migration receipt is persisted in the same atomic config write
-/// as its new address, so restarting the Worker cannot lose that receipt.
+/// as the new address and pin. It retains the previous entrance's trust settings.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct MigrationReceipt {
     pub controller_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spki_sha256: Option<String>,
     pub migration_id: String,
 }
 
@@ -173,6 +177,7 @@ mod tests {
             created_at: 1,
             reverse: Some(WorkerReverseConfig {
                 controller_url: "https://controller.example".to_string(),
+                spki_sha256: None,
                 device_token: "token".to_string(),
                 generation: 7,
                 proxy_url: Some("socks5h://127.0.0.1:1080".to_string()),
@@ -200,6 +205,8 @@ generation = 2
 "#,
         )
         .unwrap();
-        assert_eq!(old.reverse.unwrap().proxy_url, None);
+        let old_reverse = old.reverse.unwrap();
+        assert_eq!(old_reverse.proxy_url, None);
+        assert_eq!(old_reverse.spki_sha256, None);
     }
 }

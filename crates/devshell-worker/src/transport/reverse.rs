@@ -22,7 +22,7 @@ use crate::instance::storage::InstancePaths;
 use crate::instance::storage::ensure_file_mode;
 use crate::instance::{InstanceLock, InstanceName, WorkerReverseConfig, read_config};
 use bridge::ReverseBridge;
-use direct::DirectUpgradePolicy;
+use direct::{DirectUpgradePolicy, build_pinned_tls_config};
 use websocket::{
     DirectUpgradeChannel, MigrationCommitOutcome, MigrationController, PromotedDirectWss,
     PromotedMigratedWss, PromotedSession, WssTarget,
@@ -86,7 +86,7 @@ impl ReverseConnector {
     }
 
     fn run(mut self) {
-        let mut client_setup = build_http_client(&self.config);
+        let mut client_setup = self.build_controller_http_client();
         let mut wss_failures = 0_u32;
         let mut backoff = Duration::from_secs(1);
         let mut pending_direct: Option<PromotedDirectWss> = None;
@@ -109,12 +109,11 @@ impl ReverseConnector {
                     let _ = migrated.socket.close(None);
                     continue;
                 }
-                let previous_url = self.config.controller_url.clone();
                 // Server-arbitrated commit boundary: confirm with old Control's
                 // serialized migration store that this migration was not cancelled
                 // or superseded before committing locally.
                 let commit_outcome =
-                    self.commit_migration_on_control(&previous_url, &migrated.migration_id);
+                    self.commit_migration_on_control(&migrated.migration_id);
                 if commit_outcome == MigrationCommitOutcome::Rejected {
                     let _ = append_log(
                         &self.paths,
@@ -128,8 +127,9 @@ impl ReverseConnector {
                     let _ = migrated.socket.close(None);
                     continue;
                 }
-                if let Err(error) = self.persist_migrated_controller_url(
+                if let Err(error) = self.persist_migrated_controller(
                     &migrated.controller_url,
+                    migrated.spki_sha256.as_deref(),
                     &migrated.migration_id,
                 ) {
                     let _ = append_log(
@@ -139,8 +139,7 @@ impl ReverseConnector {
                             migrated.migration_id
                         ),
                     );
-                    self.post_migration_ack_to(
-                        &previous_url,
+                    self.post_migration_ack(
                         &migrated.migration_id,
                         false,
                         Some(&error),
@@ -150,8 +149,9 @@ impl ReverseConnector {
                     continue;
                 }
                 migration_controller.mark_committed(&migrated.migration_id);
-                self.config.controller_url = migrated.controller_url.clone();
-                client_setup = build_http_client(&self.config);
+                self.config.controller_url = migrated.controller_url;
+                self.config.spki_sha256 = migrated.spki_sha256;
+                client_setup = self.build_controller_http_client();
                 let endpoint = state::sanitize_endpoint(&self.config.controller_url);
                 let _ = state::write_connection_details(
                     &self.paths,
@@ -385,7 +385,7 @@ impl ReverseConnector {
                         let mut reverse = config.reverse.ok_or("Reverse configuration removed")?;
                         reverse.generation = self.config.generation;
                         self.config = reverse;
-                        build_http_client(&self.config)
+                        self.build_controller_http_client()
                     });
                     continue;
                 }
@@ -395,7 +395,14 @@ impl ReverseConnector {
             let (upgrade_tx, upgrade_rx) = mpsc::channel::<PromotedDirectWss>();
             let upgrade_in_flight = Arc::new(AtomicBool::new(false));
             let (transport, established, result) = if wss_failures < WSS_FAILURES_BEFORE_SSE {
-                match self.connect_wss_with_bridge(&self.bridge, generation, WssTarget::Relay) {
+                match self.connect_wss_with_bridge(
+                    &self.bridge,
+                    generation,
+                    WssTarget::Controller {
+                        controller_url: &self.config.controller_url,
+                        spki_sha256: self.config.spki_sha256.as_deref(),
+                    },
+                ) {
                     Ok((socket, protocol)) => (
                         "wss",
                         true,
@@ -503,6 +510,13 @@ impl ReverseConnector {
             });
             backoff = (backoff * 2).min(MAX_RECONNECT_BACKOFF);
         }
+    }
+
+    fn build_controller_http_client(&self) -> Result<Client, String> {
+        build_http_client(
+            self.config.proxy_url.as_deref(),
+            self.config.spki_sha256.as_deref(),
+        )
     }
 
     fn wait_for_reconnect(&self) -> bool {
@@ -631,11 +645,21 @@ fn recv_promoted<T>(
     rx.try_recv().ok()
 }
 
-fn build_http_client(config: &WorkerReverseConfig) -> Result<Client, String> {
-    let builder = Client::builder()
+fn build_http_client(proxy_url: Option<&str>, spki_sha256: Option<&str>) -> Result<Client, String> {
+    let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(SSE_READ_TIMEOUT);
-    proxy::apply_http_client_proxy(builder, config.proxy_url.as_deref())?
+    if let Some(pin) = spki_sha256 {
+        // A pin authorizes only the configured entrance, not a redirect target
+        // or an HTTPS proxy inherited from the environment. Explicit Reverse
+        // proxies are applied below and support only HTTP CONNECT and SOCKS.
+        builder = builder
+            .use_preconfigured_tls(build_pinned_tls_config(pin)?)
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy();
+    }
+    proxy::apply_http_client_proxy(builder, proxy_url)?
         .build()
         .map_err(|error| format!("failed to build reverse HTTP client: {error}"))
 }
@@ -705,6 +729,7 @@ mod tests {
         };
         let mut config = build_config(&instance).unwrap();
         config.reverse = Some(WorkerReverseConfig {
+            spki_sha256: None,
             controller_url: "http://127.0.0.1:1".into(),
             device_token: "fixture-token".into(),
             generation: 0,

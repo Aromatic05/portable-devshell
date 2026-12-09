@@ -368,6 +368,7 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
         };
         config.reverse = Some(WorkerReverseConfig {
             controller_url: enrollment.controller_url.clone(),
+            spki_sha256: None,
             device_token: enrollment.device_token.clone(),
             generation: 0,
             proxy_url: options.proxy_url.clone(),
@@ -468,6 +469,7 @@ fn invite_runtime(
         let mut config = build_config(&instance)?;
         config.reverse = Some(WorkerReverseConfig {
             controller_url: enrollment.controller_url.clone(),
+            spki_sha256: None,
             device_token: enrollment.device_token.clone(),
             generation: 0,
             proxy_url: options.proxy_url.clone(),
