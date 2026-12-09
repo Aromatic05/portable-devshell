@@ -334,6 +334,7 @@ button.danger.subtle:hover:not(:disabled) {
  * ============================================================================ */
 .app {
     min-height: 100dvh;
+    overflow-x: clip;
     background: var(--md-sys-color-surface);
     color: var(--md-sys-color-on-surface);
 }
@@ -353,6 +354,8 @@ main {
     z-index: 20;
     top: 0;
     display: flex;
+    width: 100%;
+    max-width: 100%;
     min-height: var(--header-height);
     align-items: center;
     gap: 0.6rem;
@@ -395,6 +398,7 @@ main {
     position: relative;
     display: flex;
     align-items: center;
+    min-width: 0;
 }
 
 .desktop-page-nav,
@@ -404,6 +408,8 @@ main {
 
 .page-switcher-trigger {
     display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
     min-height: 40px;
     align-items: center;
     gap: 0.45rem;
@@ -412,6 +418,12 @@ main {
     background: var(--md-sys-color-surface-container-high);
     color: var(--md-sys-color-on-surface);
     font-weight: 600;
+}
+
+.page-switcher-trigger > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .page-switcher-menu {
@@ -509,6 +521,7 @@ main {
 /* Header Right Cluster: Connection Status Chip + Theme Switcher + Logout */
 .header-trailing {
     display: flex;
+    flex: 0 1 auto;
     align-items: center;
     gap: 0.45rem;
     margin-left: auto;
@@ -520,6 +533,8 @@ main {
     flex-wrap: nowrap;
     gap: 0.35rem;
     align-items: center;
+    min-width: 0;
+    max-width: 100%;
     white-space: nowrap;
     border-radius: var(--md-sys-shape-corner-full);
     padding: 0.28rem 0.7rem;
@@ -569,17 +584,22 @@ main {
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     min-height: 24px;
+    max-width: 100%;
     padding: 0.1rem 0.45rem;
     border-radius: var(--md-sys-shape-corner-full);
     background: color-mix(in srgb, currentColor 12%, transparent);
     color: inherit;
     cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .connection-link-wrap {
     position: relative;
     display: inline-flex;
     align-items: center;
+    min-width: 0;
 }
 
 .connection-diagnostics-popover {
@@ -587,7 +607,7 @@ main {
     top: calc(100% + 0.5rem);
     right: 0;
     z-index: 40;
-    width: min(320px, 85vw);
+    width: min(320px, calc(100vw - 4.5rem));
     padding: 0.75rem;
     border-radius: var(--md-sys-shape-corner-medium);
     background: var(--md-sys-color-surface-container-high);
@@ -4998,6 +5018,10 @@ main.page-terminal > .global-feedback:empty {
         padding: 0.08rem 0.38rem;
     }
 
+    .connection-link-prefix {
+        display: none;
+    }
+
     .connection button {
         padding-inline: 0.45rem;
     }
@@ -5020,6 +5044,10 @@ main.page-terminal > .global-feedback:empty {
 
 @media (max-width: 440px) {
     .app:not([data-android-host="true"]) .connection-link {
+        display: none;
+    }
+
+    .app[data-android-host="true"] .connection.has-link .connection-status-label {
         display: none;
     }
 }

@@ -171,8 +171,16 @@ function ApplicationBody({
                     navigate={navigate}
                 />
                 <div className="header-trailing">
-                    <div className={`connection ${server.status}`}>
-                        <span>{connectionLabel(server.status)}</span>
+                    <div
+                        className={`connection ${server.status}${
+                            transportLink !== undefined || server.status !== "online"
+                                ? " has-link"
+                                : ""
+                        }`}
+                    >
+                        <span className="connection-status-label">
+                            {connectionLabel(server.status)}
+                        </span>
                         {transportLink !== undefined || server.status !== "online" ? (
                             <div className="connection-link-wrap">
                                 <button
@@ -189,9 +197,16 @@ function ApplicationBody({
                                     }
                                     type="button"
                                 >
-                                    {transportLink !== undefined
-                                        ? transportLinkLabel(transportLink)
-                                        : "Diagnostics"}
+                                    {transportLink !== undefined ? (
+                                        <>
+                                            <span className="connection-link-prefix">
+                                                Browser:{" "}
+                                            </span>
+                                            {transportLinkShortLabel(transportLink)}
+                                        </>
+                                    ) : (
+                                        "Diagnostics"
+                                    )}
                                 </button>
                                 {diagnosticsOpen ? (
                                     <div
@@ -431,14 +446,14 @@ function connectionLabel(
     return "Offline";
 }
 
-function transportLinkLabel(link: BrowserTransportLinkInfo): string {
-    if (link.mode === "relay") return "Browser: Relay";
+function transportLinkShortLabel(link: BrowserTransportLinkInfo): string {
+    if (link.mode === "relay") return "Relay";
     const base =
         link.candidateType === "host"
-            ? "Browser: Direct"
+            ? "Direct"
             : link.candidateType === "srflx" || link.candidateType === "prflx"
-              ? "Browser: P2P"
-              : "Browser: WebRTC";
+              ? "P2P"
+              : "WebRTC";
     return link.rttMs !== undefined ? `${base} · ${link.rttMs}ms` : base;
 }
 
