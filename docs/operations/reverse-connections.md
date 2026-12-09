@@ -58,6 +58,8 @@ devshell-worker service status --instance <name>
 devshell-worker service uninstall --instance <name>
 ```
 
+Control 重启后，从既有凭据记录恢复注册状态；最近在线时间和断开原因由 Instance 的 Audit 数据库按凭据身份保存。恢复的是历史观测，设备仍需重新建立连接才可 Ready；未曾观测在线的设备不生成 lastSeenAt，异常退出时仅保留上次已持久化的观测。
+
 Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent，Windows 使用登录计划任务。`service start` 激活现有服务，不重新注册设备；`service stop` 停止当前监督进程及 daemon，保留服务定义、Instance 和设备凭据，不取消下一次登录时的自动启动。`service uninstall` 移除原生服务定义，不等同于 `retire`。服务启动不等待 Control Ready；连接状态仍由 Worker 的 Reverse 状态报告。Linux 无 lingering 时只提示启用方式，不自动修改系统配置。
 
 永久清理远端本地实例时，由目标机器 owner 依次执行：

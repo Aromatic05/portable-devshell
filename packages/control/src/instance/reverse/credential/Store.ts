@@ -383,6 +383,14 @@ export class ReverseCredentialStore {
             (record.tokenHash !== undefined || record.previousTokenHash !== undefined);
     }
 
+    async enrollmentProjection(instance: string): Promise<{ enrollmentState: ReverseEnrollmentState; credentialId?: string }> {
+        const record = await this.#readOptional(instance);
+        const credentialId = record?.revokedAt === undefined ? record?.previousTokenHash ?? record?.tokenHash : undefined;
+        return credentialId === undefined
+            ? { enrollmentState: record?.enrollmentState === "revoked" ? "revoked" : "pending" }
+            : { enrollmentState: "enrolled", credentialId };
+    }
+
     async enrollmentState(instance: string): Promise<ReverseEnrollmentState> {
         return (
             (await this.#readOptional(instance))?.enrollmentState ?? "pending"

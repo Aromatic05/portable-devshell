@@ -143,15 +143,16 @@ const field = (contents, key) =>
 const identity = async (device) => field(await config(device), "deviceToken");
 const controller = async (device) =>
     field(await config(device), "controllerUrl");
-const ready = async (device) =>
+const snapshot = async (device) =>
     withControl(
         async (shared, endpoint) =>
             (
                 await shared
                     .createProcessTransport(endpoint, device.name)
                     .snapshot()
-            ).snapshot.ready,
+            ).snapshot,
     );
+const ready = async (device) => (await snapshot(device)).ready;
 async function until(label, predicate, timeout = 45_000) {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
@@ -186,6 +187,15 @@ try {
     assert.ok(tokens.every(Boolean));
     const firstPid = JSON.parse((await worker(online, ["status"])).stdout).pid;
     await worker(offline, ["stop"]);
+    await until(
+        "offline device observed",
+        async () =>
+            (await snapshot(offline)).reverse?.availability === "offline",
+    );
+    const offlineHistory = (await snapshot(offline)).reverse;
+    assert.equal(offlineHistory.enrollmentState, "enrolled");
+    assert.ok(offlineHistory.lastSeenAt);
+    assert.ok(offlineHistory.lastErrorCode);
     const failure = await migration((client) =>
         client.startMigration({ controllerUrl: target.url }),
     );
@@ -261,6 +271,22 @@ try {
         started.targetInstances,
     );
     assert.deepEqual((await current()).completedInstances, []);
+    const restoredOffline = await snapshot(offline);
+    assert.equal(restoredOffline.ready, false);
+    assert.equal(restoredOffline.reverse.availability, "offline");
+    assert.equal(restoredOffline.reverse.enrollmentState, "enrolled");
+    assert.equal(restoredOffline.reverse.lastSeenAt, offlineHistory.lastSeenAt);
+    assert.equal(
+        restoredOffline.reverse.lastErrorCode,
+        offlineHistory.lastErrorCode,
+    );
+    assert.equal(
+        restoredOffline.reverse.lastErrorMessage,
+        offlineHistory.lastErrorMessage,
+    );
+    console.log(
+        "PASS Control restart restores registered offline identity, last seen and failure reason without restoring live readiness",
+    );
     await worker(online, ["start"]);
     await until("Ready after Worker restart", () => ready(online));
     assert.equal(await controller(online), `controllerUrl = "${target.url}"`);

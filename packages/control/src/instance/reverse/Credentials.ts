@@ -4,6 +4,7 @@ import {
     createRemoteError,
     controlErrorCodes,
     type ReverseDeviceCodeResult,
+    type ReverseEnrollmentState,
     type ReverseInviteCreateInput,
     type ReverseInviteCreateResult,
     type ReverseInviteRecord,
@@ -39,9 +40,11 @@ export class ReverseCredentials {
         instance: string,
     ) => Promise<{ provider: string; allocationId?: string } | undefined>;
     #allocationQueue: Promise<unknown> = Promise.resolve();
+    #projectionQueue: Promise<void> = Promise.resolve();
     #inviteCleanupTimer?: ReturnType<typeof setInterval>;
     #publicBaseUrl: string;
     readonly #configuredReverseNames?: () => readonly string[];
+    readonly #projectEnrollment?: (instance: string, state: ReverseEnrollmentState, credentialId?: string) => Promise<void>;
     #disconnect?: (instance: string) => void;
     #broadcastControl?: (
         message:
@@ -64,6 +67,7 @@ export class ReverseCredentials {
         ) => Promise<{ provider: string; allocationId?: string } | undefined>;
         homeDirectory?: string;
         configuredReverseNames?: () => readonly string[];
+        projectEnrollment?: (instance: string, state: ReverseEnrollmentState, credentialId?: string) => Promise<void>;
         instanceRegistry: ReverseInstanceLookup;
         inviteStore?: ReverseInviteStore;
         migrationStore?: ReverseMigrationStore;
@@ -71,6 +75,7 @@ export class ReverseCredentials {
     }) {
         this.#credentialStore = options.credentialStore;
         this.#configuredReverseNames = options.configuredReverseNames;
+        this.#projectEnrollment = options.projectEnrollment;
         this.#createReverseInstance = options.createReverseInstance;
         this.#deleteReverseInstance = options.deleteReverseInstance;
         this.#lookupInviteInstance = options.lookupInviteInstance;
@@ -103,9 +108,31 @@ export class ReverseCredentials {
         this.#broadcastControl = handler;
     }
 
+    async restoreEnrollmentStates(): Promise<void> {
+        for (const name of this.#configuredReverseNames?.() ?? []) await this.#refreshEnrollmentProjection(name);
+    }
+
+    async #refreshEnrollmentProjection(instance: string): Promise<void> {
+        const project = this.#projectEnrollment;
+        if (project === undefined) return;
+        // Read the current credential inside the queue: a delayed read of a
+        // replaced record must not overwrite a newer enrollment projection.
+        const next = this.#projectionQueue.then(async () => {
+            try {
+                const projection = await this.#credentialStore.enrollmentProjection(instance);
+                await project(instance, projection.enrollmentState, projection.credentialId);
+            } catch (error) {
+                console.warn("Could not project Reverse enrollment state:", error);
+            }
+        });
+        this.#projectionQueue = next;
+        await next;
+    }
+
     async createDeviceCode(instance: string): Promise<ReverseDeviceCodeResult> {
         this.#requireReverseInstance(instance);
         const result = await this.#credentialStore.createDeviceCode(instance);
+        await this.#refreshEnrollmentProjection(instance);
         return {
             controllerUrl: this.#publicBaseUrl,
             ...result,
@@ -118,6 +145,7 @@ export class ReverseCredentials {
         const credential =
             await this.#credentialStore.consumeDeviceCode(deviceCode);
         this.#requireReverseInstance(credential.instance);
+        await this.#refreshEnrollmentProjection(credential.instance);
         return credential;
     }
 
@@ -298,6 +326,7 @@ export class ReverseCredentials {
                     name,
                     true,
                 );
+                await this.#refreshEnrollmentProjection(name);
                 if (input.twoPhase === true) {
                     return {
                         ...credential,
@@ -560,6 +589,7 @@ export class ReverseCredentials {
         this.#requireReverseInstance(instance);
         const deviceToken = await this.#credentialStore.rotateToken(instance);
         this.#disconnect?.(instance);
+        await this.#refreshEnrollmentProjection(instance);
         return {
             deviceToken,
             instance,
@@ -572,6 +602,7 @@ export class ReverseCredentials {
         this.#requireReverseInstance(instance);
         await this.#credentialStore.revoke(instance);
         this.#disconnect?.(instance);
+        await this.#refreshEnrollmentProjection(instance);
         return { instance, revoked: true };
     }
 

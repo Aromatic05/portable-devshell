@@ -1,4 +1,5 @@
 import type { InstanceEventInput, WorkerHandshakeResult } from "../../Api.js";
+import type { StateStore } from "../../../audit/Api.js";
 import {
     Endpoint,
     createRemoteError,
@@ -46,7 +47,15 @@ interface PendingReverseUpdate {
     timer: ReturnType<typeof setTimeout>;
 }
 
+export interface ReverseConnectionHistory {
+    credentialId: string;
+    lastSeenAt?: string;
+    lastErrorCode?: string;
+    lastErrorMessage?: string;
+}
+
 interface WorkerInstanceConnectionOptions {
+    reverseHistory?: StateStore<ReverseConnectionHistory>;
     appendEvent(
         type: InstanceEventInput["type"],
         data?: JsonValue,
@@ -78,6 +87,10 @@ export class WorkerInstanceConnection {
     #intentionalTransportCloseDepth = 0;
     #reconnectPromise?: Promise<InstanceSnapshot>;
     #reverseStatus?: ReverseInstanceStatus;
+    readonly #reverseHistory?: StateStore<ReverseConnectionHistory>;
+    #reverseCredentialId?: string;
+    #historyQueue: Promise<void> = Promise.resolve();
+    #historyRevision = 0;
     #connectionOwner = {};
     #refreshOwner?: object;
     #reverseReadyIdentity?: object;
@@ -86,6 +99,7 @@ export class WorkerInstanceConnection {
 
     constructor(options: WorkerInstanceConnectionOptions) {
         this.#appendEvent = options.appendEvent;
+        this.#reverseHistory = options.reverseHistory;
         this.#applyStateUpdate = options.applyStateUpdate;
         this.#config = options.config;
         this.#protocolClient = options.protocolClient;
@@ -214,6 +228,7 @@ export class WorkerInstanceConnection {
         this.#handshake = undefined;
         if (this.#config.managementMode === "selfManaged") {
             this.markReverseOffline();
+            await this.#historyQueue;
         }
         await this.#applyStateUpdate({
             connectionState: "disconnected",
@@ -224,19 +239,40 @@ export class WorkerInstanceConnection {
 
     async setReverseEnrollmentState(
         enrollmentState: ReverseEnrollmentState,
+        credentialId?: string,
     ): Promise<InstanceSnapshot> {
         this.#requireSelfManaged();
-        this.#reverseStatus = {
-            ...(this.#reverseStatus ?? {
+        const revision = ++this.#historyRevision;
+        let history: ReverseConnectionHistory | undefined;
+        if (credentialId !== undefined && this.#reverseStatus?.availability !== "online") {
+            await this.#historyQueue;
+            try { history = await this.#reverseHistory?.get("latest"); }
+            catch (error) { console.warn("Could not restore Reverse connection history:", error); }
+        }
+        // A newer authenticated connection or disconnect owns the observation.
+        if (revision !== this.#historyRevision || this.#closed) return this.#snapshot();
+        const previous = this.#reverseStatus;
+        if (previous?.availability === "online") {
+            this.#reverseStatus = { ...previous, enrollmentState };
+        } else {
+            const sameCredential = credentialId !== undefined && this.#reverseCredentialId === credentialId;
+            const restored = credentialId !== undefined && history?.credentialId === credentialId ? history : undefined;
+            this.#reverseCredentialId = credentialId;
+            this.#reverseStatus = {
                 availability: "offline",
                 managementMode: "selfManaged",
-            }),
-            enrollmentState,
-        };
-        await this.#appendEvent(
-            "reverse.enrollmentChanged",
-            toEventData({ enrollmentState }),
-        );
+                enrollmentState,
+                lastSeenAt: sameCredential ? previous?.lastSeenAt ?? restored?.lastSeenAt : restored?.lastSeenAt,
+                lastErrorCode: sameCredential ? previous?.lastErrorCode ?? restored?.lastErrorCode : restored?.lastErrorCode,
+                lastErrorMessage: sameCredential ? previous?.lastErrorMessage ?? restored?.lastErrorMessage : restored?.lastErrorMessage,
+                ...(sameCredential && previous?.generation !== undefined ? { generation: previous.generation } : {}),
+            };
+        }
+        if (previous?.enrollmentState !== enrollmentState) {
+            await this.#appendEvent("reverse.enrollmentChanged", toEventData({ enrollmentState }));
+        } else {
+            this.#metadataChanged();
+        }
         return this.#snapshot();
     }
 
@@ -330,6 +366,7 @@ export class WorkerInstanceConnection {
         if (!isCurrent()) return false;
         this.#handshake = verifiedHandshake;
         this.#metadataChanged();
+        this.#reverseCredentialId = input.credentialId;
         this.#reverseStatus = {
             availability: "online",
             connectedAt,
@@ -342,6 +379,7 @@ export class WorkerInstanceConnection {
             managementMode: "selfManaged",
             transport: input.transport,
         };
+        this.#persistReverseHistory();
         try {
             await this.#appendEvent(
                 "reverse.connected",
@@ -689,6 +727,23 @@ export class WorkerInstanceConnection {
             ...(lastSeenAt === undefined ? {} : { lastSeenAt }),
             managementMode: "selfManaged",
         };
+        if (current?.availability === "online" || error !== undefined) this.#persistReverseHistory();
+    }
+
+    #persistReverseHistory(): void {
+        this.#historyRevision++;
+        const credentialId = this.#reverseCredentialId;
+        const status = this.#reverseStatus;
+        const store = this.#reverseHistory;
+        if (credentialId === undefined || status === undefined || store === undefined) return;
+        const history: ReverseConnectionHistory = {
+            credentialId,
+            lastSeenAt: status.lastSeenAt,
+            lastErrorCode: status.lastErrorCode,
+            lastErrorMessage: status.lastErrorMessage,
+        };
+        this.#historyQueue = this.#historyQueue.then(() => store.put("latest", history))
+            .catch(error => { console.warn("Could not persist Reverse connection history:", error); });
     }
 
     #requireSelfManaged(): void {

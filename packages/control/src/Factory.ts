@@ -483,9 +483,16 @@ export class ControlFactory {
                     },
                     homeDirectory: options.homeDirectory,
                     configuredReverseNames: () => configEngine.current.instances.filter(entry => entry.provider === "reverse").map(entry => entry.name),
+                    projectEnrollment: async (name, state, credentialId) => {
+                        const instance = options.instances.registry.get(name);
+                        if (instance?.config.provider === "reverse") {
+                            await instance.supervision.connection.setReverseEnrollmentState(state, credentialId);
+                        }
+                    },
                     instanceRegistry: options.instances.registry,
                     publicBaseUrl: reversePublicBaseUrl,
                 });
+                await reverseCredentials.restoreEnrollmentStates();
                 reverseCredentials.setDisconnectHandler((instance) =>
                     connections.disconnect(instance),
                 );

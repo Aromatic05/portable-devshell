@@ -32,6 +32,41 @@ test("marking a never-connected Reverse instance offline does not invent a last-
     );
 });
 
+test("Reverse offline history is restored only for the authenticated credential, never as a live connection", async () => {
+    const saved = {
+        credentialId: "credential-a",
+        lastSeenAt: "2026-01-01T00:00:00.000Z",
+        lastErrorCode: "core.workerTransportDisconnected",
+        lastErrorMessage: "connection lost",
+    };
+    const connection = new WorkerInstanceConnection({
+        config: { managementMode: "selfManaged", name: "worker-a" },
+        endpoint: { onTransportClose() {} },
+        transportConnection: {
+            onAttach: () => () => {},
+            onTelemetry: () => () => {},
+        },
+        reverseHistory: { get: async () => saved, put: async () => {} },
+        appendEvent: async () => {},
+        metadataChanged: () => {},
+        snapshot: () => ({}),
+    } as never);
+    await connection.setReverseEnrollmentState("enrolled", "credential-a");
+    assert.equal(connection.snapshotReverse()?.availability, "offline");
+    assert.equal(connection.snapshotReverse()?.enrollmentState, "enrolled");
+    assert.equal(connection.snapshotReverse()?.lastSeenAt, saved.lastSeenAt);
+    assert.equal(
+        connection.snapshotReverse()?.lastErrorMessage,
+        saved.lastErrorMessage,
+    );
+    assert.equal(connection.snapshotReverse()?.generation, undefined);
+    connection.markReverseOffline();
+    assert.equal(connection.snapshotReverse()?.lastSeenAt, saved.lastSeenAt);
+    await connection.setReverseEnrollmentState("enrolled", "credential-b");
+    assert.equal(connection.snapshotReverse()?.lastSeenAt, undefined);
+    assert.equal(connection.snapshotReverse()?.lastErrorMessage, undefined);
+});
+
 function createInstance(events: string[]): Instance {
     return new Instance({
         config: { name: "worker-a" } as never,
