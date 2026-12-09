@@ -213,7 +213,20 @@ export class ArtifactShareService {
     listShares(): ArtifactShareResult[] {
         this.#assertInitialized();
         return [...this.#shares.values()]
-            .map((share) => structuredClone(share.result))
+            .map((share) => {
+                const result = structuredClone(share.result);
+                if (result.state === "active") {
+                    // The bearer token and quota belong to the Share, not its
+                    // original HTTP entrance. Project the currently configured
+                    // route without creating or mutating the durable record.
+                    try {
+                        result.url = this.#shareUrl(share.token);
+                    } catch {
+                        result.url = "";
+                    }
+                }
+                return result;
+            })
             .sort((left, right) => right.expiresAtMs - left.expiresAtMs);
     }
 

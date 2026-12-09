@@ -251,7 +251,7 @@ devshell artifact transfer cancel <transferId>
 devshell artifact transfers
 ```
 
-显式的 `artifact:` 和 `path:` 前缀避免普通路径被误判为 Artifact handle。path 来源需要显式绝对 workspace；transfer 的目标也必须提供 `--target-workspace`。启动传输后，CLI 输出排队记录，不等待任务完成。`artifact share` 创建成功时会返回可用的 bearer URL；可选 `--max-downloads` 限制成功完成的完整 GET 或终末 Range 响应次数，HEAD 与非终末或无效 Range 不消耗次数，达到上限后 share 进入 `exhausted` 并返回 HTTP 410。`artifact shares` 会显示 `downloadCount` / `maxDownloads`，同时把 URL 显示为 `[redacted]`，避免管理面批量回显仍有效的 bearer credential。使用 `devshell artifact share-url <shareId>` 显式获取指定有效 Share 的原 URL，不会创建新的 Share 或消耗下载额度；模型命令沿用当前 Context 的分享可见范围，native Code Mode 也可使用 `devshell.artifact.shareUrl({ shareId })`。Web/TUI 仅在显式 Reveal link 时显示完整链接；展开活动详情可查看完整记录、有效期、下载次数及剩余额度。
+显式的 `artifact:` 和 `path:` 前缀避免普通路径被误判为 Artifact handle。path 来源需要显式绝对 workspace；transfer 的目标也必须提供 `--target-workspace`。启动传输后，CLI 输出排队记录，不等待任务完成。`artifact share` 创建成功时会返回可用的 bearer URL；可选 `--max-downloads` 限制成功完成的完整 GET 或终末 Range 响应次数，HEAD 与非终末或无效 Range 不消耗次数，达到上限后 share 进入 `exhausted` 并返回 HTTP 410。`artifact shares` 会显示 `downloadCount` / `maxDownloads`，同时把 URL 显示为 `[redacted]`，避免管理面批量回显仍有效的 bearer credential。使用 `devshell artifact share-url <shareId>` 显式获取指定有效 Share 的 URL（保留原 token，使用 Control 当前配置的公开入口），不会创建新的 Share 或消耗下载额度；模型命令沿用当前 Context 的分享可见范围，native Code Mode 也可使用 `devshell.artifact.shareUrl({ shareId })`。Web/TUI 仅在显式 Reveal link 时显示完整链接；展开活动详情可查看完整记录、有效期、下载次数及剩余额度。
 
 Control 永远保留 active share 和非终态 transfer；exhausted / expired / revoked share 以及 completed / failed / cancelled / interrupted transfer 的终态历史默认各保留最近 256 条。压缩在运行期间发生，并同步删除对应的持久化元数据文件，因此长期运行不会让 share / transfer record store 无界增长。
 
