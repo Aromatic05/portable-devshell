@@ -199,6 +199,7 @@ export async function openControlWorkerSession(
             },
             async rebindWorkspace(nextWorkspace, signal) {
                 const run = rebindChain.then(async () => {
+                    signal?.throwIfAborted();
                     if (nextWorkspace === currentWorkspace) {
                         return currentWorkspace;
                     }
@@ -207,6 +208,7 @@ export async function openControlWorkerSession(
                     const nextAutoSession = createAutoSession(reopened.workspace);
                     try {
                         await nextAutoSession.ensureContext(signal);
+                        signal?.throwIfAborted();
                     } catch (error) {
                         if (reopened.workspace !== previousWorkspace) {
                             await primaryTool

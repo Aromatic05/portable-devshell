@@ -126,7 +126,7 @@ export class ExplicitMcpShim {
     readonly #version: string;
     readonly #workspaceExplicit: boolean;
     #cachedTools?: readonly AgentModelToolDefinitionLike[];
-    #rebindGeneration = 0;
+    #rebindController?: AbortController;
     #rebindQueue: Promise<void> = Promise.resolve();
 
     private constructor(options: {
@@ -239,29 +239,33 @@ export class ExplicitMcpShim {
         roots: readonly { readonly name?: string; readonly uri: string }[],
         signal?: AbortSignal,
     ): Promise<boolean> {
-        if (this.#workspaceExplicit) return false;
+        if (this.#workspaceExplicit || signal?.aborted) return false;
         const candidate = resolveWorkspaceFromMcpRoots(roots);
         if (candidate === undefined) {
             return false;
         }
-        const generation = ++this.#rebindGeneration;
+        this.#rebindController?.abort();
+        const controller = new AbortController();
+        this.#rebindController = controller;
+        const rebindSignal =
+            signal === undefined
+                ? controller.signal
+                : AbortSignal.any([signal, controller.signal]);
         const run = this.#rebindQueue.then(async () => {
-            if (generation !== this.#rebindGeneration) {
-                return false;
-            }
-            if (candidate === this.workspace) {
-                return false;
-            }
+            if (rebindSignal.aborted || candidate === this.workspace) return false;
             const previousWorkspace = this.workspace;
-            const rebound = await this.#backend.rebindWorkspace(
-                candidate,
-                signal,
-            );
-            if (rebound !== previousWorkspace) {
+            try {
+                const rebound = await this.#backend.rebindWorkspace(
+                    candidate,
+                    rebindSignal,
+                );
+                if (rebound === previousWorkspace) return false;
                 this.#taskHandles.clear();
                 return true;
+            } catch (error) {
+                if (rebindSignal.aborted) return false;
+                throw error;
             }
-            return false;
         });
         this.#rebindQueue = run.then(
             () => undefined,
@@ -357,28 +361,42 @@ export class ExplicitMcpShim {
             { capabilities: { tools: {} }, instructions },
         );
 
-        let pendingRootSync: Promise<void> | undefined;
-        let rootSyncGeneration = 0;
-        let rootSyncQueue: Promise<void> = Promise.resolve();
+        let pendingRootSync: {
+            readonly settled: Promise<void>;
+            supersede(): void;
+        } | undefined;
         const triggerRootSync = (): void => {
             if (this.#workspaceExplicit) return;
             if (server.getClientCapabilities()?.roots === undefined) return;
-            const generation = ++rootSyncGeneration;
-            const task = rootSyncQueue.then(async () => {
-                if (generation !== rootSyncGeneration) return;
+            const controller = new AbortController();
+            const { signal } = controller;
+            let settle!: () => void;
+            const settled = new Promise<void>((resolve) => { settle = resolve; });
+            const previous = pendingRootSync;
+            const refresh = {
+                settled,
+                supersede() {
+                    controller.abort();
+                    // Wake tools that were already waiting on this generation.
+                    settle();
+                },
+            };
+            pendingRootSync = refresh;
+            previous?.supersede();
+            void (async () => {
                 try {
-                    const response = await server.listRoots();
-                    if (generation !== rootSyncGeneration) return;
-                    await this.syncWorkspaceFromRoots(response.roots);
+                    const { roots } = await server.listRoots(undefined, { signal });
+                    await this.syncWorkspaceFromRoots(roots, signal);
                 } catch {
-                    // Progressive enhancement: fall back to current workspace on any client error.
+                    // Roots errors leave the last committed workspace in place.
                 }
-            });
-            rootSyncQueue = task;
-            pendingRootSync = task;
-            void task.finally(() => {
-                if (pendingRootSync === task) pendingRootSync = undefined;
-            });
+                if (signal.aborted) return;
+                // An obsolete workspace preparation may still be rolling back,
+                // even if this refresh produced no valid root.
+                await this.#rebindQueue;
+                if (pendingRootSync === refresh) pendingRootSync = undefined;
+                settle();
+            })();
         };
 
         server.oninitialized = () => {
@@ -399,7 +417,7 @@ export class ExplicitMcpShim {
 
         server.setRequestHandler("tools/call", async (request, ctx) => {
             while (pendingRootSync !== undefined) {
-                await pendingRootSync;
+                await pendingRootSync.settled;
             }
             const rawArgs =
                 typeof request.params.arguments === "object" &&
@@ -686,6 +704,7 @@ function createClientShimBackend(options: {
                 nextWorkspace,
                 signal,
             );
+            signal?.throwIfAborted();
             currentWorkspace = nextWorkspace;
             currentCtxId = nextCtxId;
             contextPromise = undefined;

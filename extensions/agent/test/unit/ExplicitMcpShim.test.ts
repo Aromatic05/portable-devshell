@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
+
+import {
+    Client,
+    InMemoryTransport,
+    type ListRootsResult,
+} from "@modelcontextprotocol/client";
 import {
     AgentTaskHandleRegistry,
     type JsonValue,
@@ -597,6 +604,108 @@ test("ExplicitMcpShim rebinds workspace from MCP roots when implicit, but preser
     assert.equal(explicitShim.workspace, "/tmp/explicit-workspace");
 });
 
+function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => { resolve = done; });
+    return { promise, resolve };
+}
+
+test("ExplicitMcpShim waits for the latest roots without waiting for obsolete fetches", { timeout: 5000 }, async (t) => {
+    const rootRequest = () => ({
+        received: deferred<void>(),
+        reply: deferred<ListRootsResult>(),
+    });
+    const initial = rootRequest();
+    const middle = rootRequest();
+    const latest = rootRequest();
+    const rootsRequests = [initial, middle, latest];
+    const rebindStarted = deferred<void>();
+    const releaseRebind = deferred<void>();
+    const toolContexts: string[] = [];
+    const taskHandles = new AgentTaskHandleRegistry();
+    const shim = await ExplicitMcpShim.createForClient({
+        async initialize() {},
+        async listTools() { return fakeUpstreamTools(); },
+        async callTool(name, args) {
+            if (name === "environ_info") {
+                const workspace = String(args.workspace);
+                if (workspace === "/tmp/middle-root") {
+                    rebindStarted.resolve();
+                    await releaseRebind.promise;
+                }
+                return { content: [{ text: `ctxId=${workspace}`, type: "text" }] };
+            }
+            toolContexts.push(String(args.ctxId));
+            return { content: [{ text: String(args.ctxId), type: "text" }] };
+        },
+    }, { cwd: "/tmp/initial-cwd", environment: {}, taskHandles });
+    taskHandles.register("proc-keep", "cur-1", true, "local");
+
+    const server = shim.createDownstreamServer();
+    const client = new Client({ name: "roots-test", version: "1" }, {
+        capabilities: { roots: { listChanged: true } },
+    });
+    client.setRequestHandler("roots/list", async () => {
+        const next = rootsRequests.shift();
+        assert.ok(next, "unexpected roots/list request");
+        next.received.resolve();
+        return await next.reply.promise;
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const pendingTools: ReturnType<typeof client.callTool>[] = [];
+    t.after(async () => {
+        const settledTools = Promise.allSettled(pendingTools);
+        await client.close();
+        releaseRebind.resolve();
+        for (const entry of [initial, middle, latest]) entry.reply.resolve({ roots: [] });
+        await settledTools;
+        await shim.close();
+    });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+
+    await initial.received.promise;
+    const callTool = () => {
+        const call = client.callTool({ name: "bash_run", arguments: { command: "pwd" } });
+        pendingTools.push(call);
+        return call;
+    };
+    const alreadyWaiting = callTool();
+    // Drain the in-memory dispatch before sending a roots notification.
+    await setImmediate();
+    assert.deepEqual(toolContexts, []);
+
+    await client.sendRootsListChanged();
+    await middle.received.promise;
+    middle.reply.resolve({ roots: [{ uri: "file:///tmp/middle-root" }] });
+    await rebindStarted.promise;
+    await client.sendRootsListChanged();
+    await latest.received.promise;
+
+    // The obsolete upstream call returns despite cancellation. It must not
+    // publish a workspace, context, or handle reset while latest is unanswered.
+    releaseRebind.resolve();
+    await setImmediate();
+    assert.equal(shim.workspace, "/tmp/initial-cwd");
+    assert.equal(shim.ctxId, "/tmp/initial-cwd");
+    assert.notEqual(taskHandles.getById(1), undefined);
+    assert.deepEqual(toolContexts, []);
+
+    const later = callTool();
+    await setImmediate();
+    assert.deepEqual(toolContexts, []);
+    latest.reply.resolve({ roots: [{ uri: "file:///tmp/final-root" }] });
+    const results = await Promise.all([alreadyWaiting, later]);
+    for (const result of results) {
+        assert.equal(result.isError, false);
+        assert.deepEqual(result.content, [{ text: "/tmp/final-root", type: "text" }]);
+    }
+    assert.deepEqual(toolContexts, ["/tmp/final-root", "/tmp/final-root"]);
+    assert.equal(shim.workspace, "/tmp/final-root");
+    assert.equal(shim.ctxId, "/tmp/final-root");
+    assert.equal(taskHandles.getById(1), undefined);
+});
+
 test("ExplicitMcpShim serializes concurrent root rebinds and keeps previous state on rebind failure", async () => {
     let ctxCounter = 0;
     let releaseFirstRebind: (() => void) | undefined;
@@ -660,7 +769,7 @@ test("ExplicitMcpShim serializes concurrent root rebinds and keeps previous stat
         { uri: "file:///tmp/final-root" },
     ]);
     unblockFirstRebind?.();
-    await Promise.all([slowPromise, newerPromise]);
+    assert.deepEqual(await Promise.all([slowPromise, newerPromise]), [false, true]);
 
     assert.equal(shim.workspace, "/tmp/final-root");
     assert.equal(shim.ctxId, "ctx-3");
