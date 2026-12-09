@@ -40,15 +40,7 @@ impl Attempt {
         let record = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map_err(|e| format!("invalid enrollment attempt: {e}"))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut secret = [0u8; 32];
-                getrandom::fill(&mut secret).map_err(|e| e.to_string())?;
-                let id = secret
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
-                Record { id, response: None }
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => new_record()?,
             Err(e) => return Err(format!("failed to read enrollment attempt: {e}")),
         };
         let attempt = Self {
@@ -66,6 +58,13 @@ impl Attempt {
 
     pub(super) fn response(&self) -> Option<&EnrollmentResponse> {
         self.record.response.as_ref()
+    }
+
+    /// Renew only after authoritative retirement of the old allocation and
+    /// confirmation that no local identity remains. Keep the Attempt lock.
+    pub(super) fn renew(&mut self) -> Result<(), String> {
+        self.record = new_record()?;
+        self.save()
     }
 
     pub(super) fn remember(&mut self, response: &EnrollmentResponse) -> Result<(), String> {
@@ -106,4 +105,11 @@ impl Attempt {
         .map_err(|e| e.to_string())?;
         Ok(())
     }
+}
+
+fn new_record() -> Result<Record, String> {
+    let mut secret = [0u8; 32];
+    getrandom::fill(&mut secret).map_err(|e| e.to_string())?;
+    let id = secret.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(Record { id, response: None })
 }

@@ -201,8 +201,10 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
     {
         saved.clone()
     } else {
-        let response = client
-            .post(endpoint)
+        let mut renewed = false;
+        loop {
+            let response = client
+            .post(endpoint.clone())
             .json(&EnrollmentRequest {
                 arch: std::env::consts::ARCH,
                 attempt_id: attempt.as_ref().map(|entry| entry.id()),
@@ -216,41 +218,69 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
             })
             .send()
             .map_err(|error| if attempt.is_some() { format!("failed to enroll worker: {error}. The original enrollment attempt was preserved; retry the same enroll command.") } else { format!("failed to enroll worker: {error}") })?;
-        let status = response.status();
-        if !status.is_success() {
-            let body = response.text().unwrap_or_default();
-            if invite_error_code(&body).as_deref() == Some("reverse.inviteAttemptAborted")
-                && let Some(entry) = attempt.as_ref()
-            {
-                drop(held_lock.take());
-                if let Some(saved) = entry.response() {
-                    rollback_invite_runtime(saved)?;
+            let status = response.status();
+            if !status.is_success() {
+                let body = response.text().unwrap_or_default();
+                if !renewed
+                    && invite_error_code(&body).as_deref() == Some("reverse.inviteAttemptRetired")
+                    && let Some(entry) = attempt.as_mut()
+                {
+                    drop(held_lock.take());
+                    if let Some(saved) = entry.response() {
+                        let instance = InstanceName::parse(&saved.instance)?;
+                        let paths = InstancePaths::resolve(&instance)?;
+                        if paths.instance_root.exists() {
+                            let _lock = InstanceLock::acquire(&paths)?;
+                            let sockets =
+                                crate::transport::endpoint::channel::EndpointPaths::resolve(
+                                    &instance,
+                                )?;
+                            if paths.config_file.exists()
+                                || process::daemon_state(&paths, &sockets) != DaemonState::Stopped
+                            {
+                                return Err(format!(
+                                    "The original Control Instance {instance} has been retired, but a local identity or runtime remains. Retire it explicitly before enrolling again."
+                                ));
+                            }
+                        }
+                    }
+                    entry.renew()?;
+                    renewed = true;
+                    continue;
                 }
-                entry.clear()?;
+                if invite_error_code(&body).as_deref() == Some("reverse.inviteAttemptAborted")
+                    && let Some(entry) = attempt.as_ref()
+                {
+                    drop(held_lock.take());
+                    if let Some(saved) = entry.response() {
+                        rollback_invite_runtime(saved)?;
+                    }
+                    entry.clear()?;
+                    return Err(format!(
+                        "Enrollment attempt cancelled or expired: {body}. Retry the same enroll command to begin a new attempt if the Invite is still valid."
+                    ));
+                }
                 return Err(format!(
-                    "Enrollment attempt cancelled or expired: {body}. Retry the same enroll command to begin a new attempt if the Invite is still valid."
+                    "worker enrollment rejected ({status}): {body}. Retry the original enrollment if the error is temporary; generate a new code only if the current code is no longer valid."
                 ));
             }
-            return Err(format!(
-                "worker enrollment rejected ({status}): {body}. Retry the original enrollment if the error is temporary; generate a new code only if the current code is no longer valid."
-            ));
-        }
-        let enrollment = response
-            .json::<EnrollmentResponse>()
-            .map_err(|error| format!("invalid enrollment response: {error}"))?;
-        validate_controller_url(&enrollment.controller_url)?;
-        if let Some(entry) = attempt.as_mut() {
-            if let Some(previous) = entry.response() {
-                if previous.instance != enrollment.instance
-                    || previous.device_token != enrollment.device_token
-                    || previous.commit_token != enrollment.commit_token
-                {
-                    return Err("Control returned a different identity for the original enrollment attempt; preserved the previous record.".to_string());
+            let enrollment = response
+                .json::<EnrollmentResponse>()
+                .map_err(|error| format!("invalid enrollment response: {error}"))?;
+            validate_controller_url(&enrollment.controller_url)?;
+            if let Some(entry) = attempt.as_mut() {
+                if let Some(previous) = entry.response() {
+                    if previous.instance != enrollment.instance
+                        || previous.device_token != enrollment.device_token
+                        || previous.commit_token != enrollment.commit_token
+                    {
+                        return Err("Control returned a different identity for the original enrollment attempt; preserved the previous record.".to_string());
+                    }
                 }
+                entry.remember(&enrollment)?;
             }
-            entry.remember(&enrollment)?;
+            break enrollment;
         }
-        enrollment
     };
     validate_controller_url(&enrollment.controller_url)?;
     if let Some(entry) = attempt.as_ref() {

@@ -222,8 +222,14 @@ export class ReverseCredentials {
                 if (
                     existing?.provider !== "reverse" ||
                     existing.allocationId !== reservation.reservationId
-                )
-                    throw invalidDeviceToken(name);
+                ) {
+                    throw createRemoteError({
+                        code: runtimeErrorCodes.reverseInviteAttemptRetired,
+                        message: "The Instance from this enrollment attempt has been retired.",
+                        retryable: false,
+                        details: { instance: name },
+                    });
+                }
                 await this.authenticate(name, token);
                 return {
                     instance: name,

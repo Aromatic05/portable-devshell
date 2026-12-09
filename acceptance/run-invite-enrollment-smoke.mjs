@@ -214,6 +214,34 @@ try {
         "PASS second independently configured real Worker consumed exactly one additional Invite use",
     );
 
+    const rejoin = await withControl((shared, endpoint) =>
+        shared.createConnectionTransport(endpoint).createInvite({ maxUses: 2 }),
+    );
+    await enroll(cancelled, rejoin.inviteCode);
+    await ready(cancelled);
+    const retiredToken = tokenLine(await config(cancelled));
+    await worker(cancelled, ["stop", "--instance", cancelled.name]);
+    await withControl((shared, endpoint) =>
+        shared.createInstanceTransport(endpoint).deleteInstance(cancelled.name),
+    );
+    await assert.rejects(
+        () => enroll(cancelled, rejoin.inviteCode),
+        (error) => /Retire it explicitly/u.test(error.stderr),
+    );
+    await worker(cancelled, ["retire", "--instance", cancelled.name]);
+    await enroll(cancelled, rejoin.inviteCode);
+    await ready(cancelled);
+    assert.notEqual(tokenLine(await config(cancelled)), retiredToken);
+    assert.equal((await currentInvite(rejoin.invite.inviteId)).usedCount, 2);
+    await worker(cancelled, ["stop", "--instance", cancelled.name]);
+    await worker(cancelled, ["retire", "--instance", cancelled.name]);
+    await withControl((shared, endpoint) =>
+        shared.createInstanceTransport(endpoint).deleteInstance(cancelled.name),
+    );
+    console.log(
+        "PASS deliberate retirement permits a fresh enrollment with the same usable Invite, without replacing a remaining local identity",
+    );
+
     const revoked = await withControl((shared, endpoint) =>
         shared.createConnectionTransport(endpoint).createInvite({ maxUses: 1 }),
     );
