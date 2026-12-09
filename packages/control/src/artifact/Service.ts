@@ -105,7 +105,7 @@ export class ArtifactService implements ArtifactApi {
             this.#cleanupPending = false;
         } catch (error) {
             this.#initialized = false;
-            this.#shareService.stop();
+            await this.#shareService.stop();
             try {
                 await this.#transferService.stop();
                 this.#cleanupPending = false;
@@ -127,7 +127,7 @@ export class ArtifactService implements ArtifactApi {
         this.#initialized = false;
         this.#cleanupPending = true;
         this.#eventLog.close();
-        this.#shareService.stop();
+        await this.#shareService.stop();
         await this.#transferService.stop();
         this.#cleanupPending = false;
     }

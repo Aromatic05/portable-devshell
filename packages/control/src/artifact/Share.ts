@@ -107,8 +107,13 @@ export class ArtifactShareService {
         await this.#compactTerminalHistory();
     }
 
-    stop(): void {
+    async stop(): Promise<void> {
+        // The HTTP host has stopped admitting downloads. Drain completions
+        // registered by response finish before releasing any remaining leases.
         this.#initialized = false;
+        while (this.#shareQueues.size > 0) {
+            await Promise.allSettled([...this.#shareQueues.values()]);
+        }
         this.#activeDownloads.clear();
         this.#activeQuotaDownloads.clear();
     }
@@ -380,7 +385,11 @@ export class ArtifactShareService {
         await this.#exclusiveShare(shareId, async () => {
             const consumesQuota = options?.consumesQuota ?? true;
             const share = this.#shares.get(shareId);
-            if (share === undefined) return;
+            if (
+                share === undefined ||
+                (this.#activeDownloads.get(shareId) ?? 0) === 0
+            )
+                return;
             if (!completed) {
                 this.#releaseDownload(share.result.shareId, consumesQuota);
                 if (
@@ -539,7 +548,8 @@ export class ArtifactShareService {
             .filter(
                 (share) =>
                     share.result.state !== "active" &&
-                    (this.#activeDownloads.get(share.result.shareId) ?? 0) === 0,
+                    (this.#activeDownloads.get(share.result.shareId) ?? 0) ===
+                        0,
             )
             .sort((left, right) => {
                 const byTime =

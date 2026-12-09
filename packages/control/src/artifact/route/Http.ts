@@ -195,18 +195,21 @@ export class ArtifactHttpRoute {
             }
             // A completed payload read is not a completed HTTP response. Keep
             // the quota reservation until the response actually finishes.
-            await finishResponse(response, finalBytes);
-            downloadFinished = true;
-            await this.#service.finishShareDownload(
-                token,
-                true,
-                {
-                    endBytes: exclusiveEnd,
-                    range: range !== undefined,
-                    startBytes: start,
-                },
-                { consumesQuota },
-            );
+            await finishResponse(response, finalBytes, () => {
+                // Register the durable completion synchronously in the HTTP
+                // finish callback, before the host can finish shutting down.
+                downloadFinished = true;
+                return this.#service.finishShareDownload(
+                    token,
+                    true,
+                    {
+                        endBytes: exclusiveEnd,
+                        range: range !== undefined,
+                        startBytes: start,
+                    },
+                    { consumesQuota },
+                );
+            });
         } catch (error) {
             if (downloadFinished) {
                 // The response has already finished. Persistence failure is
@@ -244,7 +247,8 @@ function shareEtag(blake3: string): string {
 
 async function finishResponse(
     response: ServerResponse,
-    bytes?: Buffer,
+    bytes: Buffer | undefined,
+    complete: () => Promise<void>,
 ): Promise<void> {
     if (response.destroyed)
         throw new Error(
@@ -258,7 +262,11 @@ async function finishResponse(
         };
         const onFinish = () => {
             cleanup();
-            resolve();
+            try {
+                resolve(complete());
+            } catch (error) {
+                reject(error);
+            }
         };
         const onError = (error: Error) => {
             cleanup();

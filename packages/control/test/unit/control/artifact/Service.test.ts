@@ -1288,6 +1288,44 @@ test("artifact share persists only successful concurrent completion when another
     assert.equal(reloaded.listShares()[0]?.state, "exhausted");
 });
 
+test("normal Artifact shutdown waits for completed downloads to persist before releasing quota", async (t) => {
+    const storageDir = await createTestTempDirectory("artifact-share-shutdown");
+    t.after(() => rm(storageDir, { force: true, recursive: true }));
+    const source = new MemoryArtifactEndpoint(Buffer.from("share"));
+    const options = { resolveEndpoint: resolver({ "source-a": source }), shareUrl: (token: string) => `https://example.test/artifacts/share/${token}`, storageDir };
+    const service = new ArtifactService(options);
+    await service.initialize();
+    const share = await service.createShare({ maxDownloads: 1, path: "./share.bin", workspace: "/workspace" }, "source-a");
+    const token = new URL(share.url).pathname.split("/").at(-1)!;
+    await service.beginShareDownload(token);
+    const entered = new Deferred();
+    const release = new Deferred();
+    const persist = ArtifactRecordStore.prototype.persistShare;
+    const injected = t.mock.method(ArtifactRecordStore.prototype, "persistShare", async function (this: ArtifactRecordStore, record: Parameters<ArtifactRecordStore["persistShare"]>[0]) {
+        entered.resolve();
+        await release.promise;
+        await persist.call(this, record);
+    });
+    const completed = service.finishShareDownload(token, true);
+    await entered.promise;
+    let stopped = false;
+    const stopping = service.stop().then(() => { stopped = true; });
+    try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        assert.equal(stopped, false, "normal shutdown must drain accepted completion");
+    } finally {
+        release.resolve();
+        await Promise.all([completed, stopping]);
+        injected.mock.restore();
+    }
+    const reloaded = new ArtifactService(options);
+    await reloaded.initialize();
+    t.after(() => reloaded.stop());
+    assert.equal(reloaded.listShares()[0]?.downloadCount, 1);
+    assert.equal(reloaded.listShares()[0]?.state, "exhausted");
+    await assert.rejects(reloaded.beginShareDownload(token));
+});
+
 test("artifact share history bounds terminal records while preserving active shares", async (t) => {
     const storageDir = await createTestTempDirectory("artifact-share-history");
     t.after(() => rm(storageDir, { force: true, recursive: true }));
