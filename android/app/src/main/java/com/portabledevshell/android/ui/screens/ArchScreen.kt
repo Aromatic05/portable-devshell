@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -90,6 +91,7 @@ fun ArchScreen(viewModel: AppViewModel) {
     val savedControlUrl by viewModel.savedControlUrl.collectAsState()
     val connectionStatus by viewModel.connectionStatus.collectAsState()
     val remoteInstances by viewModel.remoteInstances.collectAsState()
+    val appUpdateState by viewModel.appUpdateState.collectAsState()
     val presets = remember { ArchRootfsSources.presetsForDevice() }
 
     var selectedPresetIdx by remember { mutableIntStateOf(0) }
@@ -704,6 +706,85 @@ fun ArchScreen(viewModel: AppViewModel) {
                             .verticalScroll(rememberScrollState())
                             .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
                     )
+                }
+            }
+        }
+
+        SectionCard(
+            title = "App & Worker Updates",
+            icon = Icons.Default.SystemUpdate,
+            trailing = {
+                StatusPill(
+                    label = "v${appUpdateState.currentVersion}",
+                    color = if (appUpdateState.availableRelease != null) {
+                        StatusAmber
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
+                )
+            },
+        ) {
+            Text(
+                text = "Bundled Android and Arch Workers update exclusively through signed APK releases.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (appUpdateState.checking || appUpdateState.downloading) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+            appUpdateState.statusMessage?.let { msg ->
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            appUpdateState.errorMessage?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            val release = appUpdateState.availableRelease
+            if (release != null && release.releaseNotes.isNotBlank()) {
+                Text(
+                    text = release.releaseNotes.take(280),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                OutlinedButton(
+                    onClick = { viewModel.checkForAppUpdate() },
+                    enabled = !appUpdateState.checking && !appUpdateState.downloading,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Check")
+                }
+                if (release != null) {
+                    Button(
+                        onClick = { viewModel.downloadAndInstallAppUpdate() },
+                        enabled = !appUpdateState.checking && !appUpdateState.downloading,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (appUpdateState.downloadedApkPath != null) {
+                                "Install v${release.version}"
+                            } else {
+                                "Update to v${release.version}"
+                            },
+                        )
+                    }
                 }
             }
         }
