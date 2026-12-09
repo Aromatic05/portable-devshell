@@ -148,23 +148,25 @@ impl ReverseBridge {
     }
 
     pub(super) fn accept_inbound(&self, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
-        self.touch_activity();
-        {
-            let mut writer = self
-                .writer
-                .lock()
-                .map_err(|_| "reverse Endpoint writer lock poisoned".to_string())?;
-            let writer = writer
-                .as_mut()
-                .ok_or_else(|| "reverse Endpoint bridge is not connected".to_string())?;
-            writer
-                .write_all(frame)
-                .map_err(|error| format!("reverse Endpoint bridge write failed: {error}"))?;
-            writer
-                .flush()
-                .map_err(|error| format!("reverse Endpoint bridge flush failed: {error}"))?;
-        }
+        self.write_inbound(frame)?;
         self.try_pop_outbound()
+    }
+
+    pub(super) fn write_inbound(&self, frame: &[u8]) -> Result<(), String> {
+        self.touch_activity();
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| "reverse Endpoint writer lock poisoned".to_string())?;
+        let writer = writer
+            .as_mut()
+            .ok_or_else(|| "reverse Endpoint bridge is not connected".to_string())?;
+        writer
+            .write_all(frame)
+            .map_err(|error| format!("reverse Endpoint bridge write failed: {error}"))?;
+        writer
+            .flush()
+            .map_err(|error| format!("reverse Endpoint bridge flush failed: {error}"))
     }
 
     pub(super) fn try_pop_outbound(&self) -> Result<Option<Vec<u8>>, String> {
@@ -195,6 +197,12 @@ impl ReverseBridge {
                 Err("reverse Endpoint bridge output disconnected".to_string())
             }
         }
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn with_outbound_blocked<T>(&self, operation: impl FnOnce() -> T) -> T {
+        let _output = self.output.lock().unwrap();
+        operation()
     }
 
     pub(super) fn wait_pop_outbound(&self, timeout: Duration) -> Result<Option<Vec<u8>>, String> {

@@ -707,6 +707,32 @@ mod tests {
     use crate::tool::ToolRegistry;
     use std::sync::atomic::Ordering;
 
+    pub(super) fn test_router(
+        root: &std::path::Path,
+        config: crate::instance::WorkerConfig,
+    ) -> Arc<RpcRouter> {
+        let artifacts = ArtifactStore::new(root.join("artifacts")).unwrap();
+        let payloads = ArtifactPayloadStore::new(root.join("payloads"), artifacts).unwrap();
+        let receives = ArtifactReceiveStore::new(root.join("receives")).unwrap();
+        let runtime = WorkerRuntimeContext {
+            instance: InstanceName::parse(&config.instance).unwrap(),
+            platform: PlatformInfo {
+                os: std::env::consts::OS,
+                arch: std::env::consts::ARCH,
+            },
+            security_mode: SecurityMode::Disabled,
+            worker_sha256: None,
+        };
+        Arc::new(RpcRouter::new(
+            config,
+            runtime,
+            Arc::new(ToolRegistry::new()),
+            payloads,
+            receives,
+            Arc::new(ExtensionResourceStore::new(root.join("resources"))),
+        ))
+    }
+
     #[test]
     fn initialization_failure_keeps_connector_alive_for_fresh_failures_and_config_repair() {
         let root = crate::testing::temp_dir();
@@ -737,26 +763,7 @@ mod tests {
             pending_migration_receipts: Vec::new(),
         });
         write_config(&paths, &config).unwrap();
-        let artifacts = ArtifactStore::new(paths.artifacts_dir.clone()).unwrap();
-        let payloads = ArtifactPayloadStore::new(root.path().join("payloads"), artifacts).unwrap();
-        let receives = ArtifactReceiveStore::new(root.path().join("receives")).unwrap();
-        let runtime = WorkerRuntimeContext {
-            instance: instance.clone(),
-            platform: PlatformInfo {
-                os: std::env::consts::OS,
-                arch: std::env::consts::ARCH,
-            },
-            security_mode: SecurityMode::Disabled,
-            worker_sha256: None,
-        };
-        let router = Arc::new(RpcRouter::new(
-            config.clone(),
-            runtime,
-            Arc::new(ToolRegistry::new()),
-            payloads,
-            receives,
-            Arc::new(ExtensionResourceStore::new(root.path().join("resources"))),
-        ));
+        let router = test_router(root.path(), config.clone());
         let signal = router.reverse_reconnect_signal();
         let connector = ReverseConnector::new(
             instance,

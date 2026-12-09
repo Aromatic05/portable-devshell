@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::daemon::log::append_log;
 
+use super::bridge::ReverseBridge;
 use super::websocket::{
     DirectUpgradeChannel, DirectUpgradeController, MigrationController, PromotedSession,
 };
@@ -132,12 +133,7 @@ impl ReverseConnector {
                     );
                 }
                 if event_name == "frame" && !data.is_empty() {
-                    let frame = BASE64
-                        .decode(data.as_bytes())
-                        .map_err(|error| format!("invalid reverse SSE frame: {error}"))?;
-                    if let Some(response) = self.bridge.accept_inbound(&frame)? {
-                        self.bridge.requeue_front(response)?;
-                    }
+                    forward_frame(&self.bridge, &data)?;
                 }
                 event_name.clear();
                 data.clear();
@@ -329,4 +325,67 @@ struct UpstreamFrame {
 struct UpstreamAck {
     accepted_through: u64,
     generation: u64,
+}
+
+fn forward_frame(bridge: &ReverseBridge, data: &str) -> Result<(), String> {
+    let frame = BASE64
+        .decode(data.as_bytes())
+        .map_err(|error| format!("invalid reverse SSE frame: {error}"))?;
+    // The uploader owns outbound frames. Acquiring its lock here can block
+    // downstream events, including Ready, while it waits for another reply.
+    bridge.write_inbound(&frame)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{BASE64, Engine, ReverseBridge, forward_frame};
+    use crate::instance::{InstanceName, build_config};
+    use crate::transport::endpoint::channel::LocalIpcListener;
+    use crate::transport::frame::{Frame, encode_frame};
+    use crate::transport::reverse::tests::test_router;
+    use std::io::Read;
+    use std::sync::{Arc, mpsc};
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn inbound_sse_frame_does_not_wait_for_an_idle_uploader() {
+        let root = crate::testing::temp_dir();
+        let endpoint = root.path().join("bridge.sock");
+        let listener = LocalIpcListener::bind(&endpoint).unwrap();
+        let config = build_config(&InstanceName::parse("sse-inbound").unwrap()).unwrap();
+        let bridge = Arc::new(ReverseBridge::new(endpoint, test_router(root.path(), config)));
+        bridge.prepare().unwrap();
+        let mut worker = listener.accept().unwrap();
+        let timeout = Duration::from_secs(2);
+        worker.set_request_timeout(timeout).unwrap();
+        let (forwarded, completion) = mpsc::channel();
+        let frame = encode_frame(&Frame::Open {
+            stream_id: 1,
+            receive_window: 64 * 1024,
+            service: "rpc".into(),
+            metadata: Vec::new(),
+        })
+        .unwrap();
+        let encoded = BASE64.encode(&frame);
+        let (task, result) = bridge.with_outbound_blocked(|| {
+            let bridge = Arc::clone(&bridge);
+            let task = thread::spawn(move || {
+                forwarded
+                    .send(forward_frame(&bridge, &encoded))
+                    .unwrap();
+            });
+            // The uploader holds the outbound receiver while waiting for IPC.
+            // An inbound SSE frame must reach IPC and return to the event loop
+            // even if this output receiver cannot be acquired at all.
+            let mut received = vec![0; frame.len()];
+            worker.read_exact(&mut received).unwrap();
+            assert_eq!(received, frame);
+            (task, completion.recv_timeout(timeout))
+        });
+        task.join().unwrap();
+        result
+            .expect("outbound wait blocked the downstream SSE event loop")
+            .unwrap();
+    }
 }
