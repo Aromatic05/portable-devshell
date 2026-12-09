@@ -60,6 +60,9 @@ function parseEnvironment(value: unknown): ContextEnvironment | undefined {
         environment.instance.length === 0 ||
         (environment.workspace !== undefined &&
             typeof environment.workspace !== "string") ||
+        (environment.workspaceEnvEntry !== undefined &&
+            (typeof environment.workspaceEnvEntry !== "string" ||
+                environment.workspaceEnvEntry.length === 0)) ||
         (environment.temporaryDirectory !== undefined &&
             typeof environment.temporaryDirectory !== "string")
     )
@@ -72,5 +75,8 @@ function parseEnvironment(value: unknown): ContextEnvironment | undefined {
         ...(environment.workspace === undefined
             ? {}
             : { workspace: environment.workspace }),
+        ...(environment.workspaceEnvEntry === undefined
+            ? {}
+            : { workspaceEnvEntry: environment.workspaceEnvEntry }),
     };
 }

@@ -10,6 +10,7 @@ import {
     type ToolCallRegistration,
 } from "@portable-devshell/shared";
 
+import type { PrepareLocalOptions } from "../../src/context/Api.js";
 import { installContextTools } from "../../src/context/tool/Runtime.js";
 import { WorkspaceEnvStore } from "../../src/instance/env/Store.js";
 
@@ -71,24 +72,26 @@ test("environ_info auto-loads workspace env peers, respects ACL/mask, and report
                     _ctxId: string,
                     _instance: string,
                     workspace: string,
-                ) => ({
-                    temporaryDirectory: "/tmp/devshell-ctx",
-                    workspace,
-                }),
-                attachRemote: async (
-                    _ctxId: string,
-                    handle: string,
-                    workspace?: string,
+                    options: PrepareLocalOptions,
                 ) => {
-                    attached.push({ handle, workspace });
-                    if (handle === "ih-win") {
-                        throw createRemoteError({
-                            code: runtimeErrorCodes.reverseSelfManagedOffline,
-                            message: "Reverse instance is offline.",
-                            retryable: true,
-                        });
-                    }
-                    return { ok: true };
+                    const prepared = {
+                        projectMemoryAgentFile: `${workspace}/AGENTS.md`,
+                        projectMemoryDirectory: `${workspace}/.agent`,
+                        temporaryDirectory: "/tmp/devshell-ctx",
+                        workspace,
+                    };
+                    await options.loadWorkspaceEnv?.(prepared, async (handle, workspace) => {
+                        attached.push({ handle, workspace });
+                        if (handle === "ih-win") {
+                            throw createRemoteError({
+                                code: runtimeErrorCodes.reverseSelfManagedOffline,
+                                message: "Reverse instance is offline.",
+                                retryable: true,
+                            });
+                        }
+                        return true;
+                    });
+                    return prepared;
                 },
                 rollbackUndisclosed: async () => undefined,
             },

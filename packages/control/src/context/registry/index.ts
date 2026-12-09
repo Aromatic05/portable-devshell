@@ -378,9 +378,10 @@ export class ContextRegistry implements ContextRegistryPort {
                         workspace: current.workspace,
                     });
                 }
+                const { workspaceEnvEntry: _previousEntry, ...currentBinding } = current ?? {};
                 const next: ContextEnvironment =
                     binding.workspace === undefined
-                        ? { ...(current ?? {}), instance: binding.instance }
+                        ? { ...currentBinding, instance: binding.instance }
                         : {
                               instance: binding.instance,
                               ...(binding.temporaryDirectory === undefined
@@ -390,6 +391,9 @@ export class ContextRegistry implements ContextRegistryPort {
                                             binding.temporaryDirectory,
                                     }),
                               workspace: binding.workspace,
+                              ...(binding.workspaceEnvEntry === undefined
+                                  ? {}
+                                  : { workspaceEnvEntry: binding.workspaceEnvEntry }),
                           };
                 if (index < 0) {
                     record.environments.push(next);
@@ -434,6 +438,33 @@ export class ContextRegistry implements ContextRegistryPort {
                 );
             });
             return cloneRecord(record);
+        });
+    }
+
+    async pruneWorkspaceEnv(
+        ctxId: string,
+        entryInstance: string,
+        retained: ReadonlySet<string>,
+    ): Promise<boolean> {
+        return await this.#runWrite(async () => {
+            this.#assertInitialized();
+            const record = this.#record(ctxId);
+            const stale = record.environments.filter(({ instance, workspaceEnvEntry }) =>
+                workspaceEnvEntry === entryInstance && !retained.has(instance),
+            );
+            if (stale.length === 0) return false;
+            await this.#persistence.mutateAndPersist(() => {
+                record.environments = record.environments.filter((environment) =>
+                    !stale.includes(environment),
+                );
+                for (const { instance, workspace } of stale) {
+                    if (workspace !== undefined) {
+                        appendEnvironmentCleanup(record, { instance, kind: "alerts", workspace });
+                    }
+                    appendEnvironmentCleanup(record, { instance, kind: "instance_reference" });
+                }
+            });
+            return true;
         });
     }
 

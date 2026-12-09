@@ -123,6 +123,7 @@ class ContextToolRuntime {
                     });
 
                 let alerts: Array<{ code: string; text: string }> = [];
+                let workspaceEnvComments: string[] = [];
                 const environment = this.#environment(context.instance);
                 const prepared = await this.#contexts.environment.prepareLocal(
                     record.ctxId,
@@ -142,11 +143,19 @@ class ContextToolRuntime {
                             alerts = (await environment.readAlerts(facts.workspace))
                                 .advice;
                         },
+                        loadWorkspaceEnv: async (facts, attach) => {
+                            committed = true;
+                            workspaceEnvComments = await this.#loadWorkspaceEnv(
+                                record.ctxId,
+                                context.instance,
+                                facts.workspace,
+                                attach,
+                            );
+                        },
                         signal,
                     },
                 );
                 committed = true;
-                await this.#contexts.cleanup.reconcile(record.ctxId);
                 const memoryLookup = await readOptionalMemory(
                     this.#memory,
                     record.ctxId,
@@ -156,12 +165,6 @@ class ContextToolRuntime {
                 );
                 const memoryUnavailable = memoryLookup === "unavailable";
                 const memory = memoryUnavailable ? undefined : memoryLookup;
-                const workspaceEnvComments = await this.#loadWorkspaceEnv(
-                    record.ctxId,
-                    context.instance,
-                    prepared.workspace,
-                    signal,
-                );
                 return {
                     ...this.#expose(record, context),
                     comment: [
@@ -410,7 +413,7 @@ class ContextToolRuntime {
         ctxId: string,
         entryInstance: string,
         workspace: string,
-        signal?: AbortSignal,
+        attach: (handle: string, workspace: string) => Promise<boolean>,
     ): Promise<string[]> {
         if (this.#workspaceEnv === undefined) return [];
         let envRecord: WorkspaceEnvRecord | undefined;
@@ -438,13 +441,7 @@ class ContextToolRuntime {
             const descSuffix =
                 peer.description === undefined ? "" : ` - ${peer.description}`;
             try {
-                await this.#contexts.environment.attachRemote(
-                    ctxId,
-                    reference.handle,
-                    peer.workspace,
-                    signal,
-                    entryInstance,
-                );
+                if (!await attach(reference.handle, peer.workspace)) continue;
                 comments.push(
                     `Workspace env available: ${peer.instance} (${peer.workspace}${descSuffix}, handle=${reference.handle})`,
                 );

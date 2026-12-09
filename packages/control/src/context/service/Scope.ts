@@ -1,6 +1,6 @@
-import { contextErrorCodes, controlErrorCodes, createRemoteError, isRemoteInstanceAllowed, runtimeErrorCodes, toRemoteErrorBody, type EnvironmentTransport, type InstanceRuntimeTransport, type JsonValue, type ContextEnvironment, type ContextEnvironmentCleanup, type ContextExternalBinding, type ProcessTransport, } from "@portable-devshell/shared";
+import { contextErrorCodes, controlErrorCodes, createRemoteError, isRemoteInstanceAllowed, runtimeErrorCodes, toRemoteErrorBody, type EnvironmentTransport, type InstanceRuntimeTransport, type JsonValue, type ContextEnvironment, type ContextEnvironmentCleanup, type ProcessTransport, } from "@portable-devshell/shared";
 import type {
-    ContextCleanupLedgerPort, ContextEnvironmentPort, ContextRecordPort, PreparedEnvironmentFacts, } from "../Api.js";
+    ContextCleanupLedgerPort, ContextEnvironmentPort, ContextRecordPort, PreparedEnvironmentFacts, PrepareLocalOptions, } from "../Api.js";
 import { ContextCleanupService } from "./Cleanup.js";
 import { KeyedMutex, KeyedReadWriteLock } from "./KeyedLock.js";
 
@@ -75,18 +75,9 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         ctxId: string,
         instance: string,
         workspace: string,
-        options: {
-            external?: {
-                bindings: readonly ContextExternalBinding[];
-                principal: string;
-            };
-            beforeCommit?: (
-                prepared: PreparedEnvironmentFacts,
-            ) => Promise<void>;
-            signal?: AbortSignal;
-        } = {},
+        options: PrepareLocalOptions = {},
     ): Promise<PreparedEnvironmentFacts> {
-        const { external, beforeCommit, signal } = options;
+        const { external, beforeCommit, loadWorkspaceEnv, signal } = options;
         signal?.throwIfAborted();
         return await this.#run(ctxId, async () => {
             await this.#cleanup.reconcile(ctxId);
@@ -118,6 +109,23 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 signal?.throwIfAborted();
                 committed = true;
                 await this.#cleanup.reconcile(ctxId);
+                // Resolve and attach under the same lock as the local commit.
+                const retained = new Set<string>();
+                await loadWorkspaceEnv?.(prepared, async (handle, remoteWorkspace) => {
+                    const target = await this.#registry.resolveRemoteInstanceHandle(ctxId, handle);
+                    this.#assertRemoteAllowed(instance, target);
+                    const binding = await this.#environment(ctxId, target);
+                    if (binding !== undefined && binding.workspaceEnvEntry !== instance) {
+                        return false;
+                    }
+                    await this.#attachRemote(ctxId, target, remoteWorkspace, signal, instance);
+                    retained.add(target);
+                    return true;
+                });
+                if (await this.#registry.pruneWorkspaceEnv(ctxId, instance, retained)) {
+                    // Former peers can be offline; the cleanup ledger retains unfinished work.
+                    await this.#cleanup.reconcile(ctxId, { deferRemoteFailures: true });
+                }
                 return prepared;
             } catch (error) {
                 if (committed) throw error;
@@ -221,121 +229,141 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         if (entryInstance !== undefined) {
             this.#assertRemoteAllowed(entryInstance, instance);
         }
-        const operation = this.#run(ctxId, async () => {
-            await this.#cleanup.reconcile(ctxId);
-            const previous = await this.#environment(ctxId, instance);
-            const referenceDebt: ContextEnvironmentCleanup | undefined =
-                previous === undefined
-                    ? { instance, kind: "instance_reference" }
-                    : undefined;
-            let attached = false;
-            let committed = false;
-            try {
-                if (referenceDebt !== undefined)
-                    await this.#registry.recordEnvironmentCleanup(
-                        ctxId,
-                        referenceDebt,
-                    );
-                const environment = this.#workerEnvironment(instance);
-                const connection = await this.#runtime(instance).acquireReference(
+        const operation = this.#run(ctxId, () =>
+            this.#attachRemote(ctxId, instance, workspace, signal),
+        );
+        return await waitAbortable(operation, signal);
+    }
+
+    // The explicit and Workspace-declared attach paths both hold the Context lock.
+    async #attachRemote(
+        ctxId: string,
+        instance: string,
+        workspace: string | undefined,
+        signal?: AbortSignal,
+        workspaceEnvEntry?: string,
+    ): Promise<JsonValue> {
+        signal?.throwIfAborted();
+        await this.#cleanup.reconcile(ctxId);
+        const previous = await this.#environment(ctxId, instance);
+        const referenceDebt: ContextEnvironmentCleanup | undefined =
+            previous === undefined
+                ? { instance, kind: "instance_reference" }
+                : undefined;
+        let attached = false;
+        let committed = false;
+        try {
+            if (referenceDebt !== undefined)
+                await this.#registry.recordEnvironmentCleanup(
                     ctxId,
+                    referenceDebt,
                 );
-                signal?.throwIfAborted();
+            const environment = this.#workerEnvironment(instance);
+            const connection = await this.#runtime(instance).acquireReference(
+                ctxId,
+            );
+            signal?.throwIfAborted();
 
-                if (workspace === undefined) {
-                    await this.#registry.attachEnvironment(ctxId, { instance });
-                    attached = true;
-                    signal?.throwIfAborted();
-                    committed = true;
-                    const boundWorkspace = previous?.workspace;
-                    return {
-                        ...connection,
-                        instance,
-                        workspaceBound: boundWorkspace !== undefined,
-                        ...(boundWorkspace === undefined
-                            ? {
-                                  nextStep: `Instance ${instance} is attached without a workspace. Call environ_remote command='attach' with an absolute workspace path on this Worker before running workspace-scoped tools.`,
-                              }
-                            : { workspace: boundWorkspace }),
-                    };
-                }
-
-                if (
-                    previous?.workspace === workspace &&
-                    previous.temporaryDirectory !== undefined
-                ) {
-                    try {
-                        await environment.touchTemporaryDirectory(
-                            previous.temporaryDirectory,
-                        );
-                        signal?.throwIfAborted();
-                        const alerts = await environment.touchAlerts(workspace);
-                        return {
-                            ...connection,
-                            instance,
-                            temporaryDirectory: previous.temporaryDirectory,
-                            workspace,
-                            workspaceBound: true,
-                            ...(alerts.advice.length > 0
-                                ? {
-                                      comment: alerts.advice.map(
-                                          ({ text }) => text,
-                                      ),
-                                  }
-                                : {}),
-                        };
-                    } catch (error) {
-                        if (!isRecoverableTemporaryError(error)) throw error;
-                    }
-                }
-
-                const prepared = await environment.prepareWorkspace(workspace);
-                await this.#registry.recordEnvironmentCleanup(ctxId, {
-                    instance,
-                    kind: "alerts",
-                    workspace: prepared.workspace,
-                });
-                signal?.throwIfAborted();
-                const alerts = await environment.readAlerts(prepared.workspace);
-                signal?.throwIfAborted();
-                await this.#registry.attachEnvironment(ctxId, {
-                    instance,
-                    workspace: prepared.workspace,
-                    temporaryDirectory: prepared.temporaryDirectory,
-                });
+            if (workspace === undefined) {
+                await this.#registry.attachEnvironment(ctxId, { instance });
                 attached = true;
                 signal?.throwIfAborted();
                 committed = true;
-                await this.#cleanup.reconcile(ctxId);
+                const boundWorkspace = previous?.workspace;
                 return {
                     ...connection,
                     instance,
-                    temporaryDirectory: prepared.temporaryDirectory,
-                    workspace: prepared.workspace,
-                    workspaceBound: true,
-                    comment: alerts.advice.map(({ text }) => text),
+                    workspaceBound: boundWorkspace !== undefined,
+                    ...(boundWorkspace === undefined
+                        ? {
+                              nextStep: `Instance ${instance} is attached without a workspace. Call environ_remote command='attach' with an absolute workspace path on this Worker before running workspace-scoped tools.`,
+                          }
+                        : { workspace: boundWorkspace }),
                 };
-            } catch (error) {
-                if (committed) throw error;
-                const failures: unknown[] = [];
-                if (attached)
-                    await this.#restoreEnvironment(
-                        ctxId,
-                        instance,
-                        previous,
-                    ).catch((failure) => failures.push(failure));
-                await this.#cleanup
-                    .reconcile(ctxId)
-                    .catch((failure) => failures.push(failure));
-                if (failures.length > 0)
-                    throw new AggregateError(
-                        [error, ...failures],
-                        `Remote environment attach failed and cleanup was incomplete for ${instance}.`,
-                    );
-                throw error;
             }
-        });
-        return await waitAbortable(operation, signal);
+
+            if (
+                previous?.workspace === workspace &&
+                previous.temporaryDirectory !== undefined
+            ) {
+                try {
+                    await environment.touchTemporaryDirectory(
+                        previous.temporaryDirectory,
+                    );
+                    signal?.throwIfAborted();
+                    const alerts = await environment.touchAlerts(workspace);
+                    signal?.throwIfAborted();
+                    if (workspaceEnvEntry === undefined && previous.workspaceEnvEntry !== undefined) {
+                        await this.#registry.attachEnvironment(ctxId, { instance });
+                        attached = true;
+                        signal?.throwIfAborted();
+                        committed = true;
+                    }
+                    return {
+                        ...connection,
+                        instance,
+                        temporaryDirectory: previous.temporaryDirectory,
+                        workspace,
+                        workspaceBound: true,
+                        ...(alerts.advice.length > 0
+                            ? {
+                                  comment: alerts.advice.map(
+                                      ({ text }) => text,
+                                  ),
+                              }
+                            : {}),
+                    };
+                } catch (error) {
+                    if (!isRecoverableTemporaryError(error)) throw error;
+                }
+            }
+
+            const prepared = await environment.prepareWorkspace(workspace);
+            await this.#registry.recordEnvironmentCleanup(ctxId, {
+                instance,
+                kind: "alerts",
+                workspace: prepared.workspace,
+            });
+            signal?.throwIfAborted();
+            const alerts = await environment.readAlerts(prepared.workspace);
+            signal?.throwIfAborted();
+            await this.#registry.attachEnvironment(ctxId, {
+                instance,
+                workspace: prepared.workspace,
+                temporaryDirectory: prepared.temporaryDirectory,
+                workspaceEnvEntry,
+            });
+            attached = true;
+            signal?.throwIfAborted();
+            committed = true;
+            await this.#cleanup.reconcile(ctxId);
+            return {
+                ...connection,
+                instance,
+                temporaryDirectory: prepared.temporaryDirectory,
+                workspace: prepared.workspace,
+                workspaceBound: true,
+                comment: alerts.advice.map(({ text }) => text),
+            };
+        } catch (error) {
+            if (committed) throw error;
+            const failures: unknown[] = [];
+            if (attached)
+                await this.#restoreEnvironment(
+                    ctxId,
+                    instance,
+                    previous,
+                ).catch((failure) => failures.push(failure));
+            await this.#cleanup
+                .reconcile(ctxId)
+                .catch((failure) => failures.push(failure));
+            if (failures.length > 0)
+                throw new AggregateError(
+                    [error, ...failures],
+                    `Remote environment attach failed and cleanup was incomplete for ${instance}.`,
+                );
+            throw error;
+        }
     }
 
     async attachAutoRemote(

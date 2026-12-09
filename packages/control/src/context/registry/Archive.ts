@@ -83,9 +83,10 @@ export class ContextIdentityArchive {
                 : { autoRemote: record.autoRemote }),
             createdAt: record.createdAt,
             ctxId: record.ctxId,
-            environments: record.environments.map(({ instance, workspace }) => ({
+            environments: record.environments.map(({ instance, workspace, workspaceEnvEntry }) => ({
                 instance,
                 ...(workspace === undefined ? {} : { workspace }),
+                ...(workspaceEnvEntry === undefined ? {} : { workspaceEnvEntry }),
             })),
             expiresAt: record.expiresAt,
             lastAccessedAt: record.lastAccessedAt,

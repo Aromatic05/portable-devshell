@@ -498,3 +498,157 @@ test("T4 environ tools preserve structured unavailable and offline error contrac
         await rm(contextFile, { force: true });
     }
 });
+
+test("concurrent environ_info calls cannot restore an older Workspace-declared peer", async (t) => {
+    const { registry, toolRuntime, unbind } = createBoundRegistry();
+    const contextFile = join(tmpdir(), `portable-devshell-context-${randomUUID()}.jsonl`);
+    const runtime = createContextRuntime({
+        contextFile,
+        environment: () => environmentTransport,
+        leaseInstance: () => ({ release() {} }),
+        process: () => processTransport,
+        runtime: () => instanceRuntimeTransport,
+    });
+    let notifyMemoryStarted!: () => void;
+    let resumeMemory!: () => void;
+    const memoryStarted = new Promise<void>((resolve) => { notifyMemoryStarted = resolve; });
+    const memoryMayFinish = new Promise<void>((resolve) => { resumeMemory = resolve; });
+    const uninstall = installContextTools(runtime.api, registry, {
+        environment: () => environmentTransport,
+        leaseInstance: () => ({ release() {} }),
+        process: () => processTransport,
+        memory: async (_ctxId, _instance, workspace) => {
+            if (workspace === "/local-a") {
+                notifyMemoryStarted();
+                await memoryMayFinish;
+            }
+            return undefined;
+        },
+        workspaceEnv: {
+            isRemoteAllowed: () => true,
+            resolve: async (instance, workspace) => ({
+                environments: [{ instance: "peer", workspace: `/peer${workspace}` }],
+                filePath: "unused",
+                instance,
+                key: "unused",
+                version: 1,
+                workspace,
+            }),
+        },
+    });
+    t.after(async () => {
+        uninstall();
+        unbind();
+        runtime.close();
+        await rm(contextFile, { force: true });
+    });
+    await runtime.initialize();
+    const { ctxId } = await runtime.api.registry.create({
+        environments: [{ instance: "local" }], principal: "local",
+    });
+    const prepare = (workspace: string) => toolRuntime.api.call(
+        "local", "environ_info", { ctxId, workspace },
+        { contextMode: "explicit", source: "mcp" },
+    );
+
+    const a = prepare("/local-a");
+    await memoryStarted;
+    try {
+        await prepare("/local-b");
+    } finally {
+        resumeMemory();
+        await a;
+    }
+    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, "/local-b");
+    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "peer"))?.workspace, "/peer/local-b");
+});
+
+test("switching to an undeclared Workspace releases automatic peers but retains an explicit attach", async (t) => {
+    const { registry, toolRuntime, unbind } = createBoundRegistry();
+    const contextFile = join(tmpdir(), `portable-devshell-context-${randomUUID()}.jsonl`);
+    const releasedAlerts: string[] = [];
+    const releasedReferences: string[] = [];
+    let automaticOffline = false;
+    const runtimeOptions = {
+        contextFile,
+        environment: (instance: string): EnvironmentTransport => ({
+            ...environmentTransport,
+            async releaseAlerts(workspace) {
+                if (instance === "automatic" && automaticOffline) {
+                    throw createRemoteError({
+                        code: runtimeErrorCodes.reverseSelfManagedOffline,
+                        message: "Worker is offline.",
+                        retryable: true,
+                    });
+                }
+                releasedAlerts.push(`${instance}:${workspace}`);
+            },
+        }),
+        leaseInstance: () => ({ release() {} }),
+        process: () => processTransport,
+        runtime: (instance: string): InstanceRuntimeTransport => ({
+            ...instanceRuntimeTransport,
+            async releaseReference() { releasedReferences.push(instance); },
+        }),
+    };
+    let runtime = createContextRuntime(runtimeOptions);
+    const bind = () => installContextTools(runtime.api, registry, {
+        ...runtimeOptions,
+        workspaceEnv: {
+            isRemoteAllowed: () => true,
+            resolve: async (instance, workspace) => workspace !== "/with-env" ? undefined : ({
+                environments: [
+                    { instance: "automatic", workspace: "/automatic" },
+                    { instance: "explicit", workspace: "/explicit" },
+                ],
+                filePath: "unused",
+                instance,
+                key: "unused",
+                version: 1,
+                workspace,
+            }),
+        },
+    });
+    let uninstall = bind();
+    t.after(async () => {
+        uninstall();
+        unbind();
+        runtime.close();
+        await rm(contextFile, { force: true });
+    });
+    await runtime.initialize();
+    const { ctxId } = await runtime.api.registry.create({
+        environments: [{ instance: "local" }], principal: "local",
+    });
+    const call = (tool: string, input: Record<string, JsonValue>) => toolRuntime.api.call(
+        "local", tool, { ctxId, ...input }, { contextMode: "explicit", source: "mcp" },
+    );
+    await call("environ_info", { workspace: "/with-env" });
+    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "automatic"))?.workspace, "/automatic");
+    const reference = await runtime.api.registry.referenceInstance(ctxId, "explicit");
+    assert.ok(reference?.handle);
+    // Explicitly claim the existing binding using the same-workspace fast path.
+    await call("environ_remote", { command: "attach", handle: reference.handle, workspace: "/explicit" });
+
+    uninstall();
+    runtime.close();
+    runtime = createContextRuntime(runtimeOptions);
+    await runtime.initialize();
+    uninstall = bind();
+    automaticOffline = true;
+    const warn = t.mock.method(console, "warn", () => undefined);
+    await call("environ_info", { workspace: "/without-env" });
+
+    assert.equal(await runtime.api.registry.resolveEnvironment(ctxId, "automatic"), undefined);
+    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "explicit"))?.workspace, "/explicit");
+    assert.equal(warn.mock.callCount(), 1);
+    assert.deepEqual(await runtime.api.registry.listEnvironmentCleanup(ctxId), [{
+        cleanup: { instance: "automatic", kind: "alerts", workspace: "/automatic" },
+        ctxId,
+    }]);
+    automaticOffline = false;
+    await runtime.reconcile();
+    assert.deepEqual(await runtime.api.registry.listEnvironmentCleanup(ctxId), []);
+    assert.deepEqual(releasedAlerts.sort(), ["automatic:/automatic", "local:/with-env"]);
+    assert.deepEqual(releasedReferences, ["automatic"]);
+});

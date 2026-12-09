@@ -65,6 +65,7 @@ export interface ContextRecordPort {
         instance: string,
     ): Promise<ContextEnvironment | undefined>;
     detachEnvironment(ctxId: string, instance: string): Promise<ContextRecord>;
+    pruneWorkspaceEnv(ctxId: string, entryInstance: string, retained: ReadonlySet<string>): Promise<boolean>;
     detachInstance(instance: string): Promise<ContextRecord[]>;
     referenceInstance(
         ctxId: string,
@@ -119,22 +120,26 @@ export interface PreparedEnvironmentFacts {
     workspace: string;
 }
 
+export interface PrepareLocalOptions {
+    external?: {
+        bindings: readonly ContextExternalBinding[];
+        principal: string;
+    };
+    beforeCommit?(prepared: PreparedEnvironmentFacts): Promise<void>;
+    loadWorkspaceEnv?(
+        prepared: PreparedEnvironmentFacts,
+        attach: (handle: string, workspace: string) => Promise<boolean>,
+    ): Promise<void>;
+    signal?: AbortSignal;
+}
+
 export interface ContextEnvironmentPort {
     recover(ctxId: string, instance: string): Promise<void>;
     prepareLocal(
         ctxId: string,
         instance: string,
         workspace: string,
-        options?: {
-            external?: {
-                bindings: readonly ContextExternalBinding[];
-                principal: string;
-            };
-            beforeCommit?: (
-                prepared: PreparedEnvironmentFacts,
-            ) => Promise<void>;
-            signal?: AbortSignal;
-        },
+        options?: PrepareLocalOptions,
     ): Promise<PreparedEnvironmentFacts>;
     attachRemote(
         ctxId: string,

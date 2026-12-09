@@ -18,6 +18,7 @@ export interface ContextEnvironment {
     instance: string;
     temporaryDirectory?: string;
     workspace?: string;
+    workspaceEnvEntry?: string;
 }
 
 export interface ContextRecord {
@@ -41,6 +42,7 @@ export interface ContextEnvironmentBinding {
     instance: string;
     temporaryDirectory?: string;
     workspace?: string;
+    workspaceEnvEntry?: string;
 }
 
 export interface ContextValidationBinding {

@@ -29,7 +29,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
         return await this.#run(ctxId, operation);
     }
 
-    async reconcile(ctxId?: string): Promise<void> {
+    async reconcile(ctxId?: string, options?: { deferRemoteFailures?: boolean }): Promise<void> {
         if (ctxId === undefined) {
             // Startup reconciliation is maintenance, not a prerequisite for
             // using live Contexts. Preserve debt and continue on ledger errors.
@@ -49,7 +49,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
         }
         for (const terminal of await this.#registry.listCleanupPending())
             if (terminal.ctxId === ctxId) await this.terminate(terminal);
-        await this.#reconcile(ctxId);
+        await this.#reconcile(ctxId, undefined, false, undefined, options?.deferRemoteFailures);
     }
 
     async reconcileInstance(
