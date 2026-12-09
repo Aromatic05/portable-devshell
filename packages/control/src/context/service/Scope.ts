@@ -124,7 +124,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 });
                 if (await this.#registry.pruneWorkspaceEnv(ctxId, instance, retained)) {
                     // Former peers can be offline; the cleanup ledger retains unfinished work.
-                    await this.#cleanup.reconcile(ctxId, { deferRemoteFailures: true });
+                    await this.#cleanup.reconcile(ctxId);
                 }
                 return prepared;
             } catch (error) {

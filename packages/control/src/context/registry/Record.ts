@@ -230,8 +230,10 @@ export function parseEnvironmentCleanup(
     if (typeof cleanup.instance !== "string" || cleanup.instance.length === 0) {
         return undefined;
     }
+    const deferral = cleanup.deferWhileActive === true ? { deferWhileActive: true as const } : {};
     if (cleanup.kind === "instance_reference") {
         return {
+            ...deferral,
             instance: cleanup.instance,
             kind: "instance_reference",
         };
@@ -242,6 +244,7 @@ export function parseEnvironmentCleanup(
         cleanup.workspace.length > 0
     ) {
         return {
+            ...deferral,
             instance: cleanup.instance,
             kind: "alerts",
             workspace: cleanup.workspace,

@@ -643,12 +643,22 @@ test("switching to an undeclared Workspace releases automatic peers but retains 
     assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "explicit"))?.workspace, "/explicit");
     assert.equal(warn.mock.callCount(), 1);
     assert.deepEqual(await runtime.api.registry.listEnvironmentCleanup(ctxId), [{
-        cleanup: { instance: "automatic", kind: "alerts", workspace: "/automatic" },
+        cleanup: { deferWhileActive: true, instance: "automatic", kind: "alerts", workspace: "/automatic" },
         ctxId,
     }]);
+    uninstall();
+    runtime.close();
+    runtime = createContextRuntime(runtimeOptions);
+    await runtime.initialize();
+    uninstall = bind();
+    await call("environ_info", { workspace: "/third" });
+    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, "/third");
+    assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "explicit"))?.workspace, "/explicit");
+    await assert.rejects(runtime.api.reconcileInstance("automatic"), /cleanup was incomplete/u);
+
     automaticOffline = false;
     await runtime.reconcile();
     assert.deepEqual(await runtime.api.registry.listEnvironmentCleanup(ctxId), []);
-    assert.deepEqual(releasedAlerts.sort(), ["automatic:/automatic", "local:/with-env"]);
+    assert.deepEqual(releasedAlerts.sort(), ["automatic:/automatic", "local:/with-env", "local:/without-env"]);
     assert.deepEqual(releasedReferences, ["automatic"]);
 });

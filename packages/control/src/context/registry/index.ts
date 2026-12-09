@@ -459,9 +459,9 @@ export class ContextRegistry implements ContextRegistryPort {
                 );
                 for (const { instance, workspace } of stale) {
                     if (workspace !== undefined) {
-                        appendEnvironmentCleanup(record, { instance, kind: "alerts", workspace });
+                        appendEnvironmentCleanup(record, { deferWhileActive: true, instance, kind: "alerts", workspace });
                     }
-                    appendEnvironmentCleanup(record, { instance, kind: "instance_reference" });
+                    appendEnvironmentCleanup(record, { deferWhileActive: true, instance, kind: "instance_reference" });
                 }
             });
             return true;

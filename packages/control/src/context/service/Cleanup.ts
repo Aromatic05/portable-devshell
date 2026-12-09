@@ -29,7 +29,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
         return await this.#run(ctxId, operation);
     }
 
-    async reconcile(ctxId?: string, options?: { deferRemoteFailures?: boolean }): Promise<void> {
+    async reconcile(ctxId?: string): Promise<void> {
         if (ctxId === undefined) {
             // Startup reconciliation is maintenance, not a prerequisite for
             // using live Contexts. Preserve debt and continue on ledger errors.
@@ -41,7 +41,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
             } catch (error) {
                 console.warn("Deferred Context cleanup ledger inspection:", error);
             }
-            await this.#reconcile(undefined, undefined, false, undefined, true)
+            await this.#reconcile(undefined, undefined, false, undefined, "startup")
                 .catch((error) => {
                     console.warn("Deferred Context cleanup ledger reconciliation:", error);
                 });
@@ -49,7 +49,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
         }
         for (const terminal of await this.#registry.listCleanupPending())
             if (terminal.ctxId === ctxId) await this.terminate(terminal);
-        await this.#reconcile(ctxId, undefined, false, undefined, options?.deferRemoteFailures);
+        await this.#reconcile(ctxId, undefined, false, undefined, "active");
     }
 
     async reconcileInstance(
@@ -143,7 +143,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
         instance?: string,
         serialized = false,
         target?: ContextInstanceCleanupPort,
-        deferRemoteFailures = false,
+        mode: "strict" | "active" | "startup" = "strict",
     ): Promise<void> {
         const pending = await this.#registry.listEnvironmentCleanup(ctxId);
         const scoped =
@@ -153,6 +153,7 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
                       ({ cleanup }) => cleanup.instance === instance,
                   );
         const failures: unknown[] = [];
+        const deferred: unknown[] = [];
         for (const id of [
             ...new Set(scoped.map(({ ctxId: value }) => value)),
         ]) {
@@ -168,7 +169,11 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
                     try {
                         cleaned = await this.#cleanup(id, cleanup, contexts, target);
                     } catch (error) {
-                        failures.push(error);
+                        // Pruned peers can stay offline without blocking an active Context.
+                        // Terminal and instance retirement still require cleanup to finish.
+                        const errors = mode === "startup" || (mode === "active" && cleanup.deferWhileActive)
+                            ? deferred : failures;
+                        errors.push(error);
                         continue;
                     }
                     if (cleaned)
@@ -180,18 +185,16 @@ export class ContextCleanupService implements ContextLifecycleCleanupPort {
                 try {
                     await this.#run(id, operation);
                 } catch (error) {
-                    if (!deferRemoteFailures) throw error;
-                    failures.push(error);
+                    if (mode !== "startup") throw error;
+                    deferred.push(error);
                 }
             }
         }
+        if (deferred.length > 0) {
+            console.warn("Context cleanup deferred; debt retained:", new AggregateError(deferred));
+        }
         if (failures.length > 0) {
-            const error = new AggregateError(
-                failures,
-                "Context environment cleanup was incomplete.",
-            );
-            if (deferRemoteFailures) console.warn("Context cleanup deferred; debt retained:", error);
-            else throw error;
+            throw new AggregateError(failures, "Context environment cleanup was incomplete.");
         }
     }
 

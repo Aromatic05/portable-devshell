@@ -64,9 +64,10 @@ export interface ContextMaskedInstance {
     instance: string;
 }
 
-export type ContextEnvironmentCleanup =
+export type ContextEnvironmentCleanup = (
     | { instance: string; kind: "alerts"; workspace: string }
-    | { instance: string; kind: "instance_reference" };
+    | { instance: string; kind: "instance_reference" }
+) & { deferWhileActive?: true };
 
 export interface ContextQuery {
     instance?: string;
