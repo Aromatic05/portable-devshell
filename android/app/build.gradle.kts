@@ -33,7 +33,9 @@ android {
     defaultConfig {
         applicationId = "com.portabledevshell.android"
         minSdk = 28
-        targetSdk = 35
+        // Target API 28 (same as Termux) so rootless PRoot can execve Arch Linux ELF
+        // binaries unpacked under app data without hitting Android 10+ W^X SELinux denials.
+        targetSdk = 28
         versionCode = computedVersionCode
         versionName = packageJsonVersion
 
@@ -99,9 +101,14 @@ android {
         buildConfig = true
     }
 
+    lint {
+        // Intentional targetSdk = 28 for sideloaded rootless PRoot Arch Linux support.
+        disable += "ExpiredTargetSdkVersion"
+    }
+
     packaging {
         jniLibs {
-            // Required so libdevshell_container.so & libdevshell_worker.so are extracted
+            // Required so libdevshell_container.so, libproot.so & libdevshell_worker*.so are extracted
             // to nativeLibraryDir with executable permissions on Android 10+.
             useLegacyPackaging = true
         }
@@ -187,6 +194,22 @@ val syncNativeBinaries = tasks.register("syncNativeBinaries") {
                 ),
                 "x86_64",
                 "libdevshell_worker_android.so",
+            ),
+            Triple(
+                resolveBinary(
+                    "target/aarch64-linux-android/release/devshell-proot",
+                    "devshell-proot-arm64",
+                ),
+                "arm64-v8a",
+                "libproot.so",
+            ),
+            Triple(
+                resolveBinary(
+                    "target/x86_64-linux-android/release/devshell-proot",
+                    "devshell-proot-x64",
+                ),
+                "x86_64",
+                "libproot.so",
             ),
         )
         val outBase = generatedJniDir.get().asFile

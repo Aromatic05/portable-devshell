@@ -72,6 +72,7 @@ pub mod handshake {
                     "tools": true,
                     "streaming": true,
                     "cancel": true,
+                    "selfUpdate": !crate::host::lifecycle::update::self_update_disabled(),
                     "terminalPty": crate::capability::rpc::control::terminal::capabilities()
                 }
             }))

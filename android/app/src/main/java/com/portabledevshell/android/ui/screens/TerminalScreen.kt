@@ -625,7 +625,11 @@ fun TerminalScreen(
                 TerminalTargetRow(
                     icon = Icons.Default.Memory,
                     title = "Arch Linux Container",
-                    subtitle = if (archState.containerStatus.running) "Rootful container running" else "Start in Arch tab first",
+                    subtitle = if (archState.containerStatus.running) {
+                        if (archState.hasRoot == true) "Rootful container running" else "PRoot container running"
+                    } else {
+                        "Start in Arch tab first"
+                    },
                     badge = if (archState.containerStatus.running) "Running" else "Stopped",
                     badgeColor = if (archState.containerStatus.running) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                     enabled = archState.containerStatus.running,

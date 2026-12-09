@@ -57,23 +57,43 @@ object TerminalSessionFactory {
         sessionClient: TerminalSessionClient,
         user: String = "root",
         title: String = "Arch ($user)",
+        useProot: Boolean = false,
     ): ManagedTerminalTab {
-        val enterCmd = containerManager.buildInteractiveEnterCommand(user)
-        val env = arrayOf(
-            "TERM=xterm-256color",
-            "COLORTERM=truecolor",
-            "LANG=C.UTF-8",
-            "HOME=/root",
-            "PATH=/sbin:/system/bin:/system/xbin",
-        )
-        val session = TerminalSession(
-            "/system/bin/sh",
-            "/",
-            arrayOf("/system/bin/sh", "-c", enterCmd),
-            env,
-            TerminalEmulator.DEFAULT_TERMINAL_TRANSCRIPT_ROWS,
-            sessionClient,
-        )
+        val session = if (useProot) {
+            val prootArgs = containerManager.buildInteractiveProotArgs(user)
+            val env = arrayOf(
+                "TERM=xterm-256color",
+                "COLORTERM=truecolor",
+                "LANG=C.UTF-8",
+                "PROOT_TMP_DIR=${containerManager.prootTmpDir.absolutePath}",
+                "PROOT_NO_SECCOMP=1",
+            )
+            TerminalSession(
+                containerManager.prootBinary.absolutePath,
+                containerManager.prootTmpDir.absolutePath,
+                prootArgs.toTypedArray(),
+                env,
+                TerminalEmulator.DEFAULT_TERMINAL_TRANSCRIPT_ROWS,
+                sessionClient,
+            )
+        } else {
+            val enterCmd = containerManager.buildInteractiveEnterCommand(user)
+            val env = arrayOf(
+                "TERM=xterm-256color",
+                "COLORTERM=truecolor",
+                "LANG=C.UTF-8",
+                "HOME=/root",
+                "PATH=/sbin:/system/bin:/system/xbin",
+            )
+            TerminalSession(
+                "/system/bin/sh",
+                "/",
+                arrayOf("/system/bin/sh", "-c", enterCmd),
+                env,
+                TerminalEmulator.DEFAULT_TERMINAL_TRANSCRIPT_ROWS,
+                sessionClient,
+            )
+        }
         return ManagedTerminalTab(
             title = title,
             kind = TerminalTabKind.LocalArch(user),

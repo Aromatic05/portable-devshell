@@ -226,6 +226,8 @@ jobs:
                   pnpm build:worker android-x64 --verify-elf --output-dir ./ci-artifacts
                   pnpm build:android-container android-arm64 --verify-elf --output-dir ./ci-artifacts
                   pnpm build:android-container android-x64 --verify-elf --output-dir ./ci-artifacts
+                  pnpm build:android-proot android-arm64 --verify-elf --output-dir ./ci-artifacts
+                  pnpm build:android-proot android-x64 --verify-elf --output-dir ./ci-artifacts
             - name: 运行 Android 单元测试、Lint 并构建 Debug APK
               timeout-minutes: 25
               run: |
@@ -240,7 +242,9 @@ jobs:
                     lib/arm64-v8a/libdevshell_container.so \
                     lib/x86_64/libdevshell_container.so \
                     lib/arm64-v8a/libdevshell_worker_android.so \
-                    lib/x86_64/libdevshell_worker_android.so; do
+                    lib/x86_64/libdevshell_worker_android.so \
+                    lib/arm64-v8a/libproot.so \
+                    lib/x86_64/libproot.so; do
                     grep -Fq "$entry" <<< "$listing" || { echo "Missing $entry in APK" >&2; exit 1; }
                   done
             - uses: actions/upload-artifact@v7

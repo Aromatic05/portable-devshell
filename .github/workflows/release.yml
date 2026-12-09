@@ -258,6 +258,8 @@ jobs:
               run: |
                   pnpm build:android-container android-arm64 --verify-elf --output-dir ./native-assets
                   pnpm build:android-container android-x64 --verify-elf --output-dir ./native-assets
+                  pnpm build:android-proot android-arm64 --verify-elf --output-dir ./native-assets
+                  pnpm build:android-proot android-x64 --verify-elf --output-dir ./native-assets
 
             - name: 配置 Release 签名密钥库
               env:
@@ -277,7 +279,7 @@ jobs:
                   printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release-keystore.jks"
                   echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release-keystore.jks" >> "$GITHUB_ENV"
 
-            - name: 测试、Lint 并构建 Android APK (内嵌全部 6 个原生二进制)
+            - name: 测试、Lint 并构建 Android APK (内嵌全部 8 个原生二进制)
               env:
                   ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
                   ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -292,7 +294,7 @@ jobs:
                   cp android/app/build/outputs/apk/release/app-release.apk ./release-assets/portable-devshell-android.apk
                   (cd ./release-assets && sha256sum portable-devshell-android.apk > portable-devshell-android.apk.sha256)
 
-            - name: 校验 Release APK 内嵌 6 个原生二进制
+            - name: 校验 Release APK 内嵌 8 个原生二进制
               run: |
                   set -euo pipefail
                   listing=$(unzip -l ./release-assets/portable-devshell-android.apk)
@@ -302,7 +304,9 @@ jobs:
                     lib/arm64-v8a/libdevshell_worker_linux.so \
                     lib/x86_64/libdevshell_worker_linux.so \
                     lib/arm64-v8a/libdevshell_worker_android.so \
-                    lib/x86_64/libdevshell_worker_android.so; do
+                    lib/x86_64/libdevshell_worker_android.so \
+                    lib/arm64-v8a/libproot.so \
+                    lib/x86_64/libproot.so; do
                     grep -Fq "$entry" <<< "$listing" || { echo "Missing $entry in Release APK" >&2; exit 1; }
                   done
 

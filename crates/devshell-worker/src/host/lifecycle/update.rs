@@ -37,6 +37,12 @@ pub fn restart(args: UpgradeRestartArgs) -> Result<String, String> {
     }
     #[cfg(not(target_os = "android"))]
     {
+    if self_update_disabled() {
+        return Err(
+            "Worker self-update is disabled by environment policy; update the host package instead."
+                .to_string(),
+        );
+    }
     let instance = InstanceName::parse(&args.instance)?;
     let paths = InstancePaths::resolve(&instance)?;
     let sockets = EndpointPaths::resolve(&instance)?;
@@ -150,6 +156,44 @@ fn restart_locked(
             let message = format!("Worker update failed, previous version restored: {error}");
             let _ = append_log(paths, &message);
             Err(message)
+        }
+    }
+}
+
+pub const DISABLE_SELF_UPDATE_ENV: &str = "PORTABLE_DEVSHELL_DISABLE_SELF_UPDATE";
+const ANDROID_CONTAINER_ENV: &str = "DEVSHELL_ANDROID_CONTAINER";
+
+pub fn self_update_disabled() -> bool {
+    if cfg!(target_os = "android") {
+        return true;
+    }
+    env_flag_enabled(DISABLE_SELF_UPDATE_ENV) || env_flag_enabled(ANDROID_CONTAINER_ENV)
+}
+
+fn env_flag_enabled(name: &str) -> bool {
+    std::env::var(name)
+        .ok()
+        .is_some_and(|value| is_truthy_flag(&value))
+}
+
+fn is_truthy_flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truthy_env_flag_parsing_handles_standard_values() {
+        for truthy in ["1", "true", "TRUE", "yes", "On", " 1 "] {
+            assert!(is_truthy_flag(truthy), "expected truthy: {truthy}");
+        }
+        for falsy in ["", "0", "false", "no", "off", "random"] {
+            assert!(!is_truthy_flag(falsy), "expected falsy: {falsy}");
         }
     }
 }

@@ -377,6 +377,7 @@ pub fn enter(options: EnterOptions) -> Result<(), String> {
         ("COLORTERM".into(), "truecolor".into()),
         ("LANG".into(), "C.UTF-8".into()),
         ("DEVSHELL_ANDROID_CONTAINER".into(), "1".into()),
+        ("PORTABLE_DEVSHELL_DISABLE_SELF_UPDATE".into(), "1".into()),
     ];
     for (k, v) in options.envs {
         env_pairs.retain(|(existing, _)| existing != &k);

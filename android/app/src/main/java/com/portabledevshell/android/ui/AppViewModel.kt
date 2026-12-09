@@ -28,8 +28,12 @@ import com.portabledevshell.android.terminal.TerminalTabStatus
 import com.portabledevshell.android.ui.theme.AppThemeStyle
 import com.portabledevshell.android.ui.theme.TerminalColorPalette
 import com.portabledevshell.android.ui.theme.TerminalPalettes
+import com.portabledevshell.android.update.ApkUpdater
+import com.portabledevshell.android.update.AppReleaseInfo
+import com.portabledevshell.android.update.AppUpdateCheckResult
 import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -64,12 +68,23 @@ data class ArchUiState(
     val nativeWorkerEnrolled: Boolean = false,
 )
 
+data class AppUpdateUiState(
+    val currentVersion: String = BuildConfig.VERSION_NAME,
+    val checking: Boolean = false,
+    val downloading: Boolean = false,
+    val statusMessage: String? = null,
+    val availableRelease: AppReleaseInfo? = null,
+    val downloadedApkPath: String? = null,
+    val errorMessage: String? = null,
+)
+
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("devshell_android_prefs", Context.MODE_PRIVATE)
     private val credentialStore = CredentialStore(application)
     private val appInstance = application as DevShellApp
     val containerManager: ContainerManager = appInstance.containerManager
     private val dnsMonitor: DnsMonitor = appInstance.dnsMonitor
+    private val apkUpdater = ApkUpdater(application)
 
     private val _selectedDestination = MutableStateFlow(1)
     val selectedDestination: StateFlow<Int> = _selectedDestination.asStateFlow()
@@ -132,6 +147,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _pairingBusy = MutableStateFlow(false)
     val pairingBusy: StateFlow<Boolean> = _pairingBusy.asStateFlow()
 
+    private val _appUpdateState = MutableStateFlow(AppUpdateUiState())
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+
     private val _showQrScanner = MutableStateFlow(false)
     val showQrScanner: StateFlow<Boolean> = _showQrScanner.asStateFlow()
 
@@ -182,8 +200,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val webBridge = WebControlBridge(
         deviceInfoProvider = {
             val arch = _archState.value
-            val activeInstance = if (arch.hasRoot == true) arch.workerInstance else arch.nativeWorkerInstance
-            val activeRunning = if (arch.hasRoot == true) arch.workerRunning else arch.nativeWorkerRunning
+            val useArchWorker = arch.containerStatus.running || arch.workerRunning || arch.hasRoot == true
+            val activeInstance = if (useArchWorker) arch.workerInstance else arch.nativeWorkerInstance
+            val activeRunning = if (useArchWorker) arch.workerRunning else arch.nativeWorkerRunning
             val online = remoteInstances.value.any { it.name == activeInstance && it.ready }
             AndroidDeviceInfoSnapshot(
                 appVersion = BuildConfig.VERSION_NAME,
@@ -656,10 +675,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLocalArchTerminal(user: String = "root") {
+        val useProot = _archState.value.hasRoot != true
         val tab = TerminalSessionFactory.createLocalArchTab(
             containerManager = containerManager,
             sessionClient = terminalSessionClient,
             user = user,
+            title = if (useProot) "Arch PRoot ($user)" else "Arch ($user)",
+            useProot = useProot,
         )
         _tabs.value = _tabs.value + tab
         _activeTabId.value = tab.id
@@ -736,11 +758,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshArchEnvironment() {
         viewModelScope.launch {
             val root = containerManager.hasRoot()
-            val installed = if (root) containerManager.isRootfsInstalled() else false
-            val status = if (root) containerManager.queryStatus() else ContainerStatusInfo()
+            val installed = containerManager.isRootfsInstalled()
+            val status = containerManager.queryStatus()
             val archWorkerInstance = _archState.value.workerInstance
-            val archEnrolled = if (root && installed) containerManager.isArchWorkerEnrolled(archWorkerInstance) else false
-            val archWorkerStatus = if (root && status.running) {
+            val archEnrolled = if (installed) containerManager.isArchWorkerEnrolled(archWorkerInstance) else false
+            val archWorkerStatus = if (status.running) {
                 containerManager.queryArchWorkerStatus(archWorkerInstance)
             } else {
                 com.portabledevshell.android.container.WorkerStatusInfo()
@@ -1031,7 +1053,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startContainer(mirror: String?) {
-        launchExclusiveArchOp("Starting rootful Arch container...") {
+        val modeLabel = if (_archState.value.hasRoot == true) "rootful" else "PRoot"
+        launchExclusiveArchOp("Starting $modeLabel Arch container...") {
             val result = containerManager.startContainer(
                 bindStorage = true,
                 optimizeAndroid = false,
@@ -1050,7 +1073,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _archState.value = _archState.value.copy(
                     busyMessage = null,
-                    lastOutput = "Container started (PID ${status.pid}).",
+                    lastOutput = if (status.pid != null) {
+                        "Container started (PID ${status.pid})."
+                    } else {
+                        "Rootless PRoot Arch container started."
+                    },
                 )
                 refreshArchEnvironment()
             }.onFailure { err ->
@@ -1065,6 +1092,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun stopContainer() {
         launchExclusiveArchOp("Stopping container...") {
             dnsMonitor.stop()
+            if (_archState.value.workerRunning) {
+                runCatching { containerManager.stopWorker(_archState.value.workerInstance) }
+            }
             val result = containerManager.stopContainer()
             _archState.value = _archState.value.copy(
                 busyMessage = null,
@@ -1135,6 +1165,97 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val (_, output) = containerManager.workerLogs(instance)
             _archState.value = _archState.value.copy(lastOutput = output.ifEmpty { "(no logs yet)" })
+        }
+    }
+
+    fun checkForAppUpdate() {
+        if (_appUpdateState.value.checking || _appUpdateState.value.downloading) return
+        viewModelScope.launch {
+            _appUpdateState.value = _appUpdateState.value.copy(
+                checking = true,
+                errorMessage = null,
+                statusMessage = "Checking GitHub Releases...",
+            )
+            val result = apkUpdater.checkForUpdate(BuildConfig.VERSION_NAME)
+            result.onSuccess { check ->
+                when (check) {
+                    is AppUpdateCheckResult.UpToDate -> {
+                        _appUpdateState.value = _appUpdateState.value.copy(
+                            checking = false,
+                            availableRelease = null,
+                            downloadedApkPath = null,
+                            statusMessage = "Up to date (v${check.currentVersion}).",
+                            errorMessage = null,
+                        )
+                    }
+                    is AppUpdateCheckResult.UpdateAvailable -> {
+                        _appUpdateState.value = _appUpdateState.value.copy(
+                            checking = false,
+                            availableRelease = check.release,
+                            downloadedApkPath = null,
+                            statusMessage = "Update v${check.release.version} available.",
+                            errorMessage = null,
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    checking = false,
+                    statusMessage = null,
+                    errorMessage = err.message ?: "Update check failed.",
+                )
+            }
+        }
+    }
+
+    fun downloadAndInstallAppUpdate() {
+        val state = _appUpdateState.value
+        if (state.downloading || state.checking) return
+        val existingFile = state.downloadedApkPath?.let(::File)?.takeIf { it.isFile }
+        if (existingFile != null) {
+            launchVerifiedApkInstall(existingFile)
+            return
+        }
+        val release = state.availableRelease ?: return
+        viewModelScope.launch {
+            _appUpdateState.value = state.copy(
+                downloading = true,
+                errorMessage = null,
+                statusMessage = "Preparing v${release.version} download...",
+            )
+            val downloadResult = apkUpdater.downloadVerifiedApk(release) { progress ->
+                _appUpdateState.value = _appUpdateState.value.copy(statusMessage = progress)
+            }
+            downloadResult.onSuccess { apkFile ->
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    downloading = false,
+                    downloadedApkPath = apkFile.absolutePath,
+                )
+                launchVerifiedApkInstall(apkFile)
+            }.onFailure { err ->
+                _appUpdateState.value = _appUpdateState.value.copy(
+                    downloading = false,
+                    statusMessage = null,
+                    errorMessage = err.message ?: "APK download failed.",
+                )
+            }
+        }
+    }
+
+    private fun launchVerifiedApkInstall(apkFile: File) {
+        apkUpdater.launchInstall(apkFile).onSuccess { launched ->
+            _appUpdateState.value = _appUpdateState.value.copy(
+                statusMessage = if (launched) {
+                    "System installer opened. Confirm upgrade to update App & bundled Workers."
+                } else {
+                    "Grant \"Install unknown apps\" permission, then tap Install again."
+                },
+                errorMessage = null,
+            )
+        }.onFailure { err ->
+            _appUpdateState.value = _appUpdateState.value.copy(
+                errorMessage = err.message ?: "Failed to open package installer.",
+            )
         }
     }
 
