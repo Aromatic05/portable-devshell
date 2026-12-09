@@ -372,6 +372,7 @@ export class ArtifactShareService {
         access: ArtifactShareAccess,
         offsetBytes: number,
         maxBytes: number,
+        signal?: AbortSignal,
     ) {
         const share = this.#shares.get(access.share.shareId);
         const endpoint = requireArtifactEndpoint(
@@ -379,11 +380,10 @@ export class ArtifactShareService {
             access.sourceInstance,
             share?.authorityInstance ?? access.sourceInstance,
         );
-        return await endpoint.readArtifactPayload({
-            maxBytes,
-            offsetBytes,
-            payloadId: access.payloadId,
-        });
+        return await endpoint.readArtifactPayload(
+            { maxBytes, offsetBytes, payloadId: access.payloadId },
+            signal,
+        );
     }
 
     async finishShareDownload(

@@ -216,11 +216,13 @@ export class ArtifactService implements ArtifactApi {
         access: ArtifactShareAccess,
         offsetBytes: number,
         maxBytes: number,
+        signal?: AbortSignal,
     ): Promise<ArtifactPayloadChunk> {
         return await this.#shareService.readSharePayload(
             access,
             offsetBytes,
             maxBytes,
+            signal,
         );
     }
 

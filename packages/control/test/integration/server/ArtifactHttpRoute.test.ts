@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { HttpHost } from "@portable-devshell/mcp/testing";
 import { requireTcpPort } from "../../../../../test/TestHttpSupport.ts";
@@ -121,6 +122,7 @@ class BadSecondChunkEndpoint extends MemoryShareEndpoint {
 class BlockingFinalChunkEndpoint extends MemoryShareEndpoint {
     readonly readingFinal = deferred();
     readonly releaseFinal = deferred();
+    readonly finishedFinal = deferred();
     #blocked = false;
 
     override async readArtifactPayload(input: {maxBytes: number; offsetBytes: number; payloadId: string}) {
@@ -129,6 +131,7 @@ class BlockingFinalChunkEndpoint extends MemoryShareEndpoint {
             this.#blocked = true;
             this.readingFinal.resolve();
             await this.releaseFinal.promise;
+            this.finishedFinal.resolve();
         }
         return chunk;
     }
@@ -313,31 +316,40 @@ test("artifact HTTP route aborts a corrupted later chunk without committing the 
     assert.equal(service.listShares()[0]?.downloadCount, 1);
 });
 
-test("artifact HTTP route releases quota when a real client disconnects before final response completion", async (t) => {
+test("artifact HTTP route releases quota on disconnect while the Worker read is still blocked", { timeout: 10_000 }, async (t) => {
     const endpoint = new BlockingFinalChunkEndpoint(Buffer.from("complete file"));
     const closed = deferred();
     const { downloadUrl, service, waitForDownloads } = await fixture(t, undefined, 1, endpoint, response => response.once("close", () => closed.resolve()));
+    const finish = t.mock.method(service, "finishShareDownload");
     const abort = new AbortController();
     const downloading = fetch(downloadUrl, { signal: abort.signal });
-    const rejected = assert.rejects(downloading);
+    const rejected = assert.rejects(downloading, { name: "AbortError" });
     try {
         await endpoint.readingFinal.promise;
         abort.abort();
         await rejected;
         // Observe the actual ServerResponse close, not just a client-local signal.
         await closed.promise;
+        assert.equal(service.listShares()[0]?.downloadCount, 0);
+        assert.equal(service.listShares()[0]?.state, "active");
+
+        // The first read deliberately ignores cancellation and remains blocked
+        // until after the retry has downloaded and committed the only slot.
+        const retry = await fetch(downloadUrl, { signal: AbortSignal.timeout(5_000) });
+        assert.equal(retry.status, 200);
+        assert.equal(await retry.text(), "complete file");
+        await waitForDownloads();
+        assert.equal(service.listShares()[0]?.downloadCount, 1);
+        assert.equal(service.listShares()[0]?.state, "exhausted");
     } finally {
         endpoint.releaseFinal.resolve();
     }
+    await endpoint.finishedFinal.promise;
+    // Allow the late read result to propagate before checking release calls.
+    await setImmediate();
     await waitForDownloads();
-    assert.equal(service.listShares()[0]?.downloadCount, 0);
-    assert.equal(service.listShares()[0]?.state, "active");
-    const retry = await fetch(downloadUrl);
-    assert.equal(retry.status, 200);
-    assert.equal(await retry.text(), "complete file");
-    await waitForDownloads();
+    assert.deepEqual(finish.mock.calls.map(({ arguments: [, completed] }) => completed), [false, true]);
     assert.equal(service.listShares()[0]?.downloadCount, 1);
-    assert.equal(service.listShares()[0]?.state, "exhausted");
 });
 
 test("artifact HTTP route enforces maxDownloads while HEAD, invalid ranges, and non-terminal Range chunks do not prematurely exhaust it", async (t) => {

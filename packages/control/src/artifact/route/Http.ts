@@ -161,10 +161,8 @@ export class ArtifactHttpRoute {
                     HTTP_CHUNK_BYTES,
                     exclusiveEnd - offset,
                 );
-                const chunk = await this.#service.readSharePayload(
-                    access,
-                    offset,
-                    requested,
+                const chunk = await readWhileConnected(response, (signal) =>
+                    this.#service.readSharePayload(access, offset, requested, signal),
                 );
                 if (
                     chunk.offsetBytes !== offset ||
@@ -243,6 +241,31 @@ export class ArtifactHttpRoute {
 
 function shareEtag(blake3: string): string {
     return `"blake3-${blake3}"`;
+}
+
+async function readWhileConnected<T>(
+    response: ServerResponse,
+    read: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+    const controller = new AbortController();
+    let onClose!: () => void;
+    const disconnected = new Promise<never>((_, reject) => {
+        onClose = () => {
+            const error = new Error(
+                "Client disconnected before artifact download completed.",
+            );
+            reject(error);
+            controller.abort(error);
+        };
+        response.once("close", onClose);
+    });
+    try {
+        // Release through the handler's existing finally even if the Worker
+        // has not settled the read or acknowledged its cancellation yet.
+        return await Promise.race([disconnected, read(controller.signal)]);
+    } finally {
+        response.off("close", onClose);
+    }
 }
 
 async function finishResponse(
