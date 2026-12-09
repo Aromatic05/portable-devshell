@@ -504,12 +504,16 @@ test("T4 environ tools preserve structured unavailable and offline error contrac
 test("concurrent environ_info calls cannot restore an older Workspace-declared peer", async (t) => {
     const { registry, toolRuntime, unbind } = createBoundRegistry();
     const contextFile = join(tmpdir(), `portable-devshell-context-${randomUUID()}.jsonl`);
+    const releasedReferences: string[] = [];
     const runtime = createContextRuntime({
         contextFile,
         environment: () => environmentTransport,
         leaseInstance: () => ({ release() {} }),
         process: () => processTransport,
-        runtime: () => instanceRuntimeTransport,
+        runtime: (instance) => ({
+            ...instanceRuntimeTransport,
+            async releaseReference() { releasedReferences.push(instance); },
+        }),
     });
     let notifyMemoryStarted!: () => void;
     let resumeMemory!: () => void;
@@ -563,6 +567,7 @@ test("concurrent environ_info calls cannot restore an older Workspace-declared p
     }
     assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, "/local-b");
     assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "peer"))?.workspace, "/peer/local-b");
+    assert.deepEqual(releasedReferences, []);
 });
 
 test("switching to an undeclared Workspace releases automatic peers but retains an explicit attach", async (t) => {
@@ -708,7 +713,7 @@ for (const anchor of ["local", "remote"]) {
 }
 
 for (const corruptDeclaration of ["destination", "unrelated"] as const) {
-    test(`switching workspaces drops old automatic peers when the ${corruptDeclaration} declaration is unreadable`, async (t) => {
+    test(`workspace switch cannot retain old automatic peers after cleanup fails and the ${corruptDeclaration} declaration is unreadable`, async (t) => {
         const { registry, toolRuntime, unbind } = createBoundRegistry();
         const home = await mkdtemp(join(tmpdir(), "pds-env-switch-error-"));
         const original = join(home, "original");
@@ -720,9 +725,16 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
         const store = new WorkspaceEnvStore(home, instance => instance === "local");
         await store.set({ instance: "local", workspace: original, environments: [{ instance: "automatic", workspace: "/original" }] });
         const corrupt = await store.set({ instance: "local", workspace: corruptWorkspace, environments: [{ instance: "automatic", workspace: "/other" }] });
+        let cleanupAttempts = 0;
         const options = {
             contextFile: join(home, "context.jsonl"),
-            environment: () => environmentTransport,
+            environment: () => ({
+                ...environmentTransport,
+                async releaseAlerts(workspace) {
+                    if (workspace === original && cleanupAttempts++ === 0)
+                        throw new Error("transient cleanup RPC failure");
+                },
+            } satisfies EnvironmentTransport),
             leaseInstance: () => ({ release() {} }),
             process: () => processTransport,
             runtime: () => instanceRuntimeTransport,
@@ -750,7 +762,13 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
         assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "manual"))?.workspace, "/manual");
 
         await writeFile(corrupt.filePath, "not = [toml");
+        await assert.rejects(call("environ_info", { workspace: destination }), /Context environment cleanup was incomplete/u);
+        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, destination);
+        assert.equal(await runtime.api.registry.resolveEnvironment(ctxId, "automatic"), undefined);
+
         const result = await call("environ_info", { workspace: destination }) as { comment: string[] };
+        assert.equal(cleanupAttempts, 2);
+        assert.deepEqual(await runtime.api.registry.listEnvironmentCleanup(ctxId), []);
         assert.ok(result.comment.includes("Workspace env unavailable: declaration could not be read."));
         assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "local"))?.workspace, destination);
         assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "manual"))?.workspace, "/manual");

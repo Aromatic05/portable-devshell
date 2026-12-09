@@ -85,7 +85,6 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
             const generation = this.#requireGeneration(instance);
             const environment = this.#workerEnvironment(instance);
             let prepared: PreparedEnvironmentFacts | undefined;
-            let attached = false;
             let committed = false;
             try {
                 prepared = await environment.prepareWorkspace(
@@ -104,11 +103,9 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                         temporaryDirectory: prepared.temporaryDirectory,
                     },
                     external,
+                    { signal },
                 );
-                attached = true;
-                signal?.throwIfAborted();
                 committed = true;
-                await this.#cleanup.reconcile(ctxId);
                 // Resolve and attach under the same lock as the local commit.
                 const retained = new Set<string>();
                 const loaded = await loadWorkspaceEnv?.(prepared, async (handle, remoteWorkspace) => {
@@ -122,22 +119,13 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                     retained.add(target);
                     return true;
                 });
-                // A read failure only preserves automatic peers for the same workspace.
-                const workspaceChanged = previous?.workspace !== prepared.workspace;
-                if ((loaded || workspaceChanged) && await this.#registry.pruneWorkspaceEnv(ctxId, instance, retained)) {
-                    // Former peers can be offline; the cleanup ledger retains unfinished work.
-                    await this.#cleanup.reconcile(ctxId);
-                }
+                if (loaded) await this.#registry.pruneWorkspaceEnv(ctxId, instance, retained);
+                // Refresh peers before draining the ledger so a newly retained scope is not released.
+                await this.#cleanup.reconcile(ctxId);
                 return prepared;
             } catch (error) {
                 if (committed) throw error;
                 const failures: unknown[] = [];
-                if (attached)
-                    await this.#restoreEnvironment(
-                        ctxId,
-                        instance,
-                        previous,
-                    ).catch((failure) => failures.push(failure));
                 if (prepared !== undefined)
                     await this.#releasePreparedWorkspace(
                         ctxId,
@@ -246,7 +234,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
         workspaceEnvEntry?: string,
     ): Promise<JsonValue> {
         signal?.throwIfAborted();
-        await this.#cleanup.reconcile(ctxId);
+        if (workspaceEnvEntry === undefined) await this.#cleanup.reconcile(ctxId);
         const previous = await this.#environment(ctxId, instance);
         const referenceDebt: ContextEnvironmentCleanup | undefined =
             previous === undefined
@@ -338,7 +326,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
             attached = true;
             signal?.throwIfAborted();
             committed = true;
-            await this.#cleanup.reconcile(ctxId);
+            if (workspaceEnvEntry === undefined) await this.#cleanup.reconcile(ctxId);
             return {
                 ...connection,
                 instance,
@@ -356,9 +344,10 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                     instance,
                     previous,
                 ).catch((failure) => failures.push(failure));
-            await this.#cleanup
-                .reconcile(ctxId)
-                .catch((failure) => failures.push(failure));
+            if (workspaceEnvEntry === undefined)
+                await this.#cleanup
+                    .reconcile(ctxId)
+                    .catch((failure) => failures.push(failure));
             if (failures.length > 0)
                 throw new AggregateError(
                     [error, ...failures],

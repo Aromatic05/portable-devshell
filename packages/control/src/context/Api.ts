@@ -59,13 +59,14 @@ export interface ContextRecordPort {
             bindings: readonly ContextExternalBinding[];
             principal: string;
         },
+        workspaceSwitch?: { signal?: AbortSignal },
     ): Promise<ContextRecord>;
     resolveEnvironment(
         ctxId: string,
         instance: string,
     ): Promise<ContextEnvironment | undefined>;
     detachEnvironment(ctxId: string, instance: string): Promise<ContextRecord>;
-    pruneWorkspaceEnv(ctxId: string, entryInstance: string, retained: ReadonlySet<string>): Promise<boolean>;
+    pruneWorkspaceEnv(ctxId: string, entryInstance: string, retained: ReadonlySet<string>): Promise<void>;
     detachInstance(instance: string): Promise<ContextRecord[]>;
     referenceInstance(
         ctxId: string,

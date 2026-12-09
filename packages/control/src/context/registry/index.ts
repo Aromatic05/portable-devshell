@@ -334,6 +334,7 @@ export class ContextRegistry implements ContextRegistryPort {
             bindings: readonly ContextExternalBinding[];
             principal: string;
         },
+        workspaceSwitch?: { signal?: AbortSignal },
     ): Promise<ContextRecord> {
         return await this.#runWrite(async () => {
             this.#assertInitialized();
@@ -362,6 +363,7 @@ export class ContextRegistry implements ContextRegistryPort {
                 }
             }
             await this.#persistence.mutateAndPersist(() => {
+                workspaceSwitch?.signal?.throwIfAborted();
                 const index = record.environments.findIndex(
                     (environment) => environment.instance === binding.instance,
                 );
@@ -399,6 +401,12 @@ export class ContextRegistry implements ContextRegistryPort {
                     record.environments.push(next);
                 } else {
                     record.environments[index] = next;
+                }
+                if (workspaceSwitch !== undefined && binding.workspace !== undefined && current?.workspace !== binding.workspace) {
+                    // The new entry workspace and retirement of its old peers are one commit.
+                    this.#retireWorkspaceEnv(record, record.environments.filter(
+                        (environment) => environment.workspaceEnvEntry === binding.instance,
+                    ));
                 }
                 if (external !== undefined) {
                     for (const externalBinding of external.bindings) {
@@ -445,27 +453,28 @@ export class ContextRegistry implements ContextRegistryPort {
         ctxId: string,
         entryInstance: string,
         retained: ReadonlySet<string>,
-    ): Promise<boolean> {
+    ): Promise<void> {
         return await this.#runWrite(async () => {
             this.#assertInitialized();
             const record = this.#record(ctxId);
             const stale = record.environments.filter(({ instance, workspaceEnvEntry }) =>
                 workspaceEnvEntry === entryInstance && !retained.has(instance),
             );
-            if (stale.length === 0) return false;
+            if (stale.length === 0) return;
             await this.#persistence.mutateAndPersist(() => {
-                record.environments = record.environments.filter((environment) =>
-                    !stale.includes(environment),
-                );
-                for (const { instance, workspace } of stale) {
-                    if (workspace !== undefined) {
-                        appendEnvironmentCleanup(record, { deferWhileActive: true, instance, kind: "alerts", workspace });
-                    }
-                    appendEnvironmentCleanup(record, { deferWhileActive: true, instance, kind: "instance_reference" });
-                }
+                this.#retireWorkspaceEnv(record, stale);
             });
-            return true;
         });
+    }
+
+    #retireWorkspaceEnv(record: ContextStoredRecord, stale: readonly ContextEnvironment[]): void {
+        record.environments = record.environments.filter((environment) => !stale.includes(environment));
+        for (const { instance, workspace } of stale) {
+            if (workspace !== undefined) {
+                appendEnvironmentCleanup(record, { deferWhileActive: true, instance, kind: "alerts", workspace });
+            }
+            appendEnvironmentCleanup(record, { deferWhileActive: true, instance, kind: "instance_reference" });
+        }
     }
 
     referenceInstance(
