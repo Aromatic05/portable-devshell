@@ -87,7 +87,7 @@ test("release automation writes a scoped conventional version bump commit", asyn
     );
 });
 
-test("release workflow builds Android workers, verifies 16KB ELF alignment, and publishes Android APK", async () => {
+test("release workflow builds Android workers, verifies 16KB ELF alignment, and publishes split APKs", async () => {
     const workflow = await readReleaseWorkflow();
     const androidWorkerStart = workflow.indexOf("    build-android-worker:\n");
     const androidAppStart = workflow.indexOf("    build-android-app:\n");
@@ -106,8 +106,10 @@ test("release workflow builds Android workers, verifies 16KB ELF alignment, and 
     const androidAppJob = workflow.slice(androidAppStart, publishStart);
     assert.match(androidAppJob, /pnpm build:android-container android-arm64 --verify-elf/u);
     assert.match(androidAppJob, /pnpm build:android-container android-x64 --verify-elf/u);
-    assert.match(androidAppJob, /-PrequireNativeBinaries=true/u);
-    assert.match(androidAppJob, /portable-devshell-android\.apk/u);
+    assert.match(androidAppJob, /pattern: release-assets-@\(linux\|android\)-@\(arm64\|x64\)/u);
+    assert.match(androidAppJob, /-PnativeAssetsDir="\$PWD\/native-assets"/u);
+    assert.match(androidAppJob, /testArm64DebugUnitTest testX64DebugUnitTest lintArm64Debug lintX64Debug assembleRelease/u);
+    assert.match(androidAppJob, /bash \.\/scripts\/package-android-apks\.sh release \.\/release-assets/u);
 
     const publishJob = workflow.slice(publishStart);
     assert.match(publishJob, /- build-android-worker/u);

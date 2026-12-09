@@ -26,6 +26,11 @@ val computedVersionCode: Int = run {
     (major * 10000 + minor * 100 + patch).coerceAtLeast(1)
 }
 
+val androidAbis = mapOf(
+    "arm64" to "arm64-v8a",
+    "x64" to "x86_64",
+)
+
 android {
     namespace = "com.portabledevshell.android"
     compileSdk = 35
@@ -40,8 +45,16 @@ android {
         versionName = packageJsonVersion
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+    }
+
+    flavorDimensions += "abi"
+    productFlavors {
+        androidAbis.forEach { (arch, abi) ->
+            create(arch) {
+                dimension = "abi"
+                ndk { abiFilters += abi }
+                buildConfigField("String", "APK_ARCH", "\"$arch\"")
+            }
         }
     }
 
@@ -75,7 +88,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -107,6 +121,7 @@ android {
     }
 
     packaging {
+        dex { useLegacyPackaging = true }
         jniLibs {
             // Required so libdevshell_container.so, libproot.so & libdevshell_worker*.so are extracted
             // to nativeLibraryDir with executable permissions on Android 10+.
@@ -118,12 +133,8 @@ android {
     }
 }
 
-val generatedJniDir = layout.buildDirectory.dir("generated/devshellJniLibs")
-android.sourceSets["main"].jniLibs.srcDir(generatedJniDir)
-
-tasks.matching {
-    it.name == "assembleRelease" || it.name == "bundleRelease" || it.name == "packageRelease"
-}.configureEach {
+val releaseSigningTasks = Regex("(assemble|bundle|package)(Arm64|X64)?Release")
+tasks.matching { it.name.matches(releaseSigningTasks) }.configureEach {
     doFirst {
         if (android.signingConfigs.findByName("release") == null) {
             throw GradleException(
@@ -134,107 +145,46 @@ tasks.matching {
     }
 }
 
-val requireNativeBinaries =
-    (project.findProperty("requireNativeBinaries") as String?)?.equals("true", ignoreCase = true) == true
-val nativeAssetsDirProp = project.findProperty("nativeAssetsDir") as String?
-
-val syncNativeBinaries = tasks.register("syncNativeBinaries") {
-    doLast {
-        val assetDir = nativeAssetsDirProp?.takeIf { it.isNotBlank() }?.let { File(it) }
-        fun resolveBinary(cargoRelPath: String, assetFileName: String): File {
-            val fromAsset = assetDir?.let { File(it, assetFileName) }
-            if (fromAsset != null && fromAsset.isFile) return fromAsset
-            return repoRoot.file(cargoRelPath).asFile
+val nativeAssetsDir = providers.gradleProperty("nativeAssetsDir").orNull?.let { file(it) }
+androidAbis.forEach { (arch, abi) ->
+    val cpu = if (arch == "arm64") "aarch64" else "x86_64"
+    val androidTarget = "$cpu-linux-android"
+    val linuxTarget = "$cpu-unknown-linux-musl"
+    val natives = listOf(
+        Triple(androidTarget, "devshell-android-container", "libdevshell_container.so"),
+        Triple(linuxTarget, "devshell-worker", "libdevshell_worker_linux.so"),
+        Triple(androidTarget, "devshell-worker", "libdevshell_worker_android.so"),
+        Triple(androidTarget, "devshell-proot", "libproot.so"),
+    ).associate { (target, binary, library) ->
+        val asset = if (binary == "devshell-worker") {
+            val os = if (target == linuxTarget) "linux" else "android"
+            "$binary-$os-$arch"
+        } else {
+            "$binary-$arch"
         }
-        val copies = listOf(
-            Triple(
-                resolveBinary(
-                    "target/aarch64-linux-android/release/devshell-android-container",
-                    "devshell-android-container-arm64",
-                ),
-                "arm64-v8a",
-                "libdevshell_container.so",
-            ),
-            Triple(
-                resolveBinary(
-                    "target/x86_64-linux-android/release/devshell-android-container",
-                    "devshell-android-container-x64",
-                ),
-                "x86_64",
-                "libdevshell_container.so",
-            ),
-            Triple(
-                resolveBinary(
-                    "target/aarch64-unknown-linux-musl/release/devshell-worker",
-                    "devshell-worker-linux-arm64",
-                ),
-                "arm64-v8a",
-                "libdevshell_worker_linux.so",
-            ),
-            Triple(
-                resolveBinary(
-                    "target/x86_64-unknown-linux-musl/release/devshell-worker",
-                    "devshell-worker-linux-x64",
-                ),
-                "x86_64",
-                "libdevshell_worker_linux.so",
-            ),
-            Triple(
-                resolveBinary(
-                    "target/aarch64-linux-android/release/devshell-worker",
-                    "devshell-worker-android-arm64",
-                ),
-                "arm64-v8a",
-                "libdevshell_worker_android.so",
-            ),
-            Triple(
-                resolveBinary(
-                    "target/x86_64-linux-android/release/devshell-worker",
-                    "devshell-worker-android-x64",
-                ),
-                "x86_64",
-                "libdevshell_worker_android.so",
-            ),
-            Triple(
-                resolveBinary(
-                    "target/aarch64-linux-android/release/devshell-proot",
-                    "devshell-proot-arm64",
-                ),
-                "arm64-v8a",
-                "libproot.so",
-            ),
-            Triple(
-                resolveBinary(
-                    "target/x86_64-linux-android/release/devshell-proot",
-                    "devshell-proot-x64",
-                ),
-                "x86_64",
-                "libproot.so",
-            ),
-        )
-        val outBase = generatedJniDir.get().asFile
-        val missing = mutableListOf<String>()
-        for ((src, abi, dstName) in copies) {
-            if (src.isFile) {
-                val abiDir = File(outBase, abi)
-                abiDir.mkdirs()
-                src.copyTo(File(abiDir, dstName), overwrite = true)
-            } else {
-                missing += "$abi/$dstName (expected ${src.absolutePath})"
+        val input = nativeAssetsDir?.resolve(asset)
+            ?: repoRoot.file("target/$target/release/$binary").asFile
+        library to input
+    }
+    val output = layout.buildDirectory.dir("generated/devshellJniLibs/$arch")
+    val flavorName = arch.replaceFirstChar { it.uppercaseChar() }
+    val stage = tasks.register("sync${flavorName}NativeBinaries") {
+        inputs.files(natives.values)
+        outputs.dir(output)
+        doLast {
+            val missing = natives.filterValues { !it.isFile || it.length() == 0L }
+            check(missing.isEmpty()) {
+                "Missing required native binaries for $abi:\n" +
+                    missing.entries.joinToString("\n") { " - ${it.key} (expected ${it.value})" }
             }
-        }
-        if (requireNativeBinaries && missing.isNotEmpty()) {
-            throw GradleException(
-                "Missing required native binaries for Android APK:\n - ${missing.joinToString("\n - ")}",
-            )
+            val abiDir = output.get().dir(abi).asFile
+            abiDir.mkdirs()
+            natives.forEach { (library, input) -> input.copyTo(abiDir.resolve(library), overwrite = true) }
         }
     }
-}
-
-tasks.configureEach {
-    if (name.startsWith("merge") && name.endsWith("JniLibFolders")) {
-        dependsOn(syncNativeBinaries)
-    }
+    android.sourceSets[arch].jniLibs.srcDir(output)
+    tasks.matching { it.name.startsWith("merge$flavorName") && it.name.endsWith("JniLibFolders") }
+        .configureEach { dependsOn(stage) }
 }
 
 dependencies {

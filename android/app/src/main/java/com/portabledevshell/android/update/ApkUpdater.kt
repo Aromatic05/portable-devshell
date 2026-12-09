@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import com.portabledevshell.android.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -54,8 +55,7 @@ class ApkUpdater(
     companion object {
         const val DEFAULT_RELEASE_API_URL =
             "https://api.github.com/repos/Aromatic05/portable-devshell/releases/latest"
-        const val APK_ASSET_NAME = "portable-devshell-android.apk"
-        const val APK_SHA256_ASSET_NAME = "portable-devshell-android.apk.sha256"
+        private fun apkAssetName(arch: String): String = "portable-devshell-android-$arch.apk"
 
         private val json = Json { ignoreUnknownKeys = true }
 
@@ -81,7 +81,7 @@ class ApkUpdater(
             }
         }
 
-        fun parseSha256File(content: String, expectedFileName: String = APK_ASSET_NAME): String? {
+        fun parseSha256File(content: String, expectedFileName: String): String? {
             val lines = content.lineSequence()
                 .map { it.trim() }
                 .filter { it.isNotEmpty() && !it.startsWith("#") }
@@ -90,29 +90,28 @@ class ApkUpdater(
                 val tokens = line.split(Regex("\\s+"))
                 val hash = tokens.firstOrNull()?.lowercase() ?: continue
                 if (!hash.matches(Regex("^[0-9a-f]{64}$"))) continue
-                if (tokens.size == 1) return hash
+                if (tokens.size < 2) continue
                 val fileName = tokens.last().removePrefix("*").substringAfterLast('/')
                 if (fileName == expectedFileName) return hash
             }
             return null
         }
 
-        fun parseGitHubRelease(jsonText: String): AppReleaseInfo {
-            val dto = json.decodeFromString<GitHubReleaseDto>(jsonText)
-            val version = normalizeVersion(dto.tagName)
-            require(version.isNotEmpty()) { "Release tag_name is empty." }
-            val apkAsset = dto.assets.firstOrNull { it.name == APK_ASSET_NAME }
-                ?: error("Release ${dto.tagName} does not contain $APK_ASSET_NAME.")
+        private fun parseGitHubRelease(dto: GitHubReleaseDto, arch: String): AppReleaseInfo {
+            val apkName = apkAssetName(arch)
+            val checksumName = "$apkName.sha256"
+            val apkAsset = dto.assets.firstOrNull { it.name == apkName }
+                ?: error("Release ${dto.tagName} does not contain $apkName.")
             require(apkAsset.downloadUrl.startsWith("https://")) {
                 "Refusing non-HTTPS APK download URL: ${apkAsset.downloadUrl}"
             }
-            val shaAsset = dto.assets.firstOrNull { it.name == APK_SHA256_ASSET_NAME }
-                ?: error("Release ${dto.tagName} does not contain $APK_SHA256_ASSET_NAME.")
+            val shaAsset = dto.assets.firstOrNull { it.name == checksumName }
+                ?: error("Release ${dto.tagName} does not contain $checksumName.")
             require(shaAsset.downloadUrl.startsWith("https://")) {
                 "Refusing non-HTTPS checksum URL: ${shaAsset.downloadUrl}"
             }
             return AppReleaseInfo(
-                version = version,
+                version = normalizeVersion(dto.tagName),
                 tagName = dto.tagName,
                 releaseNotes = dto.body.trim(),
                 htmlUrl = dto.htmlUrl,
@@ -120,6 +119,18 @@ class ApkUpdater(
                 apkSizeBytes = apkAsset.size.takeIf { it > 0 },
                 sha256Url = shaAsset.downloadUrl,
             )
+        }
+
+        internal fun checkRelease(jsonText: String, currentVersion: String, arch: String): AppUpdateCheckResult {
+            val dto = json.decodeFromString<GitHubReleaseDto>(jsonText)
+            val version = normalizeVersion(dto.tagName)
+            require(version.isNotEmpty()) { "Release tag_name is empty." }
+            val current = normalizeVersion(currentVersion)
+            return if (isNewerVersion(current, version)) {
+                AppUpdateCheckResult.UpdateAvailable(current, parseGitHubRelease(dto, arch))
+            } else {
+                AppUpdateCheckResult.UpToDate(current, version)
+            }
         }
 
         private data class SemVer(
@@ -181,18 +192,7 @@ class ApkUpdater(
                 }
                 resp.body?.string() ?: error("Empty response from GitHub Releases API.")
             }
-            val release = parseGitHubRelease(bodyText)
-            if (isNewerVersion(currentVersion, release.version)) {
-                AppUpdateCheckResult.UpdateAvailable(
-                    currentVersion = normalizeVersion(currentVersion),
-                    release = release,
-                )
-            } else {
-                AppUpdateCheckResult.UpToDate(
-                    currentVersion = normalizeVersion(currentVersion),
-                    latestVersion = release.version,
-                )
-            }
+            checkRelease(bodyText, currentVersion, BuildConfig.APK_ARCH)
         }
     }
 
@@ -210,7 +210,7 @@ class ApkUpdater(
                 if (!resp.isSuccessful) error("Checksum download failed: HTTP ${resp.code}")
                 resp.body?.string() ?: error("Empty checksum response.")
             }
-            val expectedSha = parseSha256File(checksum, APK_ASSET_NAME)
+            val expectedSha = parseSha256File(checksum, apkAssetName(BuildConfig.APK_ARCH))
                 ?: error("Could not parse SHA-256 checksum from ${release.sha256Url}")
 
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }

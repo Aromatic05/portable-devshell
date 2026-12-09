@@ -69,6 +69,9 @@ test("development CI includes Android native cross-compile, 16KB ELF check, Grad
     assert.ok(androidStart > 0, "ci.yml must define verify-android job");
     const androidJob = workflow.slice(androidStart);
     assert.match(androidJob, /aarch64-linux-android x86_64-linux-android/u);
+    assert.match(androidJob, /aarch64-unknown-linux-musl x86_64-unknown-linux-musl/u);
+    assert.match(androidJob, /pnpm build:worker linux-arm64 --output-dir \.\/ci-artifacts/u);
+    assert.match(androidJob, /pnpm build:worker linux-x64 --output-dir \.\/ci-artifacts/u);
     assert.match(androidJob, /pnpm build:worker android-arm64 --verify-elf/u);
     assert.match(androidJob, /pnpm build:worker android-x64 --verify-elf/u);
     assert.match(
@@ -89,6 +92,8 @@ test("development CI includes Android native cross-compile, 16KB ELF check, Grad
     );
     assert.match(
         androidJob,
-        /\.\/android\/gradlew -p android testDebugUnitTest lintDebug assembleDebug/u,
+        /\.\/android\/gradlew -p android testArm64DebugUnitTest testX64DebugUnitTest lintArm64Debug lintX64Debug assembleDebug/u,
     );
+    assert.match(androidJob, /-PnativeAssetsDir="\$PWD\/ci-artifacts"/u);
+    assert.match(androidJob, /bash \.\/scripts\/package-android-apks\.sh debug \.\/ci-artifacts/u);
 });

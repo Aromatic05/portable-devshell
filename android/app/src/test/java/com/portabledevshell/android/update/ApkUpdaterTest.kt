@@ -20,59 +20,61 @@ class ApkUpdaterTest {
     }
 
     @Test
-    fun parseSha256FileExtractsMatchingHash() {
+    fun parseSha256FileExtractsOnlyMatchingNamedHash() {
         val hash = "a".repeat(64)
-        assertEquals(
-            hash,
-            ApkUpdater.parseSha256File("$hash  portable-devshell-android.apk\n"),
-        )
-        assertEquals(
-            hash,
-            ApkUpdater.parseSha256File("$hash *./release-assets/portable-devshell-android.apk\n"),
-        )
-        assertEquals(hash, ApkUpdater.parseSha256File("$hash\n"))
-        assertNull(ApkUpdater.parseSha256File("not-a-hash portable-devshell-android.apk"))
+        val apk = "portable-devshell-android-arm64.apk"
+        assertEquals(hash, ApkUpdater.parseSha256File("$hash  $apk\n", apk))
+        assertEquals(hash, ApkUpdater.parseSha256File("$hash *./release-assets/$apk\n", apk))
+        assertNull(ApkUpdater.parseSha256File("$hash  portable-devshell-android-x64.apk\n", apk))
+        assertNull(ApkUpdater.parseSha256File("$hash\n", apk))
+        assertNull(ApkUpdater.parseSha256File("not-a-hash $apk", apk))
     }
 
     @Test
-    fun parseGitHubReleaseFindsApkAndChecksumAssets() {
-        val payload = """
-            {
-              "tag_name": "v1.4.0",
-              "body": "Android proot + APK updater",
-              "html_url": "https://github.com/Aromatic05/portable-devshell/releases/tag/v1.4.0",
-              "assets": [
-                {
-                  "name": "portable-devshell-android.apk",
-                  "size": 42000000,
-                  "browser_download_url": "https://github.com/Aromatic05/portable-devshell/releases/download/v1.4.0/portable-devshell-android.apk"
-                },
-                {
-                  "name": "portable-devshell-android.apk.sha256",
-                  "size": 98,
-                  "browser_download_url": "https://github.com/Aromatic05/portable-devshell/releases/download/v1.4.0/portable-devshell-android.apk.sha256"
-                }
-              ]
-            }
-        """.trimIndent()
-        val info = ApkUpdater.parseGitHubRelease(payload)
-        assertEquals("1.4.0", info.version)
-        assertEquals("v1.4.0", info.tagName)
-        assertEquals(42000000L, info.apkSizeBytes)
-        assertTrue(info.apkUrl.endsWith("portable-devshell-android.apk"))
-        assertTrue(info.sha256Url.endsWith("portable-devshell-android.apk.sha256"))
+    fun checkReleaseSelectsTheApkAndChecksumForTheRequestedArchitecture() {
+        val arm64 = "portable-devshell-android-arm64.apk"
+        val x64 = "portable-devshell-android-x64.apk"
+        val payload = releasePayload(arm64, "$arm64.sha256", x64, "$x64.sha256")
+        for ((arch, apk) in listOf("arm64" to arm64, "x64" to x64)) {
+            val result = ApkUpdater.checkRelease(payload, "1.3.0", arch) as AppUpdateCheckResult.UpdateAvailable
+            assertEquals("1.4.0", result.release.version)
+            assertEquals("v1.4.0", result.release.tagName)
+            assertEquals(17000000L, result.release.apkSizeBytes)
+            assertEquals("https://example.test/$apk", result.release.apkUrl)
+            assertEquals("https://example.test/$apk.sha256", result.release.sha256Url)
+        }
     }
 
     @Test
-    fun releaseWithoutChecksumCannotProduceADownload() {
-        val payload = """
-            {"tag_name":"v1.4.0","assets":[{
-              "name":"portable-devshell-android.apk",
-              "browser_download_url":"https://example.test/portable-devshell-android.apk"
-            }]}
-        """.trimIndent()
-        val error = assertThrows(IllegalStateException::class.java) { ApkUpdater.parseGitHubRelease(payload) }
-        assertEquals("Release v1.4.0 does not contain portable-devshell-android.apk.sha256.", error.message)
+    fun checkReleaseDoesNotUseAnotherArchitectureOrTheOldUniversalAsset() {
+        val x64 = "portable-devshell-android-x64.apk"
+        val payload = releasePayload(x64, "$x64.sha256", "portable-devshell-android.apk")
+        val error = assertThrows(IllegalStateException::class.java) {
+            ApkUpdater.checkRelease(payload, "1.3.0", "arm64")
+        }
+        assertEquals("Release v1.4.0 does not contain portable-devshell-android-arm64.apk.", error.message)
     }
 
+    @Test
+    fun checkReleaseRequiresTheChecksumForTheSameApk() {
+        val apk = "portable-devshell-android-arm64.apk"
+        val payload = releasePayload(apk, "portable-devshell-android-x64.apk.sha256")
+        val error = assertThrows(IllegalStateException::class.java) {
+            ApkUpdater.checkRelease(payload, "1.3.0", "arm64")
+        }
+        assertEquals("Release v1.4.0 does not contain $apk.sha256.", error.message)
+    }
+
+    @Test
+    fun checkReleaseDoesNotRequireAssetsWhenNoUpdateIsNeeded() {
+        val payload = releasePayload("portable-devshell-android.apk")
+        assertEquals(AppUpdateCheckResult.UpToDate("1.4.0", "1.4.0"), ApkUpdater.checkRelease(payload, "1.4.0", "x64"))
+    }
+
+    private fun releasePayload(vararg assets: String): String {
+        val entries = assets.joinToString(",") { name ->
+            """{"name":"$name","size":17000000,"browser_download_url":"https://example.test/$name"}"""
+        }
+        return """{"tag_name":"v1.4.0","assets":[$entries]}"""
+    }
 }

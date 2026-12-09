@@ -210,7 +210,7 @@ jobs:
               run: |
                   rustup toolchain install stable --profile minimal
                   rustup default stable
-                  rustup target add aarch64-linux-android x86_64-linux-android
+                  rustup target add aarch64-linux-android x86_64-linux-android aarch64-unknown-linux-musl x86_64-unknown-linux-musl
             - uses: Swatinem/rust-cache@v2
               with:
                   prefix-key: ci-android-rust
@@ -219,34 +219,23 @@ jobs:
               with:
                   cache-read-only: false
             - run: node ./scripts/version-state.mjs check-development && node ./scripts/check-compat-expiry.mjs
-            - name: 构建并校验 Android Worker 与容器运行时 (arm64 + x64, 16KB 对齐)
-              timeout-minutes: 30
+            - name: 构建 APK 所需的 Arch Worker、Android Worker 与容器程序
+              timeout-minutes: 45
               run: |
+                  pnpm build:worker linux-arm64 --output-dir ./ci-artifacts
+                  pnpm build:worker linux-x64 --output-dir ./ci-artifacts
                   pnpm build:worker android-arm64 --verify-elf --output-dir ./ci-artifacts
                   pnpm build:worker android-x64 --verify-elf --output-dir ./ci-artifacts
                   pnpm build:android-container android-arm64 --verify-elf --output-dir ./ci-artifacts
                   pnpm build:android-container android-x64 --verify-elf --output-dir ./ci-artifacts
                   pnpm build:android-proot android-arm64 --verify-elf --output-dir ./ci-artifacts
                   pnpm build:android-proot android-x64 --verify-elf --output-dir ./ci-artifacts
-            - name: 运行 Android 单元测试、Lint 并构建 Debug APK
+            - name: 运行 Android 单元测试、Lint 并构建单架构 Debug APK
               timeout-minutes: 25
               run: |
-                  ./android/gradlew -p android testDebugUnitTest lintDebug assembleDebug --stacktrace
-                  cp android/app/build/outputs/apk/debug/app-debug.apk ./ci-artifacts/portable-devshell-android-debug.apk
-                  (cd ./ci-artifacts && sha256sum portable-devshell-android-debug.apk > portable-devshell-android-debug.apk.sha256)
-            - name: 校验 APK 内嵌原生二进制
-              run: |
-                  set -euo pipefail
-                  listing=$(unzip -l ./ci-artifacts/portable-devshell-android-debug.apk)
-                  for entry in \
-                    lib/arm64-v8a/libdevshell_container.so \
-                    lib/x86_64/libdevshell_container.so \
-                    lib/arm64-v8a/libdevshell_worker_android.so \
-                    lib/x86_64/libdevshell_worker_android.so \
-                    lib/arm64-v8a/libproot.so \
-                    lib/x86_64/libproot.so; do
-                    grep -Fq "$entry" <<< "$listing" || { echo "Missing $entry in APK" >&2; exit 1; }
-                  done
+                  ./android/gradlew -p android testArm64DebugUnitTest testX64DebugUnitTest lintArm64Debug lintX64Debug assembleDebug \
+                    -PnativeAssetsDir="$PWD/ci-artifacts" --stacktrace
+                  bash ./scripts/package-android-apks.sh debug ./ci-artifacts
             - uses: actions/upload-artifact@v7
               if: always()
               with:
