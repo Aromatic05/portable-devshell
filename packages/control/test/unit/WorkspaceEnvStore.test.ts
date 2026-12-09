@@ -196,3 +196,23 @@ test("workspace env operations share the Worker canonical key for a local symlin
     });
     assert.deepEqual(await store.list(), [remoteRecord]);
 });
+
+test("a local peer declared through a symlink resolves from the Worker canonical path", async (t) => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-env-local-peer-"));
+    t.after(() => rm(home, { force: true, recursive: true }));
+    const directory = join(home, "repo");
+    const alias = join(home, "link");
+    await mkdir(directory);
+    await symlink(directory, alias, "junction");
+    const canonical = await realpath(directory);
+    const store = new WorkspaceEnvStore(home, (instance) => instance === "local");
+    const remote = { instance: "remote", workspace: "/remote/project" };
+    const record = await store.set({ ...remote, environments: [{ instance: "local", workspace: alias }] });
+
+    assert.deepEqual(await store.resolve("local", canonical), record);
+    assert.deepEqual(await store.resolve("local", alias), record);
+    assert.deepEqual(resolveWorkspaceEnvPeers(record, "local", canonical), [remote]);
+    assert.deepEqual(await store.validate({ instance: "local", workspace: alias }, new Set(["local", "remote"])), {
+        ok: true, issues: [], record,
+    });
+});

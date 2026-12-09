@@ -48,15 +48,15 @@ export class WorkspaceEnvStore {
     ): Promise<WorkspaceEnvRecord | undefined> {
         return await this.#exclusive(async () => {
             const name = asInstanceName(instance.trim());
-            const keyPath = await this.#workspaceKeyPath(name, workspace);
-            return await this.#resolveUnlocked(name, keyPath, workspace);
+            const keyPath = await this.#canonicalWorkspacePath(name, workspace);
+            return await this.#resolveUnlocked(name, keyPath);
         });
     }
 
     async set(input: WorkspaceEnvSetInput): Promise<WorkspaceEnvRecord> {
         return await this.#exclusive(async () => {
             const instance = asInstanceName(input.instance.trim());
-            const workspace = await this.#workspaceKeyPath(instance, input.workspace);
+            const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
             const key = hashWorkspaceEnvKey(instance, workspace);
             const filePath = this.#paths.environmentFile(key);
             const existing = await this.#readFileIfPresent(key, filePath);
@@ -74,7 +74,8 @@ export class WorkspaceEnvStore {
                         retryable: false,
                     });
                 }
-                const targetWorkspace = normalizeWorkspaceEnvPath(
+                const targetWorkspace = await this.#canonicalWorkspacePath(
+                    targetInstance,
                     target.workspace,
                     `environments[${targetInstance}].workspace`,
                 );
@@ -121,7 +122,7 @@ export class WorkspaceEnvStore {
     ): Promise<{ deleted: boolean; record: WorkspaceEnvRecord | null }> {
         return await this.#exclusive(async () => {
             const instance = asInstanceName(input.instance.trim());
-            const workspace = await this.#workspaceKeyPath(instance, input.workspace);
+            const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
             const targetInstance = asInstanceName(input.targetInstance.trim());
             const key = hashWorkspaceEnvKey(instance, workspace);
             const filePath = this.#paths.environmentFile(key);
@@ -165,7 +166,7 @@ export class WorkspaceEnvStore {
     ): Promise<{ deleted: boolean; key: string }> {
         return await this.#exclusive(async () => {
             const instance = asInstanceName(input.instance.trim());
-            const workspace = await this.#workspaceKeyPath(instance, input.workspace);
+            const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
             const key = hashWorkspaceEnvKey(instance, workspace);
             const filePath = this.#paths.environmentFile(key);
             const existing = await this.#readFileIfPresent(key, filePath);
@@ -183,12 +184,12 @@ export class WorkspaceEnvStore {
     ): Promise<WorkspaceEnvValidationResult> {
         return await this.#exclusive(async () => {
             const instance = asInstanceName(input.instance.trim());
-            const workspace = await this.#workspaceKeyPath(instance, input.workspace);
+            const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
             const key = hashWorkspaceEnvKey(instance, workspace);
             const filePath = this.#paths.environmentFile(key);
             let record: WorkspaceEnvRecord | undefined;
             try {
-                record = await this.#resolveUnlocked(instance, workspace, input.workspace);
+                record = await this.#resolveUnlocked(instance, workspace);
             } catch (error) {
                 return {
                     issues: [
@@ -237,14 +238,14 @@ export class WorkspaceEnvStore {
         });
     }
 
-    async #workspaceKeyPath(instance: string, input: string): Promise<string> {
-        const workspace = normalizeWorkspaceEnvPath(input);
-        // Only a local Worker shares Control's filesystem. Peer paths stay as declared.
+    async #canonicalWorkspacePath(instance: string, input: string, field = "workspace"): Promise<string> {
+        const workspace = normalizeWorkspaceEnvPath(input, field);
+        // Only a local Worker shares Control's filesystem.
         if (!this.#isLocalInstance(instance)) return workspace;
         if (!isAbsolute(workspace)) {
             throw createRemoteError({
                 code: controlErrorCodes.invalidTarget,
-                message: "workspace must be an absolute path on the local Worker.",
+                message: `${field} must be an absolute path on the local Worker.`,
                 retryable: false,
             });
         }
@@ -254,7 +255,6 @@ export class WorkspaceEnvStore {
     async #resolveUnlocked(
         instance: string,
         workspace: string,
-        peerWorkspace: string,
     ): Promise<WorkspaceEnvRecord | undefined> {
         const key = hashWorkspaceEnvKey(instance, workspace);
         const directPath = this.#paths.environmentFile(key);
@@ -267,7 +267,7 @@ export class WorkspaceEnvStore {
         for (const candidate of records) {
             if (
                 candidate.instance !== instance &&
-                resolveWorkspaceEnvPeers(candidate, instance, peerWorkspace).length > 0
+                resolveWorkspaceEnvPeers(candidate, instance, workspace).length > 0
             ) {
                 return candidate;
             }
