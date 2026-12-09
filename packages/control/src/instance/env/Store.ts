@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { chmod, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
 
 import {
     asInstanceName,
@@ -9,7 +9,6 @@ import {
     createRemoteError,
     hashWorkspaceEnvKey,
     normalizeWorkspaceEnvDescription,
-    normalizeWorkspaceEnvKeyPath,
     normalizeWorkspaceEnvPath,
     parseWorkspaceEnvDocument,
     resolveWorkspaceEnvPeers,
@@ -27,10 +26,12 @@ import { parse as parseToml, stringify as stringifyToml, type TomlTableWithoutBi
 
 export class WorkspaceEnvStore {
     readonly #paths: ControlPathHome;
+    readonly #isLocalInstance: (instance: string) => boolean;
     #operationQueue: Promise<unknown> = Promise.resolve();
 
-    constructor(homeDirectory?: string) {
+    constructor(homeDirectory: string | undefined, isLocalInstance: (instance: string) => boolean) {
         this.#paths = new ControlPathHome(homeDirectory);
+        this.#isLocalInstance = isLocalInstance;
     }
 
     get directory(): string {
@@ -45,15 +46,17 @@ export class WorkspaceEnvStore {
         instance: string,
         workspace: string,
     ): Promise<WorkspaceEnvRecord | undefined> {
-        return await this.#exclusive(
-            async () => await this.#resolveUnlocked(instance, workspace),
-        );
+        return await this.#exclusive(async () => {
+            const name = asInstanceName(instance.trim());
+            const keyPath = await this.#workspaceKeyPath(name, workspace);
+            return await this.#resolveUnlocked(name, keyPath, workspace);
+        });
     }
 
     async set(input: WorkspaceEnvSetInput): Promise<WorkspaceEnvRecord> {
         return await this.#exclusive(async () => {
             const instance = asInstanceName(input.instance.trim());
-            const workspace = normalizeWorkspaceEnvPath(input.workspace, "workspace");
+            const workspace = await this.#workspaceKeyPath(instance, input.workspace);
             const key = hashWorkspaceEnvKey(instance, workspace);
             const filePath = this.#paths.environmentFile(key);
             const existing = await this.#readFileIfPresent(key, filePath);
@@ -118,7 +121,7 @@ export class WorkspaceEnvStore {
     ): Promise<{ deleted: boolean; record: WorkspaceEnvRecord | null }> {
         return await this.#exclusive(async () => {
             const instance = asInstanceName(input.instance.trim());
-            const workspace = normalizeWorkspaceEnvPath(input.workspace, "workspace");
+            const workspace = await this.#workspaceKeyPath(instance, input.workspace);
             const targetInstance = asInstanceName(input.targetInstance.trim());
             const key = hashWorkspaceEnvKey(instance, workspace);
             const filePath = this.#paths.environmentFile(key);
@@ -162,7 +165,7 @@ export class WorkspaceEnvStore {
     ): Promise<{ deleted: boolean; key: string }> {
         return await this.#exclusive(async () => {
             const instance = asInstanceName(input.instance.trim());
-            const workspace = normalizeWorkspaceEnvPath(input.workspace, "workspace");
+            const workspace = await this.#workspaceKeyPath(instance, input.workspace);
             const key = hashWorkspaceEnvKey(instance, workspace);
             const filePath = this.#paths.environmentFile(key);
             const existing = await this.#readFileIfPresent(key, filePath);
@@ -180,12 +183,12 @@ export class WorkspaceEnvStore {
     ): Promise<WorkspaceEnvValidationResult> {
         return await this.#exclusive(async () => {
             const instance = asInstanceName(input.instance.trim());
-            const workspace = normalizeWorkspaceEnvPath(input.workspace, "workspace");
+            const workspace = await this.#workspaceKeyPath(instance, input.workspace);
             const key = hashWorkspaceEnvKey(instance, workspace);
             const filePath = this.#paths.environmentFile(key);
             let record: WorkspaceEnvRecord | undefined;
             try {
-                record = await this.#resolveUnlocked(instance, workspace);
+                record = await this.#resolveUnlocked(instance, workspace, input.workspace);
             } catch (error) {
                 return {
                     issues: [
@@ -234,12 +237,25 @@ export class WorkspaceEnvStore {
         });
     }
 
+    async #workspaceKeyPath(instance: string, input: string): Promise<string> {
+        const workspace = normalizeWorkspaceEnvPath(input);
+        // Only a local Worker shares Control's filesystem. Peer paths stay as declared.
+        if (!this.#isLocalInstance(instance)) return workspace;
+        if (!isAbsolute(workspace)) {
+            throw createRemoteError({
+                code: controlErrorCodes.invalidTarget,
+                message: "workspace must be an absolute path on the local Worker.",
+                retryable: false,
+            });
+        }
+        return normalizeWorkspaceEnvPath(await realpath(workspace));
+    }
+
     async #resolveUnlocked(
-        rawInstance: string,
-        rawWorkspace: string,
+        instance: string,
+        workspace: string,
+        peerWorkspace: string,
     ): Promise<WorkspaceEnvRecord | undefined> {
-        const instance = asInstanceName(rawInstance.trim());
-        const workspace = normalizeWorkspaceEnvKeyPath(rawWorkspace);
         const key = hashWorkspaceEnvKey(instance, workspace);
         const directPath = this.#paths.environmentFile(key);
         const direct = await this.#readFileIfPresent(key, directPath);
@@ -248,12 +264,9 @@ export class WorkspaceEnvStore {
         }
         const records = await this.#listUnlocked();
         for (const candidate of records) {
-            if (resolveWorkspaceEnvPeers(candidate, instance, workspace).length > 0) {
-                return candidate;
-            }
             if (
-                candidate.instance === instance &&
-                normalizeWorkspaceEnvKeyPath(candidate.workspace) === workspace
+                candidate.instance !== instance &&
+                resolveWorkspaceEnvPeers(candidate, instance, peerWorkspace).length > 0
             ) {
                 return candidate;
             }

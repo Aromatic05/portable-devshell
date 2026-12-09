@@ -17,7 +17,7 @@ import { WorkspaceEnvStore } from "../../src/instance/env/Store.js";
 test("environ_info auto-loads workspace env peers, respects ACL/mask, and reports available/unavailable peers in comment", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-ctx-env-"));
     try {
-        const store = new WorkspaceEnvStore(home);
+        const store = new WorkspaceEnvStore(home, () => false);
         await store.set({
             description: "Linux dev host",
             environments: [

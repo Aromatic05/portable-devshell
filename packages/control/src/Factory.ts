@@ -107,7 +107,11 @@ export class ControlFactory {
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
         try {
-            const instanceEnvStore = new WorkspaceEnvStore(options.homeDirectory);
+            const instanceEnvStore = new WorkspaceEnvStore(options.homeDirectory, (name) =>
+                options.config.require().instances.some(({ name: instance, provider }) =>
+                    instance === name && provider === "local",
+                ),
+            );
             const internalEndpoint = new Endpoint({
                 connectChannel: (signal) =>
                     connectControlChannel(

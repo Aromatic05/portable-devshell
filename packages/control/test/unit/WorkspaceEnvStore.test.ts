@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -15,7 +15,7 @@ import { WorkspaceEnvStore } from "../../src/instance/env/Store.js";
 test("WorkspaceEnvStore stores TOML under ~/.devshell/control/environments/<sha256>.toml and resolves bidirectionally", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-env-store-"));
     try {
-        const store = new WorkspaceEnvStore(home);
+        const store = new WorkspaceEnvStore(home, () => false);
         const created = await store.set({
             description: "Linux primary dev workstation",
             environments: [
@@ -133,7 +133,7 @@ test("WorkspaceEnvStore stores TOML under ~/.devshell/control/environments/<sha2
 test("WorkspaceEnvStore rejects relative workspace paths and self-targeting", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-env-validate-"));
     try {
-        const store = new WorkspaceEnvStore(home);
+        const store = new WorkspaceEnvStore(home, () => false);
         await assert.rejects(
             store.set({
                 environments: [
@@ -157,4 +157,42 @@ test("WorkspaceEnvStore rejects relative workspace paths and self-targeting", as
     } finally {
         await rm(home, { force: true, recursive: true });
     }
+});
+
+test("workspace env operations share the Worker canonical key for a local symlink but not remote paths", async (t) => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-env-symlink-"));
+    t.after(() => rm(home, { force: true, recursive: true }));
+    const directory = join(home, "repo");
+    const alias = join(home, "link");
+    await mkdir(directory);
+    await symlink(directory, alias, "junction");
+    const canonical = await realpath(directory);
+    const store = new WorkspaceEnvStore(home, (instance) => instance === "local");
+    const input = { instance: "local", workspace: alias };
+    const remote = { instance: "remote", workspace: alias };
+
+    const created = await store.set({ ...input, environments: [remote] });
+    assert.equal(created.key, hashWorkspaceEnvKey("local", canonical));
+    assert.equal(created.workspace, canonical);
+    assert.deepEqual(created.environments, [remote]);
+    assert.deepEqual(await store.resolve("local", canonical), created);
+    assert.deepEqual(await store.resolve("local", alias), created);
+    assert.deepEqual(await store.validate(input, new Set(["local", "remote"])), {
+        ok: true, issues: [], record: created,
+    });
+
+    const remoteRecord = await store.set({ ...remote, environments: [
+        { instance: "windows", workspace: "C:\\repo" },
+    ] });
+    assert.equal(remoteRecord.workspace, alias);
+    assert.equal(remoteRecord.key, hashWorkspaceEnvKey("remote", alias));
+    assert.equal(await store.resolve("remote", canonical), undefined);
+
+    assert.deepEqual(await store.delete(input), { deleted: true, key: created.key });
+    assert.equal(await store.resolve("local", canonical), undefined);
+    await store.set({ instance: "local", workspace: canonical, environments: [remote] });
+    assert.deepEqual(await store.unset({ ...input, targetInstance: "remote" }), {
+        deleted: true, record: null,
+    });
+    assert.deepEqual(await store.list(), [remoteRecord]);
 });
