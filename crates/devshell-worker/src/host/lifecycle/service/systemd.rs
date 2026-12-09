@@ -1,7 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
-use super::{CommandRunner, ServiceInstallSpec, ServiceStatus, atomic_write_file};
+use regex::Regex;
+
+use super::{
+    CommandRunner, Ownership, ServiceInstallSpec, ServiceStatus, atomic_write_file, file_ownership,
+};
 
 pub const MANAGER_NAME: &str = "systemd-user";
 
@@ -27,13 +32,64 @@ pub fn unit_path(unit_dir: &Path, instance: &str) -> PathBuf {
     unit_dir.join(service_name(instance))
 }
 
+fn supervisor_args(instance: &str, home: Option<&Path>) -> String {
+    let instance = systemd_quote_arg(instance);
+    let mut args = format!("_service-run --instance {instance}");
+    if let Some(home) = home {
+        args.push_str(&format!(
+            " --home {}",
+            systemd_quote_arg(&home.display().to_string())
+        ));
+    }
+    args
+}
+
+pub(super) fn ownership(
+    path: &Path,
+    instance: &str,
+    home: Option<&Path>,
+) -> Result<Ownership, String> {
+    // Match the entire generated argument list after its quoted or unquoted executable.
+    static EXEC: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^(?:"(?:\\.|[^"\\])*"|[^\s"]+) (.*)$"#).unwrap()
+    });
+    let expected = supervisor_args(instance, home);
+    file_ownership(path, |content| {
+        let mut service_section = false;
+        let mut found_exec = false;
+        for line in content.lines().map(str::trim) {
+            if line.starts_with('[') {
+                service_section = line == "[Service]";
+            }
+            if !service_section {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key.trim_end() {
+                "ExecStart" => {
+                    let args = EXEC
+                        .captures(value.trim())
+                        .and_then(|captures| captures.get(1));
+                    if found_exec || args.map(|args| args.as_str()) != Some(expected.as_str()) {
+                        return false;
+                    }
+                    found_exec = true;
+                }
+                "Environment" if home.is_none() && value.contains("PORTABLE_DEVSHELL_HOME") => {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        found_exec
+    })
+}
+
 pub fn render_unit_file(spec: &ServiceInstallSpec) -> String {
     let binary = systemd_quote_arg(&spec.binary_path.display().to_string());
-    let instance_arg = systemd_quote_arg(&spec.instance);
-    let home_arg = match &spec.devshell_home_override {
-        Some(home) => format!(" --home {}", systemd_quote_arg(&home.display().to_string())),
-        None => String::new(),
-    };
+    let args = supervisor_args(&spec.instance, spec.devshell_home_override.as_deref());
     let mut env_lines = String::new();
     if let Some(home_override) = &spec.devshell_home_override {
         let escaped = systemd_escape_env_value(&home_override.display().to_string());
@@ -49,7 +105,7 @@ Wants=network-online.target\n\
 \n\
 [Service]\n\
 Type=simple\n\
-ExecStart={binary} _service-run --instance {instance_arg}{home_arg}\n\
+ExecStart={binary} {args}\n\
 Restart=on-failure\n\
 RestartSec=5s\n\
 KillMode=process\n\
@@ -103,11 +159,13 @@ pub fn install(
 ) -> Result<ServiceStatus, String> {
     let unit = service_name(&spec.instance);
     let path = unit_path(unit_dir, &spec.instance);
+    let owner = ownership(&path, &spec.instance, spec.devshell_home_override.as_deref())?;
+    owner.reject_foreign()?;
     is_available(runner)?;
 
-    let existed = path.exists();
+    let existed = owner == Ownership::Owned;
     let content = render_unit_file(spec);
-    atomic_write_file(&path, content.as_bytes(), 0o644)?;
+    atomic_write_file(&path, content.as_bytes(), 0o644, existed)?;
 
     let reload = runner.run("systemctl", &["--user", "daemon-reload"])?;
     if !reload.success {

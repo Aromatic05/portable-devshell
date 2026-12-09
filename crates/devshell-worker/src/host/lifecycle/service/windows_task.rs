@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{CommandRunner, ServiceInstallSpec, ServiceStatus, atomic_write_file, xml_escape};
+use super::{
+    CommandRunner, Ownership, ServiceInstallSpec, ServiceStatus, atomic_write_file, xml_escape,
+};
 
 pub const MANAGER_NAME: &str = "windows-task";
 
@@ -18,17 +20,90 @@ pub fn xml_path(state_dir: &Path) -> PathBuf {
     state_dir.join("windows-task.xml")
 }
 
+fn supervisor_args(instance: &str, home: Option<&Path>) -> String {
+    let mut args = format!("_service-run --instance {instance}");
+    if let Some(home) = home {
+        args.push_str(&format!(
+            " --home {}",
+            windows_quote_arg(&home.display().to_string())
+        ));
+    }
+    args
+}
+
+pub(super) fn decode_task_xml(bytes: &[u8]) -> Result<String, String> {
+    let (bytes, little_endian) = match bytes {
+        [0xff, 0xfe, rest @ ..] => (rest, true),
+        [0xfe, 0xff, rest @ ..] => (rest, false),
+        [b'<', 0, ..] => (bytes, true),
+        [0, b'<', ..] => (bytes, false),
+        _ => {
+            return String::from_utf8(bytes.to_vec())
+                .map_err(|error| format!("invalid Scheduled Task XML encoding: {error}"));
+        }
+    };
+    if bytes.len() % 2 != 0 {
+        return Err("invalid UTF-16 Scheduled Task XML length".to_string());
+    }
+    let decode = if little_endian { u16::from_le_bytes } else { u16::from_be_bytes };
+    let units: Vec<_> = bytes.chunks_exact(2).map(|pair| decode([pair[0], pair[1]])).collect();
+    String::from_utf16(&units)
+        .map_err(|error| format!("invalid Scheduled Task XML encoding: {error}"))
+}
+
+pub(super) fn ownership(
+    runner: &dyn CommandRunner,
+    instance: &str,
+    home: Option<&Path>,
+) -> Result<Ownership, String> {
+    let name = task_name(instance);
+    // The working XML file is not authoritative: the task name is shared by all homes.
+    let query = runner.run("schtasks", &["/Query", "/TN", &name, "/XML", "/HRESULT"])?;
+    if !query.success {
+        // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND).
+        if matches!(
+            query.exit_code.map(|code| code as u32),
+            Some(0x80070002 | 0x80070003)
+        ) {
+            return Ok(Ownership::Missing);
+        }
+        return Err(format!(
+            "cannot verify Scheduled Task {name}: {}",
+            query.stderr_or_stdout()
+        ));
+    }
+    let document = roxmltree::Document::parse(query.stdout.trim())
+        .map_err(|error| format!("invalid Scheduled Task XML for {name}: {error}"))?;
+    const NS: &str = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+    let task = document.root_element();
+    let expected = supervisor_args(instance, home);
+    let owned = task.has_tag_name((NS, "Task"))
+        && task
+            .children()
+            .find(|node| node.has_tag_name((NS, "Actions")))
+            .is_some_and(|actions| {
+                let mut actions = actions.children().filter(|node| node.is_element());
+                actions.next().is_some_and(|exec| {
+                    exec.has_tag_name((NS, "Exec"))
+                        && exec
+                            .children()
+                            .find(|node| node.has_tag_name((NS, "Arguments")))
+                            .and_then(|node| node.text()) == Some(expected.as_str())
+                }) && actions.next().is_none()
+            });
+    Ok(if owned {
+        Ownership::Owned
+    } else {
+        Ownership::Foreign
+    })
+}
+
 pub fn render_task_xml(spec: &ServiceInstallSpec) -> String {
     let binary = xml_escape(&spec.binary_path.display().to_string());
-    let raw_args = match &spec.devshell_home_override {
-        Some(home) => format!(
-            "_service-run --instance {} --home {}",
-            spec.instance,
-            windows_quote_arg(&home.display().to_string())
-        ),
-        None => format!("_service-run --instance {}", spec.instance),
-    };
-    let args = xml_escape(&raw_args);
+    let args = xml_escape(&supervisor_args(
+        &spec.instance,
+        spec.devshell_home_override.as_deref(),
+    ));
     let description = xml_escape(&format!("Portable Devshell Worker ({})", spec.instance));
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -78,18 +153,42 @@ pub fn install(
     state_dir: &Path,
     spec: &ServiceInstallSpec,
 ) -> Result<ServiceStatus, String> {
+    let owner = ownership(runner, &spec.instance, spec.devshell_home_override.as_deref())?;
+    owner.reject_foreign()?;
+    write_task(runner, state_dir, spec, owner == Ownership::Owned)
+}
+
+pub fn refresh(
+    runner: &dyn CommandRunner,
+    state_dir: &Path,
+    spec: &ServiceInstallSpec,
+) -> Result<(), String> {
+    if ownership(runner, &spec.instance, spec.devshell_home_override.as_deref())? == Ownership::Owned
+    {
+        write_task(runner, state_dir, spec, true)?;
+    }
+    Ok(())
+}
+
+fn write_task(
+    runner: &dyn CommandRunner,
+    state_dir: &Path,
+    spec: &ServiceInstallSpec,
+    replace: bool,
+) -> Result<ServiceStatus, String> {
     let name = task_name(&spec.instance);
     let path = xml_path(state_dir);
     let path_str = path.display().to_string();
     let existed = path.exists();
 
     let xml = render_task_xml(spec);
-    atomic_write_file(&path, xml.as_bytes(), 0o600)?;
+    atomic_write_file(&path, xml.as_bytes(), 0o600, true)?;
 
-    let create = runner.run(
-        "schtasks",
-        &["/Create", "/TN", &name, "/XML", &path_str, "/F"],
-    )?;
+    let mut args = vec!["/Create", "/TN", &name, "/XML", &path_str];
+    if replace {
+        args.push("/F");
+    }
+    let create = runner.run("schtasks", &args)?;
     if !create.success {
         if !existed {
             let _ = fs::remove_file(&path);

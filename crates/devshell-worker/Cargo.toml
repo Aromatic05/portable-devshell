@@ -19,6 +19,7 @@ lru = "0.16.3"
 prost = "0.14.4"
 regex = "1.12.2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "socks"] }
+roxmltree = "0.20.0"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = "1"
 schemars = "1.1.0"

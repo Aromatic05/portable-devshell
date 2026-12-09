@@ -6,11 +6,10 @@ mod systemd;
 #[allow(dead_code)]
 mod windows_task;
 
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
@@ -21,8 +20,6 @@ use crate::host::home::user_home_directory;
 use crate::host::lifecycle::install::install_current_binary;
 use crate::instance::InstanceName;
 use crate::instance::storage::InstancePaths;
-
-static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +52,7 @@ pub struct ServiceInstallSpec {
 #[derive(Clone, Debug)]
 pub struct CommandOutput {
     pub success: bool,
+    pub exit_code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
@@ -81,9 +79,19 @@ impl CommandRunner for SystemCommandRunner {
             .args(args)
             .output()
             .map_err(|error| format!("failed to run {program}: {error}"))?;
+        let stdout = if output.status.success()
+            && program == "schtasks"
+            && args.first() == Some(&"/Query")
+            && args.contains(&"/XML")
+        {
+            windows_task::decode_task_xml(&output.stdout)?
+        } else {
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
         Ok(CommandOutput {
             success: output.status.success(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            exit_code: output.status.code(),
+            stdout,
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
@@ -164,16 +172,15 @@ fn require_owned_definition(
     paths: &InstancePaths,
     instance: &InstanceName,
 ) -> Result<PathBuf, String> {
-    let definition = expected_definition_path(paths, instance.as_str())
+    let definition = expected_definition_path(paths, instance.as_str())?
         .ok_or_else(|| "native user service is unavailable on this platform".to_string())?;
-    if !definition.exists() {
+    let ownership = native_ownership(&SystemCommandRunner, &definition, instance.as_str())?;
+    ownership.reject_foreign()?;
+    if ownership == Ownership::Missing {
         return Err(format!(
             "service is not installed for {}; run service install first",
             instance.as_str()
         ));
-    }
-    if !definition_matches_current_home(&definition) {
-        return Err("service definition belongs to another DevShell home".to_string());
     }
     Ok(definition)
 }
@@ -206,8 +213,7 @@ fn change_native_service(
 }
 
 pub fn uninstall_service(instance: &InstanceName) -> Result<ServiceStatus, String> {
-    let paths = InstancePaths::resolve(instance)?;
-    uninstall_with_runner(&SystemCommandRunner, &paths, instance.as_str())
+    uninstall(instance, false)
 }
 
 /// Uninstall a matching user service during `devshell-worker retire`.
@@ -215,14 +221,37 @@ pub fn uninstall_service(instance: &InstanceName) -> Result<ServiceStatus, Strin
 /// If a matching service IS installed and uninstall fails, propagates the error
 /// so retirement does not orphan an active OS service.
 pub fn uninstall_on_retire(instance: &InstanceName) -> Result<(), String> {
+    uninstall(instance, true).map(|_| ())
+}
+
+fn uninstall(instance: &InstanceName, skip_foreign: bool) -> Result<ServiceStatus, String> {
     let paths = InstancePaths::resolve(instance)?;
-    let Some(def_path) = expected_definition_path(&paths, instance.as_str()) else {
-        return Ok(());
-    };
-    if !def_path.exists() || !definition_matches_current_home(&def_path) {
-        return Ok(());
+    let name = instance.as_str();
+    let definition = expected_definition_path(&paths, name)?;
+    if let Some(definition) = &definition {
+        let ownership = native_ownership(&SystemCommandRunner, definition, name)?;
+        if !skip_foreign {
+            ownership.reject_foreign()?;
+        }
+        if ownership == Ownership::Owned {
+            return uninstall_with_runner(&SystemCommandRunner, &paths, name);
+        }
     }
-    uninstall_with_runner(&SystemCommandRunner, &paths, instance.as_str()).map(|_| ())
+    let supported = definition.is_some();
+    Ok(ServiceStatus {
+        manager: current_manager_name(),
+        supported,
+        installed: false,
+        enabled: false,
+        active: false,
+        service_name: default_service_name(name),
+        definition_path: definition.map(|path| path.display().to_string()),
+        linger: None,
+        warning: (!supported).then(|| {
+            format!("user service management is not supported on {}", std::env::consts::OS)
+        }),
+        next_step: None,
+    })
 }
 
 pub fn service_status(instance: &InstanceName) -> Result<ServiceStatus, String> {
@@ -234,12 +263,15 @@ pub fn service_status(instance: &InstanceName) -> Result<ServiceStatus, String> 
     ))
 }
 
-/// Lightweight status probe used by `devshell-worker status`: avoids spawning
-/// external service manager commands unless a definition file is present.
+/// Probe the service for `devshell-worker status` without querying the manager
+/// when local service state is absent.
 pub fn status_if_installed(instance: &InstanceName) -> Option<ServiceStatus> {
     let paths = InstancePaths::resolve(instance).ok()?;
-    let def_path = expected_definition_path(&paths, instance.as_str())?;
-    if !def_path.exists() || !definition_matches_current_home(&def_path) {
+    let def_path = expected_definition_path(&paths, instance.as_str()).ok()??;
+    if !def_path.exists()
+        || native_ownership(&SystemCommandRunner, &def_path, instance.as_str()).ok()?
+            != Ownership::Owned
+    {
         return None;
     }
     Some(status_with_runner(
@@ -255,11 +287,8 @@ pub fn refresh_after_update(instance: &InstanceName, installed_binary: &Path) {
     #[cfg(target_os = "windows")]
     {
         if let Ok(paths) = InstancePaths::resolve(instance) {
-            let xml = windows_task::xml_path(&paths.state_dir);
-            if xml.exists() && definition_matches_current_home(&xml) {
-                let spec = build_spec(instance, &paths, installed_binary.to_path_buf(), false);
-                let _ = windows_task::install(&SystemCommandRunner, &paths.state_dir, &spec);
-            }
+            let spec = build_spec(instance, &paths, installed_binary.to_path_buf(), false);
+            let _ = windows_task::refresh(&SystemCommandRunner, &paths.state_dir, &spec);
         }
     }
     #[cfg(not(target_os = "windows"))]
@@ -274,14 +303,11 @@ fn build_spec(
     binary_path: PathBuf,
     activate_now: bool,
 ) -> ServiceInstallSpec {
-    let devshell_home_override = std::env::var_os("PORTABLE_DEVSHELL_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
     ServiceInstallSpec {
         instance: instance.as_str().to_string(),
         binary_path,
         service_log_file: paths.logs_dir.join("service.log"),
-        devshell_home_override,
+        devshell_home_override: home_override(),
         activate_now,
     }
 }
@@ -304,36 +330,67 @@ fn is_isolated_home_without_service_dir() -> bool {
         && std::env::var_os("DEVSHELL_WORKER_SERVICE_DIR").is_none()
 }
 
-fn definition_matches_current_home(def_path: &Path) -> bool {
-    if std::env::var_os("DEVSHELL_WORKER_SERVICE_DIR").is_some() {
-        return true;
-    }
-    let Ok(content) = fs::read_to_string(def_path) else {
-        return false;
-    };
-    let override_home = std::env::var_os("PORTABLE_DEVSHELL_HOME")
-        .filter(|v| !v.is_empty())
-        .map(|v| v.to_string_lossy().into_owned());
-    content_matches_home(&content, override_home.as_deref())
+fn home_override() -> Option<PathBuf> {
+    std::env::var_os("PORTABLE_DEVSHELL_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
-fn content_matches_home(content: &str, override_home: Option<&str>) -> bool {
-    match override_home {
-        None => {
-            // Default-home operations must not match a service registered for a custom HOME.
-            !content.contains("PORTABLE_DEVSHELL_HOME")
-                && !content.contains(" --home ")
-                && !content.contains("<string>--home</string>")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ownership {
+    Missing,
+    Owned,
+    Foreign,
+}
+
+impl Ownership {
+    fn reject_foreign(self) -> Result<(), String> {
+        if self == Self::Foreign {
+            return Err(
+                "service definition belongs to another DevShell home or ownership cannot be verified"
+                    .to_string(),
+            );
         }
-        Some(home) => {
-            let systemd_escaped = home
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('%', "%%");
-            content.contains(home)
-                || content.contains(&xml_escape(home))
-                || content.contains(&systemd_escaped)
-        }
+        Ok(())
+    }
+}
+
+fn file_ownership(path: &Path, matches_home: impl FnOnce(&str) -> bool) -> Result<Ownership, String> {
+    match fs::read_to_string(path) {
+        Ok(content) if matches_home(&content) => Ok(Ownership::Owned),
+        Ok(_) => Ok(Ownership::Foreign),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Ownership::Missing),
+        Err(error) => Err(format!(
+            "failed to read service definition {}: {error}",
+            path.display()
+        )),
+    }
+}
+
+fn native_ownership(
+    runner: &dyn CommandRunner,
+    definition: &Path,
+    instance: &str,
+) -> Result<Ownership, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = runner;
+        systemd::ownership(definition, instance, home_override().as_deref())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = runner;
+        launchd::ownership(definition, instance, home_override().as_deref())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = definition;
+        windows_task::ownership(runner, instance, home_override().as_deref())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (runner, definition, instance);
+        Ok(Ownership::Missing)
     }
 }
 
@@ -375,34 +432,34 @@ fn default_service_name(instance: &str) -> String {
     }
 }
 
-fn expected_definition_path(paths: &InstancePaths, instance: &str) -> Option<PathBuf> {
+fn expected_definition_path(paths: &InstancePaths, instance: &str) -> Result<Option<PathBuf>, String> {
     #[cfg(target_os = "linux")]
     {
         let _ = paths;
-        let home = user_home_directory().ok()?;
-        Some(systemd::unit_path(
+        let home = user_home_directory()?;
+        Ok(Some(systemd::unit_path(
             &systemd::unit_directory(&home),
             instance,
-        ))
+        )))
     }
     #[cfg(target_os = "macos")]
     {
         let _ = paths;
-        let home = user_home_directory().ok()?;
-        Some(launchd::plist_path(
+        let home = user_home_directory()?;
+        Ok(Some(launchd::plist_path(
             &launchd::agents_directory(&home),
             instance,
-        ))
+        )))
     }
     #[cfg(target_os = "windows")]
     {
         let _ = instance;
-        Some(windows_task::xml_path(&paths.state_dir))
+        Ok(Some(windows_task::xml_path(&paths.state_dir)))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (paths, instance);
-        None
+        Ok(None)
     }
 }
 
@@ -487,21 +544,7 @@ fn uninstall_with_runner(
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = (runner, paths, instance);
-        Ok(ServiceStatus {
-            manager: "unsupported",
-            supported: false,
-            installed: false,
-            enabled: false,
-            active: false,
-            service_name: default_service_name(instance),
-            definition_path: None,
-            linger: None,
-            warning: Some(format!(
-                "user service management is not supported on {}",
-                std::env::consts::OS
-            )),
-            next_step: None,
-        })
+        Err("native user service is unavailable on this platform".to_string())
     }
 }
 
@@ -575,42 +618,32 @@ fn current_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
+fn atomic_write_file(path: &Path, bytes: &[u8], mode: u32, replace: bool) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|error| format!("failed to create {}: {error}", parent.display()))?;
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(mode));
     }
-    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|v| v.to_str())
-        .unwrap_or("service");
-    let tmp = path.with_file_name(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-    let write_result = (|| -> Result<(), String> {
-        let mut options = OpenOptions::new();
-        options.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(mode);
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
-        let mut file = options
-            .open(&tmp)
-            .map_err(|error| format!("failed to create {}: {error}", tmp.display()))?;
-        file.write_all(bytes)
-            .map_err(|error| format!("failed to write {}: {error}", tmp.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("failed to sync {}: {error}", tmp.display()))?;
-        fs::rename(&tmp, path)
-            .map_err(|error| format!("failed to move {} into place: {error}", path.display()))?;
-        Ok(())
-    })();
-    if write_result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    write_result
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut tmp = builder
+        .tempfile_in(parent)
+        .map_err(|error| format!("failed to stage {}: {error}", path.display()))?;
+    tmp.write_all(bytes)
+        .and_then(|()| tmp.as_file().sync_all())
+        .map_err(|error| format!("failed to write {}: {error}", path.display()))?;
+    let persisted = if replace {
+        tmp.persist(path)
+    } else {
+        tmp.persist_noclobber(path)
+    };
+    persisted.map(|_| ()).map_err(|error| {
+        format!("failed to move {} into place: {}", path.display(), error.error)
+    })
 }
 
 pub(crate) fn xml_escape(raw: &str) -> String {
@@ -634,8 +667,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        CommandOutput, CommandRunner, ServiceInstallSpec, content_matches_home, launchd, systemd,
-        windows_task,
+        CommandOutput, CommandRunner, Ownership, ServiceInstallSpec, launchd, systemd, windows_task,
     };
 
     type MockHandler = Box<dyn Fn(&str, &[&str]) -> Result<CommandOutput, String>>;
@@ -674,14 +706,20 @@ mod tests {
     fn ok_out(stdout: &str) -> Result<CommandOutput, String> {
         Ok(CommandOutput {
             success: true,
+            exit_code: Some(0),
             stdout: stdout.to_string(),
             stderr: String::new(),
         })
     }
 
     fn err_out(stderr: &str) -> Result<CommandOutput, String> {
+        err_out_with_code(stderr, 1)
+    }
+
+    fn err_out_with_code(stderr: &str, exit_code: i32) -> Result<CommandOutput, String> {
         Ok(CommandOutput {
             success: false,
+            exit_code: Some(exit_code),
             stdout: String::new(),
             stderr: stderr.to_string(),
         })
@@ -798,6 +836,27 @@ mod tests {
 
         let runner = MockRunner::new(|_, _| ok_out(""));
         let status = launchd::install(&runner, dir.path(), &spec, 501).unwrap();
+        let path = launchd::plist_path(dir.path(), &spec.instance);
+        assert_eq!(
+            launchd::ownership(&path, &spec.instance, spec.devshell_home_override.as_deref())
+                .unwrap(),
+            Ownership::Owned,
+        );
+        assert_eq!(
+            launchd::ownership(&path, &spec.instance, None).unwrap(),
+            Ownership::Foreign,
+        );
+        let mut other_spec = spec.clone();
+        other_spec.devshell_home_override = Some(PathBuf::from("/Users/a&b/custom"));
+        let before = runner.recorded();
+        assert!(
+            launchd::install(&runner, dir.path(), &other_spec, 501)
+                .unwrap_err()
+                .contains("another DevShell home")
+        );
+        assert_eq!(runner.recorded(), before);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), plist);
+
         assert!(status.installed);
         assert!(status.active);
         assert!(launchd::plist_path(dir.path(), "mac-studio").exists());
@@ -839,13 +898,16 @@ mod tests {
         ));
 
         let runner = MockRunner::new(|prog, args| match (prog, args) {
-            ("schtasks", ["/Create", ..]) => ok_out("SUCCESS"),
+            ("schtasks", ["/Query", "/TN", _, "/XML", "/HRESULT"]) => {
+                err_out_with_code("task is absent", 0x80070002_u32 as i32)
+            }
+            ("schtasks", ["/Create", "/TN", _, "/XML", _]) => ok_out("SUCCESS"),
             ("schtasks", ["/Run", ..]) => ok_out("SUCCESS"),
             ("schtasks", ["/Query", ..]) => {
                 ok_out("TaskName: \\PortableDevshell\\Worker-mac-studio\nStatus: Running\n")
             }
             ("schtasks", ["/Delete", ..]) => ok_out("SUCCESS"),
-            _ => ok_out(""),
+            _ => panic!("unexpected native service command: {prog} {args:?}"),
         });
         let status = windows_task::install(&runner, dir.path(), &spec).unwrap();
         assert!(status.installed);
@@ -866,6 +928,61 @@ mod tests {
         let removed = windows_task::uninstall(&runner, dir.path(), "mac-studio").unwrap();
         assert!(!removed.installed);
         assert!(!windows_task::xml_path(dir.path()).exists());
+    }
+
+    #[test]
+    fn windows_task_uses_registered_arguments_even_when_local_xml_matches() {
+        let dir = crate::testing::temp_dir();
+        let mut other = sample_spec(dir.path());
+        other.devshell_home_override = Some(PathBuf::from(r"D:\Portable Dévshell & Home"));
+        let mut owner = other.clone();
+        owner.devshell_home_override = Some(PathBuf::from(r"D:\Portable Dévshell & Home-owner\"));
+        let local_xml = windows_task::render_task_xml(&other);
+        let path = windows_task::xml_path(dir.path());
+        std::fs::write(&path, &local_xml).unwrap();
+        let registered_xml = windows_task::render_task_xml(&owner);
+        let utf16: Vec<_> = std::iter::once(0xfeff)
+            .chain(registered_xml.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let registered = windows_task::decode_task_xml(&utf16).unwrap();
+        let runner = MockRunner::new(move |program, args| match (program, args) {
+            (
+                "schtasks",
+                ["/Query", "/TN", r"\PortableDevshell\Worker-mac-studio", "/XML", "/HRESULT"],
+            ) => ok_out(&registered),
+            _ => panic!("foreign task must not be mutated: {program} {args:?}"),
+        });
+        assert_eq!(
+            windows_task::ownership(&runner, &owner.instance, owner.devshell_home_override.as_deref())
+                .unwrap(),
+            Ownership::Owned,
+        );
+        assert_eq!(
+            windows_task::ownership(&runner, &other.instance, other.devshell_home_override.as_deref())
+                .unwrap(),
+            Ownership::Foreign,
+        );
+        assert!(
+            windows_task::install(&runner, dir.path(), &other)
+                .unwrap_err()
+                .contains("another DevShell home")
+        );
+        windows_task::refresh(&runner, dir.path(), &other).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), local_xml);
+
+        let denied = MockRunner::new(|program, args| match (program, args) {
+            ("schtasks", ["/Query", "/TN", _, "/XML", "/HRESULT"]) => {
+                err_out_with_code("Access is denied", 0x80070005_u32 as i32)
+            }
+            _ => panic!("unverified task must not be mutated: {program} {args:?}"),
+        });
+        assert!(
+            windows_task::install(&denied, dir.path(), &other)
+                .unwrap_err()
+                .contains("Access is denied")
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), local_xml);
     }
 
     #[test]
@@ -910,27 +1027,5 @@ mod tests {
         });
         launchd::change_running(&runner, &definition, "mac-studio", 501, true).unwrap();
         assert_eq!(runner.recorded().len(), 1);
-    }
-
-    #[test]
-    fn definition_home_matching_isolates_default_and_custom_homes() {
-        let dir = crate::testing::temp_dir();
-        let mut custom_spec = sample_spec(dir.path());
-        custom_spec.devshell_home_override = Some(PathBuf::from("/tmp/devshell%custom"));
-        let custom_unit = systemd::render_unit_file(&custom_spec);
-        assert!(content_matches_home(
-            &custom_unit,
-            Some("/tmp/devshell%custom")
-        ));
-        assert!(!content_matches_home(&custom_unit, None));
-        assert!(!content_matches_home(&custom_unit, Some("/tmp/other")));
-
-        let default_spec = sample_spec(dir.path());
-        let default_unit = systemd::render_unit_file(&default_spec);
-        assert!(content_matches_home(&default_unit, None));
-        assert!(!content_matches_home(
-            &default_unit,
-            Some("/tmp/devshell%custom")
-        ));
     }
 }

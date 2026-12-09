@@ -1,7 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{CommandRunner, ServiceInstallSpec, ServiceStatus, atomic_write_file, xml_escape};
+use super::{
+    CommandRunner, Ownership, ServiceInstallSpec, ServiceStatus, atomic_write_file, file_ownership,
+    xml_escape,
+};
 
 pub const MANAGER_NAME: &str = "launchd";
 
@@ -20,6 +23,72 @@ pub fn agents_directory(user_home: &Path) -> PathBuf {
 
 pub fn plist_path(agents_dir: &Path, instance: &str) -> PathBuf {
     agents_dir.join(format!("{}.plist", service_label(instance)))
+}
+
+pub(super) fn ownership(
+    path: &Path,
+    instance: &str,
+    home: Option<&Path>,
+) -> Result<Ownership, String> {
+    file_ownership(path, |content| {
+        let Ok(doc) = roxmltree::Document::parse_with_options(
+            content,
+            roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            },
+        ) else {
+            return false;
+        };
+        let root = doc.root_element();
+        if !root.has_tag_name("plist") {
+            return false;
+        }
+        let Some(dict) = root
+            .first_element_child()
+            .filter(|node| node.has_tag_name("dict"))
+        else {
+            return false;
+        };
+        let Some(array) =
+            plist_value(dict, "ProgramArguments").filter(|node| node.has_tag_name("array"))
+        else {
+            return false;
+        };
+        let mut args = array
+            .children()
+            .filter(|node| node.is_element())
+            .map(|node| node.has_tag_name("string").then(|| node.text()).flatten());
+        if args.next().flatten().is_none()
+            || args.next() != Some(Some("_service-run"))
+            || args.next() != Some(Some("--instance"))
+            || args.next() != Some(Some(instance))
+        {
+            return false;
+        }
+        match home {
+            Some(home) => {
+                args.next() == Some(Some("--home"))
+                    && args.next().flatten().is_some_and(|arg| Some(arg) == home.to_str())
+                    && args.next().is_none()
+            }
+            None => {
+                args.next().is_none()
+                    && plist_value(dict, "EnvironmentVariables")
+                        .and_then(|env| plist_value(env, "PORTABLE_DEVSHELL_HOME"))
+                        .is_none()
+            }
+        }
+    })
+}
+
+fn plist_value<'a, 'input>(
+    dict: roxmltree::Node<'a, 'input>,
+    key: &str,
+) -> Option<roxmltree::Node<'a, 'input>> {
+    dict.children()
+        .find(|node| node.has_tag_name("key") && node.text() == Some(key))
+        .and_then(|node| node.next_sibling_element())
 }
 
 pub fn render_plist(spec: &ServiceInstallSpec) -> String {
@@ -89,13 +158,16 @@ pub fn install(
 ) -> Result<ServiceStatus, String> {
     let label = service_label(&spec.instance);
     let path = plist_path(agents_dir, &spec.instance);
+    let owner = ownership(&path, &spec.instance, spec.devshell_home_override.as_deref())?;
+    owner.reject_foreign()?;
     let plist_str = path.display().to_string();
     let domain = format!("gui/{uid}");
     let target = format!("{domain}/{label}");
 
     let content = render_plist(spec);
-    let unchanged = fs::read(&path).is_ok_and(|bytes| bytes == content.as_bytes());
-    atomic_write_file(&path, content.as_bytes(), 0o644)?;
+    let existed = owner == Ownership::Owned;
+    let unchanged = existed && fs::read(&path).is_ok_and(|bytes| bytes == content.as_bytes());
+    atomic_write_file(&path, content.as_bytes(), 0o644, existed)?;
 
     let mut active = false;
     let mut warning = None;
