@@ -9,6 +9,7 @@ import type {
     ExtensionInstanceObserveCapability,
     ExtensionInstanceRecord,
     ExtensionInstanceSnapshot,
+    ExtensionWorkspaceEnvRecord,
 } from "@portable-devshell/extension/instance";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import {
@@ -47,8 +48,13 @@ export interface ExtensionConfiguredInstance {
 export interface ExtensionInstanceObserveCapabilityControlOptions {
     allowed: boolean;
     extensionId: string;
+    listEnvs?(): Promise<readonly ExtensionWorkspaceEnvRecord[]>;
     listConfigured(): readonly ExtensionConfiguredInstance[];
     process(name: string): ProcessTransport;
+    resolveEnv?(
+        instance: string,
+        workspace: string,
+    ): Promise<ExtensionWorkspaceEnvRecord | undefined>;
     runtime(name: string): InstanceRuntimeTransport;
 }
 
@@ -56,16 +62,38 @@ export interface ExtensionInstanceObserveCapabilityControlOptions {
 export class ExtensionInstanceObserveCapabilityControl implements ExtensionInstanceObserveCapability {
     readonly #allowed: boolean;
     readonly #extensionId: string;
+    readonly #listEnvs?: () => Promise<readonly ExtensionWorkspaceEnvRecord[]>;
     readonly #listConfigured: () => readonly ExtensionConfiguredInstance[];
     readonly #process: (name: string) => ProcessTransport;
+    readonly #resolveEnv?: (
+        instance: string,
+        workspace: string,
+    ) => Promise<ExtensionWorkspaceEnvRecord | undefined>;
     readonly #runtime: (name: string) => InstanceRuntimeTransport;
 
     constructor(options: ExtensionInstanceObserveCapabilityControlOptions) {
         this.#allowed = options.allowed;
         this.#extensionId = options.extensionId;
+        this.#listEnvs = options.listEnvs;
         this.#listConfigured = options.listConfigured;
         this.#process = options.process;
+        this.#resolveEnv = options.resolveEnv;
         this.#runtime = options.runtime;
+    }
+
+    async listEnvs(): Promise<readonly ExtensionWorkspaceEnvRecord[]> {
+        this.#assertAllowed();
+        return this.#listEnvs === undefined ? [] : await this.#listEnvs();
+    }
+
+    async resolveEnv(
+        instance: string,
+        workspace: string,
+    ): Promise<ExtensionWorkspaceEnvRecord | undefined> {
+        this.#assertAllowed();
+        return this.#resolveEnv === undefined
+            ? undefined
+            : await this.#resolveEnv(requireName(instance), workspace);
     }
 
     async snapshot(name: string): Promise<ExtensionInstanceSnapshot> {

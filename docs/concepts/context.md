@@ -72,6 +72,7 @@ environ_info(workspace=<absolute worker path>)
 4. 通过 Worker Resource Host 准备并返回 managed Skill collection 路径，同时返回平台、project memory、temporary directory 等环境信息；
 5. 启动该 workspace 的 alert lease（如果配置）；
 6. 在启用 Workspace MCP App 时附带 Workspace bootstrap metadata。
+7. 自动查找并加载集中存储的多设备工作区声明（`~/.devshell/control/environments/<sha256>.toml`，键为 `sha256("${instance}\0${canonicalWorkspace}")`，支持正向与反向命中）：对入口 `[security].remote` ACL 允许且未被当前 Context `mask` 的关联机器自动附着其声明的绝对 `workspace`，并将可用/不可用机器及其路径、`description` 与 `handle` 直接返回在 `comment` 中（单台离线或失败不阻断 `environ_info`）。使用 `devshell instance env` 管理或查询该声明。
 
 模型不需要先执行 `mcpapp_open`；该工具仅用于重新呈现已启用的 Workspace。
 

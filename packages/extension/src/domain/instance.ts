@@ -86,9 +86,30 @@ export interface ExtensionInstanceEventWatch {
     signal: AbortSignal;
 }
 
+export interface ExtensionWorkspaceEnvTarget {
+    readonly description?: string;
+    readonly instance: string;
+    readonly workspace: string;
+}
+
+export interface ExtensionWorkspaceEnvRecord {
+    readonly description?: string;
+    readonly environments: readonly ExtensionWorkspaceEnvTarget[];
+    readonly filePath: string;
+    readonly instance: string;
+    readonly key: string;
+    readonly version: 1;
+    readonly workspace: string;
+}
+
 /** Read-only observation of host-owned Instance state and runtime telemetry. */
 export interface ExtensionInstanceObserveCapability {
     list(): Promise<readonly ExtensionInstanceRecord[]>;
+    listEnvs?(): Promise<readonly ExtensionWorkspaceEnvRecord[]>;
+    resolveEnv?(
+        instance: string,
+        workspace: string,
+    ): Promise<ExtensionWorkspaceEnvRecord | undefined>;
     snapshot(name: string): Promise<ExtensionInstanceSnapshot>;
     refresh(name: string): Promise<ExtensionInstanceSnapshot>;
     readLogs(

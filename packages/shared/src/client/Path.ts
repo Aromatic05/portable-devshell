@@ -16,6 +16,7 @@ export class ControlPathHome {
     readonly lifecycleCleanupFile: string;
     readonly toolProvenanceFile: string;
     readonly mcpAppLeasesFile: string;
+    readonly environmentsDir: string;
     readonly instancesDir: string;
     readonly oauthDir: string;
     readonly reverseDir: string;
@@ -51,6 +52,7 @@ export class ControlPathHome {
             this.controlHomeDir,
             "workspace-app-leases.json",
         );
+        this.environmentsDir = join(this.controlHomeDir, "environments");
         this.instancesDir = join(this.controlHomeDir, "instances");
         this.oauthDir = join(this.controlHomeDir, "oauth");
         this.reverseDir = join(this.controlHomeDir, "reverse");
@@ -63,6 +65,29 @@ export class ControlPathHome {
     reverseCredentialFile(name: string): string {
         return join(this.reverseDir, `${name}.json`);
     }
+
+    environmentFile(key: string): string {
+        return join(this.environmentsDir, `${key}.toml`);
+    }
+}
+
+export function normalizeWorkspaceEnvKeyPath(workspace: string): string {
+    const trimmed = workspace.trim();
+    if (trimmed === "/") return "/";
+    if (/^[A-Za-z]:[\\/]*$/u.test(trimmed)) {
+        return `${trimmed[0]!.toUpperCase()}:\\`;
+    }
+    if (/^[A-Za-z]:[\\/]/u.test(trimmed)) {
+        const normalized = trimmed.replaceAll("/", "\\").replace(/\\+$/u, "");
+        return `${normalized[0]!.toUpperCase()}${normalized.slice(1)}`;
+    }
+    return trimmed.replace(/\/+$/u, "") || "/";
+}
+
+export function hashWorkspaceEnvKey(instance: string, workspace: string): string {
+    return createHash("sha256")
+        .update(`${instance}\0${normalizeWorkspaceEnvKeyPath(workspace)}`)
+        .digest("hex");
 }
 
 export class ControlPathRuntime {

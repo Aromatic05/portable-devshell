@@ -170,8 +170,10 @@ test("Instance observe capability never exposes lifecycle mutation", async () =>
         [
             "constructor",
             "list",
+            "listEnvs",
             "readLogs",
             "refresh",
+            "resolveEnv",
             "snapshot",
             "watchEvents",
         ],

@@ -11,6 +11,13 @@ import {
     type InstanceCreateSummary,
     type InstanceListEnvelope,
 } from "./Model.js";
+import type {
+    WorkspaceEnvLookupInput,
+    WorkspaceEnvRecord,
+    WorkspaceEnvSetInput,
+    WorkspaceEnvUnsetInput,
+    WorkspaceEnvValidationResult,
+} from "./Env.js";
 import {
     type InstanceChangeStreamPort,
     readInstanceChangeStreamGap,
@@ -79,6 +86,36 @@ export class InstanceConfigViewModel {
 
     retryCleanupDebt(instanceName: string): Promise<Array<Record<string, string>>> {
         return this.#transport.retryCleanupDebt(instanceName);
+    }
+
+    listWorkspaceEnvs(): Promise<WorkspaceEnvRecord[]> {
+        return this.#transport.listWorkspaceEnvs();
+    }
+
+    getWorkspaceEnv(input: WorkspaceEnvLookupInput): Promise<WorkspaceEnvRecord | null> {
+        return this.#transport.getWorkspaceEnv(input);
+    }
+
+    setWorkspaceEnv(input: WorkspaceEnvSetInput): Promise<WorkspaceEnvRecord> {
+        return this.#transport.setWorkspaceEnv(input);
+    }
+
+    unsetWorkspaceEnv(
+        input: WorkspaceEnvUnsetInput,
+    ): Promise<{ deleted: boolean; record: WorkspaceEnvRecord | null }> {
+        return this.#transport.unsetWorkspaceEnv(input);
+    }
+
+    deleteWorkspaceEnv(
+        input: WorkspaceEnvLookupInput,
+    ): Promise<{ deleted: boolean; key: string }> {
+        return this.#transport.deleteWorkspaceEnv(input);
+    }
+
+    validateWorkspaceEnv(
+        input: WorkspaceEnvLookupInput,
+    ): Promise<WorkspaceEnvValidationResult> {
+        return this.#transport.validateWorkspaceEnv(input);
     }
 
     /** Enables an instance, then refreshes the configured-instance catalog. */

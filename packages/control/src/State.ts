@@ -28,8 +28,9 @@ import { ToolCallSecretRewrite } from "./extension/api/interface/secret/index.js
 import type { PersistentSecretStoreApi } from "./secret/Api.js";
 import { ContextSecretStore } from "./secret/Public.js";
 import type { BuiltinExtensionSource } from "./extension/install/BuiltinSource.js";
-import type { InstanceRegistry } from "./instance/Api.js";
+import type { InstanceRegistry, WorkspaceEnvStore } from "./instance/Api.js";
 import type { InstanceChangeHub } from "./instance/Change.js";
+import { isEntryInstanceAllowedTarget } from "./instance/Public.js";
 import type { ToolCallRegistry } from "./toolcall/Api.js";
 import { installInstanceToolDefinitions } from "./toolcall/index.js";
 
@@ -42,6 +43,7 @@ export interface ControlStateOptions {
     extensions: ExtensionRuntime;
     homeDirectory?: string;
     instanceChanges: InstanceChangeHub;
+    instanceEnvStore?: WorkspaceEnvStore;
     instances: InstanceRegistry;
     internalEndpoint: Endpoint;
     persistentSecrets?: PersistentSecretStoreApi;
@@ -141,6 +143,23 @@ export class ControlState {
                 modelCommands,
                 process: (name) =>
                     createProcessTransport(options.internalEndpoint, name),
+                ...(options.instanceEnvStore === undefined
+                    ? {}
+                    : {
+                          workspaceEnv: {
+                              isRemoteAllowed: (entryInstance, targetInstance) =>
+                                  isEntryInstanceAllowedTarget(
+                                      options.instances,
+                                      entryInstance,
+                                      targetInstance,
+                                  ),
+                              resolve: async (instance, workspace) =>
+                                  await options.instanceEnvStore!.resolve(
+                                      instance,
+                                      workspace,
+                                  ),
+                          },
+                      }),
             }),
             installArtifactTools(
                 this.artifact.service,

@@ -39,6 +39,14 @@ Inspect your available tool list to determine which routing mode applies:
 - **Never** run broad `file_glob` or `file_grep` over `./` on a remote `$HOME`. Always pass an explicit subdirectory or file path (e.g. `/var/log/app`, `/srv/project/src`, or `./project-dir`).
 - Pass explicit `cwd` on remote `bash_run` calls when operating inside a project directory.
 
+## 2.5. Multi-Device Workspace Environments (`devshell instance env`)
+
+- Control stores per-workspace multi-device bindings centrally under `~/.devshell/control/environments/<sha256>.toml` (without touching project repositories). Each entry declares an `instance`, its absolute `workspace`, and an optional `description` of that machine's role in the project.
+- **On manual MCP endpoints (`environ_info` present):** calling `environ_info(workspace=...)` automatically loads the matching workspace environment, attaches all ACL-allowed remote instances to their declared absolute workspaces, and reports available/unavailable peers (including their `workspace`, `description`, and `handle`) directly in `comment`.
+- **Querying from any endpoint:** run `devshell instance env` (or `devshell instance env show`) via `bash_run` to inspect the current workspace's visible peer instances, absolute paths, descriptions, readiness, and opaque handles, or `devshell instance env list` to list all visible workspace environments.
+- **Configuring (host CLI):** users manage bindings from the host CLI with `devshell instance env set <target>=<abs-workspace> [...] [--description <text>] [--target-description <target>=<text>]`, `unset`, `show`, `list`, `validate`, and `delete`.
+- Workspace environments only declare paths and attach remote workspaces—they never clone repositories, sync files, or install dependencies implicitly.
+
 ## 3. Cross-Instance File & Binary Transfer
 
 - Prefer `devshell.artifact.transfer(...)` in `code_eval` (or `devshell artifact transfer <src-instance> <path:<path>|artifact:<handle>> <dst-instance> <dst-path> [--source-workspace <abs>] [--target-workspace <abs>] [--overwrite]` in `bash_run`) for moving files, archives, logs, or binaries between ACL-allowed instances instead of printing file contents with `cat` and rewriting them.

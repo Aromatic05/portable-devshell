@@ -1,5 +1,7 @@
 import type { CliParsedCommand } from "../../Parse.js";
 import type { CliDispatchContext } from "../../Dispatch.js";
+import { CliRenderError } from "../../../app/Failure.js";
+import type { WorkspaceEnvRecord } from "@portable-devshell/shared";
 import { renderInstanceList, renderInstanceSnapshot } from "./Render.js";
 import {
     renderReverseDeviceCode,
@@ -33,6 +35,70 @@ export async function executeInstanceLifecycle(
         case "instance.cleanup.retry":
             context.writeJson(await context.clients.instance.retryCleanupDebt(command.instance));
             return true;
+        case "instance.env.list": {
+            const records = await context.clients.instance.listWorkspaceEnvs();
+            context.writeRecords(records, renderWorkspaceEnvList(records));
+            return true;
+        }
+        case "instance.env.show": {
+            const target = await resolveEnvLookup(context, command.instance, command.workspace);
+            const record = await context.clients.instance.getWorkspaceEnv(target);
+            context.writeValue(
+                record,
+                record === null
+                    ? `No workspace env found for ${target.instance}:${target.workspace}\n`
+                    : renderWorkspaceEnvRecord(record),
+            );
+            return true;
+        }
+        case "instance.env.set": {
+            const target = await resolveEnvLookup(context, command.instance, command.workspace);
+            const record = await context.clients.instance.setWorkspaceEnv({
+                ...target,
+                ...(command.description === undefined
+                    ? {}
+                    : { description: command.description }),
+                environments: command.environments,
+            });
+            context.writeValue(record, renderWorkspaceEnvRecord(record));
+            return true;
+        }
+        case "instance.env.unset": {
+            const target = await resolveEnvLookup(context, command.instance, command.workspace);
+            const result = await context.clients.instance.unsetWorkspaceEnv({
+                ...target,
+                targetInstance: command.targetInstance,
+            });
+            context.writeValue(
+                result,
+                result.record === null
+                    ? result.deleted
+                        ? `Removed ${command.targetInstance} and deleted empty workspace env.\n`
+                        : `No workspace env found for ${target.instance}:${target.workspace}\n`
+                    : renderWorkspaceEnvRecord(result.record),
+            );
+            return true;
+        }
+        case "instance.env.delete": {
+            const target = await resolveEnvLookup(context, command.instance, command.workspace);
+            const result = await context.clients.instance.deleteWorkspaceEnv(target);
+            context.writeValue(
+                result,
+                result.deleted
+                    ? `Deleted workspace env ${result.key}\n`
+                    : `No workspace env found for ${target.instance}:${target.workspace}\n`,
+            );
+            return true;
+        }
+        case "instance.env.validate": {
+            const target = await resolveEnvLookup(context, command.instance, command.workspace);
+            const result = await context.clients.instance.validateWorkspaceEnv(target);
+            const lines = result.ok
+                ? [`ok: ${result.record?.filePath ?? ""}`]
+                : result.issues.map((issue) => `${issue.code}: ${issue.message}`);
+            context.writeValue(result, `${lines.join("\n")}\n`);
+            return true;
+        }
         case "instance.delete":
             context.writeJson(
                 await context.clients.instance.deleteInstance(command.instance),
@@ -92,4 +158,52 @@ export async function executeInstanceLifecycle(
         default:
             return false;
     }
+}
+
+async function resolveEnvLookup(
+    context: CliDispatchContext,
+    explicitInstance?: string,
+    explicitWorkspace?: string,
+): Promise<{ instance: string; workspace: string }> {
+    const workspace = explicitWorkspace ?? process.cwd();
+    if (explicitInstance !== undefined) {
+        return { instance: explicitInstance, workspace };
+    }
+    const instances = await context.clients.instance.listInstances();
+    const enabled = instances.filter((item) => item.enabled);
+    if (enabled.length === 1) {
+        return { instance: enabled[0]!.name, workspace };
+    }
+    if (instances.length === 1) {
+        return { instance: instances[0]!.name, workspace };
+    }
+    throw CliRenderError.usage(
+        "Specify --instance <name> when multiple instances are configured.",
+    );
+}
+
+function renderWorkspaceEnvList(records: readonly WorkspaceEnvRecord[]): string {
+    if (records.length === 0) return "no workspace environments\n";
+    return `${records
+        .map((record) => {
+            const desc =
+                record.description === undefined
+                    ? ""
+                    : `\tdescription=${record.description}`;
+            return `${record.instance}:${record.workspace}\ttargets=${record.environments.length}${desc}`;
+        })
+        .join("\n")}\n`;
+}
+
+function renderWorkspaceEnvRecord(record: WorkspaceEnvRecord): string {
+    const lines = [
+        `file: ${record.filePath}`,
+        `entry: ${record.instance}  ${record.workspace}${record.description === undefined ? "" : `  (${record.description})`}`,
+    ];
+    for (const target of record.environments) {
+        lines.push(
+            `  -> ${target.instance}  ${target.workspace}${target.description === undefined ? "" : `  (${target.description})`}`,
+        );
+    }
+    return `${lines.join("\n")}\n`;
 }

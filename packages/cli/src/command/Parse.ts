@@ -108,6 +108,27 @@ export type CliParsedCommand =
     | { kind: "instance.list" }
     | { kind: "instance.cleanup.list" }
     | { kind: "instance.cleanup.retry"; instance: string }
+    | { kind: "instance.env.list" }
+    | { instance?: string; kind: "instance.env.show"; workspace?: string }
+    | {
+          description?: string;
+          environments: Array<{
+              description?: string;
+              instance: string;
+              workspace: string;
+          }>;
+          instance?: string;
+          kind: "instance.env.set";
+          workspace?: string;
+      }
+    | {
+          instance?: string;
+          kind: "instance.env.unset";
+          targetInstance: string;
+          workspace?: string;
+      }
+    | { instance?: string; kind: "instance.env.delete"; workspace?: string }
+    | { instance?: string; kind: "instance.env.validate"; workspace?: string }
     | { follow: boolean; instance: string; kind: "instance.logs" }
     | { instance: string; kind: "instance.start" }
     | { instance: string; kind: "instance.status" }

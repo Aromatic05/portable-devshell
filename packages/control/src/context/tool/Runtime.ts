@@ -1,6 +1,6 @@
 import type { ToolCallRegistration } from "@portable-devshell/shared";
 import {
-    contextErrorCodes, controlErrorCodes, createRemoteError, runtimeErrorCodes, toRemoteErrorBody, type EnvironmentTransport, type JsonValue, type ProcessTransport, type ContextRecord, type ToolCallContext, type ToolCallExternalBinding, } from "@portable-devshell/shared";
+    contextErrorCodes, controlErrorCodes, createRemoteError, resolveWorkspaceEnvPeers, runtimeErrorCodes, toRemoteErrorBody, type EnvironmentTransport, type JsonValue, type ProcessTransport, type ContextRecord, type ToolCallContext, type ToolCallExternalBinding, type WorkspaceEnvRecord, } from "@portable-devshell/shared";
 import type { ContextApi } from "../Api.js";
 import {
     contextToolDefinitions,
@@ -18,6 +18,14 @@ type CurrentMemory = {
     mailbox: string;
 };
 
+export interface ContextWorkspaceEnvLoader {
+    isRemoteAllowed(entryInstance: string, targetInstance: string): boolean;
+    resolve(
+        instance: string,
+        workspace: string,
+    ): Promise<WorkspaceEnvRecord | undefined>;
+}
+
 export function installContextTools(
     contexts: ContextApi,
     hooks: ToolCallRegistration,
@@ -27,6 +35,7 @@ export function installContextTools(
         memory?(ctxId: string, instance: string, workspace: string, signal?: AbortSignal): Promise<CurrentMemory | undefined>;
         modelCommands?(instance: string): readonly string[];
         process(instance: string): ProcessTransport;
+        workspaceEnv?: ContextWorkspaceEnvLoader;
     },
 ): () => void {
     const runtime = new ContextToolRuntime(contexts, options);
@@ -57,6 +66,7 @@ class ContextToolRuntime {
     readonly #memory?: (ctxId: string, instance: string, workspace: string, signal?: AbortSignal) => Promise<CurrentMemory | undefined>;
     readonly #modelCommands: (instance: string) => readonly string[];
     readonly #process: (instance: string) => ProcessTransport;
+    readonly #workspaceEnv?: ContextWorkspaceEnvLoader;
 
     constructor(
         contexts: ContextApi,
@@ -66,6 +76,7 @@ class ContextToolRuntime {
             memory?(ctxId: string, instance: string, workspace: string, signal?: AbortSignal): Promise<CurrentMemory | undefined>;
             modelCommands?(instance: string): readonly string[];
             process(instance: string): ProcessTransport;
+            workspaceEnv?: ContextWorkspaceEnvLoader;
         },
     ) {
         this.#contexts = contexts;
@@ -74,6 +85,7 @@ class ContextToolRuntime {
         this.#memory = options.memory;
         this.#modelCommands = options.modelCommands ?? (() => []);
         this.#process = options.process;
+        this.#workspaceEnv = options.workspaceEnv;
     }
 
     async environmentInfo(
@@ -144,6 +156,12 @@ class ContextToolRuntime {
                 );
                 const memoryUnavailable = memoryLookup === "unavailable";
                 const memory = memoryUnavailable ? undefined : memoryLookup;
+                const workspaceEnvComments = await this.#loadWorkspaceEnv(
+                    record.ctxId,
+                    context.instance,
+                    prepared.workspace,
+                    signal,
+                );
                 return {
                     ...this.#expose(record, context),
                     comment: [
@@ -154,6 +172,7 @@ class ContextToolRuntime {
                                 : this.#modelCommands(context.instance).includes("memory")
                                     ? ["Memory 未初始化。尽快使用 devshell memory init <name> 或 devshell memory inherit <name>。若直接开始工作，将自动分配 Memory。复杂任务请主动使用 devshell memory init <name> 创建记忆。"]
                                     : []),
+                        ...workspaceEnvComments,
                         ...alerts.map((advice) => advice.text),
                     ],
                 };
@@ -385,6 +404,69 @@ class ContextToolRuntime {
 
     #principal(context: ToolCallContext): string {
         return context.principal ?? "local";
+    }
+
+    async #loadWorkspaceEnv(
+        ctxId: string,
+        entryInstance: string,
+        workspace: string,
+        signal?: AbortSignal,
+    ): Promise<string[]> {
+        if (this.#workspaceEnv === undefined) return [];
+        let envRecord: WorkspaceEnvRecord | undefined;
+        try {
+            envRecord = await this.#workspaceEnv.resolve(entryInstance, workspace);
+        } catch {
+            return [];
+        }
+        if (envRecord === undefined) return [];
+        const peers = resolveWorkspaceEnvPeers(envRecord, entryInstance, workspace);
+        if (peers.length === 0) return [];
+
+        const comments: string[] = [];
+        for (const peer of peers) {
+            if (!this.#workspaceEnv.isRemoteAllowed(entryInstance, peer.instance)) {
+                continue;
+            }
+            const reference = await this.#contexts.registry.referenceInstance(
+                ctxId,
+                peer.instance,
+            );
+            if (reference === undefined || reference.handle === undefined) {
+                continue;
+            }
+            const descSuffix =
+                peer.description === undefined ? "" : ` - ${peer.description}`;
+            try {
+                await this.#contexts.environment.attachRemote(
+                    ctxId,
+                    reference.handle,
+                    peer.workspace,
+                    signal,
+                    entryInstance,
+                );
+                comments.push(
+                    `Workspace env available: ${peer.instance} (${peer.workspace}${descSuffix}, handle=${reference.handle})`,
+                );
+            } catch (error) {
+                const rootError =
+                    error instanceof AggregateError && error.errors.length > 0
+                        ? error.errors[0]
+                        : error;
+                const body = toRemoteErrorBody(rootError);
+                const reason =
+                    body?.code === runtimeErrorCodes.reverseSelfManagedOffline
+                        ? "offline"
+                        : body?.message ??
+                          (rootError instanceof Error
+                              ? rootError.message
+                              : String(rootError));
+                comments.push(
+                    `Workspace env unavailable: ${peer.instance} (${peer.workspace}${descSuffix}; ${reason})`,
+                );
+            }
+        }
+        return comments;
     }
 
     #requireGeneration(instance: string): { release(): void } {
