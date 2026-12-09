@@ -3,6 +3,7 @@ package com.portabledevshell.android.update
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,6 +60,19 @@ class ApkUpdaterTest {
         assertEquals("v1.4.0", info.tagName)
         assertEquals(42000000L, info.apkSizeBytes)
         assertTrue(info.apkUrl.endsWith("portable-devshell-android.apk"))
-        assertTrue(info.sha256Url!!.endsWith("portable-devshell-android.apk.sha256"))
+        assertTrue(info.sha256Url.endsWith("portable-devshell-android.apk.sha256"))
     }
+
+    @Test
+    fun releaseWithoutChecksumCannotProduceADownload() {
+        val payload = """
+            {"tag_name":"v1.4.0","assets":[{
+              "name":"portable-devshell-android.apk",
+              "browser_download_url":"https://example.test/portable-devshell-android.apk"
+            }]}
+        """.trimIndent()
+        val error = assertThrows(IllegalStateException::class.java) { ApkUpdater.parseGitHubRelease(payload) }
+        assertEquals("Release v1.4.0 does not contain portable-devshell-android.apk.sha256.", error.message)
+    }
+
 }

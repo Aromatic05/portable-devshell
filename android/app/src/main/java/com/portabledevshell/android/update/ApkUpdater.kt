@@ -24,7 +24,7 @@ data class AppReleaseInfo(
     val htmlUrl: String,
     val apkUrl: String,
     val apkSizeBytes: Long?,
-    val sha256Url: String?,
+    val sha256Url: String,
 )
 
 sealed interface AppUpdateCheckResult {
@@ -102,18 +102,14 @@ class ApkUpdater(
             val version = normalizeVersion(dto.tagName)
             require(version.isNotEmpty()) { "Release tag_name is empty." }
             val apkAsset = dto.assets.firstOrNull { it.name == APK_ASSET_NAME }
-                ?: dto.assets.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
                 ?: error("Release ${dto.tagName} does not contain $APK_ASSET_NAME.")
             require(apkAsset.downloadUrl.startsWith("https://")) {
                 "Refusing non-HTTPS APK download URL: ${apkAsset.downloadUrl}"
             }
-            val shaAsset = dto.assets.firstOrNull {
-                it.name == APK_SHA256_ASSET_NAME || it.name == "${apkAsset.name}.sha256"
-            }
-            if (shaAsset != null) {
-                require(shaAsset.downloadUrl.startsWith("https://")) {
-                    "Refusing non-HTTPS checksum URL: ${shaAsset.downloadUrl}"
-                }
+            val shaAsset = dto.assets.firstOrNull { it.name == APK_SHA256_ASSET_NAME }
+                ?: error("Release ${dto.tagName} does not contain $APK_SHA256_ASSET_NAME.")
+            require(shaAsset.downloadUrl.startsWith("https://")) {
+                "Refusing non-HTTPS checksum URL: ${shaAsset.downloadUrl}"
             }
             return AppReleaseInfo(
                 version = version,
@@ -122,7 +118,7 @@ class ApkUpdater(
                 htmlUrl = dto.htmlUrl,
                 apkUrl = apkAsset.downloadUrl,
                 apkSizeBytes = apkAsset.size.takeIf { it > 0 },
-                sha256Url = shaAsset?.downloadUrl,
+                sha256Url = shaAsset.downloadUrl,
             )
         }
 
@@ -169,7 +165,7 @@ class ApkUpdater(
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
-        .followRedirects(true)
+        .followSslRedirects(false)
         .build()
 
     suspend fun checkForUpdate(currentVersion: String): Result<AppUpdateCheckResult> = withContext(Dispatchers.IO) {
@@ -205,19 +201,17 @@ class ApkUpdater(
         onProgress: (String) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val expectedSha = release.sha256Url?.let { shaUrl ->
-                onProgress("Fetching SHA-256 checksum...")
-                val req = Request.Builder()
-                    .url(shaUrl)
-                    .header("User-Agent", "PortableDevShell-Android")
-                    .build()
-                val text = http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) error("Checksum download failed: HTTP ${resp.code}")
-                    resp.body?.string() ?: error("Empty checksum response.")
-                }
-                parseSha256File(text, APK_ASSET_NAME)
-                    ?: error("Could not parse SHA-256 checksum from $shaUrl")
+            onProgress("Fetching SHA-256 checksum...")
+            val checksumRequest = Request.Builder()
+                .url(release.sha256Url)
+                .header("User-Agent", "PortableDevShell-Android")
+                .build()
+            val checksum = http.newCall(checksumRequest).execute().use { resp ->
+                if (!resp.isSuccessful) error("Checksum download failed: HTTP ${resp.code}")
+                resp.body?.string() ?: error("Empty checksum response.")
             }
+            val expectedSha = parseSha256File(checksum, APK_ASSET_NAME)
+                ?: error("Could not parse SHA-256 checksum from ${release.sha256Url}")
 
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             // Clean up any stale APKs before downloading the new one.
@@ -263,7 +257,7 @@ class ApkUpdater(
                     }
                 }
                 val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                if (expectedSha != null && actualSha != expectedSha) {
+                if (actualSha != expectedSha) {
                     targetApk.delete()
                     error("APK SHA-256 mismatch: expected $expectedSha, got $actualSha")
                 }
