@@ -203,7 +203,7 @@ run("make", [
     `OBJDUMP=${objdump}`,
     `STRIP=${strip}`,
     "HAS_LOADER_32BIT=",
-    `CPPFLAGS=-I${incDir} -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -DUSERLAND -I.`,
+    `CPPFLAGS=-I${incDir} -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I.`,
     "CFLAGS=-O2 -fPIC -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-deprecated-declarations",
     `LDFLAGS=-L${libDir} -ltalloc -Wl,-z,noexecstack -Wl,-z,max-page-size=16384`,
     `-j${jobs}`,

@@ -246,7 +246,46 @@ fn unpack_tar<R: Read>(reader: R, staging: &Path) -> Result<(), String> {
                     .link_name()
                     .map_err(|err| format!("invalid tar hardlink target: {err}"))?
             {
-                let _ = sanitize_tar_rel_path(&link_target)?;
+                let clean_target = sanitize_tar_rel_path(&link_target)?;
+                // Android SELinux denies link(2) for untrusted_app; materialize hardlinks as
+                // regular file copies when extracting in rootless (PRoot) mode.
+                if !is_root {
+                    let src = staging.join(&clean_target);
+                    let dst = staging.join(&clean_rel);
+                    if let Some(parent) = dst.parent() {
+                        fs::create_dir_all(parent).map_err(|err| {
+                            format!("failed to create parent dir for {}: {err}", rel_path.display())
+                        })?;
+                    }
+                    let _ = fs::remove_file(&dst);
+                    let meta = fs::symlink_metadata(&src).map_err(|err| {
+                        format!(
+                            "failed to stat hardlink target {} for {}: {err}",
+                            clean_target.display(),
+                            rel_path.display()
+                        )
+                    })?;
+                    if meta.file_type().is_symlink() {
+                        #[cfg(unix)]
+                        {
+                            let target = fs::read_link(&src).map_err(|err| {
+                                format!("failed to readlink {}: {err}", src.display())
+                            })?;
+                            std::os::unix::fs::symlink(&target, &dst).map_err(|err| {
+                                format!("failed to recreate symlink {}: {err}", dst.display())
+                            })?;
+                        }
+                    } else {
+                        fs::copy(&src, &dst).map_err(|err| {
+                            format!(
+                                "failed to materialize hardlink {} -> {}: {err}",
+                                dst.display(),
+                                src.display()
+                            )
+                        })?;
+                    }
+                    continue;
+                }
             }
 
             // Rootless extraction (PRoot) cannot create char/block device nodes without CAP_MKNOD;
