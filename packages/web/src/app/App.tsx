@@ -1,4 +1,7 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { reverseInviteCommands } from "@portable-devshell/shared";
+
+import { readSharedInvite } from "./Route.js";
 
 import { createWebDomainSession } from "./transport/Client.js";
 import type { WebDomainSession } from "./domain/Session.js";
@@ -17,7 +20,48 @@ export interface AppProps {
     session?: WebSession;
 }
 
-export function App({
+export function App(props: AppProps) {
+    const [hash, setHash] = useState(() => window.location.hash);
+    useEffect(() => {
+        const update = () => setHash(window.location.hash);
+        window.addEventListener("hashchange", update);
+        return () => window.removeEventListener("hashchange", update);
+    }, []);
+    const invite = readSharedInvite(hash);
+    if (invite === undefined) return <SessionApp {...props} />;
+    return <SharedInvite code={invite.code} controllerUrl={invite.controllerUrl} />;
+}
+
+function SharedInvite({ code, controllerUrl }: { code: string; controllerUrl: string }) {
+    const [platform, setPlatform] = useState<"linux" | "macos" | "windows">("linux");
+    const [copied, setCopied] = useState(false);
+    const command = reverseInviteCommands(code, controllerUrl)[platform];
+    return (
+        <main className="session">
+            <section className="card" aria-label="Shared device invite">
+                <h1>Shared device invite</h1>
+                <p>Run this command on the device to enroll it with {controllerUrl}.</p>
+                <label>Platform{" "}
+                    <select value={platform} onChange={(event) => {
+                        setPlatform(event.target.value as typeof platform);
+                        setCopied(false);
+                    }}>
+                        <option value="linux">Linux</option>
+                        <option value="macos">macOS</option>
+                        <option value="windows">Windows</option>
+                    </select>
+                </label>
+                <pre><code>{command}</code></pre>
+                <button type="button" onClick={() => {
+                    void navigator.clipboard?.writeText(command).then(() => setCopied(true), () => setCopied(false));
+                }}>{copied ? "Copied" : "Copy command"}</button>{" "}
+                <a href="#/overview">Open console</a>
+            </section>
+        </main>
+    );
+}
+
+function SessionApp({
     createDomains = createWebDomainSession,
     createSession = createBrowserSession,
     session,

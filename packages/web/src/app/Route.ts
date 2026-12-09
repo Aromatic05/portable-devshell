@@ -26,7 +26,6 @@ export type WebRoute =
     | { page: "extension"; id: string }
     | {
           page: "instances";
-          connectInvite?: string;
           instance?: string;
           view?: "config" | "connections";
       }
@@ -61,6 +60,22 @@ export function pageRoute(page: WebPage): WebRoute {
     }
 }
 
+export function readSharedInvite(hash: string): { code: string; controllerUrl: string } | undefined {
+    const [path, query = ""] = hash.replace(/^#\/?/u, "").split("?", 2);
+    if (path !== "connect") return undefined;
+    const params = new URLSearchParams(query);
+    const code = params.get("invite");
+    const controllerUrl = params.get("controller");
+    if (code === null || !isReverseInviteCode(code) || controllerUrl === null) return undefined;
+    try {
+        const url = new URL(controllerUrl);
+        if (!/^https?:$/u.test(url.protocol) || url.username || url.password || url.search || url.hash) return undefined;
+        return { code, controllerUrl };
+    } catch {
+        return undefined;
+    }
+}
+
 export function readHashRoute(hash = window.location.hash): WebRoute {
     const [path, query = ""] = hash.replace(/^#\/?/, "").split("?", 2);
     const segments = path.split("/").filter(Boolean).map(decodeSegment);
@@ -68,15 +83,6 @@ export function readHashRoute(hash = window.location.hash): WebRoute {
     const searchParams = new URLSearchParams(query);
     const view = searchParams.get("view");
     const tabParam = searchParams.get("tab");
-    if (page === "connect") {
-        const invite = searchParams.get("invite") ?? undefined;
-        return {
-            page: "instances",
-            ...(invite !== undefined && isReverseInviteCode(invite)
-                ? { connectInvite: invite }
-                : {}),
-        };
-    }
     if (page === "extensions" && first !== undefined) {
         return { page: "extension", id: first };
     }

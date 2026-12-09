@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import {
-    isReverseInviteCode,
-    reverseInviteCommands,
-    type ReverseInviteCreateResult,
-    type ReverseInviteRecord,
+import type {
+    ReverseInviteCreateResult,
+    ReverseInviteRecord,
 } from "@portable-devshell/shared";
 
 import type { WebStore } from "../../state/Store.js";
@@ -17,12 +15,10 @@ const TTL_OPTIONS = [
 
 export function ConnectDevicePanel({
     disabled,
-    initialInviteCode,
     onClose,
     store,
 }: {
     disabled: boolean;
-    initialInviteCode?: string;
     onClose(): void;
     store: WebStore;
 }) {
@@ -35,15 +31,6 @@ export function ConnectDevicePanel({
     const [invites, setInvites] = useState<ReverseInviteRecord[]>([]);
     const [error, setError] = useState<string>();
     const [copiedKey, setCopiedKey] = useState<string>();
-    const sharedControllerUrl =
-        typeof window !== "undefined"
-            ? resolveControllerBaseUrlFromLocation(window.location)
-            : "";
-    const sharedCommands =
-        initialInviteCode !== undefined && isReverseInviteCode(initialInviteCode)
-            ? reverseInviteCommands(initialInviteCode, sharedControllerUrl)
-            : undefined;
-
     const refreshInvites = useCallback(async () => {
         try {
             const result = await store.domains.reverse.listInvites();
@@ -110,39 +97,6 @@ export function ConnectDevicePanel({
                     {error}
                 </p>
             )}
-            {sharedCommands === undefined ? null : (
-                <div className="card">
-                    <p>
-                        <strong>Shared device invite</strong> · run the command below on the
-                        target machine to enroll it with this Control server.
-                    </p>
-                    <div className="actions">
-                        {(["macos", "linux", "windows"] as const).map((target) => (
-                            <button
-                                className={platform === target ? "primary" : undefined}
-                                key={target}
-                                onClick={() => setPlatform(target)}
-                                type="button"
-                            >
-                                {target === "macos"
-                                    ? "macOS"
-                                    : target === "linux"
-                                      ? "Linux"
-                                      : "Windows"}
-                            </button>
-                        ))}
-                    </div>
-                    <pre>
-                        <code>{sharedCommands[platform]}</code>
-                    </pre>
-                    <button
-                        onClick={() => copyText("shared-cmd", sharedCommands[platform])}
-                        type="button"
-                    >
-                        {copiedKey === "shared-cmd" ? "Copied" : "Copy command"}
-                    </button>
-                </div>
-            )}
             <div className="actions">
                 <label>
                     Label{" "}
@@ -198,16 +152,16 @@ export function ConnectDevicePanel({
                         {new Date(created.invite.expiresAt).toLocaleString()} · remaining{" "}
                         {created.invite.maxUses - created.invite.usedCount}/{created.invite.maxUses}
                     </p>
-                    <div>
+                    {created.shareUrl === undefined ? null : <div>
                         <p className="hint">Share link</p>
                         <code>{created.shareUrl}</code>{" "}
                         <button
-                            onClick={() => copyText("share", created.shareUrl)}
+                            onClick={() => copyText("share", created.shareUrl!)}
                             type="button"
                         >
                             {copiedKey === "share" ? "Copied" : "Copy link"}
                         </button>
-                    </div>
+                    </div>}
                     <div className="actions">
                         {(["macos", "linux", "windows"] as const).map((target) => (
                             <button
@@ -279,11 +233,4 @@ export function ConnectDevicePanel({
             ) : null}
         </section>
     );
-}
-
-function resolveControllerBaseUrlFromLocation(location: Location): string {
-    const pathname = location.pathname
-        .replace(/\/index\.html$/iu, "")
-        .replace(/\/+$/u, "");
-    return `${location.origin}${pathname}`;
 }

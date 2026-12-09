@@ -26,6 +26,7 @@ test("multi-device invite enrolls distinct instances with independent tokens and
             instanceRegistry: {
                 get: (name) => instances.get(name) as never,
             },
+            inviteLandingUrl: () => "https://web.example.test/admin/web/",
             publicBaseUrl: "https://ctrl.example.test",
         });
 
@@ -34,7 +35,7 @@ test("multi-device invite enrolls distinct instances with independent tokens and
         const ttlMs = Date.parse(single.invite.expiresAt) - Date.parse(single.invite.createdAt);
         assert.ok(ttlMs >= 86_395_000 && ttlMs <= 86_405_000);
         assert.equal(single.invite.maxUses, 1);
-        assert.ok(single.shareUrl.includes("#connect?invite="));
+        assert.equal(single.shareUrl, `https://web.example.test/admin/web/#connect?${new URLSearchParams({ invite: single.inviteCode, controller: "https://ctrl.example.test" })}`);
         assert.ok(single.commands.linux.includes("DEVSHELL_INVITE_CODE="));
 
         // Multi-use invite (maxUses: 2) generates unique instances and distinct tokens.

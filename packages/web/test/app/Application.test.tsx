@@ -22,6 +22,7 @@ import { WebTestDomains } from "../support/DomainHarness.js";
 import {
     pageRoute,
     readHashRoute,
+    readSharedInvite,
     useHashRoute,
     webRouteHref,
     type WebRoute,
@@ -1029,12 +1030,19 @@ describe("hash routing", () => {
             expect(readHashRoute(webRouteHref(route))).toEqual(route);
     });
 
-    it("does not route arbitrary shared Invite text to the command panel", () => {
+    it("rejects invalid shared Invite codes and uses the separate enrollment entrance without login", () => {
         const code = `inv_${"a".repeat(32)}`;
-        expect(readHashRoute(`#connect?invite=${encodeURIComponent(`${code}'\n`)}`))
-            .toEqual({ page: "instances" });
-        expect(readHashRoute(`#connect?invite=${code}`))
-            .toEqual({ page: "instances", connectInvite: code });
+        const controllerUrl = "https://reverse.example.test/worker";
+        const hash = (invite: string) => `#connect?${new URLSearchParams({ invite, controller: controllerUrl })}`;
+        expect(readSharedInvite(hash(`${code}'\n`))).toBeUndefined();
+        expect(readSharedInvite(hash(code))).toEqual({ code, controllerUrl });
+        window.location.hash = hash(code);
+        const createSession = vi.fn<() => WebSession>();
+        render(<App createSession={createSession} />);
+        expect(createSession).not.toHaveBeenCalled();
+        fireEvent.change(screen.getByLabelText("Platform"), { target: { value: "windows" } });
+        expect(screen.getByText(new RegExp(`--controller '${controllerUrl}'`))).toBeInTheDocument();
+        window.location.hash = "";
     });
 
     it("rejects retired browser aliases while retaining canonical Audit and Instance routes", () => {

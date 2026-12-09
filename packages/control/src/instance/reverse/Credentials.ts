@@ -44,6 +44,7 @@ export class ReverseCredentials {
     #projectionQueue: Promise<void> = Promise.resolve();
     #inviteCleanupTimer?: ReturnType<typeof setInterval>;
     #publicBaseUrl: string;
+    readonly #inviteLandingUrl?: () => string | undefined;
     readonly #configuredReverseNames?: () => readonly string[];
     readonly #projectEnrollment?: (instance: string, state: ReverseEnrollmentState, credentialId?: string) => Promise<void>;
     #disconnect?: (instance: string) => void;
@@ -71,6 +72,7 @@ export class ReverseCredentials {
         projectEnrollment?: (instance: string, state: ReverseEnrollmentState, credentialId?: string) => Promise<void>;
         instanceRegistry: ReverseInstanceLookup;
         inviteStore?: ReverseInviteStore;
+        inviteLandingUrl?: () => string | undefined;
         migrationStore?: ReverseMigrationStore;
         publicBaseUrl: string;
     }) {
@@ -88,6 +90,7 @@ export class ReverseCredentials {
             options.migrationStore ??
             new ReverseMigrationStore(options.homeDirectory);
         this.#publicBaseUrl = options.publicBaseUrl;
+        this.#inviteLandingUrl = options.inviteLandingUrl;
     }
 
     setPublicBaseUrl(publicBaseUrl: string): void {
@@ -155,13 +158,17 @@ export class ReverseCredentials {
     ): Promise<ReverseInviteCreateResult> {
         const created = await this.#inviteStore.createInvite(input);
         const controllerUrl = this.#publicBaseUrl.replace(/\/+$/u, "");
-        const shareUrl = `${controllerUrl}/#connect?invite=${encodeURIComponent(created.inviteCode)}`;
+        const landingUrl = this.#inviteLandingUrl?.();
+        const shareUrl = landingUrl === undefined ? undefined : new URL(landingUrl);
+        if (shareUrl !== undefined) {
+            shareUrl.hash = `connect?${new URLSearchParams({ invite: created.inviteCode, controller: controllerUrl })}`;
+        }
         return {
             commands: reverseInviteCommands(created.inviteCode, controllerUrl),
             controllerUrl,
             invite: created.invite,
             inviteCode: created.inviteCode,
-            shareUrl,
+            ...(shareUrl === undefined ? {} : { shareUrl: shareUrl.href }),
         };
     }
 

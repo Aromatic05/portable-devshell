@@ -81,9 +81,13 @@ export class ControlWebRuntime {
     #network?: ControlNetworkConfig;
     readonly #oauthDirectory: string;
     #publicBaseUrl?: string;
+    #webConfig: ControlConfig["web"];
+    #mcpConfig: ControlConfig["mcp"];
     #trustProxy: boolean;
 
     constructor(options: ControlWebRuntimeOptions) {
+        this.#webConfig = options.config.web;
+        this.#mcpConfig = options.config.mcp;
         this.#extensions = options.extensions;
         this.#homeDirectory = options.homeDirectory;
         this.#http = options.http;
@@ -120,6 +124,14 @@ export class ControlWebRuntime {
                     ? [network.udpPortMin, network.udpPortMax]
                     : undefined,
         });
+    }
+
+    inviteLandingUrl(): string | undefined {
+        if (!this.#enabled) return undefined;
+        return resolveMobilePairWebUrl({
+            web: this.#webConfig,
+            mcp: { ...this.#mcpConfig, publicBaseUrl: this.#mcp.publicBaseUrl },
+        }, this.#publicBaseUrl).url;
     }
 
     createMobilePair(config: ControlConfig): ControlMobilePairResult {
@@ -401,6 +413,8 @@ export class ControlWebRuntime {
                 throw new AggregateError([error, ...rollbackFailures], "Web host replacement failed and rollback was incomplete.");
             throw error;
         }
+        this.#webConfig = config.web;
+        this.#mcpConfig = config.mcp;
         this.#mcpSharesListener = config.mcp.enabled && sameEndpoint(config.mcp, config.web);
         this.#auth = config.web.auth;
         this.#enabled = config.web.enabled;
@@ -418,6 +432,8 @@ export class ControlWebRuntime {
         config: ControlConfig,
     ): Promise<void> {
         const current = this.#host;
+        this.#webConfig = config.web;
+        this.#mcpConfig = config.mcp;
         this.#mcpSharesListener = config.mcp.enabled && sameEndpoint(config.mcp, config.web);
         this.#auth = config.web.auth;
         this.#enabled = config.web.enabled;

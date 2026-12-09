@@ -490,6 +490,7 @@ export class ControlFactory {
                         }
                     },
                     instanceRegistry: options.instances.registry,
+                    inviteLandingUrl: () => web.inviteLandingUrl(),
                     publicBaseUrl: reversePublicBaseUrl,
                 });
                 await reverseCredentials.restoreEnrollmentStates();

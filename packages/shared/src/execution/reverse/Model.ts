@@ -91,7 +91,7 @@ export interface ReverseInviteCreateResult {
     controllerUrl: string;
     invite: ReverseInviteRecord;
     inviteCode: string;
-    shareUrl: string;
+    shareUrl?: string;
 }
 
 export interface ReverseMigrationDirective {
