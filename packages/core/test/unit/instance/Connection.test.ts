@@ -2,6 +2,35 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { Instance } from "../../../src/instance/model/Instance.ts";
+import { WorkerInstanceConnection } from "../../../src/instance/runtime/supervision/Connection.ts";
+
+test("marking a never-connected Reverse instance offline does not invent a last-seen time", () => {
+    const connection = new WorkerInstanceConnection({
+        config: { managementMode: "selfManaged", name: "worker-a" },
+        endpoint: { onTransportClose() {} },
+        transportConnection: {
+            onAttach() {
+                return () => {};
+            },
+            onTelemetry() {
+                return () => {};
+            },
+        },
+    } as never);
+    connection.markReverseOffline(new Error("connection failed"));
+    assert.equal(connection.snapshotReverse()?.availability, "offline");
+    assert.equal(connection.snapshotReverse()?.lastSeenAt, undefined);
+    assert.equal(
+        connection.snapshotReverse()?.lastErrorMessage,
+        "connection failed",
+    );
+    connection.markReverseOffline();
+    assert.equal(connection.snapshotReverse()?.lastSeenAt, undefined);
+    assert.equal(
+        connection.snapshotReverse()?.lastErrorMessage,
+        "connection failed",
+    );
+});
 
 function createInstance(events: string[]): Instance {
     return new Instance({

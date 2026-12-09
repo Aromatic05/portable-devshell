@@ -288,7 +288,7 @@ fn wait_for_reverse_ready(
     // Bound only an observed Control upgrade, including a stalled helper.
     // Ordinary offline reconnects may wait indefinitely and remain interruptible.
     let mut upgrade_deadline: Option<std::time::Instant> = None;
-    let mut last_reported: Option<(String, Option<String>, Option<String>)> = None;
+    let mut last_reported = None;
     loop {
         // The lifecycle lock also covers replacement and rollback. Observe only
         // completed lifecycle operations, never their temporary stopped state.
@@ -305,6 +305,9 @@ fn wait_for_reverse_ready(
                 let fingerprint = (
                     connection.state.clone(),
                     connection.transport.clone(),
+                    connection.link_mode.clone(),
+                    connection.endpoint_scope.clone(),
+                    connection.endpoint.clone(),
                     connection.last_error.clone(),
                 );
                 if last_reported.as_ref() != Some(&fingerprint) {
@@ -318,8 +321,29 @@ fn wait_for_reverse_ready(
                         .as_deref()
                         .map(|error| format!(" ({error})"))
                         .unwrap_or_default();
+                    let link_label = connection
+                        .link_mode
+                        .as_deref()
+                        .map(|mode| {
+                            let scope = connection
+                                .endpoint_scope
+                                .as_deref()
+                                .map(|scope| format!(" ({scope})"))
+                                .unwrap_or_default();
+                            let endpoint = connection
+                                .endpoint
+                                .as_deref()
+                                .map(|endpoint| format!(" {endpoint}"))
+                                .unwrap_or_default();
+                            let rtt = connection
+                                .rtt_ms
+                                .map(|rtt| format!(" {rtt}ms"))
+                                .unwrap_or_default();
+                            format!(" · {mode}{scope}{endpoint}{rtt}")
+                        })
+                        .unwrap_or_default();
                     eprintln!(
-                        "Reverse Worker {instance}: {}{transport_label}{error_label}",
+                        "Reverse Worker {instance}: {}{transport_label}{link_label}{error_label}",
                         connection.state
                     );
                     last_reported = Some(fingerprint);

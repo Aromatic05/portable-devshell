@@ -100,6 +100,7 @@ export class WorkerInstanceConnection {
         this.#unsubscribeTelemetry = this.#transportConnection.onTelemetry((update) => {
             if (
                 this.#reverseStatus !== undefined &&
+                this.#reverseStatus.availability === "online" &&
                 this.#reverseStatus.generation === update.generation
             ) {
                 const previousRtt = this.#reverseStatus.rttMs;
@@ -662,6 +663,11 @@ export class WorkerInstanceConnection {
 
     markReverseOffline(error?: unknown): void {
         const current = this.#reverseStatus;
+        // An already-offline (or never-enrolled) instance has not just been
+        // seen. Repeated offline notifications must not invent a last-seen time.
+        const lastSeenAt = current?.availability === "online"
+            ? new Date().toISOString()
+            : current?.lastSeenAt;
         this.#reverseStatus = {
             availability: "offline",
             enrollmentState: current?.enrollmentState ?? "pending",
@@ -669,7 +675,10 @@ export class WorkerInstanceConnection {
                 ? {}
                 : { generation: current.generation }),
             ...(error === undefined
-                ? {}
+                ? {
+                    ...(current?.lastErrorCode === undefined ? {} : { lastErrorCode: current.lastErrorCode }),
+                    ...(current?.lastErrorMessage === undefined ? {} : { lastErrorMessage: current.lastErrorMessage }),
+                }
                 : {
                       lastErrorCode: getErrorCode(
                           error,
@@ -677,7 +686,7 @@ export class WorkerInstanceConnection {
                       ),
                       lastErrorMessage: readErrorMessage(error),
                   }),
-            lastSeenAt: new Date().toISOString(),
+            ...(lastSeenAt === undefined ? {} : { lastSeenAt }),
             managementMode: "selfManaged",
         };
     }
