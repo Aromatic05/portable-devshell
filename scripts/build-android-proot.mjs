@@ -193,6 +193,27 @@ if (!ashmemSource.includes("<string.h>")) {
     writeFileSync(ashmemPath, `#include <string.h>\n${ashmemSource}`, "utf8");
 }
 
+// Android's app seccomp policy can reject legacy rename(2) on x86_64.
+// Normalize it before PRoot snapshots the original syscall and translates paths.
+const syscallPath = resolve(prootBuildTree, "src", "syscall", "syscall.c");
+const syscallSource = readFileSync(syscallPath, "utf8");
+const saveOriginalRegs = "\t\t\tsave_current_regs(tracee, ORIGINAL);";
+if (syscallSource.split(saveOriginalRegs).length !== 2) {
+    throw new Error("Could not locate the PRoot syscall translation entry");
+}
+writeFileSync(
+    syscallPath,
+    `#include <fcntl.h>\n${syscallSource.replace(saveOriginalRegs, `\t\t\tif (get_sysnum(tracee, CURRENT) == PR_rename) {
+\t\t\t\tset_sysnum(tracee, PR_renameat);
+\t\t\t\tpoke_reg(tracee, SYSARG_4, peek_reg(tracee, CURRENT, SYSARG_2));
+\t\t\t\tpoke_reg(tracee, SYSARG_3, AT_FDCWD);
+\t\t\t\tpoke_reg(tracee, SYSARG_2, peek_reg(tracee, CURRENT, SYSARG_1));
+\t\t\t\tpoke_reg(tracee, SYSARG_1, AT_FDCWD);
+\t\t\t}
+${saveOriginalRegs}`)}`,
+    "utf8",
+);
+
 // 3. Cross-compile termux/proot with 16KB page alignment and static libtalloc
 const jobs = Math.max(1, cpus().length);
 run("make", [
