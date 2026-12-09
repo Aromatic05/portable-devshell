@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isReverseInviteCode } from "@portable-devshell/shared";
 
 export const webPages = [
     "overview",
@@ -71,7 +72,7 @@ export function readHashRoute(hash = window.location.hash): WebRoute {
         const invite = searchParams.get("invite") ?? undefined;
         return {
             page: "instances",
-            ...(invite !== undefined && invite.length > 0
+            ...(invite !== undefined && isReverseInviteCode(invite)
                 ? { connectInvite: invite }
                 : {}),
         };

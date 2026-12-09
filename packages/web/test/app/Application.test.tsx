@@ -1029,6 +1029,14 @@ describe("hash routing", () => {
             expect(readHashRoute(webRouteHref(route))).toEqual(route);
     });
 
+    it("does not route arbitrary shared Invite text to the command panel", () => {
+        const code = `inv_${"a".repeat(32)}`;
+        expect(readHashRoute(`#connect?invite=${encodeURIComponent(`${code}'\n`)}`))
+            .toEqual({ page: "instances" });
+        expect(readHashRoute(`#connect?invite=${code}`))
+            .toEqual({ page: "instances", connectInvite: code });
+    });
+
     it("rejects retired browser aliases while retaining canonical Audit and Instance routes", () => {
         for (const alias of [
             "#/activity",

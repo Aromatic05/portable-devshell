@@ -11,6 +11,7 @@ import {
     type ReverseMigrateCancelControlMessage,
     type ReverseMigrateControlMessage,
     type ReverseMigrationDirective,
+    reverseInviteCommands,
     runtimeErrorCodes,
 } from "@portable-devshell/shared";
 
@@ -155,14 +156,8 @@ export class ReverseCredentials {
         const created = await this.#inviteStore.createInvite(input);
         const controllerUrl = this.#publicBaseUrl.replace(/\/+$/u, "");
         const shareUrl = `${controllerUrl}/#connect?invite=${encodeURIComponent(created.inviteCode)}`;
-        const escapedCode = created.inviteCode.replaceAll("'", "'\\''");
-        const escapedUrl = controllerUrl.replaceAll("'", "'\\''");
         return {
-            commands: {
-                linux: `DEVSHELL_INVITE_CODE='${escapedCode}' devshell-worker enroll --controller '${escapedUrl}'`,
-                macos: `DEVSHELL_INVITE_CODE='${escapedCode}' devshell-worker enroll --controller '${escapedUrl}'`,
-                windows: `$env:DEVSHELL_INVITE_CODE='${created.inviteCode}'; devshell-worker enroll --controller '${controllerUrl}'`,
-            },
+            commands: reverseInviteCommands(created.inviteCode, controllerUrl),
             controllerUrl,
             invite: created.invite,
             inviteCode: created.inviteCode,

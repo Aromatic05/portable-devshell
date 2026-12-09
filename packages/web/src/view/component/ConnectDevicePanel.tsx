@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import type {
-    ReverseInviteCreateResult,
-    ReverseInviteRecord,
+import {
+    isReverseInviteCode,
+    reverseInviteCommands,
+    type ReverseInviteCreateResult,
+    type ReverseInviteRecord,
 } from "@portable-devshell/shared";
 
 import type { WebStore } from "../../state/Store.js";
@@ -38,12 +40,8 @@ export function ConnectDevicePanel({
             ? resolveControllerBaseUrlFromLocation(window.location)
             : "";
     const sharedCommands =
-        initialInviteCode !== undefined && initialInviteCode.length > 0
-            ? {
-                  linux: `DEVSHELL_INVITE_CODE='${initialInviteCode.replaceAll("'", "'\\''")}' devshell-worker enroll --controller '${sharedControllerUrl.replaceAll("'", "'\\''")}'`,
-                  macos: `DEVSHELL_INVITE_CODE='${initialInviteCode.replaceAll("'", "'\\''")}' devshell-worker enroll --controller '${sharedControllerUrl.replaceAll("'", "'\\''")}'`,
-                  windows: `$env:DEVSHELL_INVITE_CODE='${initialInviteCode}'; devshell-worker enroll --controller '${sharedControllerUrl}'`,
-              }
+        initialInviteCode !== undefined && isReverseInviteCode(initialInviteCode)
+            ? reverseInviteCommands(initialInviteCode, sharedControllerUrl)
             : undefined;
 
     const refreshInvites = useCallback(async () => {
