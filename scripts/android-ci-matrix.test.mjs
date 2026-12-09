@@ -81,6 +81,14 @@ test("development CI includes Android native cross-compile, 16KB ELF check, Grad
     );
     assert.match(
         androidJob,
+        /pnpm build:android-proot android-arm64 --verify-elf/u,
+    );
+    assert.match(
+        androidJob,
+        /pnpm build:android-proot android-x64 --verify-elf/u,
+    );
+    assert.match(
+        androidJob,
         /\.\/android\/gradlew -p android testDebugUnitTest lintDebug assembleDebug/u,
     );
 });

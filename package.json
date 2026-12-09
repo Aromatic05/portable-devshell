@@ -11,6 +11,7 @@
         "build": "pnpm -r --filter \"./packages/*\" --filter \"./extensions/*\" build",
         "build:worker": "node ./scripts/build-worker.mjs",
         "build:android-container": "node ./scripts/build-android-container.mjs",
+        "build:android-proot": "node ./scripts/build-android-proot.mjs",
         "lint": "eslint .",
         "lint:fix": "eslint . --fix",
         "check:domain-imports": "node ./scripts/check-domain-imports.mjs",

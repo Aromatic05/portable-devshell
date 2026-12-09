@@ -200,8 +200,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val webBridge = WebControlBridge(
         deviceInfoProvider = {
             val arch = _archState.value
-            val activeInstance = if (arch.hasRoot == true) arch.workerInstance else arch.nativeWorkerInstance
-            val activeRunning = if (arch.hasRoot == true) arch.workerRunning else arch.nativeWorkerRunning
+            val useArchWorker = arch.containerStatus.running || arch.workerRunning || arch.hasRoot == true
+            val activeInstance = if (useArchWorker) arch.workerInstance else arch.nativeWorkerInstance
+            val activeRunning = if (useArchWorker) arch.workerRunning else arch.nativeWorkerRunning
             val online = remoteInstances.value.any { it.name == activeInstance && it.ready }
             AndroidDeviceInfoSnapshot(
                 appVersion = BuildConfig.VERSION_NAME,
@@ -674,10 +675,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLocalArchTerminal(user: String = "root") {
+        val useProot = _archState.value.hasRoot != true
         val tab = TerminalSessionFactory.createLocalArchTab(
             containerManager = containerManager,
             sessionClient = terminalSessionClient,
             user = user,
+            title = if (useProot) "Arch PRoot ($user)" else "Arch ($user)",
+            useProot = useProot,
         )
         _tabs.value = _tabs.value + tab
         _activeTabId.value = tab.id
@@ -754,11 +758,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshArchEnvironment() {
         viewModelScope.launch {
             val root = containerManager.hasRoot()
-            val installed = if (root) containerManager.isRootfsInstalled() else false
-            val status = if (root) containerManager.queryStatus() else ContainerStatusInfo()
+            val installed = containerManager.isRootfsInstalled()
+            val status = containerManager.queryStatus()
             val archWorkerInstance = _archState.value.workerInstance
-            val archEnrolled = if (root && installed) containerManager.isArchWorkerEnrolled(archWorkerInstance) else false
-            val archWorkerStatus = if (root && status.running) {
+            val archEnrolled = if (installed) containerManager.isArchWorkerEnrolled(archWorkerInstance) else false
+            val archWorkerStatus = if (status.running) {
                 containerManager.queryArchWorkerStatus(archWorkerInstance)
             } else {
                 com.portabledevshell.android.container.WorkerStatusInfo()
@@ -1049,7 +1053,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startContainer(mirror: String?) {
-        launchExclusiveArchOp("Starting rootful Arch container...") {
+        val modeLabel = if (_archState.value.hasRoot == true) "rootful" else "PRoot"
+        launchExclusiveArchOp("Starting $modeLabel Arch container...") {
             val result = containerManager.startContainer(
                 bindStorage = true,
                 optimizeAndroid = false,
@@ -1068,7 +1073,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _archState.value = _archState.value.copy(
                     busyMessage = null,
-                    lastOutput = "Container started (PID ${status.pid}).",
+                    lastOutput = if (status.pid != null) {
+                        "Container started (PID ${status.pid})."
+                    } else {
+                        "Rootless PRoot Arch container started."
+                    },
                 )
                 refreshArchEnvironment()
             }.onFailure { err ->
@@ -1083,6 +1092,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun stopContainer() {
         launchExclusiveArchOp("Stopping container...") {
             dnsMonitor.stop()
+            if (_archState.value.workerRunning) {
+                runCatching { containerManager.stopWorker(_archState.value.workerInstance) }
+            }
             val result = containerManager.stopContainer()
             _archState.value = _archState.value.copy(
                 busyMessage = null,

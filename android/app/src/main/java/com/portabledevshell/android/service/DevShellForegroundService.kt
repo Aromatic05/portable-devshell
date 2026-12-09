@@ -73,13 +73,11 @@ class DevShellForegroundService : Service() {
                 if (!nativeInstance.isNullOrBlank()) {
                     runCatching { containerManager.stopNativeAndroidWorker(nativeInstance) }
                 }
-                if (containerManager.hasRoot()) {
-                    val archInstance = prefs.getString("worker_instance", null)
-                    if (!archInstance.isNullOrBlank()) {
-                        runCatching { containerManager.stopWorker(archInstance) }
-                    }
-                    containerManager.stopContainer()
+                val archInstance = prefs.getString("worker_instance", null)
+                if (!archInstance.isNullOrBlank() && containerManager.queryStatus().running) {
+                    runCatching { containerManager.stopWorker(archInstance) }
                 }
+                runCatching { containerManager.stopContainer() }
                 (application as? DevShellApp)?.notifyRuntimeStopped()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -92,7 +90,7 @@ class DevShellForegroundService : Service() {
             // then inspect real container runtime state to resume DNS monitoring.
             startForegroundCompat("Restoring Portable DevShell runtime...")
             scope.launch {
-                val running = containerManager.hasRoot() && containerManager.queryStatus().running
+                val running = containerManager.queryStatus().running
                 if (running) {
                     dnsMonitor.start()
                     startForegroundCompat("Arch container & DNS monitor active")

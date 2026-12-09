@@ -249,6 +249,16 @@ fn unpack_tar<R: Read>(reader: R, staging: &Path) -> Result<(), String> {
                 let _ = sanitize_tar_rel_path(&link_target)?;
             }
 
+            // Rootless extraction (PRoot) cannot create char/block device nodes without CAP_MKNOD;
+            // PRoot bind-mounts host /dev at runtime, so skip special device entries when non-root.
+            if !is_root
+                && (entry_type.is_block_special()
+                    || entry_type.is_character_special()
+                    || entry_type.is_fifo())
+            {
+                continue;
+            }
+
             if entry_type.is_dir() {
                 let mode = entry.header().mode().unwrap_or(0o755);
                 let unpacked = entry

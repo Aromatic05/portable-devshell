@@ -130,6 +130,8 @@ fun ArchScreen(viewModel: AppViewModel) {
 
     val isRunning = state.containerStatus.running
     val rootReady = state.hasRoot == true
+    val runtimeReady = state.hasRoot != null
+    val isProotMode = state.hasRoot == false
     val controlOnline = connectionStatus.isOnline
     val archWorkerOnline = remoteInstances.any { it.name == state.workerInstance && it.ready }
     val nativeWorkerOnline = remoteInstances.any { it.name == state.nativeWorkerInstance && it.ready }
@@ -142,11 +144,11 @@ fun ArchScreen(viewModel: AppViewModel) {
     }
     val beaconLabel = when {
         isRunning && archWorkerOnline -> "Container & Worker Online"
-        isRunning -> "Container Running"
+        isRunning -> if (isProotMode) "PRoot Arch Running" else "Container Running"
         rootReady -> "Root Ready"
         state.hasRoot == null -> "Checking Runtime"
         nativeWorkerOnline -> "Android Worker Online"
-        else -> "No-Root Mode"
+        else -> "PRoot Ready (No Root)"
     }
 
     Column(
@@ -191,156 +193,25 @@ fun ArchScreen(viewModel: AppViewModel) {
             }
         }
 
-        if (state.hasRoot == false) {
-            // Non-root device: first-class Native Android Worker (auto reverse connect + offline Android Shell)
-            HeroStatusCard(
-                beaconLabel = beaconLabel,
-                beaconColor = beaconColor,
-                pillLabel = when {
-                    nativeWorkerOnline -> "Online"
-                    state.nativeWorkerRunning -> "Running"
-                    else -> "Idle"
-                },
-                pillColor = if (nativeWorkerOnline || state.nativeWorkerRunning) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                wordmark = "Android Worker",
-                subtitle = if (controlOnline) {
-                    "One tap provisions `${state.nativeWorkerInstance}` on Control and connects the bundled Bionic worker — zero root needed."
-                } else {
-                    "Works offline via Android Shell, or pair Control to auto-register this device as a reverse Worker."
-                },
-                busy = state.busyMessage != null,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    MetricTile(
-                        label = "Device ABI",
-                        value = ArchRootfsSources.deviceArch(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    MetricTile(
-                        label = "Worker PID",
-                        value = state.nativeWorkerPid?.toString() ?: "—",
-                        valueColor = if (state.nativeWorkerRunning) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-
-                if (state.busyMessage != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        )
-                        Text(
-                            text = state.busyMessage!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                }
-
-                if (controlOnline && !nativeWorkerOnline) {
-                    Button(
-                        onClick = { viewModel.deployAndConnectNativeAndroidWorker() },
-                        enabled = state.busyMessage == null,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Connect Android Worker to Control", maxLines = 1)
-                    }
-                } else if (nativeWorkerOnline) {
-                    Button(
-                        onClick = { viewModel.openRemoteTerminal(state.nativeWorkerInstance) },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Open ${state.nativeWorkerInstance} Terminal", maxLines = 1)
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    FilledTonalButton(
-                        onClick = { viewModel.openLocalAndroidShell() },
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Shell", maxLines = 1, softWrap = false)
-                    }
-                    if (state.nativeWorkerRunning) {
-                        OutlinedButton(
-                            onClick = { viewModel.stopNativeAndroidWorker() },
-                            enabled = state.busyMessage == null,
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            Icon(Icons.Default.Stop, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Stop", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
-                        }
-                    } else if (state.nativeWorkerEnrolled) {
-                        OutlinedButton(
-                            onClick = { viewModel.startNativeAndroidWorker() },
-                            enabled = state.busyMessage == null,
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Start", maxLines = 1, softWrap = false)
-                        }
-                    }
-                    if (state.nativeWorkerEnrolled || state.nativeWorkerRunning) {
-                        OutlinedButton(
-                            onClick = { viewModel.readNativeAndroidWorkerLogs() },
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        ) {
-                            Text("Logs", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-            }
-
-            SectionCard(
-                title = "Arch Container",
-                icon = Icons.Default.PhoneAndroid,
-                trailing = {
-                    StatusPill(label = "No Root", color = StatusRose)
-                },
-            ) {
-                Text(
-                    text = "Grant root via Magisk / KernelSU / APatch to unlock the isolated rootful Arch Linux container with pacman. Without root, Native Android Worker above works out of the box.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        } else {
-            // Rooted (or checking root): full Arch Linux Container + 1-tap auto reverse Worker
-            HeroStatusCard(
-                beaconLabel = beaconLabel,
-                beaconColor = beaconColor,
-                pillLabel = if (isRunning) "Running" else "Stopped",
-                pillColor = if (isRunning) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                wordmark = "Arch Linux",
-                subtitle = if (controlOnline) {
+        // Full Arch Linux Container (Rootful mount namespace OR Rootless PRoot) + 1-tap auto reverse Worker
+        HeroStatusCard(
+            beaconLabel = beaconLabel,
+            beaconColor = beaconColor,
+            pillLabel = if (isRunning) "Running" else "Stopped",
+            pillColor = if (isRunning) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+            wordmark = if (isProotMode) "Arch Linux (PRoot)" else "Arch Linux",
+            subtitle = when {
+                isProotMode && controlOnline ->
+                    "Rootless PRoot container (zero root) · pacman · auto reverse-connect"
+                isProotMode ->
+                    "Rootless PRoot container (zero root) · offline mode · live DNS sync"
+                controlOnline ->
                     "Rootful mount namespace (not a security sandbox) · aid_inet (3003) · auto reverse-connect"
-                } else {
+                else ->
                     "Rootful mount namespace (not a security sandbox) · offline mode · live DNS sync"
-                },
-                busy = state.busyMessage != null,
-            ) {
+            },
+            busy = state.busyMessage != null,
+        ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -394,7 +265,7 @@ fun ArchScreen(viewModel: AppViewModel) {
                 }
 
                 // Primary 1-tap seamless deploy & auto reverse connect when Control is online!
-                if (rootReady && controlOnline && (!isRunning || !archWorkerOnline)) {
+                if (runtimeReady && controlOnline && (!isRunning || !archWorkerOnline)) {
                     Button(
                         onClick = {
                             viewModel.deployAndConnectArchWorker(
@@ -451,7 +322,7 @@ fun ArchScreen(viewModel: AppViewModel) {
                     } else {
                         FilledTonalButton(
                             onClick = { viewModel.startContainer(activePreset.mirror) },
-                            enabled = rootReady && state.rootfsInstalled && state.busyMessage == null,
+                            enabled = runtimeReady && state.rootfsInstalled && state.busyMessage == null,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f),
                         ) {
@@ -527,7 +398,7 @@ fun ArchScreen(viewModel: AppViewModel) {
                                     run()
                                 }
                             },
-                            enabled = rootReady && state.busyMessage == null,
+                            enabled = runtimeReady && state.busyMessage == null,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f),
                         ) {
@@ -537,7 +408,7 @@ fun ArchScreen(viewModel: AppViewModel) {
                         }
                         OutlinedButton(
                             onClick = { pickTarball.launch(arrayOf("*/*")) },
-                            enabled = rootReady && state.busyMessage == null,
+                            enabled = runtimeReady && state.busyMessage == null,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.weight(1f),
                         ) {
@@ -642,6 +513,98 @@ fun ArchScreen(viewModel: AppViewModel) {
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.weight(1f),
                         ) { Text("Logs") }
+                    }
+                }
+            }
+
+        if (isProotMode) {
+            // Lightweight non-root Android Shell & Bionic Worker remains available alongside PRoot Arch.
+            SectionCard(
+                title = "Lightweight Android Worker",
+                icon = Icons.Default.PhoneAndroid,
+                trailing = {
+                    StatusPill(
+                        label = when {
+                            nativeWorkerOnline -> "Online"
+                            state.nativeWorkerRunning -> "Running"
+                            else -> "Idle"
+                        },
+                        color = if (nativeWorkerOnline || state.nativeWorkerRunning) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+            ) {
+                Text(
+                    text = "Zero-overhead /system/bin/sh + bundled Bionic worker (${state.nativeWorkerInstance}) when you don't need full Arch.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (controlOnline && !nativeWorkerOnline) {
+                    Button(
+                        onClick = { viewModel.deployAndConnectNativeAndroidWorker() },
+                        enabled = state.busyMessage == null,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Connect Android Worker to Control", maxLines = 1)
+                    }
+                } else if (nativeWorkerOnline) {
+                    Button(
+                        onClick = { viewModel.openRemoteTerminal(state.nativeWorkerInstance) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open ${state.nativeWorkerInstance} Terminal", maxLines = 1)
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    FilledTonalButton(
+                        onClick = { viewModel.openLocalAndroidShell() },
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Shell", maxLines = 1, softWrap = false)
+                    }
+                    if (state.nativeWorkerRunning) {
+                        OutlinedButton(
+                            onClick = { viewModel.stopNativeAndroidWorker() },
+                            enabled = state.busyMessage == null,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Stop", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                        }
+                    } else if (state.nativeWorkerEnrolled) {
+                        OutlinedButton(
+                            onClick = { viewModel.startNativeAndroidWorker() },
+                            enabled = state.busyMessage == null,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Start", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    if (state.nativeWorkerEnrolled || state.nativeWorkerRunning) {
+                        OutlinedButton(
+                            onClick = { viewModel.readNativeAndroidWorkerLogs() },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Text("Logs", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -794,7 +757,15 @@ fun ArchScreen(viewModel: AppViewModel) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
             title = { Text("Reset Arch Rootfs?") },
-            text = { Text("This stops the container and deletes /data/local/devshell/arch-rootfs so you can install cleanly.") },
+            text = {
+                Text(
+                    if (isProotMode) {
+                        "This stops the PRoot container and deletes the app's local Arch rootfs so you can install cleanly."
+                    } else {
+                        "This stops the container and deletes /data/local/devshell/arch-rootfs so you can install cleanly."
+                    },
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -922,7 +893,7 @@ fun ArchScreen(viewModel: AppViewModel) {
                             run()
                         }
                     },
-                    enabled = rootReady && state.busyMessage == null && customUrl.isNotBlank() && (!isPlainHttp || allowInsecureCustomHttp),
+                    enabled = runtimeReady && state.busyMessage == null && customUrl.isNotBlank() && (!isPlainHttp || allowInsecureCustomHttp),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
