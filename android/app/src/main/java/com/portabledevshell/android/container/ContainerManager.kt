@@ -826,15 +826,6 @@ class ContainerManager(private val context: Context) {
         return parseWorkerStatus(output)
     }
 
-    fun isNativeAndroidWorkerEnrolled(instance: String): Boolean {
-        val safe = instance.trim()
-        val root = nativeWorkerHomeDir()
-        if (!root.exists()) return false
-        return root.walkTopDown().maxDepth(5).any { file ->
-            file.isFile && file.absolutePath.contains("/$safe/") && file.name.contains("reverse", ignoreCase = true)
-        }
-    }
-
     private fun parseWorkerStatus(raw: String): WorkerStatusInfo {
         val jsonStart = raw.indexOf('{')
         if (jsonStart < 0) return WorkerStatusInfo()

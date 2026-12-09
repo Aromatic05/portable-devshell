@@ -781,7 +781,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val nativeInstance = _archState.value.nativeWorkerInstance
-            val nativeEnrolled = containerManager.isNativeAndroidWorkerEnrolled(nativeInstance)
             val nativeStatus = containerManager.queryNativeAndroidWorkerStatus(nativeInstance)
 
             _archState.value = _archState.value.copy(
@@ -791,7 +790,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 workerEnrolled = archWorkerStatus.enrolled,
                 workerRunning = archWorkerStatus.running,
                 workerPid = archWorkerStatus.pid,
-                nativeWorkerEnrolled = nativeEnrolled || nativeStatus.running,
+                nativeWorkerEnrolled = nativeStatus.enrolled,
                 nativeWorkerRunning = nativeStatus.running,
                 nativeWorkerPid = nativeStatus.pid,
             )
