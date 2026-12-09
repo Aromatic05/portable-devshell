@@ -47,6 +47,7 @@ interface ArtifactShareServiceOptions {
 export class ArtifactShareService {
     readonly #activeDownloads = new Map<string, number>();
     readonly #activeQuotaDownloads = new Map<string, number>();
+    readonly #shareQueues = new Map<string, Promise<unknown>>();
     readonly #recordEvent: ArtifactEventRecorder;
     readonly #recordStore: ArtifactRecordStore;
     readonly #resolveEndpoint: ArtifactShareServiceOptions["resolveEndpoint"];
@@ -227,6 +228,14 @@ export class ArtifactShareService {
     }
 
     async revokeShare(shareId: string): Promise<ArtifactShareRevokeResult> {
+        return await this.#exclusiveShare(shareId, () =>
+            this.#revokeShareLocked(shareId),
+        );
+    }
+
+    async #revokeShareLocked(
+        shareId: string,
+    ): Promise<ArtifactShareRevokeResult> {
         this.#assertInitialized();
         const share = this.#shares.get(shareId);
         if (share === undefined) {
@@ -263,6 +272,14 @@ export class ArtifactShareService {
     }
 
     async resolveShare(token: string): Promise<ArtifactShareAccess> {
+        const shareId = this.#shareIdsByToken.get(token);
+        if (shareId === undefined) return await this.#resolveShareLocked(token);
+        return await this.#exclusiveShare(shareId, () =>
+            this.#resolveShareLocked(token),
+        );
+    }
+
+    async #resolveShareLocked(token: string): Promise<ArtifactShareAccess> {
         this.#assertInitialized();
         const shareId = this.#shareIdsByToken.get(token);
         const share =
@@ -310,24 +327,28 @@ export class ArtifactShareService {
         token: string,
         options?: { consumesQuota?: boolean },
     ): Promise<ArtifactShareAccess> {
-        const consumesQuota = options?.consumesQuota ?? true;
-        const access = await this.resolveShare(token);
-        const shareId = access.share.shareId;
-        const share = this.#shares.get(shareId)!;
-        const active = this.#activeDownloads.get(shareId) ?? 0;
-        const activeQuota = this.#activeQuotaDownloads.get(shareId) ?? 0;
-        if (
-            share.result.maxDownloads !== undefined &&
-            (share.result.downloadCount ?? 0) + (consumesQuota ? activeQuota : 0) >=
-                share.result.maxDownloads
-        ) {
-            throw exhaustedShare(shareId);
-        }
-        this.#activeDownloads.set(shareId, active + 1);
-        if (consumesQuota) {
-            this.#activeQuotaDownloads.set(shareId, activeQuota + 1);
-        }
-        return access;
+        const shareId = this.#shareIdsByToken.get(token);
+        if (shareId === undefined) return await this.#resolveShareLocked(token);
+        return await this.#exclusiveShare(shareId, async () => {
+            const consumesQuota = options?.consumesQuota ?? true;
+            const access = await this.#resolveShareLocked(token);
+            const share = this.#shares.get(shareId)!;
+            const active = this.#activeDownloads.get(shareId) ?? 0;
+            const activeQuota = this.#activeQuotaDownloads.get(shareId) ?? 0;
+            if (
+                share.result.maxDownloads !== undefined &&
+                (share.result.downloadCount ?? 0) +
+                    (consumesQuota ? activeQuota : 0) >=
+                    share.result.maxDownloads
+            ) {
+                throw exhaustedShare(shareId);
+            }
+            this.#activeDownloads.set(shareId, active + 1);
+            if (consumesQuota) {
+                this.#activeQuotaDownloads.set(shareId, activeQuota + 1);
+            }
+            return access;
+        });
     }
 
     async readSharePayload(
@@ -354,25 +375,52 @@ export class ArtifactShareService {
         details?: JsonValue,
         options?: { consumesQuota?: boolean },
     ): Promise<void> {
-        const consumesQuota = options?.consumesQuota ?? true;
         const shareId = this.#shareIdsByToken.get(token);
-        const share =
-            shareId === undefined ? undefined : this.#shares.get(shareId);
-        if (share === undefined) return;
-        if (!completed) {
-            this.#releaseDownload(share.result.shareId, consumesQuota);
-            if (
-                share.result.state === "active" &&
-                share.result.maxDownloads !== undefined &&
-                (share.result.downloadCount ?? 0) >= share.result.maxDownloads &&
-                (this.#activeDownloads.get(share.result.shareId) ?? 0) === 0
-            ) {
-                await this.#exhaustShare(share);
+        if (shareId === undefined) return;
+        await this.#exclusiveShare(shareId, async () => {
+            const consumesQuota = options?.consumesQuota ?? true;
+            const share = this.#shares.get(shareId);
+            if (share === undefined) return;
+            if (!completed) {
+                this.#releaseDownload(share.result.shareId, consumesQuota);
+                if (
+                    share.result.state === "active" &&
+                    share.result.maxDownloads !== undefined &&
+                    (share.result.downloadCount ?? 0) >=
+                        share.result.maxDownloads &&
+                    (this.#activeDownloads.get(share.result.shareId) ?? 0) === 0
+                ) {
+                    await this.#exhaustShare(share);
+                }
+                if (share.result.state !== "active")
+                    await this.#compactTerminalHistory();
+                return;
             }
-            return;
-        }
 
-        await this.#commitDownload(share, details, consumesQuota);
+            try {
+                await this.#commitDownload(share, details, consumesQuota);
+            } finally {
+                if (share.result.state !== "active")
+                    await this.#compactTerminalHistory();
+            }
+        });
+    }
+
+    // Persisting one completion must not race another completion, expiry or
+    // revocation of the same share. Keep independent shares concurrent.
+    async #exclusiveShare<T>(
+        shareId: string,
+        operation: () => Promise<T>,
+    ): Promise<T> {
+        const previous = this.#shareQueues.get(shareId) ?? Promise.resolve();
+        const current = previous.catch(() => undefined).then(operation);
+        this.#shareQueues.set(shareId, current);
+        try {
+            return await current;
+        } finally {
+            if (this.#shareQueues.get(shareId) === current)
+                this.#shareQueues.delete(shareId);
+        }
     }
 
     async #commitDownload(
@@ -383,36 +431,28 @@ export class ArtifactShareService {
         const shareId = share.result.shareId;
         const active = this.#activeDownloads.get(shareId) ?? 1;
         const remainingActive = Math.max(0, active - 1);
-        const previousDownloadCount = share.result.downloadCount ?? 0;
-        const previousState = share.result.state;
-        const previousTerminalAtMs = share.terminalAtMs;
+        const next = structuredClone(share);
         if (consumesQuota) {
-            share.result.downloadCount = previousDownloadCount + 1;
+            next.result.downloadCount = (share.result.downloadCount ?? 0) + 1;
         }
         const exhausted =
-            share.result.state === "active" &&
-            share.result.maxDownloads !== undefined &&
-            (share.result.downloadCount ?? 0) >= share.result.maxDownloads &&
+            next.result.state === "active" &&
+            next.result.maxDownloads !== undefined &&
+            (next.result.downloadCount ?? 0) >= next.result.maxDownloads &&
             remainingActive === 0;
         if (exhausted) {
-            share.result.state = "exhausted";
-            share.terminalAtMs = this.#nextTerminalAtMs();
+            next.result.state = "exhausted";
+            next.terminalAtMs = this.#nextTerminalAtMs();
         }
-        this.#releaseDownload(shareId, consumesQuota);
-        if (consumesQuota || exhausted) {
-            try {
-                await this.#recordStore.persistShare(share);
-            } catch (error) {
-                if (consumesQuota) {
-                    share.result.downloadCount = Math.max(
-                        0,
-                        (share.result.downloadCount ?? 1) - 1,
-                    );
-                }
-                share.result.state = previousState;
-                share.terminalAtMs = previousTerminalAtMs;
-                throw error;
-            }
+        try {
+            if (consumesQuota || exhausted)
+                await this.#recordStore.persistShare(next);
+            share.result = next.result;
+            share.terminalAtMs = next.terminalAtMs;
+        } finally {
+            // Exactly one release, including persistence failure. The failed
+            // write never publishes a provisional count to other operations.
+            this.#releaseDownload(shareId, consumesQuota);
         }
 
         const downloadData = {
@@ -496,7 +536,11 @@ export class ArtifactShareService {
 
     async #compactTerminalHistory(): Promise<void> {
         const terminal = [...this.#shares.values()]
-            .filter((share) => share.result.state !== "active")
+            .filter(
+                (share) =>
+                    share.result.state !== "active" &&
+                    (this.#activeDownloads.get(share.result.shareId) ?? 0) === 0,
+            )
             .sort((left, right) => {
                 const byTime =
                     (left.terminalAtMs ?? left.result.expiresAtMs) -

@@ -11,6 +11,7 @@ import type {
     WorkerArtifactApi,
 } from "@portable-devshell/shared";
 import { ArtifactService } from "../../../../src/artifact/Service.ts";
+import { ArtifactRecordStore } from "../../../../src/artifact/RecordStore.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 
 const png = Buffer.from(
@@ -1247,6 +1248,46 @@ test("artifact share rolls back download quota state when persistence fails", as
     await service.finishShareDownload(token, false);
 });
 
+test("artifact share persists only successful concurrent completion when another quota write fails", async (t) => {
+    const storageDir = await createTestTempDirectory("artifact-share-concurrent-persist");
+    t.after(() => rm(storageDir, { force: true, recursive: true }));
+    const source = new MemoryArtifactEndpoint(Buffer.from("share"));
+    const options = { resolveEndpoint: resolver({"source-a": source}), shareUrl: (token: string) => `https://example.test/artifacts/share/${token}`, storageDir };
+    const service = new ArtifactService(options);
+    await service.initialize();
+    t.after(() => service.stop());
+    const share = await service.createShare({maxDownloads:2,path:"./share.bin",workspace:"/workspace"},"source-a");
+    const token = new URL(share.url).pathname.split("/").at(-1)!;
+    await service.beginShareDownload(token);
+    await service.beginShareDownload(token);
+    const entered = new Deferred(), release = new Deferred();
+    const persist = ArtifactRecordStore.prototype.persistShare;
+    let fail = true;
+    const injected = t.mock.method(ArtifactRecordStore.prototype, "persistShare", async function(this: ArtifactRecordStore, record: Parameters<ArtifactRecordStore["persistShare"]>[0]) {
+        if (fail) { fail = false; entered.resolve(); await release.promise; throw new Error("quota persistence unavailable"); }
+        await persist.call(this, record);
+    });
+    const first = service.finishShareDownload(token, true);
+    const firstRejected = assert.rejects(first, /quota persistence unavailable/u);
+    await entered.promise;
+    const second = service.finishShareDownload(token, true);
+    release.resolve();
+    await firstRejected;
+    await second;
+    injected.mock.restore();
+    assert.equal(service.listShares()[0]?.downloadCount, 1);
+    assert.equal(service.listShares()[0]?.state, "active");
+    await service.stop();
+    const reloaded = new ArtifactService(options);
+    await reloaded.initialize();
+    t.after(() => reloaded.stop());
+    assert.equal(reloaded.listShares()[0]?.downloadCount, 1);
+    await reloaded.beginShareDownload(token);
+    await reloaded.finishShareDownload(token, true);
+    assert.equal(reloaded.listShares()[0]?.downloadCount, 2);
+    assert.equal(reloaded.listShares()[0]?.state, "exhausted");
+});
+
 test("artifact share history bounds terminal records while preserving active shares", async (t) => {
     const storageDir = await createTestTempDirectory("artifact-share-history");
     t.after(() => rm(storageDir, { force: true, recursive: true }));
@@ -1292,6 +1333,30 @@ test("artifact share history bounds terminal records while preserving active sha
             .sort(),
         terminalIds.slice(-2).sort(),
     );
+});
+
+test("terminal share history preserves in-flight downloads until their reservation is released", async (t) => {
+    const storageDir = await createTestTempDirectory("artifact-share-active-history");
+    t.after(() => rm(storageDir, { force: true, recursive: true }));
+    const source = new MemoryArtifactEndpoint(Buffer.from("share"));
+    const service = new ArtifactService({
+        resolveEndpoint: resolver({ "source-a": source }),
+        shareUrl: (token) => `https://example.test/artifacts/share/${token}`,
+        storageDir,
+        terminalHistoryLimit: 0,
+    });
+    await service.initialize();
+    t.after(() => service.stop());
+    const share = await service.createShare(
+        { path: "./active.bin", workspace: "/workspace", maxDownloads: 1 },
+        "source-a",
+    );
+    const token = new URL(share.url).pathname.split("/").at(-1)!;
+    await service.beginShareDownload(token);
+    await service.revokeShare(share.shareId);
+    assert.equal(service.listShares()[0]?.state, "revoked");
+    await service.finishShareDownload(token, false);
+    assert.deepEqual(service.listShares(), []);
 });
 
 test("artifact transfer history bounds terminal records while preserving an in-flight transfer", async (t) => {
