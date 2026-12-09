@@ -29,6 +29,7 @@ pub struct EnrollOptions {
     pub proxy_url: Option<String>,
     pub replace_running: bool,
     pub no_service: bool,
+    pub enroll_only: bool,
 }
 
 #[derive(Serialize)]
@@ -127,6 +128,10 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
             return Err("pass either --device-code or --invite, not both".to_string());
         }
         _ => {}
+    }
+
+    if options.enroll_only && invite_code.is_some() {
+        return Err("--enroll-only requires a Device Code; Invite enrollment must start the Worker".to_string());
     }
 
     eprintln!("[1/5] Checking local prerequisites and installing worker binary...");
@@ -377,8 +382,10 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
         write_config(&paths, &config)?;
         credentials_saved = true;
         drop(_lock);
-        eprintln!("[4/5] Starting worker daemon...");
-        start_installed_worker(&installed_binary, &instance)?;
+        if !options.enroll_only {
+            eprintln!("[4/5] Starting worker daemon...");
+            start_installed_worker(&installed_binary, &instance)?;
+        }
         Ok(())
     })();
     if let Err(error) = switched {
@@ -410,7 +417,7 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
             ),
         });
     }
-    finish_enrollment(&options, &installed_binary, instance, paths, true)
+    finish_enrollment(&options, &installed_binary, instance, paths, !options.enroll_only)
 }
 
 fn invite_error_code(body: &str) -> Option<String> {
@@ -616,7 +623,7 @@ fn finish_enrollment(
     paths: InstancePaths,
     started: bool,
 ) -> Result<String, String> {
-    let service_status = if options.no_service {
+    let service_status = if options.no_service || options.enroll_only {
         None
     } else {
         let status = if options.invite_code.is_some() {
@@ -639,9 +646,14 @@ fn finish_enrollment(
         }
         Some(status)
     };
-    eprintln!("[5/5] Checking Reverse connection (the worker will keep retrying)...");
+    if !options.enroll_only {
+        eprintln!("[5/5] Checking Reverse connection (the worker will keep retrying)...");
+    }
     let deadline = Instant::now() + Duration::from_secs(5);
     let connection = loop {
+        if options.enroll_only {
+            break None;
+        }
         let current = state::read(&paths).filter(|connection| {
             connection.pid == process::read_pid(&paths).unwrap_or(0)
                 && connection.generation == state::generation(&paths)
@@ -686,6 +698,8 @@ fn finish_enrollment(
         Some(format!(
             "Background reconnect is active; do not enroll again. Inspect: devshell-worker status --instance {instance}"
         ))
+    } else if options.enroll_only {
+        Some("Start the enrolled Worker from its runtime manager.".to_string())
     } else {
         Some(format!(
             "Worker is enrolled but the daemon is not running. Resume with: devshell-worker start --instance {instance}"
@@ -701,6 +715,8 @@ fn finish_enrollment(
         eprintln!(
             "Worker installed and running, but Reverse is {connection_state}. Background reconnect is active; do not enroll again. Inspect: devshell-worker logs --instance {instance}"
         );
+    } else if options.enroll_only {
+        eprintln!("Worker enrolled; runtime manager will start it.");
     } else {
         eprintln!(
             "Worker enrolled, but daemon stopped. Resume with: devshell-worker start --instance {instance}"
@@ -709,7 +725,7 @@ fn finish_enrollment(
     serde_json::to_string_pretty(&EnrollResult {
         instance: instance.as_str().to_string(),
         installed_binary: protocol_path(&installed_binary),
-        ok: connected,
+        ok: connected || options.enroll_only,
         installed: true,
         enrolled: true,
         daemon_running,

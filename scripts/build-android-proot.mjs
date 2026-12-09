@@ -193,6 +193,23 @@ if (!ashmemSource.includes("<string.h>")) {
     writeFileSync(ashmemPath, `#include <string.h>\n${ashmemSource}`, "utf8");
 }
 
+// Android owns the tracer; killing it must also terminate every guest process.
+const traceeEventPath = resolve(prootBuildTree, "src", "tracee", "event.c");
+const traceeEvent = readFileSync(traceeEventPath, "utf8");
+const traceExitOption = "PTRACE_O_TRACEEXIT);";
+const fatalSignal = "\t\tcase SIGQUIT:";
+if (traceeEvent.split(traceExitOption).length !== 2 || traceeEvent.split(fatalSignal).length !== 2) {
+    throw new Error("Could not locate PRoot's default ptrace options");
+}
+writeFileSync(
+    traceeEventPath,
+    traceeEvent
+        .replace(traceExitOption, "PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL);")
+        // Android Process.destroy() sends SIGTERM, which upstream PRoot ignores.
+        .replace(fatalSignal, `\t\tcase SIGTERM:\n${fatalSignal}`),
+    "utf8",
+);
+
 // Android's app seccomp policy can reject legacy rename(2) on x86_64.
 // Normalize it before PRoot snapshots the original syscall and translates paths.
 const syscallPath = resolve(prootBuildTree, "src", "syscall", "syscall.c");

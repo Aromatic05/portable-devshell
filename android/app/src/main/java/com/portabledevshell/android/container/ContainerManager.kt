@@ -2,9 +2,16 @@ package com.portabledevshell.android.container
 
 import android.content.Context
 import android.net.Uri
+import com.termux.terminal.TerminalSession
 import com.topjohnwu.superuser.Shell
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -32,13 +39,19 @@ data class WorkerStatusInfo(
     val running: Boolean = false,
     val pid: Long? = null,
     val state: String = "stopped",
+    val enrolled: Boolean = false,
 )
+
+@Serializable
+private data class EnrollmentInfo(val instance: String)
 
 class ContainerManager(private val context: Context) {
     companion object {
         const val DEFAULT_ROOTFS_DIR = "/data/local/devshell/arch-rootfs"
         const val DEFAULT_STATE_DIR = "/data/local/devshell/state"
         const val DEFAULT_HOSTNAME = "devshell-arch"
+        private const val ARCH_WORKER = "/usr/local/bin/devshell-worker"
+        private const val PROOT_COMMAND_TIMEOUT_MS = 30_000L
 
         fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
 
@@ -50,6 +63,7 @@ class ContainerManager(private val context: Context) {
             user: String = "root",
             bindStorage: Boolean = true,
             sdcardAvailable: Boolean = true,
+            killOnExit: Boolean = false,
         ): List<String> {
             val safeUser = user.trim().ifEmpty { "root" }
             val homeDir = if (safeUser == "root") "/root" else "/home/$safeUser"
@@ -68,6 +82,7 @@ class ContainerManager(private val context: Context) {
                 "-b",
                 "$tmpDirPath:/dev/shm",
             )
+            if (killOnExit) args += "--kill-on-exit"
             if (bindStorage && sdcardAvailable) {
                 args += listOf("-b", "/sdcard:/storage/emulated/0")
             }
@@ -121,8 +136,18 @@ class ContainerManager(private val context: Context) {
     val prootTmpDir: File
         get() = File(context.filesDir, "proot-tmp").apply { mkdirs() }
 
-    private val prootRunningMarker: File
-        get() = File(File(context.filesDir, "proot-state").apply { mkdirs() }, "running")
+    private val prootLifecycle = Mutex()
+    @Volatile private var prootBindStorage: Boolean? = null
+    private val prootCommands = mutableSetOf<ProotChild>()
+    private val prootWorkers = mutableMapOf<String, ProotChild>()
+    private val prootTerminals = mutableSetOf<TerminalSession>()
+
+    private class ProotChild(val process: Process, val output: File) {
+        fun stop() {
+            if (process.isAlive) process.destroy()
+            check(process.waitFor(5, TimeUnit.SECONDS)) { "PRoot process did not exit." }
+        }
+    }
 
     suspend fun hasRoot(): Boolean = withContext(Dispatchers.IO) {
         Shell.getShell().isRoot
@@ -155,7 +180,7 @@ class ContainerManager(private val context: Context) {
                 ContainerStatusInfo()
             }
         } else {
-            val running = prootRunningMarker.isFile && isRootfsInstalled()
+            val running = prootBindStorage != null
             ContainerStatusInfo(
                 running = running,
                 pid = null,
@@ -339,7 +364,10 @@ class ContainerManager(private val context: Context) {
                 val result = Shell.cmd((listOf(containerBinary.absolutePath) + args).joinToString(" ", transform = ::shellQuote)).exec()
                 result.isSuccess to (result.err + result.out).joinToString("\n")
             } else {
-                runLocalBinary(containerBinary, args)
+                prootLifecycle.withLock {
+                    check(prootBindStorage == null) { "Stop the Arch container before replacing its rootfs." }
+                    runLocalBinary(containerBinary, args)
+                }
             }
             if (!ok) error("Arch rootfs installation failed: $output")
             onProgress("Arch rootfs ready.")
@@ -374,47 +402,42 @@ class ContainerManager(private val context: Context) {
                 val stdout = res.out.joinToString("\n").trim()
                 json.decodeFromString<ContainerStatusInfo>(stdout)
             } else {
-                if (!prootBinary.isFile) {
-                    error("Bundled PRoot binary not found (${prootBinary.absolutePath}).")
-                }
-                if (!isRootfsInstalled()) {
-                    error("Arch rootfs is not installed yet.")
-                }
-                // Always refresh /usr/local/bin/devshell-worker from the signed APK.
-                if (linuxWorkerBinary.isFile) {
-                    val workerDest = File(prootRootfsDir, "usr/local/bin/devshell-worker")
-                    workerDest.parentFile?.mkdirs()
-                    val staging = File(workerDest.parentFile, ".devshell-worker.tmp")
-                    linuxWorkerBinary.copyTo(staging, overwrite = true)
-                    staging.setExecutable(true, false)
-                    if (!staging.renameTo(workerDest)) {
-                        linuxWorkerBinary.copyTo(workerDest, overwrite = true)
-                        workerDest.setExecutable(true, false)
-                        staging.delete()
+                prootLifecycle.withLock {
+                    if (prootBindStorage == null) {
+                        val workerDest = File(prootRootfsDir, ARCH_WORKER.removePrefix("/"))
+                        check(File(prootRootfsDir, "usr/bin/bash").isFile) { "Arch rootfs is not installed yet." }
+                        check(linuxWorkerBinary.isFile) { "Bundled Arch Worker binary not found." }
+                        workerDest.parentFile?.mkdirs()
+                        val staging = File(workerDest.parentFile, ".devshell-worker.tmp")
+                        try {
+                            linuxWorkerBinary.copyTo(staging, overwrite = true)
+                            check(staging.setExecutable(true, false) && staging.renameTo(workerDest)) {
+                                "Failed to install the bundled Arch Worker."
+                            }
+                        } finally {
+                            staging.delete()
+                        }
+                        if (!mirror.isNullOrBlank()) {
+                            val (ok, output) = runLocalBinary(
+                                containerBinary,
+                                listOf(
+                                    "bootstrap-config", "--rootfs", prootRootfsDir.absolutePath,
+                                    "--arch", ArchRootfsSources.deviceArch(), "--mirror", mirror,
+                                ),
+                            )
+                            check(ok) { "PRoot bootstrap failed: $output" }
+                        }
+                        val (ok, output) = runProotOnceLocked(listOf("/bin/bash", "-c", "true"), 5_000, bindStorage)
+                        check(ok) { "PRoot launch probe failed: $output" }
+                        prootBindStorage = bindStorage
                     }
-                }
-                if (!mirror.isNullOrBlank()) {
-                    runLocalBinary(
-                        containerBinary,
-                        listOf(
-                            "bootstrap-config",
-                            "--rootfs",
-                            prootRootfsDir.absolutePath,
-                            "--arch",
-                            ArchRootfsSources.deviceArch(),
-                            "--mirror",
-                            mirror,
-                        ),
+                    ContainerStatusInfo(
+                        running = true,
+                        rootfs = prootRootfsDir.absolutePath,
+                        hostname = DEFAULT_HOSTNAME,
+                        mntNs = "proot",
                     )
                 }
-                prootRunningMarker.writeText("bindStorage=$bindStorage\n")
-                ContainerStatusInfo(
-                    running = true,
-                    pid = null,
-                    rootfs = prootRootfsDir.absolutePath,
-                    hostname = DEFAULT_HOSTNAME,
-                    mntNs = "proot",
-                )
             }
         }
     }
@@ -428,7 +451,7 @@ class ContainerManager(private val context: Context) {
                     error("Container stop failed: ${(res.err + res.out).joinToString("\n")}")
                 }
             } else {
-                prootRunningMarker.delete()
+                prootLifecycle.withLock { stopProotLocked() }
             }
             Unit
         }
@@ -445,21 +468,96 @@ class ContainerManager(private val context: Context) {
                     error("sync-dns failed: ${(res.err + res.out).joinToString("\n")}")
                 }
             } else {
-                if (!prootRootfsDir.isDirectory) return@runCatching
-                val (ok, output) = runLocalBinary(
-                    containerBinary,
-                    listOf("sync-dns", "--rootfs", prootRootfsDir.absolutePath, "--servers", joined),
-                )
-                if (!ok) {
-                    error("Rootless sync-dns failed: $output")
+                prootLifecycle.withLock {
+                    if (!prootRootfsDir.isDirectory) return@withLock
+                    val (ok, output) = runLocalBinary(
+                        containerBinary,
+                        listOf("sync-dns", "--rootfs", prootRootfsDir.absolutePath, "--servers", joined),
+                    )
+                    check(ok) { "Rootless sync-dns failed: $output" }
                 }
             }
         }
     }
 
+    private fun spawnProot(
+        command: List<String>,
+        bindStorage: Boolean,
+        user: String = "root",
+        killOnExit: Boolean = true,
+    ): ProotChild {
+        check(prootBinary.isFile) { "Bundled PRoot binary not found (${prootBinary.absolutePath})." }
+        val argv = buildProotExecArgs(
+            prootBinaryPath = prootBinary.absolutePath,
+            rootfsPath = prootRootfsDir.absolutePath,
+            tmpDirPath = prootTmpDir.absolutePath,
+            command = command,
+            user = user,
+            bindStorage = bindStorage,
+            sdcardAvailable = File("/sdcard").exists(),
+            killOnExit = killOnExit,
+        )
+        val output = File.createTempFile("proot-", ".log", context.cacheDir)
+        val pb = ProcessBuilder(argv)
+            .directory(context.filesDir)
+            .redirectErrorStream(true)
+            .redirectOutput(output)
+        pb.environment().apply {
+            put("PROOT_TMP_DIR", prootTmpDir.absolutePath)
+            put("PROOT_NO_SECCOMP", "1")
+            remove("LD_PRELOAD")
+        }
+        return try {
+            ProotChild(pb.start(), output).also { it.process.outputStream.close() }
+        } catch (error: Exception) {
+            output.delete()
+            throw error
+        }
+    }
+
+    private suspend fun awaitProotExit(child: ProotChild, timeoutMs: Long): Boolean =
+        withTimeoutOrNull(timeoutMs) {
+            while (child.process.isAlive) delay(50)
+            true
+        } == true
+
+    private suspend fun readProotResult(child: ProotChild, timeoutMs: Long): Pair<Boolean, String> {
+        val exited = awaitProotExit(child, timeoutMs)
+        return if (exited) {
+            (child.process.exitValue() == 0) to child.output.readText().trim()
+        } else {
+            false to "PRoot command timed out.\n${child.output.readText().trim()}"
+        }
+    }
+
+    private suspend fun runProotOnceLocked(
+        command: List<String>,
+        timeoutMs: Long = PROOT_COMMAND_TIMEOUT_MS,
+        bindStorage: Boolean = prootBindStorage ?: false,
+    ): Pair<Boolean, String> {
+        val child = spawnProot(command, bindStorage)
+        prootCommands.add(child)
+        try {
+            return readProotResult(child, timeoutMs)
+        } finally {
+            child.stop()
+            child.output.delete()
+            prootCommands.remove(child)
+        }
+    }
+
+    private suspend fun <T> prootResult(onFailure: (String) -> T, block: suspend () -> T): T = try {
+        block()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        onFailure(error.message ?: "PRoot command failed.")
+    }
+
     suspend fun execInContainer(
         command: List<String>,
         user: String = "root",
+        timeoutMs: Long = PROOT_COMMAND_TIMEOUT_MS,
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         if (hasRoot()) {
             val args = command.joinToString(" ") { shellQuote(it) }
@@ -469,66 +567,138 @@ class ContainerManager(private val context: Context) {
             val combined = (res.out + res.err).joinToString("\n").trim()
             res.isSuccess to combined
         } else {
-            if (!prootBinary.isFile) {
-                return@withContext false to "Bundled PRoot binary not found (${prootBinary.absolutePath})."
-            }
-            val argv = buildProotExecArgs(
-                prootBinaryPath = prootBinary.absolutePath,
-                rootfsPath = prootRootfsDir.absolutePath,
-                tmpDirPath = prootTmpDir.absolutePath,
-                command = command,
-                user = user,
-                bindStorage = true,
-                sdcardAvailable = File("/sdcard").exists(),
-            )
-            runCatching {
-                val pb = ProcessBuilder(argv)
-                    .directory(context.filesDir)
-                    .redirectErrorStream(true)
-                pb.environment().apply {
-                    put("PROOT_TMP_DIR", prootTmpDir.absolutePath)
-                    put("PROOT_NO_SECCOMP", "1")
-                    remove("LD_PRELOAD")
+            prootResult({ false to it }) {
+                val child = prootLifecycle.withLock {
+                    val bindStorage = checkNotNull(prootBindStorage) { "Start the Arch container first." }
+                    spawnProot(command, bindStorage, user).also { prootCommands.add(it) }
                 }
-                val proc = pb.start()
-                val output = proc.inputStream.bufferedReader().use { it.readText() }.trim()
-                val code = proc.waitFor()
-                (code == 0) to output
-            }.getOrElse { err ->
-                false to (err.message ?: "Failed to execute command in PRoot Arch container.")
+                try {
+                    readProotResult(child, timeoutMs)
+                } finally {
+                    withContext(NonCancellable) {
+                        prootLifecycle.withLock {
+                            child.stop()
+                            child.output.delete()
+                            prootCommands.remove(child)
+                        }
+                    }
+                }
             }
         }
     }
 
-    suspend fun enrollWorker(
-        controllerUrl: String,
-        deviceCode: String,
-        replaceRunning: Boolean = false,
-    ): Pair<Boolean, String> {
-        val args = mutableListOf(
-            "/usr/local/bin/devshell-worker",
-            "enroll",
-            "--controller",
-            controllerUrl.trim(),
-            "--device-code",
-            deviceCode.trim(),
-        )
-        if (replaceRunning) {
-            args += "--replace-running"
+    private suspend fun stopProotLocked() {
+        prootCommands.forEach { it.stop() }
+        prootWorkers.values.forEach {
+            it.stop()
+            it.output.delete()
         }
-        return execInContainer(args)
+        prootWorkers.clear()
+        withContext(Dispatchers.Main.immediate) {
+            prootTerminals.forEach { it.finishIfRunning() }
+            val stopped = withTimeoutOrNull(5_000) {
+                while (prootTerminals.any { it.isRunning }) delay(50)
+                true
+            }
+            check(stopped == true) { "PRoot terminal did not exit." }
+            prootTerminals.clear()
+        }
+        prootBindStorage = null
     }
 
-    suspend fun startWorker(instance: String): Pair<Boolean, String> {
-        return execInContainer(
-            listOf("/usr/local/bin/devshell-worker", "start", "--instance", instance.trim()),
-        )
+    suspend fun startProotTerminal(session: TerminalSession, cols: Int, rows: Int) {
+        prootLifecycle.withLock {
+            check(prootBindStorage != null) { "Start the Arch container first." }
+            withContext(Dispatchers.Main.immediate) {
+                prootTerminals.removeAll { !it.isRunning }
+                // Termux starts the tracer on the first size update, not in its constructor.
+                session.updateSize(cols, rows, 1, 1)
+                prootTerminals.add(session)
+            }
+        }
     }
 
-    suspend fun stopWorker(instance: String): Pair<Boolean, String> {
-        return execInContainer(
-            listOf("/usr/local/bin/devshell-worker", "stop", "--instance", instance.trim()),
-        )
+    private suspend fun queryProotWorkerLocked(instance: String): WorkerStatusInfo {
+        if (!File(prootRootfsDir, ARCH_WORKER.removePrefix("/")).isFile) return WorkerStatusInfo()
+        val (ok, output) = runProotOnceLocked(listOf(ARCH_WORKER, "status", "--instance", instance), 3_000)
+        return if (ok) parseWorkerStatus(output) else WorkerStatusInfo()
+    }
+
+    private suspend fun startProotWorkerLocked(instance: String): Pair<Boolean, String> {
+        val bindStorage = checkNotNull(prootBindStorage) { "Start the Arch container first." }
+        val existing = prootWorkers[instance]
+        if (existing != null && !existing.process.isAlive) {
+            existing.output.delete()
+            prootWorkers.remove(instance)
+        }
+        val child = prootWorkers.getOrPut(instance) {
+            spawnProot(listOf(ARCH_WORKER, "_service-run", "--instance", instance), bindStorage, killOnExit = false)
+        }
+        val status = withTimeoutOrNull(15_000) {
+            while (child.process.isAlive) {
+                val current = queryProotWorkerLocked(instance)
+                if (current.running) return@withTimeoutOrNull current
+                delay(200)
+            }
+            null
+        }
+        if (status != null && child.process.isAlive) return true to "Worker $instance started (PID ${status.pid})."
+        child.stop()
+        val output = child.output.readText().trim()
+        child.output.delete()
+        prootWorkers.remove(instance)
+        return false to output.ifEmpty { "Worker $instance did not become ready. Check Worker logs." }
+    }
+
+    suspend fun enrollWorker(controllerUrl: String, deviceCode: String): Pair<String?, String> =
+        withContext(Dispatchers.IO) {
+            val args = listOf(ARCH_WORKER, "enroll", "--controller", controllerUrl.trim(), "--device-code", deviceCode.trim())
+            if (hasRoot()) {
+                val (ok, output) = execInContainer(args)
+                return@withContext if (ok) {
+                    runCatching { parseEnrollment(output).instance to output }
+                        .getOrElse { null to "Worker enrollment result was invalid:\n$output" }
+                } else {
+                    null to output
+                }
+            }
+            prootResult({ null to it }) {
+                prootLifecycle.withLock {
+                    check(prootBindStorage != null) { "Start the Arch container first." }
+                    val (ok, output) = runProotOnceLocked(args + "--enroll-only", 75_000)
+                    if (!ok) return@withLock null to output
+                    val instance = parseEnrollment(output).instance
+                    val (started, startOutput) = prootResult({ false to it }) { startProotWorkerLocked(instance) }
+                    // The Device Code has been consumed; retry start, never enrollment.
+                    instance to if (started) "$output\n$startOutput" else "$output\nWorker start failed: $startOutput"
+                }
+            }
+        }
+
+    private fun parseEnrollment(output: String): EnrollmentInfo =
+        json.decodeFromString(output.substring(output.indexOf('{'), output.lastIndexOf('}') + 1))
+
+    suspend fun startWorker(instance: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val name = instance.trim()
+        if (hasRoot()) return@withContext execInContainer(listOf(ARCH_WORKER, "start", "--instance", name))
+        prootResult({ false to it }) { prootLifecycle.withLock { startProotWorkerLocked(name) } }
+    }
+
+    suspend fun stopWorker(instance: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val name = instance.trim()
+        val command = listOf(ARCH_WORKER, "stop", "--instance", name)
+        if (hasRoot()) return@withContext execInContainer(command)
+        prootResult({ false to it }) {
+            prootLifecycle.withLock {
+                val child = prootWorkers[name] ?: return@withLock true to "Worker $name is stopped."
+                val (ok, output) = runProotOnceLocked(command, 15_000)
+                val graceful = ok && awaitProotExit(child, 2_000)
+                child.stop()
+                child.output.delete()
+                prootWorkers.remove(name)
+                true to if (graceful) output else "Worker $name was stopped by terminating its PRoot process.\n$output"
+            }
+        }
     }
 
     suspend fun workerLogs(instance: String): Pair<Boolean, String> {
@@ -537,12 +707,15 @@ class ContainerManager(private val context: Context) {
         )
     }
 
-    suspend fun queryArchWorkerStatus(instance: String): WorkerStatusInfo {
-        val (ok, output) = execInContainer(
-            listOf("/usr/local/bin/devshell-worker", "status", "--instance", instance.trim()),
-        )
-        if (!ok || output.isBlank()) return WorkerStatusInfo()
-        return parseWorkerStatus(output)
+    suspend fun queryArchWorkerStatus(instance: String): WorkerStatusInfo = withContext(Dispatchers.IO) {
+        val name = instance.trim()
+        if (!hasRoot()) {
+            return@withContext prootResult({ WorkerStatusInfo() }) {
+                prootLifecycle.withLock { queryProotWorkerLocked(name) }
+            }
+        }
+        val (ok, output) = execInContainer(listOf(ARCH_WORKER, "status", "--instance", name))
+        if (ok) parseWorkerStatus(output) else WorkerStatusInfo()
     }
 
     suspend fun isArchWorkerEnrolled(instance: String): Boolean = withContext(Dispatchers.IO) {
@@ -556,29 +729,26 @@ class ContainerManager(private val context: Context) {
             ).exec()
             check.isSuccess
         } else {
-            val rootHome = File(prootRootfsDir, "root")
-            if (!rootHome.isDirectory) return@withContext false
-            rootHome.walkTopDown().maxDepth(5).any { file ->
-                file.isFile && file.absolutePath.contains("/$safe/") && file.name.contains("reverse", ignoreCase = true)
-            }
+            queryArchWorkerStatus(safe).enrolled
         }
     }
 
     suspend fun resetRootfs(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            stopContainer().getOrThrow()
-            val postStop = queryStatus()
-            if (postStop.running) {
-                error("Refusing to remove rootfs while container (PID ${postStop.pid}) is still running.")
-            }
             if (hasRoot()) {
+                stopContainer().getOrThrow()
+                val postStop = queryStatus()
+                check(!postStop.running) { "Refusing to remove rootfs while container (PID ${postStop.pid}) is still running." }
                 val res = Shell.cmd("rm -rf ${shellQuote(DEFAULT_ROOTFS_DIR)}").exec()
                 if (!res.isSuccess) {
                     error("Failed to remove rootfs: ${(res.err + res.out).joinToString("\n")}")
                 }
             } else {
-                if (prootRootfsDir.exists() && !prootRootfsDir.deleteRecursively()) {
-                    error("Failed to remove rootless Arch rootfs at ${prootRootfsDir.absolutePath}")
+                prootLifecycle.withLock {
+                    stopProotLocked()
+                    check(!prootRootfsDir.exists() || prootRootfsDir.deleteRecursively()) {
+                        "Failed to remove rootless Arch rootfs at ${prootRootfsDir.absolutePath}"
+                    }
                 }
             }
         }
@@ -689,7 +859,7 @@ class ContainerManager(private val context: Context) {
     }
 
     suspend fun installPackages(packages: List<String>): Pair<Boolean, String> {
-        return execInContainer(listOf("/usr/local/bin/devshell-arch-init") + packages)
+        return execInContainer(listOf("/usr/local/bin/devshell-arch-init") + packages, timeoutMs = 30 * 60_000L)
     }
 
     fun buildInteractiveEnterCommand(user: String = "root"): String {
@@ -705,7 +875,8 @@ class ContainerManager(private val context: Context) {
         tmpDirPath = prootTmpDir.absolutePath,
         command = emptyList(),
         user = user,
-        bindStorage = true,
+        bindStorage = prootBindStorage == true,
+        killOnExit = true,
         sdcardAvailable = File("/sdcard").exists(),
     )
 }

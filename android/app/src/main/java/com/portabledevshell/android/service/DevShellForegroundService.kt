@@ -74,10 +74,14 @@ class DevShellForegroundService : Service() {
                     runCatching { containerManager.stopNativeAndroidWorker(nativeInstance) }
                 }
                 val archInstance = prefs.getString("worker_instance", null)
-                if (!archInstance.isNullOrBlank() && containerManager.queryStatus().running) {
+                if (!archInstance.isNullOrBlank() && containerManager.hasRoot() && containerManager.queryStatus().running) {
                     runCatching { containerManager.stopWorker(archInstance) }
                 }
-                runCatching { containerManager.stopContainer() }
+                val stopped = containerManager.stopContainer()
+                if (stopped.isFailure) {
+                    startForegroundCompat("Could not stop Arch runtime: ${stopped.exceptionOrNull()?.message}")
+                    return@launch
+                }
                 (application as? DevShellApp)?.notifyRuntimeStopped()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()

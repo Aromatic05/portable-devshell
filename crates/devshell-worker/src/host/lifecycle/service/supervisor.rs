@@ -249,6 +249,10 @@ fn spawn_daemon_local(
 fn current_service_executable() -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .map_err(|error| format!("failed to resolve current worker executable: {error}"))?;
+    // The app refreshes this APK-owned executable on container start.
+    if std::env::var_os("DEVSHELL_ANDROID_PROOT").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        return Ok(exe);
+    }
     Ok(resolve_service_binary(&exe))
 }
 

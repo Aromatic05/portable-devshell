@@ -62,6 +62,8 @@ pub struct EnrollArgs {
     /// Skip installing the native OS user service (auto-start on boot/login).
     #[arg(long)]
     pub no_service: bool,
+    #[arg(long, hide = true, conflicts_with = "replace_running")]
+    pub enroll_only: bool,
 }
 
 #[derive(Args, Debug)]

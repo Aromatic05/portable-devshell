@@ -37,6 +37,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -675,17 +676,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openLocalArchTerminal(user: String = "root") {
-        val useProot = _archState.value.hasRoot != true
-        val tab = TerminalSessionFactory.createLocalArchTab(
-            containerManager = containerManager,
-            sessionClient = terminalSessionClient,
-            user = user,
-            title = if (useProot) "Arch PRoot ($user)" else "Arch ($user)",
-            useProot = useProot,
-        )
-        _tabs.value = _tabs.value + tab
-        _activeTabId.value = tab.id
-        _selectedDestination.value = 0
+        viewModelScope.launch {
+            val useProot = !containerManager.hasRoot()
+            val tab = TerminalSessionFactory.createLocalArchTab(
+                containerManager = containerManager,
+                sessionClient = terminalSessionClient,
+                user = user,
+                title = if (useProot) "Arch PRoot ($user)" else "Arch ($user)",
+                useProot = useProot,
+            )
+            if (useProot) {
+                try {
+                    containerManager.startProotTerminal(tab.session, measuredTerminalCols, measuredTerminalRows)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    _archState.value = _archState.value.copy(lastOutput = "Terminal start failed: ${error.message}")
+                    return@launch
+                }
+            }
+            _tabs.value = _tabs.value + tab
+            _activeTabId.value = tab.id
+            _selectedDestination.value = 0
+        }
     }
 
     fun openLocalAndroidShell() {
@@ -761,13 +774,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val installed = containerManager.isRootfsInstalled()
             val status = containerManager.queryStatus()
             val archWorkerInstance = _archState.value.workerInstance
-            val archEnrolled = if (installed) containerManager.isArchWorkerEnrolled(archWorkerInstance) else false
-            val archWorkerStatus = if (status.running) {
+            val archWorkerStatus = if (status.running || (installed && !root)) {
                 containerManager.queryArchWorkerStatus(archWorkerInstance)
             } else {
                 com.portabledevshell.android.container.WorkerStatusInfo()
             }
 
+            val archEnrolled = if (installed && root) {
+                containerManager.isArchWorkerEnrolled(archWorkerInstance)
+            } else {
+                archWorkerStatus.enrolled
+            }
             val nativeInstance = _archState.value.nativeWorkerInstance
             val nativeEnrolled = containerManager.isNativeAndroidWorkerEnrolled(nativeInstance)
             val nativeStatus = containerManager.queryNativeAndroidWorkerStatus(nativeInstance)
@@ -884,15 +901,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val code = provision.getOrThrow()
 
             _archState.value = _archState.value.copy(busyMessage = "Enrolling Worker inside Arch container...")
-            var (ok, out) = containerManager.enrollWorker(code.controllerUrl, code.deviceCode)
+            var (enrolledInstance, out) = containerManager.enrollWorker(code.controllerUrl, code.deviceCode)
             val fallbackBase = MobilePairUri.baseControlOriginUrl(_savedControlUrl.value)
-            if (!ok && fallbackBase.isNotBlank() && fallbackBase != code.controllerUrl.trimEnd('/')) {
+            if (enrolledInstance == null && fallbackBase.isNotBlank() && fallbackBase != code.controllerUrl.trimEnd('/')) {
                 _archState.value = _archState.value.copy(busyMessage = "Retrying enroll via bound Control URL...")
                 val retry = containerManager.enrollWorker(fallbackBase, code.deviceCode)
-                ok = retry.first
+                enrolledInstance = retry.first
                 out = retry.second
             }
-            if (!ok) {
+            if (enrolledInstance == null) {
                 _archState.value = _archState.value.copy(
                     busyMessage = null,
                     lastOutput = "Worker enroll failed:\n$out",
@@ -907,7 +924,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _archState.value = _archState.value.copy(
                 busyMessage = null,
                 lastOutput = if (startOk) {
-                    "Arch container & reverse Worker '${code.instance}' connected to Control."
+                    "Arch container & reverse Worker '${code.instance}' started."
                 } else {
                     "Enrolled '${code.instance}', but start reported:\n$startOut"
                 },
@@ -1092,13 +1109,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun stopContainer() {
         launchExclusiveArchOp("Stopping container...") {
             dnsMonitor.stop()
-            if (_archState.value.workerRunning) {
+            if (containerManager.hasRoot() && _archState.value.workerRunning) {
                 runCatching { containerManager.stopWorker(_archState.value.workerInstance) }
             }
             val result = containerManager.stopContainer()
             _archState.value = _archState.value.copy(
                 busyMessage = null,
-                workerRunning = false,
+                workerRunning = result.isFailure && _archState.value.workerRunning,
                 lastOutput = result.fold(
                     onSuccess = { "Container stopped and mounts released." },
                     onFailure = { "Stop failed: ${it.message}" },
@@ -1124,12 +1141,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun enrollLocalWorker(controllerUrl: String, deviceCode: String) {
         viewModelScope.launch {
             _archState.value = _archState.value.copy(busyMessage = "Enrolling Worker in Arch container...")
-            val (ok, output) = containerManager.enrollWorker(controllerUrl, deviceCode)
+            val (instance, output) = containerManager.enrollWorker(controllerUrl, deviceCode)
+            if (instance != null) prefs.edit().putString("worker_instance", instance).apply()
             _archState.value = _archState.value.copy(
                 busyMessage = null,
-                workerEnrolled = ok || _archState.value.workerEnrolled,
-                lastOutput = if (ok) "Enrolled:\n$output" else "Enroll failed:\n$output",
+                workerInstance = instance ?: _archState.value.workerInstance,
+                workerEnrolled = instance != null || _archState.value.workerEnrolled,
+                lastOutput = if (instance != null) "Enrolled:\n$output" else "Enroll failed:\n$output",
             )
+            refreshArchEnvironment()
         }
     }
 

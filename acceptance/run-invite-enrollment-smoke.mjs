@@ -14,7 +14,7 @@ import { withTestspaceControlConnection } from "../scripts/testspace/TestspaceRe
 const fixture = await createAcceptanceFixture();
 const workerExec = promisify(execFile);
 const devices = await Promise.all(
-    ["first", "second", "cancelled", "legacy"].map(async (label) => {
+    ["first", "second", "cancelled", "legacy", "managed"].map(async (label) => {
         const home = join(fixture.root, `invite-${label}-home`);
         const runtime = join(fixture.root, `invite-${label}-runtime`);
         const devshellHome = join(home, ".devshell");
@@ -37,7 +37,7 @@ const devices = await Promise.all(
         return { name: `invite-${label}-${process.pid}`, env, devshellHome };
     }),
 );
-const [first, second, cancelled, legacy] = devices;
+const [first, second, cancelled, legacy, managed] = devices;
 const discarded = { enroll: 0, "enroll-commit": 0 };
 let dropEnroll = true;
 let dropCommit = false;
@@ -298,6 +298,42 @@ try {
     console.log(
         "PASS original designated-Instance Device Code enrollment remains usable",
     );
+
+    const managedCode = await withControl(async (shared, endpoint) => {
+        await shared.createInstanceTransport(endpoint).createInstance({
+            name: managed.name,
+            provider: "reverse",
+            enabled: true,
+        });
+        return await shared
+            .createConnectionTransport(endpoint)
+            .createCode(managed.name);
+    });
+    const enrolledOnly = JSON.parse(
+        (
+            await worker(managed, [
+                "enroll",
+                "--controller",
+                managedCode.controllerUrl,
+                "--device-code",
+                managedCode.deviceCode,
+                "--instance",
+                managed.name,
+                "--enroll-only",
+            ])
+        ).stdout,
+    );
+    assert.equal(enrolledOnly.enrolled, true);
+    assert.equal(enrolledOnly.started, false);
+    assert.equal(enrolledOnly.service, undefined);
+    const beforeStart = JSON.parse(
+        (await worker(managed, ["status", "--instance", managed.name])).stdout,
+    );
+    assert.equal(beforeStart.enrolled, true);
+    assert.equal(beforeStart.running, false);
+    await worker(managed, ["start", "--instance", managed.name]);
+    await ready(managed);
+    console.log("PASS externally managed enrollment persists credentials without starting a daemon");
 } finally {
     for (const device of devices) {
         await worker(device, ["stop", "--instance", device.name]).catch(

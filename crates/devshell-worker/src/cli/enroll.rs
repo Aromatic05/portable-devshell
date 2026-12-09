@@ -16,5 +16,6 @@ pub fn run(args: EnrollArgs) -> Result<String, String> {
         proxy_url: args.proxy,
         replace_running: args.replace_running,
         no_service: args.no_service,
+        enroll_only: args.enroll_only,
     })
 }
