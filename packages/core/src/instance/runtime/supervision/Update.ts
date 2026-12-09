@@ -50,10 +50,10 @@ export async function updateReverseWorker(
     if (desiredVersion === undefined || !isNewerWorkerVersion(handshake.workerVersion, desiredVersion))
         return undefined;
     const os = handshake.platform.os === "macos" ? "darwin" : handshake.platform.os;
-    // Native Android APK Workers run from nativeLibraryDir under Android W^X SELinux
-    // policy and must be updated via the APK rather than executing from writable storage.
-    // Arch Linux container Workers report platform.os === "linux" and still auto-update.
-    if (os === "android") return undefined;
+    // Native Android APK Workers and policy-locked container Workers (e.g. Android
+    // Root/proot Arch containers) disable remote binary replacement so the signed
+    // APK remains the single update trust root.
+    if (os === "android" || handshake.capabilities.selfUpdate === false) return undefined;
     if (os !== "darwin" && os !== "linux")
         throw new Error(`Reverse Worker updates are unsupported on ${os}.`);
     const arch = handshake.platform.arch === "aarch64"
