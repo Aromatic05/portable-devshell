@@ -23,6 +23,19 @@ class MobilePairUriTest {
     }
 
     @Test
+    fun parsesOAuth2PairUriWithOneTimeCode() {
+        val raw = "devshell://pair?v=1&url=https%3A%2F%2Fdemo.trycloudflare.com%2Fweb%2F&auth=oauth2&code=oauth_code-456"
+        assertEquals(
+            ParsedMobilePair(
+                webUrl = "https://demo.trycloudflare.com/web/",
+                authMode = "oauth2",
+                pairCode = "oauth_code-456",
+            ),
+            MobilePairUri.parse(raw),
+        )
+    }
+
+    @Test
     fun parsesAuthNoneAndNormalizesControlUrl() {
         val raw = "devshell://pair?v=1&url=http%3A%2F%2F192.168.1.10%3A43110&auth=none"
         assertEquals(

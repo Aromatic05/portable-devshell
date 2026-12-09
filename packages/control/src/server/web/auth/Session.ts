@@ -236,10 +236,6 @@ export class ControlWebSessionService {
             writeJson(response, 200, { auth: "none", authenticated: true });
             return;
         }
-        if (this.#auth.mode === "oauth2") {
-            writeJson(response, 200, { auth: "oauth2", authenticated: false });
-            return;
-        }
         let body: string;
         try {
             body = await readLimitedBody(request, MAX_MOBILE_PAIR_BODY_BYTES);
@@ -262,7 +258,7 @@ export class ControlWebSessionService {
             return;
         }
         this.setSessionCookie(response);
-        writeJson(response, 200, { auth: "token", authenticated: true });
+        writeJson(response, 200, { auth: this.#auth.mode, authenticated: true });
     }
 
     #consumePairCode(candidate: string): boolean {

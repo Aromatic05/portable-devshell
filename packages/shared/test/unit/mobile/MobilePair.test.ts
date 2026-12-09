@@ -31,6 +31,17 @@ describe("MobilePair URI and QR code helpers", () => {
             url: "http://192.168.1.50:43110/web/",
         });
 
+        const oauthUri = buildMobilePairUri({
+            authMode: "oauth2",
+            code: "oauthCode_789",
+            url: "https://dev.example.com/web/",
+        });
+        assert.deepEqual(parseMobilePairUri(oauthUri), {
+            authMode: "oauth2",
+            code: "oauthCode_789",
+            url: "https://dev.example.com/web/",
+        });
+
         assert.equal(parseMobilePairUri("https://dev.example.com/web/"), undefined);
         assert.equal(parseMobilePairUri("devshell://pair?url=javascript:alert(1)"), undefined);
     });

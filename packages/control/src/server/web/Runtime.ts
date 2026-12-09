@@ -144,7 +144,7 @@ export class ControlWebRuntime {
         }
         const resolved = resolveMobilePairWebUrl(config, this.#publicBaseUrl);
         const authMode = this.#auth.mode;
-        const issued = authMode === "token"
+        const issued = authMode !== "none"
             ? this.#sessions.issueMobilePairCode()
             : undefined;
         const pairUri = buildMobilePairUri({
