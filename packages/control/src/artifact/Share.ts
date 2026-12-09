@@ -166,36 +166,35 @@ export class ArtifactShareService {
         });
         const shareId = randomUUID();
         const token = randomBytes(32).toString("base64url");
-        const result: ArtifactShareResult = {
-            blake3: opened.descriptor.payloadBlake3,
-            bytes: opened.descriptor.payloadBytes,
-            downloadCount: 0,
-            downloadName: opened.descriptor.name,
-            expiresAtMs,
-            ...(input.maxDownloads === undefined
-                ? {}
-                : { maxDownloads: input.maxDownloads }),
-            mediaType: opened.descriptor.mediaType,
-            shareId,
-            source: sourceDescriptor(
-                sourceInstance,
-                sourceInput,
-                opened.descriptor,
-            ),
-            state: "active",
-            url: this.#shareUrl(token),
-        };
-        const stored: StoredArtifactShare = {
-            authorityInstance: defaultInstance,
-            payloadClosed: false,
-            payloadId: opened.payloadId,
-            result,
-            sourceInstance,
-            token,
-            version: ARTIFACT_RECORD_VERSION,
-        };
-
+        let stored: StoredArtifactShare;
         try {
+            stored = {
+                authorityInstance: defaultInstance,
+                payloadClosed: false,
+                payloadId: opened.payloadId,
+                result: {
+                    blake3: opened.descriptor.payloadBlake3,
+                    bytes: opened.descriptor.payloadBytes,
+                    downloadCount: 0,
+                    downloadName: opened.descriptor.name,
+                    expiresAtMs,
+                    ...(input.maxDownloads === undefined
+                        ? {}
+                        : { maxDownloads: input.maxDownloads }),
+                    mediaType: opened.descriptor.mediaType,
+                    shareId,
+                    source: sourceDescriptor(
+                        sourceInstance,
+                        sourceInput,
+                        opened.descriptor,
+                    ),
+                    state: "active",
+                    url: this.#shareUrl(token),
+                },
+                sourceInstance,
+                token,
+                version: ARTIFACT_RECORD_VERSION,
+            };
             await this.#recordStore.persistShare(stored);
         } catch (error) {
             await endpoint
@@ -206,8 +205,8 @@ export class ArtifactShareService {
 
         this.#shares.set(shareId, stored);
         this.#shareIdsByToken.set(token, shareId);
-        this.#record("artifact.shareCreated", stored.authorityInstance, result);
-        return structuredClone(result);
+        this.#record("artifact.shareCreated", stored.authorityInstance, stored.result);
+        return structuredClone(stored.result);
     }
 
     listShares(): ArtifactShareResult[] {
@@ -217,7 +216,7 @@ export class ArtifactShareService {
                 const result = structuredClone(share.result);
                 if (result.state === "active") {
                     // The bearer token and quota belong to the Share, not its
-                    // original HTTP entrance. Project the currently configured
+                    // original HTTP entrance. Project the currently running
                     // route without creating or mutating the durable record.
                     try {
                         result.url = this.#shareUrl(share.token);

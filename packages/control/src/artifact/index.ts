@@ -13,23 +13,22 @@ import { ArtifactHttpRoute, artifactShareRoute } from "./route/Http.js";
 import { ArtifactHostBridge } from "./host/index.js";
 import { ArtifactService } from "./Service.js";
 import type { InstanceRegistry } from "../instance/Api.js";
-import type { ControlConfig, ControlPathHome } from "@portable-devshell/shared";
+import type { ControlPathHome } from "@portable-devshell/shared";
 import type {
     ArtifactRuntime,
     ArtifactRuntimeOptions,
 } from "./Api.js";
 
 class ArtifactRuntimeState implements ArtifactRuntime {
-    readonly #config: () => ControlConfig;
     readonly #controlPaths: ControlPathHome;
     readonly #homeDirectory: string;
     readonly #instances: InstanceRegistry;
     readonly #hostTransferAuthorities = new Set<string>();
     readonly #bridge: ArtifactHostBridge;
     readonly #service: ArtifactService;
+    #shareHttpBaseUrl?: URL;
 
     constructor(options: ArtifactRuntimeOptions) {
-        this.#config = options.config;
         this.#controlPaths = options.controlPaths;
         this.#homeDirectory = options.homeDirectory ?? homedir();
         this.#instances = options.instances;
@@ -38,10 +37,10 @@ class ArtifactRuntimeState implements ArtifactRuntime {
             storageDir: join(this.#controlPaths.artifactsDir, "host"),
         });
         this.#service = new ArtifactService({
-            directTransfer: this.#config().control.artifactDirectTransfer,
+            directTransfer: options.config().control.artifactDirectTransfer,
             resolveEndpoint: (name, authorityInstance) =>
                 this.#resolveEndpoint(name, authorityInstance),
-            shareUrl: (token) => artifactShareUrl(this.#config(), token),
+            shareUrl: (token) => artifactShareUrl(this.#shareHttpBaseUrl, token),
             storageDir: this.#controlPaths.artifactsDir,
         });
     }
@@ -59,7 +58,22 @@ class ArtifactRuntimeState implements ArtifactRuntime {
         server: Parameters<ArtifactRuntime["installHttpRoute"]>[0],
         publicBaseUrl?: string,
     ): () => void {
-        return new ArtifactHttpRoute(this.service, { publicBaseUrl }).install(server);
+        const address = server.address;
+        if (address === null || typeof address === "string")
+            throw new Error("Artifact share route requires a running TCP listener.");
+        const base = new URL(
+            publicBaseUrl ??
+                `http://${normalizeArtifactHttpHost(address.address)}:${address.port}`,
+        );
+        if (base.port === "0") base.port = String(address.port);
+        const uninstall = new ArtifactHttpRoute(this.service, {
+            publicBaseUrl: base.toString(),
+        }).install(server);
+        this.#shareHttpBaseUrl = base;
+        return () => {
+            if (this.#shareHttpBaseUrl === base) this.#shareHttpBaseUrl = undefined;
+            uninstall();
+        };
     }
 
     async stop(): Promise<void> {
@@ -139,20 +153,16 @@ export function createArtifactRuntime(
     return new ArtifactRuntimeState(options);
 }
 
-function artifactShareUrl(config: ControlConfig, token: string): string {
-    if (!config.mcp.enabled) {
+function artifactShareUrl(activeBase: URL | undefined, token: string): string {
+    if (activeBase === undefined) {
         throw createRemoteError({
             code: controlErrorCodes.configValidationFailed,
             message:
-                "Artifact sharing requires the MCP HTTP host to be enabled.",
+                "Artifact sharing requires a running HTTP listener.",
             retryable: false,
         });
     }
-    const localHost = normalizeArtifactHttpHost(config.mcp.listenHost);
-    const base = new URL(
-        config.mcp.publicBaseUrl ??
-            `http://${localHost}:${config.mcp.listenPort}`,
-    );
+    const base = new URL(activeBase);
     base.pathname = `${artifactShareRoute(base.toString())}/${encodeURIComponent(token)}`;
     base.search = "";
     base.hash = "";

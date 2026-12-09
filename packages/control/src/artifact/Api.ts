@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 
 import type { InstanceRegistry } from "../instance/Api.js";
 import type {
@@ -101,7 +102,10 @@ export interface ArtifactApi extends ArtifactRouteApi {
 
 export interface ArtifactRuntime {
     readonly service: ArtifactApi;
-    installHttpRoute(server: ArtifactHttpHost, publicBaseUrl?: string): () => void;
+    installHttpRoute(
+        server: ArtifactHttpHost & { readonly address: AddressInfo | string | null },
+        publicBaseUrl?: string,
+    ): () => void;
     start(): Promise<void>;
     stop(): Promise<void>;
     transferHostPath(

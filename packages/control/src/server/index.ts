@@ -473,7 +473,6 @@ export class ControlServer {
                 const address = { listenHost: endpoint.listenHost, listenPort: endpoint.listenPort };
                 const isUnified = config.network?.mode === "unified";
                 nextArtifact = this.#http.acquire(address);
-                nextUninstall = this.#artifact.installHttpRoute(nextArtifact, endpoint.publicBaseUrl);
                 await nextArtifact.start();
                 if (isUnified && this.#reverseDirectHost !== undefined) {
                     const bound = nextArtifact.address;
@@ -500,6 +499,9 @@ export class ControlServer {
                     this.#reverseIngress.uninstall();
                     await this.#reverseDirectHost?.stop();
                 }
+            }
+            if (nextArtifact !== undefined) {
+                nextUninstall = this.#artifact.installHttpRoute(nextArtifact, endpoint.publicBaseUrl);
             }
         } catch (error) {
             const failures: unknown[] = [];
