@@ -262,7 +262,8 @@ export class WorkspaceEnvStore {
         if (direct !== undefined) {
             return direct;
         }
-        const records = await this.#listUnlocked();
+        const readErrors: unknown[] = [];
+        const records = await this.#listUnlocked((error) => readErrors.push(error));
         for (const candidate of records) {
             if (
                 candidate.instance !== instance &&
@@ -271,10 +272,14 @@ export class WorkspaceEnvStore {
                 return candidate;
             }
         }
+        // Without reading every candidate, no match does not prove absence.
+        if (readErrors.length > 0) {
+            throw new AggregateError(readErrors, "Could not read all workspace env declarations.");
+        }
         return undefined;
     }
 
-    async #listUnlocked(): Promise<WorkspaceEnvRecord[]> {
+    async #listUnlocked(onReadError?: (error: unknown) => void): Promise<WorkspaceEnvRecord[]> {
         let entries;
         try {
             entries = await readdir(this.#paths.environmentsDir, {
@@ -292,8 +297,8 @@ export class WorkspaceEnvStore {
             try {
                 const record = await this.#readFileIfPresent(key, filePath);
                 if (record !== undefined) records.push(record);
-            } catch {
-                // Skip unreadable or invalid foreign files during listing.
+            } catch (error) {
+                onReadError?.(error);
             }
         }
         records.sort((left, right) => {

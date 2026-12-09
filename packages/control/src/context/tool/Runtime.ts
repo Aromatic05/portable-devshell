@@ -145,12 +145,14 @@ class ContextToolRuntime {
                         },
                         loadWorkspaceEnv: async (facts, attach) => {
                             committed = true;
-                            workspaceEnvComments = await this.#loadWorkspaceEnv(
+                            const result = await this.#loadWorkspaceEnv(
                                 record.ctxId,
                                 context.instance,
                                 facts.workspace,
                                 attach,
                             );
+                            workspaceEnvComments = result.comments;
+                            return result.loaded;
                         },
                         signal,
                     },
@@ -414,17 +416,16 @@ class ContextToolRuntime {
         entryInstance: string,
         workspace: string,
         attach: (handle: string, workspace: string) => Promise<boolean>,
-    ): Promise<string[]> {
-        if (this.#workspaceEnv === undefined) return [];
+    ): Promise<{ comments: string[]; loaded: boolean }> {
+        if (this.#workspaceEnv === undefined) return { comments: [], loaded: false };
         let envRecord: WorkspaceEnvRecord | undefined;
         try {
             envRecord = await this.#workspaceEnv.resolve(entryInstance, workspace);
         } catch {
-            return [];
+            return { comments: ["Workspace env unavailable: declaration could not be read."], loaded: false };
         }
-        if (envRecord === undefined) return [];
+        if (envRecord === undefined) return { comments: [], loaded: true };
         const peers = resolveWorkspaceEnvPeers(envRecord, entryInstance, workspace);
-        if (peers.length === 0) return [];
 
         const comments: string[] = [];
         for (const peer of peers) {
@@ -463,7 +464,7 @@ class ContextToolRuntime {
                 );
             }
         }
-        return comments;
+        return { comments, loaded: true };
     }
 
     #requireGeneration(instance: string): { release(): void } {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -27,6 +27,7 @@ import {
     installContextTools,
 } from "../../../src/context/Public.ts";
 import { InstanceChangeHub } from "../../../src/instance/Change.ts";
+import { WorkspaceEnvStore } from "../../../src/instance/env/Store.ts";
 import {
     createToolCallRegistry,
     type InstanceToolCatalogSource,
@@ -662,3 +663,45 @@ test("switching to an undeclared Workspace releases automatic peers but retains 
     assert.deepEqual(releasedAlerts.sort(), ["automatic:/automatic", "local:/with-env", "local:/without-env"]);
     assert.deepEqual(releasedReferences, ["automatic"]);
 });
+
+for (const anchor of ["local", "remote"]) {
+    test(`unreadable ${anchor}-anchored declaration does not detach an already bound peer`, async (t) => {
+        const { registry, toolRuntime, unbind } = createBoundRegistry();
+        const home = await mkdtemp(join(tmpdir(), "pds-env-read-error-"));
+        const checkout = join(home, "project");
+        await mkdir(checkout);
+        const store = new WorkspaceEnvStore(home, instance => instance === "local");
+        const record = await store.set(anchor === "local"
+            ? { instance: "local", workspace: checkout, environments: [{ instance: "remote", workspace: "/project" }] }
+            : { instance: "remote", workspace: "/project", environments: [{ instance: "local", workspace: checkout }] });
+        const options = {
+            contextFile: join(home, "context.jsonl"),
+            environment: () => environmentTransport,
+            leaseInstance: () => ({ release() {} }),
+            process: () => processTransport,
+            runtime: () => instanceRuntimeTransport,
+        };
+        const runtime = createContextRuntime(options);
+        const uninstall = installContextTools(runtime.api, registry, { ...options, workspaceEnv: { isRemoteAllowed: () => true, resolve: (instance, workspace) => store.resolve(instance, workspace) } });
+        t.after(async () => {
+            uninstall();
+            unbind();
+            runtime.close();
+            await rm(home, { recursive: true, force: true });
+        });
+        await runtime.initialize();
+        const { ctxId } = await runtime.api.registry.create({ environments: [{ instance: "local" }], principal: "local" });
+        const info = () => toolRuntime.api.call("local", "environ_info", { ctxId, workspace: checkout }, { contextMode: "explicit", source: "mcp" });
+        await info();
+        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace, "/project");
+        await writeFile(record.filePath, "not = [toml");
+        await assert.rejects(store.resolve("local", checkout));
+        const result = await info() as { comment: string[] };
+        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace, "/project");
+        assert.ok(result.comment.includes("Workspace env unavailable: declaration could not be read."));
+
+        await rm(record.filePath);
+        await info();
+        assert.equal(await runtime.api.registry.resolveEnvironment(ctxId, "remote"), undefined);
+    });
+}

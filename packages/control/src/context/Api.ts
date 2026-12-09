@@ -126,10 +126,11 @@ export interface PrepareLocalOptions {
         principal: string;
     };
     beforeCommit?(prepared: PreparedEnvironmentFacts): Promise<void>;
+    // True only when the declaration was successfully resolved (including no match).
     loadWorkspaceEnv?(
         prepared: PreparedEnvironmentFacts,
         attach: (handle: string, workspace: string) => Promise<boolean>,
-    ): Promise<void>;
+    ): Promise<boolean>;
     signal?: AbortSignal;
 }
 

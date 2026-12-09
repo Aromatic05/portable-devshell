@@ -111,7 +111,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                 await this.#cleanup.reconcile(ctxId);
                 // Resolve and attach under the same lock as the local commit.
                 const retained = new Set<string>();
-                await loadWorkspaceEnv?.(prepared, async (handle, remoteWorkspace) => {
+                const loaded = await loadWorkspaceEnv?.(prepared, async (handle, remoteWorkspace) => {
                     const target = await this.#registry.resolveRemoteInstanceHandle(ctxId, handle);
                     this.#assertRemoteAllowed(instance, target);
                     const binding = await this.#environment(ctxId, target);
@@ -122,7 +122,7 @@ export class ContextEnvironmentService implements ContextEnvironmentPort {
                     retained.add(target);
                     return true;
                 });
-                if (await this.#registry.pruneWorkspaceEnv(ctxId, instance, retained)) {
+                if (loaded && await this.#registry.pruneWorkspaceEnv(ctxId, instance, retained)) {
                     // Former peers can be offline; the cleanup ledger retains unfinished work.
                     await this.#cleanup.reconcile(ctxId);
                 }
