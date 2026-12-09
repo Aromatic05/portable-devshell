@@ -135,6 +135,76 @@ pub fn install_for_enroll(instance: &InstanceName, installed_binary: &Path) -> S
     }
 }
 
+/// Activate the existing native service. No registration or definition rewrite.
+pub fn start_service(instance: &InstanceName) -> Result<ServiceStatus, String> {
+    let paths = InstancePaths::resolve(instance)?;
+    let definition = require_owned_definition(&paths, instance)?;
+    let runner = &SystemCommandRunner;
+    // A previous ordinary Worker stop may have left its supervisor exiting.
+    // Complete that manager stop before requesting a fresh activation.
+    if supervisor::is_stopped_by_user(&paths) {
+        change_native_service(runner, &definition, instance.as_str(), false)?;
+    }
+    change_native_service(runner, &definition, instance.as_str(), true)?;
+    Ok(status_with_runner(runner, &paths, instance.as_str()))
+}
+
+/// Stop supervision before stopping the daemon, including Windows where
+/// ending a Scheduled Task does not guarantee graceful child shutdown.
+pub fn stop_service(instance: &InstanceName) -> Result<ServiceStatus, String> {
+    let paths = InstancePaths::resolve(instance)?;
+    let definition = require_owned_definition(&paths, instance)?;
+    let runner = &SystemCommandRunner;
+    change_native_service(runner, &definition, instance.as_str(), false)?;
+    crate::cli::instance::lifecycle::stop::stop_instance(instance)?;
+    Ok(status_with_runner(runner, &paths, instance.as_str()))
+}
+
+fn require_owned_definition(
+    paths: &InstancePaths,
+    instance: &InstanceName,
+) -> Result<PathBuf, String> {
+    let definition = expected_definition_path(paths, instance.as_str())
+        .ok_or_else(|| "native user service is unavailable on this platform".to_string())?;
+    if !definition.exists() {
+        return Err(format!(
+            "service is not installed for {}; run service install first",
+            instance.as_str()
+        ));
+    }
+    if !definition_matches_current_home(&definition) {
+        return Err("service definition belongs to another DevShell home".to_string());
+    }
+    Ok(definition)
+}
+
+fn change_native_service(
+    runner: &dyn CommandRunner,
+    definition: &Path,
+    instance: &str,
+    start: bool,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = definition;
+        systemd::change_running(runner, instance, start)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        launchd::change_running(runner, definition, instance, current_uid(), start)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = definition;
+        windows_task::change_running(runner, instance, start)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (runner, definition, instance, start);
+        Err("native user service is unavailable on this platform".to_string())
+    }
+}
+
 pub fn uninstall_service(instance: &InstanceName) -> Result<ServiceStatus, String> {
     let paths = InstancePaths::resolve(instance)?;
     uninstall_with_runner(&SystemCommandRunner, &paths, instance.as_str())
@@ -310,13 +380,19 @@ fn expected_definition_path(paths: &InstancePaths, instance: &str) -> Option<Pat
     {
         let _ = paths;
         let home = user_home_directory().ok()?;
-        Some(systemd::unit_path(&systemd::unit_directory(&home), instance))
+        Some(systemd::unit_path(
+            &systemd::unit_directory(&home),
+            instance,
+        ))
     }
     #[cfg(target_os = "macos")]
     {
         let _ = paths;
         let home = user_home_directory().ok()?;
-        Some(launchd::plist_path(&launchd::agents_directory(&home), instance))
+        Some(launchd::plist_path(
+            &launchd::agents_directory(&home),
+            instance,
+        ))
     }
     #[cfg(target_os = "windows")]
     {
@@ -438,7 +514,10 @@ fn status_with_runner(
     {
         let _ = paths;
         let Ok(home) = user_home_directory() else {
-            return fallback_status(instance, "failed to resolve user home directory".to_string());
+            return fallback_status(
+                instance,
+                "failed to resolve user home directory".to_string(),
+            );
         };
         let unit_dir = systemd::unit_directory(&home);
         let user = current_username();
@@ -448,7 +527,10 @@ fn status_with_runner(
     {
         let _ = paths;
         let Ok(home) = user_home_directory() else {
-            return fallback_status(instance, "failed to resolve user home directory".to_string());
+            return fallback_status(
+                instance,
+                "failed to resolve user home directory".to_string(),
+            );
         };
         let agents_dir = launchd::agents_directory(&home);
         let uid = current_uid();
@@ -732,8 +814,8 @@ mod tests {
             ("launchctl", ["unload", ..]) => err_out("Unload failed: 5: Input/output error"),
             _ => ok_out(""),
         });
-        let err = launchd::uninstall(&io_err_still_loaded, dir.path(), "mac-studio", 501)
-            .unwrap_err();
+        let err =
+            launchd::uninstall(&io_err_still_loaded, dir.path(), "mac-studio", 501).unwrap_err();
         assert!(err.contains("Input/output error"));
         assert!(launchd::plist_path(dir.path(), "mac-studio").exists());
 
@@ -759,7 +841,9 @@ mod tests {
         let runner = MockRunner::new(|prog, args| match (prog, args) {
             ("schtasks", ["/Create", ..]) => ok_out("SUCCESS"),
             ("schtasks", ["/Run", ..]) => ok_out("SUCCESS"),
-            ("schtasks", ["/Query", ..]) => ok_out("TaskName: \\PortableDevshell\\Worker-mac-studio\nStatus: Running\n"),
+            ("schtasks", ["/Query", ..]) => {
+                ok_out("TaskName: \\PortableDevshell\\Worker-mac-studio\nStatus: Running\n")
+            }
             ("schtasks", ["/Delete", ..]) => ok_out("SUCCESS"),
             _ => ok_out(""),
         });
@@ -785,18 +869,68 @@ mod tests {
     }
 
     #[test]
+    fn explicit_native_start_stop_preserve_service_registration() {
+        let dir = crate::testing::temp_dir();
+        let definition = dir.path().join("service.plist");
+        std::fs::write(&definition, "existing definition").unwrap();
+        let systemd_runner = MockRunner::new(|program, args| match (program, args) {
+            ("systemctl", ["--user", "show-environment" | "start" | "stop", ..]) => ok_out(""),
+            _ => err_out("unexpected native service mutation"),
+        });
+        systemd::change_running(&systemd_runner, "mac-studio", true).unwrap();
+        systemd::change_running(&systemd_runner, "mac-studio", false).unwrap();
+
+        let launchd_runner = MockRunner::new(|program, args| match (program, args) {
+            ("launchctl", ["print", _]) => ok_out("state = not running\n"),
+            ("launchctl", ["kickstart" | "bootout", _]) => ok_out(""),
+            _ => err_out("unexpected native service mutation"),
+        });
+        launchd::change_running(&launchd_runner, &definition, "mac-studio", 501, true).unwrap();
+        launchd::change_running(&launchd_runner, &definition, "mac-studio", 501, false).unwrap();
+
+        let windows_runner = MockRunner::new(|program, args| match (program, args) {
+            ("schtasks", ["/Run" | "/End", "/TN", _]) => ok_out("SUCCESS"),
+            _ => err_out("unexpected native service mutation"),
+        });
+        windows_task::change_running(&windows_runner, "mac-studio", true).unwrap();
+        windows_task::change_running(&windows_runner, "mac-studio", false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&definition).unwrap(),
+            "existing definition"
+        );
+    }
+
+    #[test]
+    fn launchd_start_does_not_restart_running_supervisor() {
+        let dir = crate::testing::temp_dir();
+        let definition = launchd::plist_path(dir.path(), "mac-studio");
+        let runner = MockRunner::new(|program, args| match (program, args) {
+            ("launchctl", ["print", _]) => ok_out("state = running\n"),
+            _ => err_out("running service must not be restarted"),
+        });
+        launchd::change_running(&runner, &definition, "mac-studio", 501, true).unwrap();
+        assert_eq!(runner.recorded().len(), 1);
+    }
+
+    #[test]
     fn definition_home_matching_isolates_default_and_custom_homes() {
         let dir = crate::testing::temp_dir();
         let mut custom_spec = sample_spec(dir.path());
         custom_spec.devshell_home_override = Some(PathBuf::from("/tmp/devshell%custom"));
         let custom_unit = systemd::render_unit_file(&custom_spec);
-        assert!(content_matches_home(&custom_unit, Some("/tmp/devshell%custom")));
+        assert!(content_matches_home(
+            &custom_unit,
+            Some("/tmp/devshell%custom")
+        ));
         assert!(!content_matches_home(&custom_unit, None));
         assert!(!content_matches_home(&custom_unit, Some("/tmp/other")));
 
         let default_spec = sample_spec(dir.path());
         let default_unit = systemd::render_unit_file(&default_spec);
         assert!(content_matches_home(&default_unit, None));
-        assert!(!content_matches_home(&default_unit, Some("/tmp/devshell%custom")));
+        assert!(!content_matches_home(
+            &default_unit,
+            Some("/tmp/devshell%custom")
+        ));
     }
 }

@@ -94,11 +94,16 @@ pub fn install(
     let target = format!("{domain}/{label}");
 
     let content = render_plist(spec);
+    let unchanged = fs::read(&path).is_ok_and(|bytes| bytes == content.as_bytes());
     atomic_write_file(&path, content.as_bytes(), 0o644)?;
 
     let mut active = false;
     let mut warning = None;
     if spec.activate_now {
+        if unchanged {
+            change_running(runner, &path, &spec.instance, uid, true)?;
+            return Ok(status(runner, agents_dir, &spec.instance, uid));
+        }
         let _ = runner.run("launchctl", &["bootout", &domain, &plist_str]);
         let boot = runner.run("launchctl", &["bootstrap", &domain, &plist_str]);
         match boot {
@@ -144,6 +149,60 @@ pub fn install(
         warning,
         next_step: None,
     })
+}
+
+pub fn change_running(
+    runner: &dyn CommandRunner,
+    definition: &Path,
+    instance: &str,
+    uid: u32,
+    start: bool,
+) -> Result<(), String> {
+    let domain = format!("gui/{uid}");
+    let target = format!("{domain}/{}", service_label(instance));
+    let current = runner.run("launchctl", &["print", &target])?;
+    if start {
+        if current.success && launchd_is_running(&current.stdout) {
+            return Ok(());
+        }
+        let out = if current.success {
+            runner.run("launchctl", &["kickstart", &target])?
+        } else if is_launchd_not_loaded_error(&current.stderr_or_stdout()) {
+            runner.run(
+                "launchctl",
+                &["bootstrap", &domain, &definition.display().to_string()],
+            )?
+        } else {
+            return Err(format!(
+                "launchctl print {target} failed: {}",
+                current.stderr_or_stdout()
+            ));
+        };
+        if !out.success {
+            return Err(format!(
+                "launchctl start {target} failed: {}",
+                out.stderr_or_stdout()
+            ));
+        }
+    } else if current.success {
+        let out = runner.run("launchctl", &["bootout", &target])?;
+        if !out.success && !is_launchd_not_loaded_error(&out.stderr_or_stdout()) {
+            return Err(format!(
+                "launchctl bootout {target} failed: {}",
+                out.stderr_or_stdout()
+            ));
+        }
+    } else if !is_launchd_not_loaded_error(&current.stderr_or_stdout()) {
+        return Err(format!(
+            "launchctl print {target} failed: {}",
+            current.stderr_or_stdout()
+        ));
+    }
+    Ok(())
+}
+
+fn launchd_is_running(output: &str) -> bool {
+    output.lines().any(|line| line.trim() == "state = running")
 }
 
 pub fn uninstall(
@@ -222,7 +281,7 @@ pub fn status(
     let active = if installed {
         runner
             .run("launchctl", &["print", &target])
-            .is_ok_and(|out| out.success)
+            .is_ok_and(|out| out.success && launchd_is_running(&out.stdout))
     } else {
         false
     };

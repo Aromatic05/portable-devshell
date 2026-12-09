@@ -15,6 +15,10 @@ pub struct ServiceArgs {
 enum ServiceCommand {
     /// Install and enable the native OS user service for an instance.
     Install(InstanceArgs),
+    /// Start the installed native user service without reinstalling it.
+    Start(InstanceArgs),
+    /// Stop the native user service and its Worker, preserving registration.
+    Stop(InstanceArgs),
     /// Disable and remove the native OS user service for an instance.
     Uninstall(InstanceArgs),
     /// Inspect the native OS user service status for an instance.
@@ -42,6 +46,14 @@ pub fn run(args: ServiceArgs) -> Result<String, String> {
                 eprintln!("next step: {next_step}");
             }
             serialize_response(true, &instance, status)
+        }
+        ServiceCommand::Start(instance_args) => {
+            let instance = InstanceName::parse(&instance_args.instance)?;
+            serialize_response(true, &instance, service::start_service(&instance)?)
+        }
+        ServiceCommand::Stop(instance_args) => {
+            let instance = InstanceName::parse(&instance_args.instance)?;
+            serialize_response(true, &instance, service::stop_service(&instance)?)
         }
         ServiceCommand::Uninstall(instance_args) => {
             let instance = InstanceName::parse(&instance_args.instance)?;
@@ -85,6 +97,11 @@ mod tests {
     fn parses_service_install_uninstall_and_status() {
         let install = Wrapper::try_parse_from(["service", "install", "--instance", "dev"]).unwrap();
         assert!(matches!(install.args.command, ServiceCommand::Install(_)));
+
+        let start = Wrapper::try_parse_from(["service", "start", "--instance", "dev"]).unwrap();
+        assert!(matches!(start.args.command, ServiceCommand::Start(_)));
+        let stop = Wrapper::try_parse_from(["service", "stop", "--instance", "dev"]).unwrap();
+        assert!(matches!(stop.args.command, ServiceCommand::Stop(_)));
 
         let uninstall =
             Wrapper::try_parse_from(["service", "uninstall", "--instance", "dev"]).unwrap();

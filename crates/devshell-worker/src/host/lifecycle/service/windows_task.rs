@@ -86,7 +86,10 @@ pub fn install(
     let xml = render_task_xml(spec);
     atomic_write_file(&path, xml.as_bytes(), 0o600)?;
 
-    let create = runner.run("schtasks", &["/Create", "/TN", &name, "/XML", &path_str, "/F"])?;
+    let create = runner.run(
+        "schtasks",
+        &["/Create", "/TN", &name, "/XML", &path_str, "/F"],
+    )?;
     if !create.success {
         if !existed {
             let _ = fs::remove_file(&path);
@@ -123,6 +126,25 @@ pub fn install(
         warning,
         next_step: None,
     })
+}
+
+pub fn change_running(
+    runner: &dyn CommandRunner,
+    instance: &str,
+    start: bool,
+) -> Result<(), String> {
+    let name = task_name(instance);
+    let action = if start { "/Run" } else { "/End" };
+    let out = runner.run("schtasks", &[action, "/TN", &name])?;
+    let detail = out.stderr_or_stdout();
+    let lower = detail.to_ascii_lowercase();
+    if out.success
+        || (!start && (lower.contains("not running") || lower.contains("not currently running")))
+    {
+        Ok(())
+    } else {
+        Err(format!("schtasks {action} {name} failed: {detail}"))
+    }
 }
 
 pub fn uninstall(

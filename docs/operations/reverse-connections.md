@@ -48,6 +48,18 @@ devshell-worker start --instance <name>
 
 Control 不对 `selfManaged` instance 执行 `start` 或 `stop`。需要停机、重启或应用要求 worker rebuild 的配置时，由目标机器管理 worker 生命周期。
 
+已安装原生用户服务时，使用统一入口管理服务：
+
+```text
+devshell-worker service install --instance <name>
+devshell-worker service start --instance <name>
+devshell-worker service stop --instance <name>
+devshell-worker service status --instance <name>
+devshell-worker service uninstall --instance <name>
+```
+
+Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent，Windows 使用登录计划任务。`service start` 激活现有服务，不重新注册设备；`service stop` 停止当前监督进程及 daemon，保留服务定义、Instance 和设备凭据，不取消下一次登录时的自动启动。`service uninstall` 移除原生服务定义，不等同于 `retire`。服务启动不等待 Control Ready；连接状态仍由 Worker 的 Reverse 状态报告。Linux 无 lingering 时只提示启用方式，不自动修改系统配置。
+
 永久清理远端本地实例时，由目标机器 owner 依次执行：
 
 ```text
