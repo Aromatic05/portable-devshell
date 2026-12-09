@@ -7,10 +7,13 @@ import type {
 } from "@portable-devshell/extension/artifact";
 import type { CliCommandResult } from "@portable-devshell/extension/cli";
 
+import { findShareUrl } from "./ShareUrl.js";
+
 export const ARTIFACT_USAGE = [
     "Artifact commands:",
     "  devshell artifact share <instance> <artifact:<handle>|path:<path>> [--workspace <absolute-path>] [--expires-in <seconds>] [--max-downloads <count>] [--authority <instance>]",
     "  devshell artifact shares",
+    "  devshell artifact share-url <shareId>",
     "  devshell artifact revoke <shareId>",
     "  devshell artifact transfer <source-instance> <source> <target-instance> <target-path> --target-workspace <absolute-path> [--source-workspace <absolute-path>] [--overwrite] [--authority <instance>]",
     "  devshell artifact transfer status <transferId>",
@@ -38,6 +41,15 @@ export async function executeArtifactCommand(
                     url: "[redacted]",
                 })),
             );
+        case "share-url": {
+            if (rest.length !== 1)
+                throw usage("artifact share-url requires <shareId>");
+            const shareId = required(rest[0], "shareId");
+            const result = await findShareUrl(artifacts, shareId);
+            if (result === undefined)
+                throw new Error(`Artifact share ${shareId} is unavailable or no longer valid.`);
+            return json(result);
+        }
         case "revoke":
             if (rest.length !== 1)
                 throw usage("artifact revoke requires <shareId>");

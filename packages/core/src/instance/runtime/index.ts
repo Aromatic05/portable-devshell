@@ -16,7 +16,8 @@ import { WorkerEnvironment } from "./execution/capability/environment/Environmen
 import { WorkerTerminal } from "./execution/capability/terminal/Terminal.js";
 import type { InstanceStateMachine } from "./supervision/State.js";
 import type { ResolvedWorkerInstanceConfig } from "./provision/Config.js";
-import { WorkerInstanceConnection } from "./supervision/Connection.js";
+import { WorkerInstanceConnection, type ReverseConnectionHistory } from "./supervision/Connection.js";
+import type { StateStore } from "../../audit/Api.js";
 import { WorkerOwnership } from "./supervision/Ownership.js";
 import { WorkerInstanceSupervision } from "./supervision/Recovery.js";
 import { WorkerInstanceLifecycle } from "./execution/Lifecycle.js";
@@ -33,6 +34,7 @@ interface WorkerInstanceDependencies {
     commandClient?: WorkerCommandClient;
     config: ResolvedWorkerInstanceConfig;
     events: InstanceEventPort;
+    reverseHistory?: StateStore<ReverseConnectionHistory>;
     endpoint: Endpoint;
     onReadyChanged(ready: boolean): Promise<void>;
     protocolClient: WorkerProtocolClient;
@@ -84,6 +86,7 @@ export class WorkerInstance implements WorkerInstanceApi {
             metadataChanged: () => state.metadataChanged(),
             snapshot: () => state.snapshot(connection.snapshotReverse()),
             transportConnection: dependencies.transportConnection,
+            reverseHistory: dependencies.reverseHistory,
             tunnel,
         });
         const reverse =

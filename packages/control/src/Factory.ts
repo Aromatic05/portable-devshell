@@ -464,20 +464,35 @@ export class ControlFactory {
                     credentialStore: new ReverseCredentialStore(
                         options.homeDirectory,
                     ),
-                    createReverseInstance: async (name) => {
+                    lookupInviteInstance: async (name) => await configEngine.runExclusive(async () => {
+                        const instance = configEngine.current.instances.find(entry => entry.name === name);
+                        return instance === undefined ? undefined : {
+                            provider: instance.provider,
+                            ...(instance.provider === "reverse" ? { allocationId: instance.reverseInviteReservation } : {}),
+                        };
+                    }),
+                    createReverseInstance: async (name, allocationId) => {
                         await instanceCreate.createInstance({
                             enabled: true,
                             name,
                             provider: "reverse",
-                        });
+                        }, allocationId);
                     },
-                    deleteReverseInstance: async (name) => {
-                        await instanceEditor.deleteInstance({ instance: name });
+                    deleteReverseInstance: async (name, allocationId) => {
+                        await instanceEditor.deleteInstance({ instanceName: name }, allocationId);
                     },
                     homeDirectory: options.homeDirectory,
+                    configuredReverseNames: () => configEngine.current.instances.filter(entry => entry.provider === "reverse").map(entry => entry.name),
+                    projectEnrollment: async (name, state, credentialId) => {
+                        const instance = options.instances.registry.get(name);
+                        if (instance?.config.provider === "reverse") {
+                            await instance.supervision.connection.setReverseEnrollmentState(state, credentialId);
+                        }
+                    },
                     instanceRegistry: options.instances.registry,
                     publicBaseUrl: reversePublicBaseUrl,
                 });
+                await reverseCredentials.restoreEnrollmentStates();
                 reverseCredentials.setDisconnectHandler((instance) =>
                     connections.disconnect(instance),
                 );
@@ -487,8 +502,8 @@ export class ControlFactory {
                     publicBaseUrl: reversePublicBaseUrl,
                 });
                 const ingressForMigration = reverseIngress;
-                reverseCredentials.setMigrationBroadcaster((message) => {
-                    ingressForMigration.broadcastMigration(message);
+                reverseCredentials.setMigrationBroadcaster((message, targets) => {
+                    ingressForMigration.broadcastMigration(message, targets);
                 });
                 const networkConfig = reverseConfig.network;
                 if (networkConfig?.direct === true) {

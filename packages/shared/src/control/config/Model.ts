@@ -133,6 +133,8 @@ export interface ControlReverseInstanceConfig
         ControlNonContainerInstanceConfig,
         ControlNonSshInstanceConfig {
     provider: "reverse";
+    /** Durable ownership of an Instance created by an Invite reservation. */
+    reverseInviteReservation?: string;
 }
 export interface ControlSshInstanceConfig
     extends ControlInstanceConfigBase, ControlNonContainerInstanceConfig {
@@ -386,6 +388,7 @@ export interface ConfigInstanceDraft {
     name: string;
     podmanBinary?: string;
     provider: ControlProviderKind;
+    reverseInviteReservation?: string;
     security?: {
         mode?: ControlSecurityMode;
         remote?: ControlSecurityRemoteInput;

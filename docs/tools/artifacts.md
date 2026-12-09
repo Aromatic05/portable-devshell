@@ -63,7 +63,9 @@ path
 - 普通文件：复制并计算哈希，形成稳定快照；
 - 目录：生成一个确定性的 `.tar.zst` payload。
 
-分享支持 TTL、显式撤销和可选的成功下载次数上限 `maxDownloads`。成功 GET/Range 下载会增加 `downloadCount`；HEAD、认证失败和无效 Range 不消耗次数。达到上限后 share 进入 `exhausted`，后续下载返回 HTTP 410。
+分享支持 TTL、显式撤销和可选的成功下载次数上限 `maxDownloads`。完整 GET 或以文件末尾为终点的 Range 响应成功结束后增加 `downloadCount`；HEAD、认证失败、无效 Range、非终末 Range 和响应完成前断开的下载不消耗次数。达到上限后 share 进入 `exhausted`，后续下载返回 HTTP 410。
+
+计数以服务端 HTTP `finish` 为完成边界（响应已交给操作系统），并不代表客户端已完整接收或保存文件。额度在响应及计数持久化期间保持预约。正常关闭 Control 时先停止 HTTP 接入，再等待已经完成响应的计数持久化。若持久化失败，计数回滚、释放预约并记录告警；已经发送的响应无法撤回，因此存储故障或此时进程崩溃可能造成已发送下载未计数。
 
 现有 MCP/OAuth HTTP listener 同时提供：
 
@@ -240,6 +242,7 @@ snapshot
 ```text
 devshell artifact share <instance> <artifact:<handle>|path:<path>> [--workspace <absolute-path>] [--expires-in <seconds>] [--max-downloads <count>] [--authority <instance>]
 devshell artifact shares
+devshell artifact share-url <shareId>
 devshell artifact revoke <shareId>
 
 devshell artifact transfer <source-instance> <artifact:<handle>|path:<path>> <target-instance> <target-path> --target-workspace <absolute-path> [--source-workspace <absolute-path>] [--overwrite] [--authority <instance>]
@@ -248,7 +251,7 @@ devshell artifact transfer cancel <transferId>
 devshell artifact transfers
 ```
 
-显式的 `artifact:` 和 `path:` 前缀避免普通路径被误判为 Artifact handle。path 来源需要显式绝对 workspace；transfer 的目标也必须提供 `--target-workspace`。启动传输后，CLI 输出排队记录，不等待任务完成。`artifact share` 创建成功时会返回一次可用的 bearer URL；可选 `--max-downloads` 限制成功 GET 的次数，HEAD 与无效 Range 不消耗次数，达到上限后 share 进入 `exhausted` 并返回 HTTP 410。`artifact shares` 会显示 `downloadCount` / `maxDownloads`，同时把 URL 显示为 `[redacted]`，避免管理面批量回显仍有效的 bearer credential。
+显式的 `artifact:` 和 `path:` 前缀避免普通路径被误判为 Artifact handle。path 来源需要显式绝对 workspace；transfer 的目标也必须提供 `--target-workspace`。启动传输后，CLI 输出排队记录，不等待任务完成。`artifact share` 创建成功时会返回可用的 bearer URL；可选 `--max-downloads` 限制成功完成的完整 GET 或终末 Range 响应次数，HEAD 与非终末或无效 Range 不消耗次数，达到上限后 share 进入 `exhausted` 并返回 HTTP 410。`artifact shares` 会显示 `downloadCount` / `maxDownloads`，同时把 URL 显示为 `[redacted]`，避免管理面批量回显仍有效的 bearer credential。使用 `devshell artifact share-url <shareId>` 显式获取指定有效 Share 的 URL（保留原 token，使用 Control 当前配置的公开入口），不会创建新的 Share 或消耗下载额度；模型命令沿用当前 Context 的分享可见范围，native Code Mode 也可使用 `devshell.artifact.shareUrl({ shareId })`。Web/TUI 仅在显式 Reveal link 时显示完整链接；展开活动详情可查看完整记录、有效期、下载次数及剩余额度。
 
 Control 永远保留 active share 和非终态 transfer；exhausted / expired / revoked share 以及 completed / failed / cancelled / interrupted transfer 的终态历史默认各保留最近 256 条。压缩在运行期间发生，并同步删除对应的持久化元数据文件，因此长期运行不会让 share / transfer record store 无界增长。
 

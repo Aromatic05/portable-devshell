@@ -712,6 +712,13 @@ impl ReverseConnector {
     ) -> Result<Option<PromotedSession>, String> {
         let acknowledged = protocol.acknowledged();
         let mut remote_frame_received = already_ready;
+        if !already_ready {
+            // The active WebSocket handshake completed, but Control has not
+            // yet acknowledged Ready. Keep these as distinct observations.
+            let _ = super::state::write_connection(
+                &self.paths, generation, "connecting", Some("wss"), None,
+            );
+        }
         // Progress is sent after staging so older Workers can finish the
         // transfer first. Allow Control's 120s transfer budget before staging.
         let session_started = Instant::now();
@@ -1422,14 +1429,93 @@ impl ReverseConnector {
     pub(in crate::transport::reverse) fn persist_migrated_controller_url(
         &self,
         new_controller_url: &str,
+        migration_id: &str,
     ) -> Result<(), String> {
         let _lock = crate::instance::InstanceLock::acquire(&self.paths)?;
         let mut config = crate::instance::read_config(&self.paths, &self.instance)?;
         let Some(ref mut reverse) = config.reverse else {
             return Err("instance has no reverse configuration".to_string());
         };
+        if reverse.device_token != self.config.device_token
+            || reverse.controller_url != self.config.controller_url
+        {
+            return Err(
+                "local Reverse identity or controller URL changed during migration".to_string(),
+            );
+        }
+        let receipt = crate::instance::config::MigrationReceipt {
+            controller_url: reverse.controller_url.clone(),
+            migration_id: migration_id.to_string(),
+        };
+        if !reverse.pending_migration_receipts.contains(&receipt) {
+            reverse.pending_migration_receipts.push(receipt);
+        }
         reverse.controller_url = new_controller_url.to_string();
         crate::instance::write_config(&self.paths, &config)
+    }
+
+    /// Retry durable success receipts even if the migrated connection remains
+    /// healthy indefinitely. This thread is scoped to the existing daemon.
+    pub(in crate::transport::reverse) fn spawn_migration_receipt_delivery(&self) {
+        let connector = self.clone();
+        thread::spawn(move || {
+            while !connector.bridge.is_stopping() {
+                connector.deliver_persisted_migration_receipts();
+                for _ in 0..50 {
+                    if connector.bridge.is_stopping() {
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+    }
+
+    fn deliver_persisted_migration_receipts(&self) {
+        let Ok(config) = crate::instance::read_config(&self.paths, &self.instance) else {
+            return;
+        };
+        let Some(reverse) = config.reverse else {
+            return;
+        };
+        if reverse.device_token != self.config.device_token {
+            return;
+        }
+        for receipt in reverse.pending_migration_receipts {
+            if self.bridge.is_stopping() {
+                return;
+            }
+            // The persisted current address is another entrance of the same
+            // Control. Prefer it so retiring the old entrance cannot strand
+            // successful receipts. The old address is only a fallback.
+            let mut ack = PendingMigrationAck {
+                controller_url: reverse.controller_url.clone(),
+                migration_id: receipt.migration_id.clone(),
+                ok: true,
+                error: None,
+            };
+            if !self.deliver_migration_ack_with_retry(&ack) {
+                if ack.controller_url == receipt.controller_url { continue; }
+                ack.controller_url = receipt.controller_url.clone();
+                if !self.deliver_migration_ack_with_retry(&ack) { continue; }
+            }
+            let Ok(_lock) = crate::instance::InstanceLock::acquire(&self.paths) else {
+                continue;
+            };
+            let Ok(mut config) = crate::instance::read_config(&self.paths, &self.instance) else {
+                continue;
+            };
+            let Some(ref mut current) = config.reverse else {
+                continue;
+            };
+            if current.device_token != self.config.device_token {
+                return;
+            }
+            current
+                .pending_migration_receipts
+                .retain(|entry| entry != &receipt);
+            let _ = crate::instance::write_config(&self.paths, &config);
+        }
     }
 
     pub(in crate::transport::reverse) fn post_migration_ack_to(

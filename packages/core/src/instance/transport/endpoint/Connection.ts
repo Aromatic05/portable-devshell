@@ -10,6 +10,7 @@ import type {
 export interface ReverseAttachment {
     connectedAt?: string;
     credentialReplacement?: boolean;
+    credentialId?: string;
     directEndpoint?: string;
     endpointScope?: ReverseEndpointScope;
     generation: number;

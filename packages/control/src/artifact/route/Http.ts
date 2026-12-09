@@ -33,14 +33,25 @@ export class ArtifactHttpRoute {
 
     install(server: ArtifactHttpHost): () => void {
         const path = `${this.#routeBase}/:token`;
-        const removeHead = server.registerRawRoute("head", path, async (request, response) => {
-            await this.#handle(request, response, true);
-        });
+        const removeHead = server.registerRawRoute(
+            "head",
+            path,
+            async (request, response) => {
+                await this.#handle(request, response, true);
+            },
+        );
         try {
-            const removeGet = server.registerRawRoute("get", path, async (request, response) => {
-                await this.#handle(request, response, false);
-            });
-            return () => { removeGet(); removeHead(); };
+            const removeGet = server.registerRawRoute(
+                "get",
+                path,
+                async (request, response) => {
+                    await this.#handle(request, response, false);
+                },
+            );
+            return () => {
+                removeGet();
+                removeHead();
+            };
         } catch (error) {
             removeHead();
             throw error;
@@ -182,22 +193,35 @@ export class ArtifactHttpRoute {
                 }
                 offset = nextOffset;
             }
-            downloadFinished = true;
-            await this.#service.finishShareDownload(
-                token,
-                true,
-                {
-                    endBytes: exclusiveEnd,
-                    range: range !== undefined,
-                    startBytes: start,
-                },
-                { consumesQuota },
-            );
-            if (finalBytes !== undefined && !response.write(finalBytes)) {
-                await waitForDrain(response);
-            }
-            response.end();
+            // A completed payload read is not a completed HTTP response. Keep
+            // the quota reservation until the response actually finishes.
+            await finishResponse(response, finalBytes, () => {
+                // Register the durable completion synchronously in the HTTP
+                // finish callback, before the host can finish shutting down.
+                downloadFinished = true;
+                return this.#service.finishShareDownload(
+                    token,
+                    true,
+                    {
+                        endBytes: exclusiveEnd,
+                        range: range !== undefined,
+                        startBytes: start,
+                    },
+                    { consumesQuota },
+                );
+            });
         } catch (error) {
+            if (downloadFinished) {
+                // The response has already finished. Persistence failure is
+                // handled by the share service; never release the lease twice
+                // or pretend an HTTP error can still be sent to the client.
+                console.warn(
+                    "Artifact download completion could not be recorded:",
+                    error,
+                );
+                return;
+            }
+            if (response.destroyed) return;
             if (!response.headersSent) {
                 sendShareError(response, error);
                 return;
@@ -219,6 +243,54 @@ export class ArtifactHttpRoute {
 
 function shareEtag(blake3: string): string {
     return `"blake3-${blake3}"`;
+}
+
+async function finishResponse(
+    response: ServerResponse,
+    bytes: Buffer | undefined,
+    complete: () => Promise<void>,
+): Promise<void> {
+    if (response.destroyed)
+        throw new Error(
+            "Client disconnected before artifact download completed.",
+        );
+    await new Promise<void>((resolve, reject) => {
+        const cleanup = () => {
+            response.off("finish", onFinish);
+            response.off("close", onClose);
+            response.off("error", onError);
+        };
+        const onFinish = () => {
+            cleanup();
+            try {
+                resolve(complete());
+            } catch (error) {
+                reject(error);
+            }
+        };
+        const onError = (error: Error) => {
+            cleanup();
+            reject(error);
+        };
+        const onClose = () => {
+            if (response.writableFinished) onFinish();
+            else
+                onError(
+                    new Error(
+                        "Client disconnected before artifact download completed.",
+                    ),
+                );
+        };
+        response.once("finish", onFinish);
+        response.once("close", onClose);
+        response.once("error", onError);
+        try {
+            response.end(bytes);
+        } catch (error) {
+            cleanup();
+            reject(error);
+        }
+    });
 }
 
 async function waitForDrain(response: ServerResponse): Promise<void> {
@@ -339,11 +411,7 @@ function parseRange(
     }
     const trimmed = header.trim();
     const unitMatch = /^bytes=(.+)$/iu.exec(trimmed);
-    if (
-        totalBytes <= 0 ||
-        unitMatch === null ||
-        trimmed.includes(",")
-    ) {
+    if (totalBytes <= 0 || unitMatch === null || trimmed.includes(",")) {
         throw new UnsatisfiableRangeError();
     }
     const value = unitMatch[1]!.trim();

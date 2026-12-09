@@ -1,0 +1,247 @@
+import { useEffect, useRef, useState } from "react";
+import type { ReverseMigrationDirective } from "@portable-devshell/shared";
+
+import type { WebStore } from "../../state/Store.js";
+import { ConfirmationDialog } from "./Confirm.js";
+
+export function ReverseMigrationPanel({
+    disabled,
+    store,
+}: {
+    disabled: boolean;
+    store: WebStore;
+}) {
+    const [open, setOpen] = useState(false);
+    const [migration, setMigration] =
+        useState<ReverseMigrationDirective | null>();
+    const [target, setTarget] = useState("");
+    const [pin, setPin] = useState("");
+    const [error, setError] = useState<string>();
+    const [busy, setBusy] = useState(false);
+    const [confirm, setConfirm] = useState<"start" | "cancel">();
+    const working = useRef(false);
+    const revision = useRef(0);
+    const reading = useRef(false);
+
+    async function refresh(): Promise<void> {
+        if (working.current || reading.current) return;
+        const before = revision.current;
+        reading.current = true;
+        try {
+            const result = await store.domains.reverse.getMigrationStatus();
+            if (revision.current === before) {
+                setMigration(result.migration);
+                setError(undefined);
+            }
+        } catch (err) {
+            if (revision.current === before)
+                setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            reading.current = false;
+        }
+    }
+
+    useEffect(() => {
+        if (!open || disabled) return;
+        void refresh();
+        const interval = setInterval(() => void refresh(), 5_000);
+        return () => {
+            clearInterval(interval);
+            revision.current++;
+        };
+    }, [open, disabled, store]);
+
+    async function apply(): Promise<void> {
+        if (working.current || disabled || confirm === undefined) return;
+        working.current = true;
+        revision.current++;
+        setBusy(true);
+        setError(undefined);
+        try {
+            if (confirm === "start") {
+                const result = await store.domains.reverse.startMigration({
+                    controllerUrl: target.trim(),
+                    ...(pin.trim() === "" ? {} : { spkiSha256: pin.trim() }),
+                });
+                setMigration(result);
+            } else {
+                await store.domains.reverse.cancelMigration();
+                setMigration(null);
+            }
+            setConfirm(undefined);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            working.current = false;
+            setBusy(false);
+        }
+    }
+
+    const completed = migration?.completedInstances ?? [];
+    const failures = migration?.failedInstances ?? {};
+    const pending = migration?.targetInstances?.filter(
+        (name) => !completed.includes(name) && !(name in failures),
+    );
+    return (
+        <article className="detail">
+            <div className="instances-heading">
+                <h3>Control address migration</h3>
+                <button
+                    type="button"
+                    aria-expanded={open}
+                    onClick={() => setOpen((value) => !value)}
+                >
+                    {open ? "Hide" : "Manage migration"}
+                </button>
+            </div>
+            {open && (
+                <>
+                    <p className="hint">
+                        Move registered Reverse workers to another address of
+                        this Control. Keep the old address available until
+                        devices confirm the new address. Offline devices receive
+                        the directive when they reconnect.
+                    </p>
+                    {error && confirm === undefined ? (
+                        <p role="alert" className="error">
+                            {error}
+                        </p>
+                    ) : null}
+                    {migration === undefined ? (
+                        <p>Loading migration status…</p>
+                    ) : migration === null ? (
+                        <p>No active migration.</p>
+                    ) : (
+                        <>
+                            <dl>
+                                <dt>New address</dt>
+                                <dd>{migration.controllerUrl}</dd>
+                                <dt>Started</dt>
+                                <dd>
+                                    {new Date(
+                                        migration.createdAt,
+                                    ).toLocaleString()}
+                                </dd>
+                                <dt>Confirmed</dt>
+                                <dd>
+                                    {completed.length}
+                                    {migration.targetInstances === undefined
+                                        ? ""
+                                        : ` / ${migration.targetInstances.length}`}
+                                </dd>
+                                <dt>Pending</dt>
+                                <dd>
+                                    {pending?.length ??
+                                        "Unknown (legacy directive)"}
+                                </dd>
+                                <dt>Failed</dt>
+                                <dd>{Object.keys(failures).length}</dd>
+                            </dl>
+                            {completed.length > 0 && (
+                                <p>Confirmed: {completed.join(", ")}</p>
+                            )}
+                            {pending !== undefined && pending.length > 0 && (
+                                <p>
+                                    Awaiting confirmation: {pending.join(", ")}
+                                </p>
+                            )}
+                            {Object.keys(failures).length > 0 && (
+                                <ul>
+                                    {Object.entries(failures).map(
+                                        ([name, reason]) => (
+                                            <li key={name}>
+                                                {name}: {reason}
+                                            </li>
+                                        ),
+                                    )}
+                                </ul>
+                            )}
+                            <p className="hint">
+                                Cancel stops future migration attempts; it does
+                                not move devices that already changed address
+                                back.
+                            </p>
+                            <button
+                                disabled={disabled || busy}
+                                type="button"
+                                onClick={() => {
+                                    setError(undefined);
+                                    setConfirm("cancel");
+                                }}
+                            >
+                                Cancel migration
+                            </button>
+                        </>
+                    )}
+                    {migration === null && (
+                        <fieldset
+                            disabled={disabled || busy}
+                            style={{ border: 0, padding: 0, margin: 0 }}
+                        >
+                            <label className="form-field">
+                                <span>New Control URL</span>
+                                <input
+                                    value={target}
+                                    placeholder="https://control.example"
+                                    onChange={(event) =>
+                                        setTarget(event.target.value)
+                                    }
+                                />
+                            </label>
+                            <label className="form-field">
+                                <span>SPKI SHA-256 (optional)</span>
+                                <input
+                                    value={pin}
+                                    onChange={(event) =>
+                                        setPin(event.target.value)
+                                    }
+                                />
+                            </label>
+                            <button
+                                type="button"
+                                className="primary"
+                                disabled={target.trim() === ""}
+                                onClick={() => {
+                                    setError(undefined);
+                                    setConfirm("start");
+                                }}
+                            >
+                                Start migration
+                            </button>
+                        </fieldset>
+                    )}
+                    <button
+                        disabled={disabled || busy}
+                        type="button"
+                        onClick={() => void refresh()}
+                    >
+                        Refresh migration status
+                    </button>
+                    {confirm !== undefined && (
+                        <ConfirmationDialog
+                            actionLabel={
+                                confirm === "start"
+                                    ? "Start migration"
+                                    : "Cancel migration"
+                            }
+                            busy={busy}
+                            disabled={disabled}
+                            error={error}
+                            description={
+                                confirm === "start"
+                                    ? `Send the new address ${target.trim()} to currently registered Reverse workers? Keep the old address reachable until migration is confirmed.`
+                                    : "Cancel future attempts? Devices that already persisted the new address will keep it."
+                            }
+                            variant="destructive"
+                            onCancel={() => {
+                                setError(undefined);
+                                setConfirm(undefined);
+                            }}
+                            onConfirm={() => void apply()}
+                        />
+                    )}
+                </>
+            )}
+        </article>
+    );
+}

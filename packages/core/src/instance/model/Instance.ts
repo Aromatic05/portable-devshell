@@ -18,6 +18,8 @@ import {
 } from "@portable-devshell/shared";
 
 import { createAuditRuntime } from "../../audit/index.js";
+import type { StateStore } from "../../audit/Api.js";
+import type { ReverseConnectionHistory } from "../runtime/supervision/Connection.js";
 import type { InstanceEventPort, WorkerExecProcessInput } from "../Api.js";
 import type {
     WorkerEnvironment,
@@ -91,6 +93,7 @@ export class Instance {
             async (ready) => {
                 await state.handleReadyChanged(ready);
             },
+            config.provider === "reverse" ? audit.api.state<ReverseConnectionHistory>("reverse-connection") : undefined,
         );
         const state: InstanceState = new InstanceState({
             acquireLease: () => instance.lifecycle.acquireLease(),
@@ -423,6 +426,7 @@ function createWorkerInstance(
         enabled(): boolean;
     },
     onReadyChanged: (ready: boolean) => Promise<void>,
+    reverseHistory?: StateStore<ReverseConnectionHistory>,
 ): { commandClient?: WorkerCommandClient; protocolClient: WorkerProtocolClient; worker: WorkerInstance } {
     const resolved = resolveWorkerInstanceConfig(config);
     const transportConnection = resolved.transportConnection;
@@ -441,6 +445,7 @@ function createWorkerInstance(
         commandClient,
         config: resolved,
         events,
+        reverseHistory,
         endpoint,
         onReadyChanged,
         protocolClient,

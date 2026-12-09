@@ -92,7 +92,7 @@ impl ReverseConnector {
         let mut pending_direct: Option<PromotedDirectWss> = None;
         let mut pending_migrated: Option<PromotedMigratedWss> = None;
         let mut migration_controller = MigrationController::new();
-        self.flush_pending_migration_ack();
+        self.spawn_migration_receipt_delivery();
 
         while !self.bridge.is_stopping() {
             self.flush_pending_migration_ack();
@@ -128,7 +128,10 @@ impl ReverseConnector {
                     let _ = migrated.socket.close(None);
                     continue;
                 }
-                if let Err(error) = self.persist_migrated_controller_url(&migrated.controller_url) {
+                if let Err(error) = self.persist_migrated_controller_url(
+                    &migrated.controller_url,
+                    &migrated.migration_id,
+                ) {
                     let _ = append_log(
                         &self.paths,
                         &format!(
@@ -145,9 +148,6 @@ impl ReverseConnector {
                     migrated.bridge.close();
                     let _ = migrated.socket.close(None);
                     continue;
-                }
-                if commit_outcome == MigrationCommitOutcome::Unreachable {
-                    self.post_migration_ack_to(&previous_url, &migrated.migration_id, true, None);
                 }
                 migration_controller.mark_committed(&migrated.migration_id);
                 self.config.controller_url = migrated.controller_url.clone();
@@ -709,6 +709,7 @@ mod tests {
             device_token: "fixture-token".into(),
             generation: 0,
             proxy_url: Some("https://127.0.0.1:8443".into()),
+            pending_migration_receipts: Vec::new(),
         });
         write_config(&paths, &config).unwrap();
         let artifacts = ArtifactStore::new(paths.artifacts_dir.clone()).unwrap();

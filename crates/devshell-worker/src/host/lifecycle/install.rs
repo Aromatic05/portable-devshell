@@ -129,8 +129,18 @@ pub fn start_installed_worker(binary: &Path, instance: &InstanceName) -> Result<
     // handles offline/retrying without waiting for Control's final Ready.
     let paths = InstancePaths::resolve(instance)?;
     let sockets = EndpointPaths::resolve(instance)?;
-    let _lock = InstanceLock::acquire(&paths)?;
-    if process::daemon_state(&paths, &sockets) != process::DaemonState::Stopped {
+    let lock = InstanceLock::acquire(&paths)?;
+    start_installed_worker_locked(binary, instance, &paths, &sockets, &lock)
+}
+
+pub(super) fn start_installed_worker_locked(
+    binary: &Path,
+    instance: &InstanceName,
+    paths: &InstancePaths,
+    sockets: &EndpointPaths,
+    _lock: &InstanceLock,
+) -> Result<(), String> {
+    if process::daemon_state(paths, sockets) != process::DaemonState::Stopped {
         return Err("Worker runtime changed during enrollment; daemon preserved".to_string());
     }
     let runtime = WorkerRuntimeContext {
@@ -143,7 +153,7 @@ pub fn start_installed_worker(binary: &Path, instance: &InstanceName) -> Result<
         worker_sha256: None,
     };
     crate::cli::instance::lifecycle::start::start_daemon_executable(
-        instance, &paths, &sockets, &runtime, binary,
+        instance, paths, sockets, &runtime, binary,
     )
 }
 

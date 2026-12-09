@@ -92,6 +92,7 @@ export class ReverseConnections {
                 let ready = true;
                 try {
                     ready = await connection.attach(channel, {
+                        credentialId: identity.credentialId,
                         credentialReplacement: options.credentialReplacement,
                         directEndpoint: options.directEndpoint,
                         endpointScope: options.endpointScope,

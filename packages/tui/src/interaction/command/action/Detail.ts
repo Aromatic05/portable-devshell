@@ -422,6 +422,24 @@ export class TuiCommandDispatcherDetail {
             }
             return false;
         }
+        if (button.startsWith("artifact-share-url:")) {
+            const shareId = button.slice("artifact-share-url:".length);
+            const share = this.#projection.domains.artifact.shares.find(
+                (record) => record.shareId === shareId && record.source.instance === instance,
+            );
+            if (share === undefined || share.state !== "active" ||
+                share.expiresAtMs <= Date.now() || share.url.length === 0 ||
+                share.url === "[redacted]" ||
+                (share.maxDownloads !== undefined && (share.downloadCount ?? 0) >= share.maxDownloads)) {
+                this.#store.setScreenStatus("instances", "Artifact share is unavailable or no longer valid.");
+                return false;
+            }
+            return await this.#dispatch({
+                body: share.url,
+                title: `Artifact share ${shareId}`,
+                type: "textDetail.open",
+            });
+        }
         if (button.startsWith("artifact-revoke:")) {
             const shareId = button.slice("artifact-revoke:".length);
             return await this.#dispatch({

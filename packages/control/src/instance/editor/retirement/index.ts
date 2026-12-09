@@ -51,6 +51,7 @@ export class InstanceRetirementCoordinator {
     async deleteInstance(
         params: JsonValue | undefined,
         cleanup: InstanceCleanupDebt,
+        expectedInviteReservation?: string,
     ): Promise<JsonValue> {
         const { instanceName: requestedName } = this.#engine.readInput(() =>
             parseConfigInstanceTargetRequest(params));
@@ -58,7 +59,7 @@ export class InstanceRetirementCoordinator {
         // config transaction. Inside the lock, only validate the final state.
         await cleanup.assertInstanceCleanupSettled(requestedName);
         const committed = await this.#engine.runExclusive(
-            async () => await this.#commitDeleteInstance(params, cleanup),
+            async () => await this.#commitDeleteInstance(params, cleanup, expectedInviteReservation),
         );
         const { instanceName, existing, descriptor, skipRuntimeRetirement,
             cleanupFailures, retirementPending, result, finishCleanup } = committed;
@@ -105,6 +106,7 @@ export class InstanceRetirementCoordinator {
     async #commitDeleteInstance(
         params: JsonValue | undefined,
         cleanup: InstanceCleanupDebt,
+        expectedInviteReservation?: string,
     ) {
         const { instanceName } = this.#engine.readInput(() =>
             parseConfigInstanceTargetRequest(params),
@@ -120,6 +122,9 @@ export class InstanceRetirementCoordinator {
                 message: `Instance ${instanceName} was not found.`,
                 retryable: false,
             });
+        }
+        if (expectedInviteReservation !== undefined && (existing.provider !== "reverse" || existing.reverseInviteReservation !== expectedInviteReservation)) {
+            throw createRemoteError({ code: controlErrorCodes.configValidationFailed, message: `Instance ${instanceName} no longer belongs to this Invite reservation.`, retryable: false });
         }
         await cleanup.assertInstanceCleanupSettled(instanceName, false);
 

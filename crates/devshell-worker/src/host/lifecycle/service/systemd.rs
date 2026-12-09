@@ -77,9 +77,7 @@ pub fn is_available(runner: &dyn CommandRunner) -> Result<(), String> {
 }
 
 pub fn check_linger(runner: &dyn CommandRunner, user: Option<&str>) -> Option<bool> {
-    let user = user
-        .map(str::trim)
-        .filter(|value| !value.is_empty())?;
+    let user = user.map(str::trim).filter(|value| !value.is_empty())?;
     if let Ok(output) = runner.run("loginctl", &["show-user", user, "--property=Linger"])
         && output.success
     {
@@ -163,6 +161,25 @@ pub fn install(
         warning,
         next_step,
     })
+}
+
+pub fn change_running(
+    runner: &dyn CommandRunner,
+    instance: &str,
+    start: bool,
+) -> Result<(), String> {
+    is_available(runner)?;
+    let unit = service_name(instance);
+    let action = if start { "start" } else { "stop" };
+    let out = runner.run("systemctl", &["--user", action, &unit])?;
+    if out.success {
+        Ok(())
+    } else {
+        Err(format!(
+            "systemctl --user {action} {unit} failed: {}",
+            out.stderr_or_stdout()
+        ))
+    }
 }
 
 pub fn uninstall(

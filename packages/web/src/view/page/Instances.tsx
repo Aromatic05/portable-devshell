@@ -536,16 +536,32 @@ function InstanceDetail({
                             </p>
                             {selfManaged ? (
                                 <p className="hint">
-                                    Self-managed reverse worker (Worker → Control) ·{" "}
-                                    {snapshot.reverse?.availability ?? "unknown"}
-                                    {snapshot.reverse?.enrollmentState === "pending"
-                                        ? " · Not yet enrolled"
-                                        : snapshot.reverse?.enrollmentState === "revoked"
-                                          ? " · Token revoked"
-                                          : snapshot.reverse?.availability === "offline"
-                                            ? " · Enrolled (offline; will reconnect automatically)"
-                                            : ""}
-                                    {snapshot.reverse?.availability === "offline" &&
+                                    Self-managed reverse worker (Worker →
+                                    Control) ·{" "}
+                                    {snapshot.reverse?.enrollmentState ===
+                                    "pending"
+                                        ? "Not yet enrolled"
+                                        : snapshot.reverse?.enrollmentState ===
+                                            "revoked"
+                                          ? "Token revoked"
+                                          : snapshot.ready
+                                            ? "Ready"
+                                            : snapshot.connectionState ===
+                                                    "connecting" ||
+                                                snapshot.connectionState ===
+                                                    "reconnecting"
+                                              ? "Enrolled · Connecting"
+                                              : snapshot.reverse
+                                                      ?.availability ===
+                                                  "online"
+                                                ? "Enrolled · Transport connected; not Ready"
+                                                : snapshot.reverse
+                                                        ?.enrollmentState ===
+                                                    "enrolled"
+                                                  ? "Enrolled (offline; will reconnect automatically)"
+                                                  : "Unknown"}
+                                    {snapshot.reverse?.availability ===
+                                        "offline" &&
                                     snapshot.reverse?.lastSeenAt !== undefined
                                         ? ` · last seen ${new Date(snapshot.reverse.lastSeenAt).toLocaleString()}`
                                         : ""}
@@ -558,7 +574,23 @@ function InstanceDetail({
                                     {snapshot.reverse?.rttMs === undefined
                                         ? ""
                                         : ` · ${snapshot.reverse.rttMs}ms`}
-                                    {" · Lifecycle is managed on the remote machine."}
+                                    {
+                                        " · Lifecycle is managed on the remote machine."
+                                    }
+                                </p>
+                            ) : null}
+                            {selfManaged &&
+                            !snapshot.ready &&
+                            (snapshot.reverse?.lastErrorMessage ??
+                                snapshot.lastErrorMessage ??
+                                snapshot.reverse?.lastErrorCode ??
+                                snapshot.lastErrorCode) !== undefined ? (
+                                <p className="hint">
+                                    Last connection error:{" "}
+                                    {snapshot.reverse?.lastErrorMessage ??
+                                        snapshot.lastErrorMessage ??
+                                        snapshot.reverse?.lastErrorCode ??
+                                        snapshot.lastErrorCode}
                                 </p>
                             ) : null}
                             {selfManaged && snapshot.reverse?.lastProbe !== undefined ? (
@@ -938,17 +970,16 @@ function ArtifactActivity({
                         );
                         const activeShare = share.state === "active";
                         const hasUrl =
-                            activeShare &&
+                            activeShare && share.expiresAtMs > now &&
+                            (share.maxDownloads === undefined || (share.downloadCount ?? 0) < share.maxDownloads) &&
                             typeof share.url === "string" &&
-                            share.url.length > 0;
+                            share.url.length > 0 && share.url !== "[redacted]";
                         const revealed =
                             hasUrl && revealedShares[share.shareId] === true;
                         const downloadSummary =
                             share.maxDownloads !== undefined
-                                ? ` · downloads ${share.downloadCount ?? 0}/${share.maxDownloads}`
-                                : (share.downloadCount ?? 0) > 0
-                                  ? ` · downloads ${share.downloadCount}`
-                                  : "";
+                                ? ` · downloads ${share.downloadCount ?? 0}/${share.maxDownloads} · remaining ${Math.max(0, share.maxDownloads - (share.downloadCount ?? 0))}`
+                                : ` · downloads ${share.downloadCount ?? 0} · remaining unlimited`;
                         return (
                             <article
                                 className="artifact-row"

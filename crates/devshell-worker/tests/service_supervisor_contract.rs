@@ -84,6 +84,8 @@ fn service_supervisor_restarts_crashed_worker_and_exits_cleanly_on_user_stop() {
 
     // 1. Supervisor starts the Worker daemon cleanly via --home (without PORTABLE_DEVSHELL_HOME in env).
     let pid1 = wait_for_running_pid(home.path(), instance, None, Duration::from_secs(10));
+    let config_path = home.path().join(instance).join("config.toml");
+    let original_config = std::fs::read(&config_path).expect("instance config");
 
     // 2. Simulate an unexpected Worker crash (SIGKILL / taskkill /F).
     force_kill_pid(pid1);
@@ -126,4 +128,36 @@ fn service_supervisor_restarts_crashed_worker_and_exits_cleanly_on_user_stop() {
         final_status.get("running").and_then(Value::as_bool),
         Some(false)
     );
+
+    // A fresh activation by the native manager (e.g. at next login) resumes
+    // the same Instance without a new enrollment or configuration rewrite.
+    let mut resumed = Command::new(worker_bin())
+        .args(["_service-run", "--instance", instance, "--home"])
+        .arg(home.path())
+        .env("DEVSHELL_WORKER_SUPERVISOR_POLL_MS", "100")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("restart service supervisor");
+    wait_for_running_pid(home.path(), instance, Some(pid2), Duration::from_secs(10));
+    assert_eq!(std::fs::read(&config_path).unwrap(), original_config);
+    let stop_out = Command::new(worker_bin())
+        .args(["stop", "--instance", instance])
+        .env("PORTABLE_DEVSHELL_HOME", home.path())
+        .output()
+        .expect("stop resumed worker");
+    assert!(stop_out.status.success());
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        if let Some(status) = resumed.try_wait().expect("wait resumed supervisor") {
+            assert!(status.success());
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = resumed.kill();
+            panic!("resumed supervisor did not exit cleanly");
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
 }

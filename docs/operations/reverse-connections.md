@@ -6,7 +6,7 @@ Reverse 定义的是 Worker 主动连接 Control 的 **Carrier / Channel** 行�
 
 ## 拓扑
 
-reverse instance 必须先由 Control 创建。Control 为该 instance 签发短期、单次使用的 device code。目标机器运行 `devshell-worker enroll`，用 device code 换取 instance 专属 device token，将凭据保存到 `~/.devshell/<instance>/`，安装当前 worker，并启动 worker daemon。
+首次接入可由 Control 的 Connect a device 创建 Invite，目标机器兑换时自动分配独立 Reverse Instance 与设备凭据。已有指定 Instance 则继续使用短期、单次使用的 device code。两种方式均由目标机器执行 `devshell-worker enroll`，安装 Worker、保存 Instance 专属凭据并启动 daemon。
 
 worker daemon 在整个生命周期内持有出站连接：
 
@@ -48,6 +48,20 @@ devshell-worker start --instance <name>
 
 Control 不对 `selfManaged` instance 执行 `start` 或 `stop`。需要停机、重启或应用要求 worker rebuild 的配置时，由目标机器管理 worker 生命周期。
 
+已安装原生用户服务时，使用统一入口管理服务：
+
+```text
+devshell-worker service install --instance <name>
+devshell-worker service start --instance <name>
+devshell-worker service stop --instance <name>
+devshell-worker service status --instance <name>
+devshell-worker service uninstall --instance <name>
+```
+
+Control 重启后，从既有凭据记录恢复注册状态；最近在线时间和断开原因由 Instance 的 Audit 数据库按凭据身份保存。恢复的是历史观测，设备仍需重新建立连接才可 Ready；未曾观测在线的设备不生成 lastSeenAt，异常退出时仅保留上次已持久化的观测。
+
+Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent，Windows 使用登录计划任务。`service start` 激活现有服务，不重新注册设备；`service stop` 停止当前监督进程及 daemon，保留服务定义、Instance 和设备凭据，不取消下一次登录时的自动启动。`service uninstall` 移除原生服务定义，不等同于 `retire`。服务启动不等待 Control Ready；连接状态仍由 Worker 的 Reverse 状态报告。Linux 无 lingering 时只提示启用方式，不自动修改系统配置。
+
 永久清理远端本地实例时，由目标机器 owner 依次执行：
 
 ```text
@@ -66,7 +80,22 @@ transport     wss | sse
 generation    当前活动 Channel 的正整数（普通重连递增）
 ```
 
-## 注册流程
+## Invite 首次接入
+
+在 Connect a device 中创建邀请并复制对应平台的接入命令：
+
+```text
+devshell-worker enroll --controller <publicBaseUrl> --invite <inviteCode>
+```
+
+Invite 的有效期与使用次数只限制新接入。成功设备使用独立 token 正常重连，不再消费邀请。首次请求发出前，Worker 持久化随机接入操作标识；同一 Control、Invite 和 `--instance` 的命令重试会恢复原接入，不再创建另一个已注册身份。Control 在持久化预约与 Instance 归属、签发凭据之后返回接入结果；本地 daemon 成功启动后提交预约。丢失响应不能视为取消或要求新 Invite。明确取消或过期后，Control 回收其所属的未提交资源；重试会明确提示是否需要开始新的接入。
+
+- 如果提示结果不确定，重试原 `enroll` 命令。不要重复生成邀请或删除已保存凭据。
+- 已注册设备的普通恢复使用 `devshell-worker start --instance <name>`，而不是重新注册。要在同一主机使用一个多次 Invite 接入不同 Worker，显式指定不同 `--instance`。
+- `installed`、`enrolled`、`daemonRunning`、`transportConnected` 和 `controlReady` 分别反映安装、注册、进程、实际链路和应用握手；原 `connected`/`ok` 仍表示 Ready。
+- 旧 Control 不支持首次请求的操作标识时，首次响应丢失后的幂等恢复无法保证；已收到的旧协议预约仍按其 commit/abort 结果处理。升级前已存在、缺乏持久归属信息的未提交 Instance 不按名称猜测并删除，应由管理员检查。
+
+## 指定 Instance 的 device code 注册流程
 
 1. CLI 请求 Control 的 `@control / connection / createCode`，消息为 `{ "instance": "<name>" }`，取得单次 device code；
 2. Worker 向 `POST /reverse/v1/enroll` 提交 code 和平台元数据；
@@ -94,6 +123,14 @@ devshell-worker enroll --controller <publicBaseUrl> --device-code <code> \
 ```
 
 `--proxy` 会持久化为 worker `config.toml` 的 `[reverse].proxyUrl`。注册的最后一步仍调用已有 `start --instance`，由 worker 负责 runtime socket、pid、日志、状态和停止流程。
+
+## Control 入口地址迁移
+
+在 Web 的全局 Connections 页面打开 Control address migration，填写同一 Control 的新 URL（可选 SPKI SHA-256），确认后向本次迁移创建时已经注册的 Reverse Worker 发布迁移指令。设备凭据、Instance 名称、本地 runtime 和 workspace 保持不变；这不是跨 Control 主机的状态迁移。
+
+设备先验证新地址并等待候选 Channel Ready，再向旧入口确认迁移仍有效。新版 Worker 将新 URL 与成功回执原子写入同一配置，随后优先通过已持久化的新入口重试发送回执，必要时回退旧入口，Control 仅在收到成功回执后记录完成。验证或保存失败时保留原入口；普通重启不需要重新 enroll。未在线的目标设备重新连接旧入口时仍可取得持久迁移指令。管理页面显示确认完成、待确认及失败设备，后两者不是已迁移成功。取消迁移停止后续授权，不撤销已经授权并持久化的地址。
+
+旧入口应保留到所有设备确认完成。若旧入口已完全不可达、设备未获得迁移指令，管理员需要通过本地可信途径调整 `config.toml` 中的 `reverse.controllerUrl`，保留原 `deviceToken` 和 Instance，不重新注册。如果已验证的新入口可达但旧入口的最终仲裁不可达，沿用原有迁移回退行为，不能承诺感知旧入口上未送达的取消指令。旧 Worker 不具有新版持久化回执队列，但既有协议会在新入口 Ready 后重发尚未完成的迁移指令；Worker 持久化切换后收到同地址指令时回送成功 ACK。未收到确认的设备仍显示待确认，不能将授权当成完成。
 
 ## Generation
 

@@ -15,6 +15,7 @@ import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
 import type { WebStore } from "../../state/Store.js";
 import { ListInput } from "../component/ListInput.js";
 import { ConfirmationDialog } from "../component/Confirm.js";
+import { ReverseMigrationPanel } from "../component/ReverseMigrationPanel.js";
 import { useNow } from "../Clock.js";
 import { formatDuration } from "../Presentation.js";
 import {
@@ -764,6 +765,8 @@ export function Connections({
                 onUseTui={() => void updateOAuthApproval("tui")}
                 status={mcpStatus}
             />
+
+            {selectedName === undefined ? <ReverseMigrationPanel disabled={!interactive} store={store} /> : null}
 
             {selectedEntry?.provider === "reverse" ? (
                 <article className="detail reverse-connection-panel">

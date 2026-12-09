@@ -386,6 +386,7 @@ export class ControlServer {
     }
 
     async startHosts(): Promise<void> {
+        this.#reverseCredentials?.startInviteCleanup();
         // Unified single-port TLS-peek mux MUST be registered on ControlHttpServer
         // before MCP or Web starts the shared Host listener; otherwise Host.start()
         // binds a plain http.Server and ignores the mux.
@@ -816,6 +817,7 @@ export class ControlServer {
         await this.#reverseDirectHost?.stop().catch((error) => failures.push(error));
         await this.#artifactHttp?.dispose().catch((error) => failures.push(error));
         await this.#reverseHttp?.dispose().catch((error) => failures.push(error));
+        await this.#reverseCredentials?.stopInviteCleanup().catch((error) => failures.push(error));
         this.#artifactHttp = undefined;
         this.#reverseHttp = undefined;
         try {

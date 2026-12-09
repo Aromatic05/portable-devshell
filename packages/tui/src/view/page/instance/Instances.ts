@@ -141,16 +141,16 @@ export function buildInstancesPageBoxes(
                                   "last seen",
                                   snapshot.reverse.lastSeenAt ?? "-",
                               ),
-                              ...(snapshot.reverse.lastErrorCode === undefined
+                              ...((snapshot.reverse.lastErrorCode ?? snapshot.lastErrorCode ?? snapshot.reverse.lastErrorMessage ?? snapshot.lastErrorMessage) === undefined
                                   ? []
                                   : [
                                         formatField(
                                             "last error",
-                                            snapshot.reverse.lastErrorCode,
+                                            snapshot.reverse.lastErrorCode ?? snapshot.lastErrorCode ?? "-",
                                         ),
                                         formatField(
                                             "error detail",
-                                            snapshot.reverse.lastErrorMessage ??
+                                            snapshot.reverse.lastErrorMessage ?? snapshot.lastErrorMessage ??
                                                 "-",
                                         ),
                                     ]),

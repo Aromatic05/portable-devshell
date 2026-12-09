@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
+import type { ServerResponse } from "node:http";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
@@ -14,6 +15,12 @@ import type {
 import { ArtifactHttpRoute, artifactShareRoute } from "../../../src/artifact/route/Http.ts";
 import { ArtifactService } from "../../../src/artifact/Service.ts";
 import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.ts";
+
+function deferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((done) => { resolve = done; });
+    return { promise, resolve };
+}
 
 class MemoryShareEndpoint implements WorkerArtifactApi {
     async commitDirectory(): Promise<never> {
@@ -111,11 +118,28 @@ class BadSecondChunkEndpoint extends MemoryShareEndpoint {
     }
 }
 
+class BlockingFinalChunkEndpoint extends MemoryShareEndpoint {
+    readonly readingFinal = deferred();
+    readonly releaseFinal = deferred();
+    #blocked = false;
+
+    override async readArtifactPayload(input: {maxBytes: number; offsetBytes: number; payloadId: string}) {
+        const chunk = await super.readArtifactPayload(input);
+        if (chunk.eof && !this.#blocked) {
+            this.#blocked = true;
+            this.readingFinal.resolve();
+            await this.releaseFinal.promise;
+        }
+        return chunk;
+    }
+}
+
 async function fixture(
     t: TestContext,
     publicBaseUrl?: string,
     maxDownloads?: number,
     endpointOverride?: WorkerArtifactApi,
+    onGet?: (response: ServerResponse) => void,
 ) {
     const storageDir = await createTestTempDirectory("artifact-http");
     const endpoint =
@@ -136,7 +160,20 @@ async function fixture(
         storageDir,
     });
     await service.initialize();
-    new ArtifactHttpRoute(service, { publicBaseUrl }).install(server);
+    const pendingDownloads = new Set<Promise<void>>();
+    const waitForDownloads = async () => { await Promise.all([...pendingDownloads]); };
+    new ArtifactHttpRoute(service, { publicBaseUrl }).install({
+        registerRawRoute: (method, path, handler) => server.registerRawRoute(method, path, async (request, response) => {
+            if (method !== "get") return await handler(request, response);
+            const done = deferred();
+            pendingDownloads.add(done.promise);
+            onGet?.(response);
+            try { await handler(request, response); } finally {
+                done.resolve();
+                pendingDownloads.delete(done.promise);
+            }
+        }),
+    });
     await server.start();
     t.after(async () => {
         await server.stop();
@@ -156,11 +193,11 @@ async function fixture(
     );
     const token = new URL(share.url).pathname.split("/").at(-1)!;
     const downloadUrl = `${baseUrl}${artifactShareRoute(publicBaseUrl)}/${token}`;
-    return { downloadUrl, endpoint, service, share, token };
+    return { downloadUrl, endpoint, service, share, token, waitForDownloads };
 }
 
 test("artifact HTTP route serves GET and HEAD with safe download headers", async (t) => {
-    const { downloadUrl, service } = await fixture(t);
+    const { downloadUrl, service, waitForDownloads } = await fixture(t);
 
     const head = await fetch(downloadUrl, { method: "HEAD" });
     assert.equal(head.status, 200);
@@ -180,6 +217,7 @@ test("artifact HTTP route serves GET and HEAD with safe download headers", async
     assert.equal(get.status, 200);
     assert.equal(await get.text(), "0123456789abcdef");
 
+    await waitForDownloads();
     const events = await readArtifactEvents(service, fromSeq);
     assert.equal(
         events.filter(
@@ -259,22 +297,51 @@ test("artifact HTTP route aborts a corrupted later chunk without committing the 
     const endpoint = new BadSecondChunkEndpoint(
         Buffer.alloc(512 * 1024 + 16, 0x5a),
     );
-    const { downloadUrl, service } = await fixture(t, undefined, 2, endpoint);
+    const { downloadUrl, service, waitForDownloads } = await fixture(t, undefined, 2, endpoint);
 
     const response = await fetch(downloadUrl);
     assert.equal(response.status, 200);
     await assert.rejects(response.arrayBuffer());
+    await waitForDownloads();
     assert.equal(service.listShares()[0]?.downloadCount, 0);
     assert.equal(service.listShares()[0]?.state, "active");
 
     const retry = await fetch(downloadUrl);
     assert.equal(retry.status, 200);
     assert.equal((await retry.arrayBuffer()).byteLength, 512 * 1024 + 16);
+    await waitForDownloads();
     assert.equal(service.listShares()[0]?.downloadCount, 1);
 });
 
+test("artifact HTTP route releases quota when a real client disconnects before final response completion", async (t) => {
+    const endpoint = new BlockingFinalChunkEndpoint(Buffer.from("complete file"));
+    const closed = deferred();
+    const { downloadUrl, service, waitForDownloads } = await fixture(t, undefined, 1, endpoint, response => response.once("close", () => closed.resolve()));
+    const abort = new AbortController();
+    const downloading = fetch(downloadUrl, { signal: abort.signal });
+    const rejected = assert.rejects(downloading);
+    try {
+        await endpoint.readingFinal.promise;
+        abort.abort();
+        await rejected;
+        // Observe the actual ServerResponse close, not just a client-local signal.
+        await closed.promise;
+    } finally {
+        endpoint.releaseFinal.resolve();
+    }
+    await waitForDownloads();
+    assert.equal(service.listShares()[0]?.downloadCount, 0);
+    assert.equal(service.listShares()[0]?.state, "active");
+    const retry = await fetch(downloadUrl);
+    assert.equal(retry.status, 200);
+    assert.equal(await retry.text(), "complete file");
+    await waitForDownloads();
+    assert.equal(service.listShares()[0]?.downloadCount, 1);
+    assert.equal(service.listShares()[0]?.state, "exhausted");
+});
+
 test("artifact HTTP route enforces maxDownloads while HEAD, invalid ranges, and non-terminal Range chunks do not prematurely exhaust it", async (t) => {
-    const { downloadUrl, service, share } = await fixture(t, undefined, 2);
+    const { downloadUrl, service, share, waitForDownloads } = await fixture(t, undefined, 2);
     assert.equal(share.downloadCount, 0);
     assert.equal(share.maxDownloads, 2);
 
@@ -295,6 +362,7 @@ test("artifact HTTP route enforces maxDownloads while HEAD, invalid ranges, and 
     });
     assert.equal(firstHalf.status, 206);
     assert.equal(await firstHalf.text(), "0123");
+    await waitForDownloads();
     assert.equal(service.listShares()[0]?.downloadCount, 0);
     assert.equal(service.listShares()[0]?.state, "active");
 
@@ -303,6 +371,7 @@ test("artifact HTTP route enforces maxDownloads while HEAD, invalid ranges, and 
     });
     assert.equal(secondHalf.status, 206);
     assert.equal(await secondHalf.text(), "456789abcdef");
+    await waitForDownloads();
     assert.equal(service.listShares()[0]?.downloadCount, 1);
 
     // Mismatched If-Range falls back to a full 200 OK download and consumes the final quota slot.
@@ -311,6 +380,7 @@ test("artifact HTTP route enforces maxDownloads while HEAD, invalid ranges, and 
     });
     assert.equal(full.status, 200);
     assert.equal(await full.text(), "0123456789abcdef");
+    await waitForDownloads();
     assert.equal(service.listShares()[0]?.downloadCount, 2);
     assert.equal(service.listShares()[0]?.state, "exhausted");
 
@@ -343,7 +413,7 @@ test("artifact HTTP route streams multi-chunk (>512 KiB) full and resumed Range 
         payload[i] = i & 0xff;
     }
     const endpoint = new MemoryShareEndpoint(payload);
-    const { downloadUrl, service } = await fixture(t, undefined, 1, endpoint);
+    const { downloadUrl, service, waitForDownloads } = await fixture(t, undefined, 1, endpoint);
 
     const head = await fetch(downloadUrl, { method: "HEAD" });
     const etag = head.headers.get("etag")!;
@@ -362,6 +432,7 @@ test("artifact HTTP route streams multi-chunk (>512 KiB) full and resumed Range 
     assert.equal(part2.status, 206);
     const buf2 = Buffer.from(await part2.arrayBuffer());
     assert.deepEqual(Buffer.concat([buf1, buf2]), payload);
+    await waitForDownloads();
     assert.equal(service.listShares()[0]?.downloadCount, 1);
     assert.equal(service.listShares()[0]?.state, "exhausted");
 });
