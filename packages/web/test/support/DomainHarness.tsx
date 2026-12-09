@@ -2,6 +2,7 @@ import { type ReactNode } from "react";
 import {
     createEmptyMessagePreferences,
     type ArtifactImageContent,
+    type ReverseMigrationDirective,
     type TerminalTransport,
 } from "@portable-devshell/shared";
 import { type ServerSessionStatus } from "@portable-devshell/shared/testing";
@@ -252,6 +253,9 @@ export class WebTestDomains {
         },
     );
     readonly reverse = {
+        getMigrationStatus: async (): Promise<{migration: ReverseMigrationDirective | null}> => ({ migration: null }),
+        startMigration: async (input: {controllerUrl: string; spkiSha256?: string}): Promise<ReverseMigrationDirective> => ({ ...input, completedInstances: [], failedInstances: {}, targetInstances: [], createdAt: new Date(0).toISOString(), migrationId: "test-migration" }),
+        cancelMigration: async () => ({ cancelled: true }),
         createCode: async (_instance: string) => ({}),
         revokeToken: asyncVoid,
         rotateToken: async (_instance: string) => ({}),

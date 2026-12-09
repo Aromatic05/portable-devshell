@@ -295,12 +295,21 @@ test("ReverseMigrationStore server-arbitrated commit rejects cancelled or supers
     try {
         const store = new ReverseMigrationStore(home);
         const migA = await store.startMigration({ controllerUrl: "https://ctrl-a.example.test" });
-        const migB = await store.startMigration({ controllerUrl: "https://ctrl-b.example.test" });
+        const migB = await store.startMigration({ controllerUrl: "https://ctrl-b.example.test", targetInstances: ["reverse-mac", "reverse-win"] });
 
         // A was superseded by B -> commit A is rejected.
         assert.equal(await store.commitInstance(migA.migrationId, "reverse-mac"), false);
-        // B is active -> commit B succeeds and records completion.
+        // Authorization is not proof that the Worker persisted its new URL.
+        assert.equal(await store.commitInstance(migB.migrationId, "not-in-migration"), false);
+        await store.recordInstanceOutcome(migB.migrationId, "not-in-migration", true);
         assert.equal(await store.commitInstance(migB.migrationId, "reverse-mac"), true);
+        assert.deepEqual((await store.getDirective())?.completedInstances, []);
+        await store.recordInstanceOutcome(migB.migrationId, "reverse-mac", false, "configuration write failed");
+        assert.equal((await store.getDirective())?.failedInstances["reverse-mac"], "configuration write failed");
+        await store.recordInstanceOutcome(migB.migrationId, "reverse-mac", true);
+        await store.recordInstanceOutcome(migB.migrationId, "reverse-mac", false, "late failure");
+        assert.deepEqual((await store.getDirective())?.completedInstances, ["reverse-mac"]);
+        assert.deepEqual((await store.getDirective())?.failedInstances, {});
 
         // Cancel B -> subsequent commit for another instance on B is rejected.
         await store.cancelMigration();

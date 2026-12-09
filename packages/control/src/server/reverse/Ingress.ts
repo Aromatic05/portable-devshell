@@ -64,7 +64,7 @@ export class ReverseIngress {
         options?: { allowEmpty?: boolean },
     ) => ReverseDirectEndpointsControlMessage | undefined;
     readonly #endpointPushers = new Set<(allowEmpty: boolean) => void>();
-    readonly #controlSenders = new Set<(message: ReverseControlMessage) => void>();
+    readonly #controlSenders = new Map<(message: ReverseControlMessage) => void, string>();
     #publicBaseUrl: string;
     #unregisterRoutes: Array<() => void> = [];
     readonly #webSocketServer = new WebSocketServer({
@@ -112,9 +112,11 @@ export class ReverseIngress {
 
     broadcastMigration(
         message: ReverseMigrateControlMessage | ReverseMigrateCancelControlMessage,
+        targetInstances?: readonly string[],
     ): number {
         let delivered = 0;
-        for (const send of [...this.#controlSenders]) {
+        for (const [send, instance] of this.#controlSenders) {
+            if (targetInstances !== undefined && !targetInstances.includes(instance)) continue;
             send(message);
             delivered += 1;
         }
@@ -541,7 +543,7 @@ export class ReverseIngress {
                                         },
                                     );
                                 };
-                                this.#controlSenders.add(sendControl);
+                                this.#controlSenders.set(sendControl, authentication.identity.descriptor.config.name);
                                 channel.onClose(() => {
                                     this.#controlSenders.delete(sendControl);
                                 });
@@ -627,7 +629,7 @@ export class ReverseIngress {
                         console.warn("Reverse SSE control delivery failed:", error);
                     }
                 };
-                this.#controlSenders.add(sendSseControl);
+                this.#controlSenders.set(sendSseControl, authentication.identity.descriptor.config.name);
                 channel.onClose(() => {
                     this.#controlSenders.delete(sendSseControl);
                 });

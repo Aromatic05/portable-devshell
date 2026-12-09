@@ -67,6 +67,36 @@ function renderConnections(
 }
 
 describe("Web Connections", () => {
+    it("starts a Control address migration only after confirmation and lists unfinished registered devices", async () => {
+        const { domains, store } = setup();
+        const directive = {
+            migrationId: "address-change",
+            controllerUrl: "https://new.example.test",
+            createdAt: new Date(0).toISOString(),
+            targetInstances: ["online-worker", "offline-worker", "failed-worker"],
+            completedInstances: ["online-worker"],
+            failedInstances: { "failed-worker": "TLS timeout" },
+        };
+        const start = vi.spyOn(domains.reverse, "startMigration").mockResolvedValue(directive);
+        const cancel = vi.spyOn(domains.reverse, "cancelMigration");
+        renderConnections(store, domains);
+        fireEvent.click(screen.getByRole("button", { name: "Manage migration" }));
+        await screen.findByText("No active migration.");
+        fireEvent.change(screen.getByLabelText("New Control URL"), { target: { value: directive.controllerUrl } });
+        fireEvent.click(screen.getByRole("button", { name: "Start migration" }));
+        expect(start).not.toHaveBeenCalled();
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Start migration" }));
+        await screen.findByText("Awaiting confirmation: offline-worker");
+        expect(start).toHaveBeenCalledWith({ controllerUrl: directive.controllerUrl });
+        expect(screen.getByText("Confirmed: online-worker")).toBeInTheDocument();
+        expect(screen.getByText("failed-worker: TLS timeout")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Cancel migration" }));
+        expect(cancel).not.toHaveBeenCalled();
+        fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel migration" }));
+        await screen.findByText("No active migration.");
+        expect(cancel).toHaveBeenCalledOnce();
+    });
+
     it("validates and saves endpoint changes, then exposes Control restart", async () => {
         const { domains, store } = setup();
         const validateConfig = vi.spyOn(store, "validateConfig");

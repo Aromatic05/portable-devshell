@@ -377,6 +377,12 @@ export class ReverseCredentialStore {
         });
     }
 
+    async hasRegisteredIdentity(instance: string): Promise<boolean> {
+        const record = await this.#readOptional(instance);
+        return record !== undefined && record.revokedAt === undefined &&
+            (record.tokenHash !== undefined || record.previousTokenHash !== undefined);
+    }
+
     async enrollmentState(instance: string): Promise<ReverseEnrollmentState> {
         return (
             (await this.#readOptional(instance))?.enrollmentState ?? "pending"

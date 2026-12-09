@@ -122,6 +122,14 @@ devshell-worker enroll --controller <publicBaseUrl> --device-code <code> \
 
 `--proxy` 会持久化为 worker `config.toml` 的 `[reverse].proxyUrl`。注册的最后一步仍调用已有 `start --instance`，由 worker 负责 runtime socket、pid、日志、状态和停止流程。
 
+## Control 入口地址迁移
+
+在 Web 的全局 Connections 页面打开 Control address migration，填写同一 Control 的新 URL（可选 SPKI SHA-256），确认后向本次迁移创建时已经注册的 Reverse Worker 发布迁移指令。设备凭据、Instance 名称、本地 runtime 和 workspace 保持不变；这不是跨 Control 主机的状态迁移。
+
+设备先验证新地址并等待候选 Channel Ready，再向旧入口确认迁移仍有效。新版 Worker 将新 URL 与成功回执原子写入同一配置，随后重试发送回执，Control 仅在收到成功回执后记录完成。验证或保存失败时保留原入口；普通重启不需要重新 enroll。未在线的目标设备重新连接旧入口时仍可取得持久迁移指令。管理页面显示确认完成、待确认及失败设备，后两者不是已迁移成功。取消迁移停止后续授权，不撤销已经授权并持久化的地址。
+
+旧入口应保留到所有设备确认完成。若旧入口已完全不可达、设备未获得迁移指令，管理员需要通过本地可信途径调整 `config.toml` 中的 `reverse.controllerUrl`，保留原 `deviceToken` 和 Instance，不重新注册。如果已验证的新入口可达但旧入口的最终仲裁不可达，沿用原有迁移回退行为，不能承诺感知旧入口上未送达的取消指令。旧 Worker 可能未发送新版持久化成功回执，因此在新版 Control 中仍显示待确认，直到它重连并确认当前地址；不要把待确认当作失败或成功。
+
 ## Generation
 
 worker 每次建立新的 Reverse Channel 前分配更高 generation。generation 持久化在 instance `state/reverse-generation`，并取 configured value、已持久化 value 与当前时间的单调上界，因此 daemon 重启或时钟回退不会回用旧 generation。

@@ -341,6 +341,7 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
             device_token: enrollment.device_token.clone(),
             generation: 0,
             proxy_url: options.proxy_url.clone(),
+            pending_migration_receipts: Vec::new(),
         });
         write_config(&paths, &config)?;
         credentials_saved = true;
@@ -440,6 +441,7 @@ fn invite_runtime(
             device_token: enrollment.device_token.clone(),
             generation: 0,
             proxy_url: options.proxy_url.clone(),
+            pending_migration_receipts: Vec::new(),
         });
         write_config(&paths, &config)?;
     }

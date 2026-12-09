@@ -100,6 +100,8 @@ export interface ReverseMigrationDirective {
     createdAt: string;
     failedInstances: Record<string, string>;
     migrationId: string;
+    /** Enrolled devices at creation. Absent only in legacy directives. */
+    targetInstances?: string[];
     spkiSha256?: string;
 }
 

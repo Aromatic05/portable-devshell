@@ -482,6 +482,7 @@ export class ControlFactory {
                         await instanceEditor.deleteInstance({ instanceName: name }, allocationId);
                     },
                     homeDirectory: options.homeDirectory,
+                    configuredReverseNames: () => configEngine.current.instances.filter(entry => entry.provider === "reverse").map(entry => entry.name),
                     instanceRegistry: options.instances.registry,
                     publicBaseUrl: reversePublicBaseUrl,
                 });
@@ -494,8 +495,8 @@ export class ControlFactory {
                     publicBaseUrl: reversePublicBaseUrl,
                 });
                 const ingressForMigration = reverseIngress;
-                reverseCredentials.setMigrationBroadcaster((message) => {
-                    ingressForMigration.broadcastMigration(message);
+                reverseCredentials.setMigrationBroadcaster((message, targets) => {
+                    ingressForMigration.broadcastMigration(message, targets);
                 });
                 const networkConfig = reverseConfig.network;
                 if (networkConfig?.direct === true) {

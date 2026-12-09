@@ -40,6 +40,7 @@ export class ReverseMigrationStore {
     async startMigration(input: {
         controllerUrl: string;
         spkiSha256?: string;
+        targetInstances?: readonly string[];
     }): Promise<ReverseMigrationDirective> {
         return await this.#exclusive(async () => {
             const url = validateTargetControllerUrl(input.controllerUrl);
@@ -50,6 +51,13 @@ export class ReverseMigrationStore {
                 createdAt: new Date().toISOString(),
                 failedInstances: {},
                 migrationId: randomUUID(),
+                ...(input.targetInstances === undefined
+                    ? {}
+                    : {
+                          targetInstances: [
+                              ...new Set(input.targetInstances),
+                          ].sort(),
+                      }),
                 ...(spki === undefined ? {} : { spkiSha256: spki }),
             };
             await this.#write(directive);
@@ -57,7 +65,10 @@ export class ReverseMigrationStore {
         });
     }
 
-    async cancelMigration(): Promise<{ cancelled: boolean; migrationId?: string }> {
+    async cancelMigration(): Promise<{
+        cancelled: boolean;
+        migrationId?: string;
+    }> {
         return await this.#exclusive(async () => {
             const existing = await this.#read();
             if (existing === null) return { cancelled: false };
@@ -74,9 +85,16 @@ export class ReverseMigrationStore {
     ): Promise<ReverseMigrationDirective | null> {
         return await this.#exclusive(async () => {
             const current = await this.#read();
-            if (current === null || current.migrationId !== migrationId) {
+            if (
+                current === null ||
+                current.migrationId !== migrationId ||
+                (current.targetInstances !== undefined &&
+                    !current.targetInstances.includes(instance))
+            ) {
                 return current;
             }
+            // A delayed failure from an earlier attempt must not undo a confirmed receipt.
+            if (current.completedInstances.includes(instance)) return current;
             const completed = new Set(current.completedInstances);
             const failed = { ...current.failedInstances };
             if (ok) {
@@ -98,7 +116,8 @@ export class ReverseMigrationStore {
     /**
      * Server-side commit arbitration: runs on the exact same serialized queue as
      * startMigration and cancelMigration. Returns true iff migrationId is still
-     * the active directive, atomically recording instance as completed.
+     * the active directive and targets this Instance. Completion is recorded
+     * only by the Worker's acknowledgement after persisting its new address.
      */
     async commitInstance(
         migrationId: string,
@@ -106,19 +125,12 @@ export class ReverseMigrationStore {
     ): Promise<boolean> {
         return await this.#exclusive(async () => {
             const current = await this.#read();
-            if (current === null || current.migrationId !== migrationId) {
-                return false;
-            }
-            const completed = new Set(current.completedInstances);
-            const failed = { ...current.failedInstances };
-            completed.add(instance);
-            delete failed[instance];
-            await this.#write({
-                ...current,
-                completedInstances: [...completed].sort(),
-                failedInstances: failed,
-            });
-            return true;
+            return (
+                current !== null &&
+                current.migrationId === migrationId &&
+                (current.targetInstances === undefined ||
+                    current.targetInstances.includes(instance))
+            );
         });
     }
 
@@ -133,6 +145,11 @@ export class ReverseMigrationStore {
                 typeof parsed.directive.controllerUrl !== "string" ||
                 typeof parsed.directive.createdAt !== "string" ||
                 !Array.isArray(parsed.directive.completedInstances) ||
+                (parsed.directive.targetInstances !== undefined &&
+                    (!Array.isArray(parsed.directive.targetInstances) ||
+                        parsed.directive.targetInstances.some(
+                            (name) => typeof name !== "string",
+                        ))) ||
                 typeof parsed.directive.failedInstances !== "object" ||
                 parsed.directive.failedInstances === null
             ) {
@@ -179,7 +196,10 @@ export class ReverseMigrationStore {
 
     async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
         const next = this.#operationQueue.then(operation, operation);
-        this.#operationQueue = next.then(() => undefined, () => undefined);
+        this.#operationQueue = next.then(
+            () => undefined,
+            () => undefined,
+        );
         return await next;
     }
 }
@@ -201,10 +221,14 @@ function validateTargetControllerUrl(raw: string): string {
         parsed.hostname === "localhost" ||
         parsed.hostname === "::1" ||
         parsed.hostname === "[::1]";
-    if (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && isLoopback)) {
+    if (
+        parsed.protocol !== "https:" &&
+        !(parsed.protocol === "http:" && isLoopback)
+    ) {
         throw createRemoteError({
             code: controlErrorCodes.configValidationFailed,
-            message: "Migration target controllerUrl must use https:// (or http:// for loopback).",
+            message:
+                "Migration target controllerUrl must use https:// (or http:// for loopback).",
             retryable: false,
         });
     }

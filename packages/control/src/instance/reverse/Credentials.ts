@@ -41,10 +41,12 @@ export class ReverseCredentials {
     #allocationQueue: Promise<unknown> = Promise.resolve();
     #inviteCleanupTimer?: ReturnType<typeof setInterval>;
     #publicBaseUrl: string;
+    readonly #configuredReverseNames?: () => readonly string[];
     #disconnect?: (instance: string) => void;
     #broadcastControl?: (
         message:
             ReverseMigrateControlMessage | ReverseMigrateCancelControlMessage,
+        targetInstances?: readonly string[],
     ) => void;
 
     constructor(options: {
@@ -61,12 +63,14 @@ export class ReverseCredentials {
             instance: string,
         ) => Promise<{ provider: string; allocationId?: string } | undefined>;
         homeDirectory?: string;
+        configuredReverseNames?: () => readonly string[];
         instanceRegistry: ReverseInstanceLookup;
         inviteStore?: ReverseInviteStore;
         migrationStore?: ReverseMigrationStore;
         publicBaseUrl: string;
     }) {
         this.#credentialStore = options.credentialStore;
+        this.#configuredReverseNames = options.configuredReverseNames;
         this.#createReverseInstance = options.createReverseInstance;
         this.#deleteReverseInstance = options.deleteReverseInstance;
         this.#lookupInviteInstance = options.lookupInviteInstance;
@@ -93,6 +97,7 @@ export class ReverseCredentials {
             message:
                 | ReverseMigrateControlMessage
                 | ReverseMigrateCancelControlMessage,
+            targetInstances?: readonly string[],
         ) => void,
     ): void {
         this.#broadcastControl = handler;
@@ -443,7 +448,9 @@ export class ReverseCredentials {
         controllerUrl: string;
         spkiSha256?: string;
     }): Promise<ReverseMigrationDirective> {
-        const directive = await this.#migrationStore.startMigration(input);
+        const names = this.#configuredReverseNames?.();
+        const targetInstances = names === undefined ? undefined : (await Promise.all(names.map(async name => await this.#credentialStore.hasRegisteredIdentity(name) ? name : undefined))).filter((name): name is string => name !== undefined);
+        const directive = await this.#migrationStore.startMigration({ ...input, targetInstances });
         this.#broadcastControl?.({
             controllerUrl: directive.controllerUrl,
             migrationId: directive.migrationId,
@@ -452,7 +459,7 @@ export class ReverseCredentials {
                 : { spkiSha256: directive.spkiSha256 }),
             type: "migrate",
             version: 1,
-        });
+        }, directive.targetInstances);
         return directive;
     }
 
@@ -479,6 +486,7 @@ export class ReverseCredentials {
     ): Promise<ReverseMigrateControlMessage | undefined> {
         const directive = await this.#migrationStore.getDirective();
         if (directive === null) return undefined;
+        if (directive.targetInstances !== undefined && !directive.targetInstances.includes(instance)) return undefined;
         if (directive.completedInstances.includes(instance)) return undefined;
         return {
             controllerUrl: directive.controllerUrl,

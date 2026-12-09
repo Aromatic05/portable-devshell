@@ -31,6 +31,17 @@ pub struct WorkerReverseConfig {
     pub generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_migration_receipts: Vec<MigrationReceipt>,
+}
+
+/// A successful migration receipt is persisted in the same atomic config write
+/// as its new address, so restarting the Worker cannot lose that receipt.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationReceipt {
+    pub controller_url: String,
+    pub migration_id: String,
 }
 
 pub fn build_config(instance: &InstanceName) -> Result<WorkerConfig, String> {
@@ -165,6 +176,7 @@ mod tests {
                 device_token: "token".to_string(),
                 generation: 7,
                 proxy_url: Some("socks5h://127.0.0.1:1080".to_string()),
+                pending_migration_receipts: Vec::new(),
             }),
         };
         let encoded = toml::to_string(&config).unwrap();
