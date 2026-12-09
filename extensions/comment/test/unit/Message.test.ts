@@ -21,6 +21,7 @@ test("MessageStore migrates v1 conversation table names once", async () => {
         filePath: databaseFile,
         openDatabase: () => databaseConnection(databaseFile),
         instanceName: "alpha",
+        now: () => Date.parse("2026-09-11T00:00:00.000Z"),
     });
     assert.deepEqual(
         (await store.listComments()).map(({ ctxId, id, text }) => ({
