@@ -15,7 +15,9 @@ export type { ReverseCredentials } from "./reverse/Credentials.js";
 export type { InstanceMcpRuntimePort } from "./Mcp.js";
 import type { InstanceCreateCoordinator } from "./editor/create/index.js";
 import type { InstanceEditorCoordinator } from "./editor/index.js";
+import type { WorkspaceEnvStore } from "./env/Store.js";
 export type { InstanceCreateCoordinator, InstanceEditorCoordinator };
+export type { WorkspaceEnvStore };
 
 export interface InstanceCreatePort {
     createInstance(params?: JsonValue): Promise<InstanceCreateResult>;
@@ -37,5 +39,6 @@ export interface InstanceConfigRouteModuleOptions {
     configuredInstances?: () => readonly ControlConfig["instances"][number][];
     create?: InstanceCreatePort;
     editor?: InstanceEditorPort;
+    envStore?: WorkspaceEnvStore;
     registry: InstanceRegistry;
 }

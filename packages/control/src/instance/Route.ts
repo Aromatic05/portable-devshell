@@ -2,6 +2,10 @@ import type {
     InstanceListEntry,
     JsonValue,
     ControlPortDefinition,
+    WorkspaceEnvLookupInput,
+    WorkspaceEnvSetInput,
+    WorkspaceEnvTarget,
+    WorkspaceEnvUnsetInput,
 } from "@portable-devshell/shared";
 import {
     requirePort,
@@ -21,10 +25,41 @@ export function createInstanceConfigRouteModule(
         requirePort(options.create, "Instance creation is not available.");
     const editor = () =>
         requirePort(options.editor, "Config editing is not available.");
+    const envStore = () =>
+        requirePort(options.envStore, "Workspace environment store is not available.");
+    const knownInstanceNames = (): Set<string> => {
+        const configured = options.configuredInstances?.() ?? [];
+        const names = new Set<string>(configured.map((item) => item.name));
+        for (const item of options.registry.list()) {
+            names.add(item.config.name);
+        }
+        return names;
+    };
     return routeModule(
         "instance",
         {
             listInstances: () => readInstances(options) as never,
+            listWorkspaceEnvs: async () => (await envStore().list()) as never,
+            getWorkspaceEnv: async (request) => {
+                const payload = readWorkspaceEnvLookupPayload(request.payload);
+                return ((await envStore().resolve(payload.instance, payload.workspace)) ?? null) as never;
+            },
+            setWorkspaceEnv: async (request) => {
+                const payload = readWorkspaceEnvSetPayload(request.payload);
+                return (await envStore().set(payload)) as never;
+            },
+            unsetWorkspaceEnv: async (request) => {
+                const payload = readWorkspaceEnvUnsetPayload(request.payload);
+                return (await envStore().unset(payload)) as never;
+            },
+            deleteWorkspaceEnv: async (request) => {
+                const payload = readWorkspaceEnvLookupPayload(request.payload);
+                return (await envStore().delete(payload)) as never;
+            },
+            validateWorkspaceEnv: async (request) => {
+                const payload = readWorkspaceEnvLookupPayload(request.payload);
+                return (await envStore().validate(payload, knownInstanceNames())) as never;
+            },
             listCleanupDebts: async () => await editor().listCleanupDebts() as never,
             retryCleanupDebt: async (request) => {
                 const payload = request.payload as { instanceName?: string } | undefined;
@@ -199,5 +234,103 @@ function inactiveSnapshot(name: string): InstanceListEntry["snapshot"] {
         name: asInstanceName(name),
         ready: false,
         status: "stopped",
+    };
+}
+
+function readWorkspaceEnvLookupPayload(
+    payload?: JsonValue,
+): WorkspaceEnvLookupInput {
+    if (
+        !isRecord(payload) ||
+        typeof payload.instance !== "string" ||
+        payload.instance.trim().length === 0 ||
+        typeof payload.workspace !== "string" ||
+        payload.workspace.trim().length === 0
+    ) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            message: "Workspace env operation requires instance and workspace.",
+            retryable: false,
+        });
+    }
+    return {
+        instance: payload.instance.trim(),
+        workspace: payload.workspace.trim(),
+    };
+}
+
+function readWorkspaceEnvSetPayload(payload?: JsonValue): WorkspaceEnvSetInput {
+    const base = readWorkspaceEnvLookupPayload(payload);
+    const record = payload as Record<string, JsonValue>;
+    if (!Array.isArray(record.environments)) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            message: "setWorkspaceEnv requires an environments array.",
+            retryable: false,
+        });
+    }
+    const environments: WorkspaceEnvTarget[] = record.environments.map((item, index) => {
+        if (
+            !isRecord(item) ||
+            typeof item.instance !== "string" ||
+            typeof item.workspace !== "string"
+        ) {
+            throw createRemoteError({
+                code: controlErrorCodes.invalidTarget,
+                message: `environments[${index}] requires instance and workspace.`,
+                retryable: false,
+            });
+        }
+        if (item.description !== undefined && typeof item.description !== "string") {
+            throw createRemoteError({
+                code: controlErrorCodes.invalidTarget,
+                message: `environments[${index}].description must be a string.`,
+                retryable: false,
+            });
+        }
+        return {
+            ...(item.description === undefined ? {} : { description: item.description }),
+            instance: item.instance,
+            workspace: item.workspace,
+        };
+    });
+    if (
+        record.description !== undefined &&
+        record.description !== null &&
+        typeof record.description !== "string"
+    ) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            message: "description must be a string or null.",
+            retryable: false,
+        });
+    }
+    return {
+        ...base,
+        ...(record.description === undefined
+            ? {}
+            : { description: record.description }),
+        environments,
+    };
+}
+
+function readWorkspaceEnvUnsetPayload(
+    payload?: JsonValue,
+): WorkspaceEnvUnsetInput {
+    const base = readWorkspaceEnvLookupPayload(payload);
+    const record = payload as Record<string, JsonValue>;
+    if (
+        typeof record.targetInstance !== "string" ||
+        record.targetInstance.trim().length === 0
+    ) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            message: "unsetWorkspaceEnv requires targetInstance.",
+            retryable: false,
+        });
+    }
+    return {
+        ...base,
+        targetInstance: record.targetInstance.trim(),
     };
 }

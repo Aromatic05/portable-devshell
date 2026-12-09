@@ -326,3 +326,71 @@ test("CliParser routes artifact through the native Extension command pipeline", 
         },
     );
 });
+
+test("CliParser parses instance env subcommands", () => {
+    const parser = new CliParser();
+
+    assert.deepEqual(parser.parse(["instance", "env", "list"]), {
+        kind: "instance.env.list",
+    });
+    assert.deepEqual(
+        parser.parse(["instance", "env", "show", "--instance", "demo-local", "--workspace", "/repo"]),
+        {
+            instance: "demo-local",
+            kind: "instance.env.show",
+            workspace: "/repo",
+        },
+    );
+    assert.deepEqual(
+        parser.parse([
+            "instance",
+            "env",
+            "set",
+            "reverse-mac=/Users/yiming/repo",
+            "--instance",
+            "demo-local",
+            "--workspace",
+            "/home/user/repo",
+            "--description",
+            "Linux dev host",
+            "--target-description",
+            "reverse-mac=macOS test host",
+        ]),
+        {
+            description: "Linux dev host",
+            environments: [
+                {
+                    description: "macOS test host",
+                    instance: "reverse-mac",
+                    workspace: "/Users/yiming/repo",
+                },
+            ],
+            instance: "demo-local",
+            kind: "instance.env.set",
+            workspace: "/home/user/repo",
+        },
+    );
+    assert.deepEqual(
+        parser.parse(["instance", "env", "unset", "reverse-mac", "--instance", "demo-local"]),
+        {
+            instance: "demo-local",
+            kind: "instance.env.unset",
+            targetInstance: "reverse-mac",
+        },
+    );
+    assert.deepEqual(
+        parser.parse(["instance", "env", "delete", "--workspace", "/repo"]),
+        {
+            kind: "instance.env.delete",
+            workspace: "/repo",
+        },
+    );
+    assert.deepEqual(
+        parser.parse(["instance", "env", "validate", "--instance", "demo-local", "--workspace", "/repo"]),
+        {
+            instance: "demo-local",
+            kind: "instance.env.validate",
+            workspace: "/repo",
+        },
+    );
+});

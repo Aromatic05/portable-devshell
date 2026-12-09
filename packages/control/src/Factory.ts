@@ -53,6 +53,7 @@ import { ConfigEngine } from "./config/engine/index.js";
 import { HttpEndpointPreflight } from "./config/engine/Http.js";
 import { InstanceEditorCoordinator } from "./instance/editor/index.js";
 import { InstanceCreateCoordinator } from "./instance/editor/create/index.js";
+import { WorkspaceEnvStore } from "./instance/env/Store.js";
 import { ReverseCredentials } from "./instance/reverse/Credentials.js";
 import { ReverseCredentialStore } from "./instance/reverse/credential/Store.js";
 import { ReverseIngress } from "./server/reverse/Ingress.js";
@@ -106,6 +107,7 @@ export class ControlFactory {
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
         try {
+            const instanceEnvStore = new WorkspaceEnvStore(options.homeDirectory);
             const internalEndpoint = new Endpoint({
                 connectChannel: (signal) =>
                     connectControlChannel(
@@ -349,8 +351,11 @@ export class ControlFactory {
                                         ? {}
                                         : { tags: [...instance.tags] }),
                                 })),
+                        listEnvs: async () => await instanceEnvStore.list(),
                         process: (name) =>
                             createProcessTransport(internalEndpoint, name),
+                        resolveEnv: async (instance, workspace) =>
+                            await instanceEnvStore.resolve(instance, workspace),
                         runtime: (name) =>
                             createInstanceRuntimeTransport(internalEndpoint, name),
                     }),
@@ -539,6 +544,7 @@ export class ControlFactory {
                     ? {}
                     : { homeDirectory: options.homeDirectory }),
                 instanceChanges: options.instances.changes,
+                instanceEnvStore,
                 instances: options.instances.registry,
                 internalEndpoint,
                 persistentSecrets,
@@ -564,6 +570,7 @@ export class ControlFactory {
                 extensions: state.extensions,
                 instanceCreate,
                 instanceEditor,
+                instanceEnvStore,
                 instanceChanges: options.instances.changes,
                 instances: options.instances.registry,
                 onConnectionDetached: (connectionId) =>

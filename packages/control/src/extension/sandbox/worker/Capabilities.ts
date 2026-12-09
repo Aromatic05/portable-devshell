@@ -333,6 +333,12 @@ function createInstanceObserveCapability(
     const nameInput = (name: string): SandboxInstanceNameInput => ({ name });
     return Object.freeze({
         list: async () => await requestCapability("instanceObserve.list"),
+        listEnvs: async () => await requestCapability("instanceObserve.listEnvs"),
+        resolveEnv: async (instance: string, workspace: string) =>
+            (await requestCapability("instanceObserve.resolveEnv", {
+                instance,
+                workspace,
+            })) ?? undefined,
         readLogs: async (name: string, query?: ExtensionInstanceLogQuery) =>
             await requestCapability("instanceObserve.readLogs", {
                 name,

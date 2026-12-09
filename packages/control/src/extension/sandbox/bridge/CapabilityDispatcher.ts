@@ -311,6 +311,17 @@ export class SandboxCapabilityDispatcher {
 
             "instanceObserve.list": async () =>
                 await options.instanceObserve.list(),
+            "instanceObserve.listEnvs": async () =>
+                options.instanceObserve.listEnvs === undefined
+                    ? []
+                    : await options.instanceObserve.listEnvs(),
+            "instanceObserve.resolveEnv": async (_ctx, input) => {
+                const record = requireRecord(input, "instanceObserve.resolveEnv");
+                const instance = readNonEmptyString(record, "instance");
+                const workspace = readNonEmptyString(record, "workspace");
+                if (options.instanceObserve.resolveEnv === undefined) return null;
+                return (await options.instanceObserve.resolveEnv(instance, workspace)) ?? null;
+            },
             "instanceObserve.readLogs": async (_ctx, input) => {
                 const value = parseInstanceReadLogsInput(input);
                 return await options.instanceObserve.readLogs(

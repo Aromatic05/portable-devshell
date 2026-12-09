@@ -31,6 +31,7 @@ import type {
     InstanceCreateCoordinator,
     InstanceEditorCoordinator,
     ReverseCredentials,
+    WorkspaceEnvStore,
 } from "../instance/Api.js";
 import { isEntryInstanceAllowedTarget } from "../instance/Public.js";
 import { createOperationalOverviewRuntime } from "../overview/index.js";
@@ -69,6 +70,7 @@ export interface ControlServerOptions {
     extensions: ExtensionRuntime;
     instanceCreate: InstanceCreateCoordinator;
     instanceEditor: InstanceEditorCoordinator;
+    instanceEnvStore?: WorkspaceEnvStore;
     instanceChanges: InstanceChangeHub;
     instances: InstanceRegistry;
     onConnectionDetached(connectionId: string): void;
@@ -257,6 +259,9 @@ export class ControlServer {
             extensionRoutes: this.#extensionRoutes,
             instanceCreate: options.instanceCreate,
             instanceEditor: options.instanceEditor,
+            ...(options.instanceEnvStore === undefined
+                ? {}
+                : { instanceEnvStore: options.instanceEnvStore }),
             instanceChanges: options.instanceChanges,
             instances: options.instances,
             toolCallProvenance: options.mcp.toolProvenance,

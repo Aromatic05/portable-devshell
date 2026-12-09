@@ -35,6 +35,7 @@ import type {
     ExtensionInstanceLogQuery,
     ExtensionInstanceRecord,
     ExtensionInstanceSnapshot,
+    ExtensionWorkspaceEnvRecord,
 } from "@portable-devshell/extension/instance";
 import type {
     ExtensionProcessExit,
@@ -464,6 +465,14 @@ export interface SandboxCapabilityMap {
     "instanceObserve.list": {
         input: undefined;
         output: readonly ExtensionInstanceRecord[];
+    };
+    "instanceObserve.listEnvs": {
+        input: undefined;
+        output: readonly ExtensionWorkspaceEnvRecord[];
+    };
+    "instanceObserve.resolveEnv": {
+        input: { instance: string; workspace: string };
+        output: ExtensionWorkspaceEnvRecord | null;
     };
     "instanceObserve.readLogs": {
         input: SandboxInstanceReadLogsInput;

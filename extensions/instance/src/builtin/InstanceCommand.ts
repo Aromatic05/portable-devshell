@@ -4,6 +4,8 @@ import type {
     ExtensionInstanceObserveCapability,
     ExtensionInstanceRecord,
     ExtensionInstanceSnapshot,
+    ExtensionWorkspaceEnvRecord,
+    ExtensionWorkspaceEnvTarget,
 } from "@portable-devshell/extension/instance";
 import type {
     CliCommandResult,
@@ -16,6 +18,7 @@ export const INSTANCE_USAGE = [
     "  devshell instance list [--tag <tag>]",
     "  devshell instance status <instance>",
     "  devshell instance logs <instance> [-f]",
+    "  devshell instance env [show|list]",
     "  devshell instance create '<draft-json>'",
 ].join("\n");
 
@@ -43,6 +46,8 @@ export async function executeInstanceCommand(
             );
         case "logs":
             return await logs(instances, args, invocation);
+        case "env":
+            return await env(instances, args, invocation);
         case "create": {
             const source = one(args, "instance create '<draft-json>'");
             let draft: unknown;
@@ -135,6 +140,114 @@ async function logs(
         signal: invocation.signal,
     });
     return text("");
+}
+
+async function env(
+    instances: ExtensionInstanceObserveCapability,
+    args: readonly string[],
+    invocation: CliModelCommandInvocationContext,
+): Promise<CliCommandResult> {
+    const subcommand = args[0] ?? "show";
+    if (subcommand === "list") {
+        expect(args.slice(1), 0, "instance env list");
+        if (instances.listEnvs === undefined) return text("no workspace environments\n");
+        const records = await instances.listEnvs();
+        const lines: string[] = [];
+        for (const record of records) {
+            const visibleMembers = await projectVisibleEnvMembers(
+                record,
+                invocation,
+            );
+            if (visibleMembers.length === 0) continue;
+            const entryDesc =
+                record.description === undefined ? "" : `\tdescription=${record.description}`;
+            lines.push(
+                `${record.instance}:${record.workspace}\tmembers=${visibleMembers.length}${entryDesc}`,
+            );
+        }
+        return text(
+            lines.length === 0
+                ? "no workspace environments\n"
+                : `${lines.join("\n")}\n`,
+        );
+    }
+    if (subcommand === "show") {
+        expect(args.slice(1), 0, "instance env show");
+        const currentInstance = invocation.instance;
+        const currentWorkspace = invocation.workspace;
+        if (
+            instances.resolveEnv === undefined ||
+            currentWorkspace === undefined ||
+            currentWorkspace.length === 0
+        ) {
+            return text("no workspace environment configured for current workspace\n");
+        }
+        const record = await instances.resolveEnv(currentInstance, currentWorkspace);
+        if (record === undefined) {
+            return text("no workspace environment configured for current workspace\n");
+        }
+        const allInstances = await instances.list();
+        const byName = new Map(allInstances.map((item) => [item.name, item]));
+        const visibleMembers = await projectVisibleEnvMembers(record, invocation);
+        if (visibleMembers.length === 0) {
+            return text("no workspace environment configured for current workspace\n");
+        }
+        const lines = visibleMembers.map(({ member, reference }) => {
+            const info = byName.get(member.instance);
+            const ready = info?.snapshot?.ready ?? false;
+            const status =
+                info?.snapshot?.status ??
+                (info === undefined
+                    ? "unknown"
+                    : info.enabled
+                      ? "unavailable"
+                      : "disabled");
+            const projection = reference.current
+                ? "\tcurrent=true"
+                : reference.handle !== undefined
+                  ? `\thandle=${reference.handle}`
+                  : "";
+            const desc =
+                member.description === undefined
+                    ? ""
+                    : `\tdescription=${member.description}`;
+            return `${member.instance}\t${member.workspace}\t${status}\tready=${ready}${projection}${desc}`;
+        });
+        return text(`${lines.join("\n")}\n`);
+    }
+    throw usage("instance env requires show or list");
+}
+
+async function projectVisibleEnvMembers(
+    record: ExtensionWorkspaceEnvRecord,
+    invocation: CliModelCommandInvocationContext,
+): Promise<Array<{ member: ExtensionWorkspaceEnvTarget; reference: CliModelInstanceReference }>> {
+    const members: ExtensionWorkspaceEnvTarget[] = [
+        {
+            ...(record.description === undefined
+                ? {}
+                : { description: record.description }),
+            instance: record.instance,
+            workspace: record.workspace,
+        },
+        ...record.environments,
+    ];
+    const projected = await Promise.all(
+        members.map(async (member) => {
+            const reference = await invocation.context.instanceReference(
+                member.instance,
+            );
+            return reference === undefined ? undefined : { member, reference };
+        }),
+    );
+    return projected.filter(
+        (
+            item,
+        ): item is {
+            member: ExtensionWorkspaceEnvTarget;
+            reference: CliModelInstanceReference;
+        } => item !== undefined,
+    );
 }
 
 interface InstanceProjection {

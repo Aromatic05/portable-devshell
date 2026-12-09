@@ -21,6 +21,8 @@ export function parseInstanceCommand(
                     instance: required(argv[2], "cleanup retry requires an instance"),
                 };
             throw CliRenderError.usage("instance cleanup requires list or retry <instance>");
+        case "env":
+            return parseInstanceEnvCommand(argv.slice(1));
         case "delete":
             return expectInstance(argv, "instance.delete");
         case "enable":
@@ -137,4 +139,192 @@ function expectNoExtra<T extends CliParsedCommand>(
     if (argv.length !== 1)
         throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
     return value;
+}
+
+function parseInstanceEnvCommand(argv: readonly string[]): CliParsedCommand {
+    const [subcommand, ...rest] = argv;
+    switch (subcommand) {
+        case "list":
+            if (rest.length !== 0) {
+                throw CliRenderError.usage("instance env list accepts no arguments");
+            }
+            return { kind: "instance.env.list" };
+        case undefined:
+        case "show": {
+            const { instance, positionals, workspace } = parseEnvCommonOptions(
+                subcommand === undefined ? [] : rest,
+                "instance env show",
+            );
+            if (positionals.length !== 0) {
+                throw CliRenderError.usage(
+                    "instance env show accepts only [--instance <name>] [--workspace <abs-path>]",
+                );
+            }
+            return {
+                ...(instance === undefined ? {} : { instance }),
+                kind: "instance.env.show",
+                ...(workspace === undefined ? {} : { workspace }),
+            };
+        }
+        case "delete": {
+            const { instance, positionals, workspace } = parseEnvCommonOptions(
+                rest,
+                "instance env delete",
+            );
+            if (positionals.length !== 0) {
+                throw CliRenderError.usage(
+                    "instance env delete accepts only [--instance <name>] [--workspace <abs-path>]",
+                );
+            }
+            return {
+                ...(instance === undefined ? {} : { instance }),
+                kind: "instance.env.delete",
+                ...(workspace === undefined ? {} : { workspace }),
+            };
+        }
+        case "validate": {
+            const { instance, positionals, workspace } = parseEnvCommonOptions(
+                rest,
+                "instance env validate",
+            );
+            if (positionals.length !== 0) {
+                throw CliRenderError.usage(
+                    "instance env validate accepts only [--instance <name>] [--workspace <abs-path>]",
+                );
+            }
+            return {
+                ...(instance === undefined ? {} : { instance }),
+                kind: "instance.env.validate",
+                ...(workspace === undefined ? {} : { workspace }),
+            };
+        }
+        case "unset": {
+            const { instance, positionals, workspace } = parseEnvCommonOptions(
+                rest,
+                "instance env unset",
+            );
+            if (positionals.length !== 1) {
+                throw CliRenderError.usage(
+                    "instance env unset requires <target-instance> [--instance <name>] [--workspace <abs-path>]",
+                );
+            }
+            return {
+                ...(instance === undefined ? {} : { instance }),
+                kind: "instance.env.unset",
+                targetInstance: required(positionals[0], "target instance is required"),
+                ...(workspace === undefined ? {} : { workspace }),
+            };
+        }
+        case "set":
+            return parseEnvSetCommand(rest);
+        default:
+            throw CliRenderError.usage(
+                `Unknown instance env command: ${subcommand}\n\n${renderInstanceUsage()}`,
+            );
+    }
+}
+
+function parseEnvCommonOptions(
+    args: readonly string[],
+    label: string,
+): { instance?: string; positionals: string[]; workspace?: string } {
+    let instance: string | undefined;
+    let workspace: string | undefined;
+    const positionals: string[] = [];
+    for (let index = 0; index < args.length; index += 1) {
+        const token = args[index]!;
+        if (token === "--instance" || token === "-i") {
+            instance = required(args[index + 1], `${label}: ${token} requires a value`);
+            index += 1;
+            continue;
+        }
+        if (token === "--workspace" || token === "-w") {
+            workspace = required(args[index + 1], `${label}: ${token} requires a value`);
+            index += 1;
+            continue;
+        }
+        if (token.startsWith("-")) {
+            throw CliRenderError.usage(`${label}: unknown option ${token}`);
+        }
+        positionals.push(token);
+    }
+    return {
+        ...(instance === undefined ? {} : { instance }),
+        positionals,
+        ...(workspace === undefined ? {} : { workspace }),
+    };
+}
+
+function parseEnvSetCommand(args: readonly string[]): CliParsedCommand {
+    let instance: string | undefined;
+    let workspace: string | undefined;
+    let description: string | undefined;
+    const targetDescriptions = new Map<string, string>();
+    const pairs: Array<{ instance: string; workspace: string }> = [];
+    for (let index = 0; index < args.length; index += 1) {
+        const token = args[index]!;
+        if (token === "--instance" || token === "-i") {
+            instance = required(args[index + 1], "instance env set: --instance requires a value");
+            index += 1;
+            continue;
+        }
+        if (token === "--workspace" || token === "-w") {
+            workspace = required(args[index + 1], "instance env set: --workspace requires a value");
+            index += 1;
+            continue;
+        }
+        if (token === "--description" || token === "-d") {
+            description = required(args[index + 1], "instance env set: --description requires a value");
+            index += 1;
+            continue;
+        }
+        if (token === "--target-description") {
+            const raw = required(
+                args[index + 1],
+                "instance env set: --target-description requires <instance>=<text>",
+            );
+            const sep = raw.indexOf("=");
+            if (sep <= 0 || sep === raw.length - 1) {
+                throw CliRenderError.usage(
+                    "instance env set: --target-description must use <instance>=<text>",
+                );
+            }
+            targetDescriptions.set(raw.slice(0, sep), raw.slice(sep + 1));
+            index += 1;
+            continue;
+        }
+        if (token.startsWith("-")) {
+            throw CliRenderError.usage(`instance env set: unknown option ${token}`);
+        }
+        const sep = token.indexOf("=");
+        if (sep <= 0 || sep === token.length - 1) {
+            throw CliRenderError.usage(
+                "instance env set targets must use <instance>=<absolute-workspace>",
+            );
+        }
+        pairs.push({
+            instance: token.slice(0, sep),
+            workspace: token.slice(sep + 1),
+        });
+    }
+    if (pairs.length === 0 && description === undefined) {
+        throw CliRenderError.usage(
+            "instance env set requires at least one <target-instance>=<abs-workspace> entry or --description",
+        );
+    }
+    const environments = pairs.map((pair) => {
+        const targetDescription = targetDescriptions.get(pair.instance);
+        return {
+            ...(targetDescription === undefined ? {} : { description: targetDescription }),
+            instance: pair.instance,
+            workspace: pair.workspace,
+        };
+    });
+    return {
+        ...(description === undefined ? {} : { description }),
+        environments,
+        ...(instance === undefined ? {} : { instance }),
+        kind: "instance.env.set",
+        ...(workspace === undefined ? {} : { workspace }),
+    };
 }

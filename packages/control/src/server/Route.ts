@@ -35,6 +35,7 @@ import type {
     InstanceCreatePort,
     InstanceEditorPort,
     InstanceConfigRouteModuleOptions,
+    WorkspaceEnvStore,
 } from "../instance/Api.js";
 import { createAuthRouteModule } from "./auth/Route.js";
 import { createOperationalOverviewRouteModule } from "../overview/Public.js";
@@ -173,6 +174,7 @@ export interface ControlRouteRegistryOptions {
     instanceCreate?: InstanceCreatePort;
     instanceChanges?: InstanceChangeHub;
     instanceEditor?: InstanceEditorPort;
+    instanceEnvStore?: WorkspaceEnvStore;
     configuredInstances?: InstanceConfigRouteModuleOptions["configuredInstances"];
     instances: InstanceRegistry;
     isRuntimeStale?: () => boolean;
@@ -312,6 +314,9 @@ export class ControlRouteRegistry {
                         configuredInstances: this.#options.configuredInstances,
                         create: this.#options.instanceCreate,
                         editor: this.#options.instanceEditor,
+                        ...(this.#options.instanceEnvStore === undefined
+                            ? {}
+                            : { envStore: this.#options.instanceEnvStore }),
                         registry: this.#options.instances,
                     }),
                     createConnectionRouteModule(this.#options.reverse),

@@ -379,3 +379,55 @@ test("Instance model create propagates management errors and rejects aborted cal
     );
     assert.equal(calls, 1);
 });
+
+test("Instance model env show/list respects Context ACL/mask projection and prints descriptions", async () => {
+    const base = fakeCapability();
+    const envRecord = {
+        description: "Linux primary dev host",
+        environments: [
+            {
+                description: "Remote verification host",
+                instance: "remote-test",
+                workspace: "/srv/remote-repo",
+            },
+            {
+                description: "Masked host should be hidden",
+                instance: "masked-test",
+                workspace: "/srv/masked-repo",
+            },
+        ],
+        filePath: "/tmp/env.toml",
+        instance: "local-test",
+        key: "abc123",
+        version: 1 as const,
+        workspace: "/repo",
+    };
+    const cap: ExtensionInstanceObserveCapability = {
+        ...base,
+        listEnvs: async () => [envRecord],
+        resolveEnv: async (instance, workspace) =>
+            instance === "local-test" && workspace === "/repo"
+                ? envRecord
+                : undefined,
+    };
+    const envInvocation = {
+        ...invocation(),
+        instance: "local-test",
+        workspace: "/repo",
+    };
+    assert.deepEqual(await executeInstanceCommand(cap, ["env"], envInvocation), {
+        kind: "text",
+        text: [
+            "local-test\t/repo\tready\tready=true\tcurrent=true\tdescription=Linux primary dev host",
+            "remote-test\t/srv/remote-repo\tready\tready=true\thandle=ih-remote\tdescription=Remote verification host",
+            "",
+        ].join("\n"),
+    });
+    assert.deepEqual(
+        await executeInstanceCommand(cap, ["env", "list"], envInvocation),
+        {
+            kind: "text",
+            text: "local-test:/repo\tmembers=2\tdescription=Linux primary dev host\n",
+        },
+    );
+});
