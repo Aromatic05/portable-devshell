@@ -99,6 +99,23 @@ test("Artifact command maps explicit CLI source/authority into the public capabi
     ]);
 });
 
+test("Artifact share-url retrieves only an explicitly selected valid URL without creating a share", async () => {
+    const calls: unknown[] = [];
+    const cap = fakeCapability(calls);
+    const live = { blake3: "b3", bytes: 1, downloadName: "x", expiresAtMs: Date.now() + 60_000, mediaType: "text/plain", shareId: "live", source: { instance: "one", handle: "h" }, state: "active" as const, url: "http://example.invalid/live", maxDownloads: 3, downloadCount: 1 };
+    cap.listShares = async () => [live, { ...live, shareId: "expired", expiresAtMs: 0 }, { ...live, shareId: "revoked", state: "revoked" }, { ...live, shareId: "exhausted", downloadCount: 3 }, { ...live, shareId: "hidden", url: "[redacted]" }];
+    const signal = new AbortController().signal;
+    const result = await executeArtifactCommand(cap, ["share-url", "live"], signal);
+    assert.deepEqual(result.kind === "json" ? result.value : undefined, { shareId: "live", url: live.url });
+    const listed = await executeArtifactCommand(cap, ["shares"], signal);
+    assert.ok(listed.kind === "json" && Array.isArray(listed.value));
+    assert.deepEqual(listed.value.map((record) => (record as { url: string }).url), Array(5).fill("[redacted]"));
+    for (const id of ["missing", "expired", "revoked", "exhausted", "hidden"]) {
+        await assert.rejects(executeArtifactCommand(cap, ["share-url", id], signal), /unavailable or no longer valid/u);
+    }
+    assert.deepEqual(calls, []);
+});
+
 test("Artifact transfer normalizes relative target paths before invoking the public capability", async () => {
     const calls: unknown[] = [];
     await executeArtifactCommand(

@@ -39,6 +39,12 @@
                         "example": "await devshell.artifact.shares()"
                     },
                     {
+                        "name": "shareUrl",
+                        "summary": "Retrieve the URL of a specified valid share without creating a new share.",
+                        "audiences": ["native"],
+                        "inputSchema": { "type": "object", "properties": { "shareId": { "type": "string" } }, "required": ["shareId"], "additionalProperties": false }
+                    },
+                    {
                         "name": "share",
                         "summary": "Create a temporary public share for an artifact handle or workspace path.",
                         "audiences": ["native", "model"],

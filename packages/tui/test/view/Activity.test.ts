@@ -151,6 +151,16 @@ import { TuiRootLayout } from "../../src/view/shell/Layout.tsx";
         assert.ok(revokeLine?.id);
         assert.ok(cancelLine?.id);
 
+        assert.equal(box.expandedLines.some((line) => line.text.includes(share.url)), false);
+        const revealLine = box.expandedLines.find((line) => line.id?.includes("button:artifact-share-url:"));
+        assert.ok(revealLine?.id);
+        store.setFocusScope("boxDetail");
+        store.setSelectedDetailLine(box.expandedKey, revealLine.id);
+        await dispatcher.dispatch({ type: "focus.activate" });
+        const linkOverlay = topTuiOverlay(store.getState().interaction.overlays);
+        assert.equal(linkOverlay?.kind, "text-detail");
+        assert.equal(linkOverlay?.kind === "text-detail" ? linkOverlay.body : undefined, share.url);
+        await dispatcher.dispatch({ type: "textDetail.close" });
         store.setFocusScope("boxDetail");
         store.setSelectedDetailLine(box.expandedKey, revokeLine.id);
         await dispatcher.dispatch({ type: "focus.activate" });
@@ -182,7 +192,7 @@ import { TuiRootLayout } from "../../src/view/shell/Layout.tsx";
         assert.deepEqual(cancelled, [transfer.transferId]);
     });
 
-    test("Instance artifact summary counts all shares and transfers beyond preview slice and displays active share URL", () => {
+    test("Instance artifact summary counts all records and expanded details show the complete list without bearer tokens", () => {
         const domains = new TuiTestDomains();
         const store = new TuiAppStore();
         domains.setInstances([
@@ -202,6 +212,8 @@ import { TuiRootLayout } from "../../src/view/shell/Layout.tsx";
                 {
                     ...share,
                     shareId: "share-act-4",
+                    maxDownloads: 5,
+                    downloadCount: 2,
                     state: "active",
                     url: "https://example.test/artifacts/share/live-token",
                 },
@@ -227,11 +239,15 @@ import { TuiRootLayout } from "../../src/view/shell/Layout.tsx";
         assert.equal(
             box.expandedLines.some((line) =>
                 line.text.includes(
-                    "url=https://example.test/artifacts/share/live-token",
+                    "https://example.test/artifacts/share/live-token",
                 ),
             ),
-            true,
+            false,
         );
+        assert.equal(box.expandedLines.filter((line) => line.text.startsWith("share ")).length, 4);
+        assert.equal(box.expandedLines.filter((line) => line.text.startsWith("transfer ")).length, 6);
+        assert.ok(box.expandedLines.some((line) => line.id?.includes("button:artifact-share-url:share-act-4")));
+        assert.ok(box.expandedLines.some((line) => line.text.includes("downloads=2/5  remaining=3")));
     });
 
     function seededStore(domains: TuiTestDomains): TuiAppStore {

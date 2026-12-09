@@ -970,17 +970,16 @@ function ArtifactActivity({
                         );
                         const activeShare = share.state === "active";
                         const hasUrl =
-                            activeShare &&
+                            activeShare && share.expiresAtMs > now &&
+                            (share.maxDownloads === undefined || (share.downloadCount ?? 0) < share.maxDownloads) &&
                             typeof share.url === "string" &&
-                            share.url.length > 0;
+                            share.url.length > 0 && share.url !== "[redacted]";
                         const revealed =
                             hasUrl && revealedShares[share.shareId] === true;
                         const downloadSummary =
                             share.maxDownloads !== undefined
-                                ? ` · downloads ${share.downloadCount ?? 0}/${share.maxDownloads}`
-                                : (share.downloadCount ?? 0) > 0
-                                  ? ` · downloads ${share.downloadCount}`
-                                  : "";
+                                ? ` · downloads ${share.downloadCount ?? 0}/${share.maxDownloads} · remaining ${Math.max(0, share.maxDownloads - (share.downloadCount ?? 0))}`
+                                : ` · downloads ${share.downloadCount ?? 0} · remaining unlimited`;
                         return (
                             <article
                                 className="artifact-row"

@@ -47,8 +47,6 @@ export function buildArtifactActivityView(
                 : 0;
             return leftActive - rightActive;
         });
-    const instanceShares = allInstanceShares.slice(0, 3);
-    const instanceTransfers = allInstanceTransfers.slice(0, 5);
     const activeShares = allInstanceShares.filter(
         (share) => share.state === "active",
     ).length;
@@ -62,23 +60,27 @@ export function buildArtifactActivityView(
         detailLines.push("No active or recent artifact activity.");
     }
 
-    for (const share of instanceShares) {
+    for (const share of allInstanceShares) {
         const remainingSeconds = Math.max(
             0,
             Math.ceil((share.expiresAtMs - nowMs) / 1000),
         );
         const downloadsPart =
             share.maxDownloads !== undefined
-                ? `  downloads=${share.downloadCount ?? 0}/${share.maxDownloads}`
-                : (share.downloadCount ?? 0) > 0
-                  ? `  downloads=${share.downloadCount}`
-                  : "";
+                ? `  downloads=${share.downloadCount ?? 0}/${share.maxDownloads}  remaining=${Math.max(0, share.maxDownloads - (share.downloadCount ?? 0))}`
+                : `  downloads=${share.downloadCount ?? 0}  remaining=unlimited`;
         detailLines.push(
             `share ${shortId(share.shareId)}  ${share.downloadName}  ${share.state}  expires=${formatDuration(remainingSeconds)}${downloadsPart}  source=${artifactSourceLabel(share.source)}`,
         );
         if (share.state === "active") {
-            if (share.url.length > 0) {
-                detailLines.push(`  url=${share.url}`);
+            if (share.expiresAtMs > nowMs && share.url.length > 0 &&
+                share.url !== "[redacted]" &&
+                (share.maxDownloads === undefined || (share.downloadCount ?? 0) < share.maxDownloads)) {
+                detailLines.push({
+                    id: `button:artifact-share-url:${share.shareId}`,
+                    text: `[ Reveal link ${shortId(share.shareId)} ]`,
+                    tone: "accent",
+                });
             }
             detailLines.push({
                 id: `button:artifact-revoke:${share.shareId}`,
@@ -87,13 +89,8 @@ export function buildArtifactActivityView(
             });
         }
     }
-    if (allInstanceShares.length > instanceShares.length) {
-        detailLines.push(
-            `... and ${allInstanceShares.length - instanceShares.length} more share(s)`,
-        );
-    }
 
-    for (const transfer of instanceTransfers) {
+    for (const transfer of allInstanceTransfers) {
         const total = transfer.totalBytes;
         const progress =
             total === undefined
@@ -112,11 +109,6 @@ export function buildArtifactActivityView(
                 tone: "warning",
             });
         }
-    }
-    if (allInstanceTransfers.length > instanceTransfers.length) {
-        detailLines.push(
-            `... and ${allInstanceTransfers.length - instanceTransfers.length} more transfer(s)`,
-        );
     }
 
     return {

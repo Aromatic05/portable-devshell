@@ -9,6 +9,8 @@ import type {
     CodeObjectInvocationContext,
 } from "@portable-devshell/extension/code";
 
+import { findShareUrl } from "./ShareUrl.js";
+
 export function createArtifactCodeObject(
     artifacts: ExtensionArtifactCapability,
 ): CodeObjectBinding {
@@ -26,6 +28,15 @@ export function createArtifactCodeObject(
                         ...share,
                         url: "[redacted]",
                     })) as unknown as ExtensionJsonValue;
+                case "shareUrl": {
+                    if (context.audience === "model")
+                        throw new Error("artifact.shareUrl is only available to native callers.");
+                    const shareId = requireString(args, "shareId");
+                    const result = await findShareUrl(artifacts, shareId);
+                    if (result === undefined)
+                        throw new Error(`Artifact share ${shareId} is unavailable or no longer valid.`);
+                    return result;
+                }
                 case "share": {
                     const requestedInstance =
                         optionalString(args, "instance") ?? context.instance;

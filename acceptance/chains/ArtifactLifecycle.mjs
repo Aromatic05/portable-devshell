@@ -320,7 +320,13 @@ export async function runArtifactChain() {
         assert.equal(typeof leaseId, "string");
         const leaseFile = join(store, "leases", `${leaseId}.json`);
         assert.equal((await jsonFile(leaseFile)).handle, handle);
+        assert.deepEqual(fixture.json(["share-url", share.shareId]), { shareId: share.shareId, url: share.url });
+        const listed = fixture.json(["shares"]);
+        assert.equal(listed.length, 1);
+        assert.equal(listed[0].url, "[redacted]");
+        assert.equal(listed[0].downloadCount, 0);
         await download(share.url);
+        assert.equal(fixture.json(["shares"])[0].downloadCount, 1);
         // A bad range must not count as a download or poison the next request.
         const badRange = await fetch(share.url, {
             headers: { Range: `bytes=${expected.length + 1}-` }, signal: AbortSignal.timeout(15_000),
@@ -328,6 +334,8 @@ export async function runArtifactChain() {
         assert.equal(badRange.status, 416);
         await badRange.arrayBuffer();
         await download(share.url, expected.subarray(17, 49), { headers: { Range: "bytes=17-48" } });
+        assert.equal(fixture.json(["shares"]).find((s) => s.shareId === share.shareId).downloadCount, 1);
+        await download(share.url, expected.subarray(49), { headers: { Range: "bytes=49-" } });
         assert.equal(fixture.json(["shares"]).find((s) => s.shareId === share.shareId).downloadCount, 2);
         evidence.checks.push("Artifact extension share -> durable payload/lease -> HTTP exact bytes/SHA256; bad-range recovery");
 
@@ -365,7 +373,9 @@ export async function runArtifactChain() {
         assert.equal(fixture.json(["transfer", "status", duplicate.transferId]).status, "failed");
         assert.equal(fixture.json(["transfers"]).length, 3);
         assert.equal(fixture.json(["shares"]).length, 1);
-        await downloadAfterControlRestart(share.url);
+        const recoveredLink = fixture.json(["share-url", share.shareId]);
+        assert.deepEqual(recoveredLink, { shareId: share.shareId, url: share.url });
+        await downloadAfterControlRestart(recoveredLink.url);
         assert.equal(fixture.json(["shares"])[0].downloadCount, 3);
         const reread = await tool(source.client, "file_read", { ctxId: source.ctxId,
             files: [{ path: produced.stdoutPath, view: "content", selector: "2000-2001:raw" }] });

@@ -9,10 +9,13 @@ import type {
     CliModelCommandInvocationContext,
 } from "@portable-devshell/extension/cli";
 
+import { findShareUrl } from "./ShareUrl.js";
+
 export const ARTIFACT_MODEL_USAGE = [
     "Artifact commands for the current model Context:",
     "  devshell artifact share <artifact:<handle>|path:<path>> [--expires-in <seconds>] [--max-downloads <count>]",
     "  devshell artifact shares",
+    "  devshell artifact share-url <shareId>",
     "  devshell artifact revoke <shareId>",
     "  devshell artifact transfer <source-instance> <artifact:<handle>|path:<path>> <target-instance> <target-path> [--source-workspace <absolute-path>] [--target-workspace <absolute-path>] [--overwrite]",
     "  devshell artifact transfer status <transferId>",
@@ -41,6 +44,15 @@ export async function executeArtifactModelCommand(
                     )
                     .map((record) => ({ ...record, url: "[redacted]" })),
             );
+        case "share-url": {
+            expect(rest, 1, "artifact share-url <shareId>");
+            const shareId = required(rest[0], "shareId");
+            const result = await findShareUrl(artifacts, shareId, (record) =>
+                shareBelongsToContext(record, invocation),
+            );
+            if (result === undefined) throw unavailable("share", shareId);
+            return json(result);
+        }
         case "revoke": {
             expect(rest, 1, "artifact revoke <shareId>");
             const shareId = required(rest[0], "shareId");

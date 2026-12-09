@@ -451,6 +451,7 @@ it("reveals active share links on demand and reports accurate counts across all 
         within(activity).getAllByText(/shares=5 · transfers=6 · active=8/u)
             .length,
     ).toBeGreaterThanOrEqual(1);
+    expect(within(activity).getByText(/downloads 1\/3 · remaining 2/u)).toBeInTheDocument();
     // Share URL is hidden by default until explicitly revealed.
     expect(
         within(activity).queryByText(
@@ -472,6 +473,7 @@ it("reveals active share links on demand and reports accurate counts across all 
         within(activity).queryByRole("link", { name: "Open download" }),
     ).not.toBeInTheDocument();
 
+    expect(activity.querySelectorAll(".artifact-row")).toHaveLength(8);
     // Expanding "Show all" displays all 5 shares and 6 transfers.
     fireEvent.click(
         within(activity).getByRole("button", { name: "Show all (11)" }),
@@ -479,6 +481,17 @@ it("reveals active share links on demand and reports accurate counts across all 
     expect(
         within(activity).getByRole("button", { name: "Show recent" }),
     ).toBeInTheDocument();
+    expect(activity.querySelectorAll(".artifact-row")).toHaveLength(11);
+});
+
+it("does not reveal expired or exhausted share links even before the next server refresh", () => {
+    const base = artifactShares()[0]!;
+    const shares = [{ ...base, shareId: "expired", expiresAtMs: Date.now() - 1 }, { ...base, shareId: "exhausted", maxDownloads: 1, downloadCount: 1 }];
+    const { domains, store } = setup({ artifacts: { shares, transfers: [] }, config: localConfig(), instances: [localInstance("ready")] });
+    renderInstances(domains, store, "local-one");
+    const activity = screen.getByRole("region", { name: "Artifact activity" });
+    expect(within(activity).queryByRole("button", { name: "Reveal link" })).not.toBeInTheDocument();
+    expect(within(activity).queryByRole("button", { name: "Copy link" })).not.toBeInTheDocument();
 });
 
 it("enables a disabled instance without a confirmation dialog", () => {

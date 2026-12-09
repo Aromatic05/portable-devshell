@@ -162,6 +162,19 @@ test("Artifact model list/revoke hides records outside the current Context", asy
     assert.deepEqual(calls, [["revoke", "share-local"]]);
 });
 
+test("Artifact model share-url retains the current Context visibility and validity checks", async () => {
+    const calls: unknown[] = [];
+    const cap = capability(calls);
+    const live = { ...share("share-local", "instance-a", "/repo/a"), expiresAtMs: Date.now() + 60_000 };
+    cap.listShares = async () => [live, { ...live, shareId: "other-workspace", source: { ...live.source, workspace: "/repo/other" } }, { ...live, shareId: "other-instance", source: { ...live.source, instance: "instance-b" } }, { ...live, shareId: "expired", expiresAtMs: 0 }];
+    const result = await executeArtifactModelCommand(cap, ["share-url", live.shareId], invocation);
+    assert.deepEqual(result.kind === "json" ? result.value : undefined, { shareId: live.shareId, url: live.url });
+    for (const id of ["other-workspace", "other-instance", "expired", "missing"]) {
+        await assert.rejects(executeArtifactModelCommand(cap, ["share-url", id], invocation), /unavailable in the current model Context/u);
+    }
+    assert.deepEqual(calls, []);
+});
+
 test("Artifact model transfer status/cancel only operate on allowed records and rejects unauthorized cross-instance transfers", async () => {
     const calls: unknown[] = [];
     const listed = await executeArtifactModelCommand(
@@ -302,6 +315,8 @@ test("ArtifactCodeObject enforces model ACL on share/transfer and blocks host by
         signal: new AbortController().signal,
         workspace: "/repo/a",
     };
+
+    await assert.rejects(async () => await codeObject.invoke("shareUrl", { shareId: "share-local" }, modelCtx), /only available to native callers/u);
 
     // share must block host and unauthorized instances
     await assert.rejects(
