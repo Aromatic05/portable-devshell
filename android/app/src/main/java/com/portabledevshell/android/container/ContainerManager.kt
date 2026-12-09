@@ -2,6 +2,7 @@ package com.portabledevshell.android.container
 
 import android.content.Context
 import android.net.Uri
+import com.portabledevshell.android.BuildConfig
 import com.termux.terminal.TerminalSession
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.CancellationException
@@ -52,6 +53,21 @@ class ContainerManager(private val context: Context) {
         const val DEFAULT_HOSTNAME = "devshell-arch"
         private const val ARCH_WORKER = "/usr/local/bin/devshell-worker"
         private const val PROOT_COMMAND_TIMEOUT_MS = 30_000L
+        val DOWNLOAD_USER_AGENT: String = "PortableDevShell-Android/${BuildConfig.VERSION_NAME}"
+
+        internal fun buildDownloadHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+
+        internal fun buildDownloadRequest(
+            url: String,
+            userAgent: String = DOWNLOAD_USER_AGENT,
+        ): Request = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent)
+            .build()
 
         fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
 
@@ -112,11 +128,7 @@ class ContainerManager(private val context: Context) {
     }
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val http = buildDownloadHttpClient()
 
     val containerBinary: File
         get() = File(context.applicationInfo.nativeLibraryDir, "libdevshell_container.so")
@@ -220,7 +232,7 @@ class ContainerManager(private val context: Context) {
             try {
                 onProgress("Downloading Arch rootfs from $trimmedUrl...")
                 val digest = MessageDigest.getInstance("SHA-256")
-                val request = Request.Builder().url(trimmedUrl).build()
+                val request = buildDownloadRequest(trimmedUrl)
                 http.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
                         error("Download failed with HTTP ${response.code}")
@@ -324,7 +336,7 @@ class ContainerManager(private val context: Context) {
             error("Refusing non-HTTPS SHA-256 manifest URL: $sumsUrl")
         }
         val targetName = archiveUrl.substringAfterLast('/').substringBefore('?')
-        val req = Request.Builder().url(sumsUrl).build()
+        val req = buildDownloadRequest(sumsUrl)
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
                 error("Failed to fetch SHA-256 manifest (HTTP ${resp.code})")
