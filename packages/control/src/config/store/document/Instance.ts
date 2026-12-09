@@ -46,6 +46,7 @@ export class ControlInstanceTomlDocument {
             tags: instance.tags,
             enabled: instance.enabled,
             provider: instance.provider,
+            reverseInviteReservation: instance.provider === "reverse" ? instance.reverseInviteReservation : undefined,
             container: instance.container,
             ssh: instance.ssh,
             dockerBinary: instance.dockerBinary,

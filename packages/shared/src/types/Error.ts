@@ -59,6 +59,7 @@ export const runtimeErrorCodes = {
     reverseDeviceTokenRevoked: "reverse.deviceTokenRevoked",
     reverseFrameInvalid: "reverse.frameInvalid",
     reverseGenerationInvalid: "reverse.generationInvalid",
+    reverseInviteAttemptAborted: "reverse.inviteAttemptAborted",
     reverseInstanceNotReverse: "reverse.instanceNotReverse",
     reverseSelfManagedLifecycle: "reverse.selfManagedLifecycle",
     reverseSelfManagedOffline: "reverse.selfManagedOffline",

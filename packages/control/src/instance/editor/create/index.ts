@@ -75,11 +75,16 @@ export class InstanceCreateCoordinator {
 
     async createInstance(
         params: JsonValue | undefined,
+        inviteReservation?: string,
     ): Promise<InstanceCreateResult> {
         const normalized = normalizeInstanceCreateDraft(
             params,
             this.#platform,
         );
+        if (inviteReservation !== undefined) {
+            if (normalized.provider !== "reverse") throw new Error("Invite enrollment requires a Reverse Instance.");
+            normalized.reverseInviteReservation = inviteReservation;
+        }
         // Historical cleanup may need an unavailable remote Worker. Resolve
         // it before acquiring the global config mutation lock.
         await this.#assertCleanupSettled(normalized.name);

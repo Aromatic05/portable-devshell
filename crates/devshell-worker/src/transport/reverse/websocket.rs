@@ -712,6 +712,13 @@ impl ReverseConnector {
     ) -> Result<Option<PromotedSession>, String> {
         let acknowledged = protocol.acknowledged();
         let mut remote_frame_received = already_ready;
+        if !already_ready {
+            // The active WebSocket handshake completed, but Control has not
+            // yet acknowledged Ready. Keep these as distinct observations.
+            let _ = super::state::write_connection(
+                &self.paths, generation, "connecting", Some("wss"), None,
+            );
+        }
         // Progress is sent after staging so older Workers can finish the
         // transfer first. Allow Control's 120s transfer budget before staging.
         let session_started = Instant::now();

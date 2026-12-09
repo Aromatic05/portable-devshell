@@ -40,6 +40,10 @@ impl ReverseConnector {
             .map_err(|error| format!("failed to connect reverse SSE: {error}"))?
             .error_for_status()
             .map_err(|error| format!("reverse SSE rejected: {error}"))?;
+        // HTTP accepted the active event stream; Ready is a separate event.
+        let _ = super::state::write_connection(
+            &self.paths, generation, "connecting", Some("sse"), None,
+        );
 
         let abandoned = self.bridge.prepare()?;
         if abandoned > 0 {

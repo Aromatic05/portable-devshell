@@ -9,6 +9,7 @@ export interface ReverseCredentialRecord {
     deviceCodeHash?: string;
     enrollmentState: ReverseEnrollmentState;
     instance: string;
+    inviteReservationId?: string;
     previousTokenHash?: string;
     revokedAt?: string;
     tokenHash?: string;

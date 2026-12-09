@@ -6,7 +6,7 @@ Reverse 定义的是 Worker 主动连接 Control 的 **Carrier / Channel** 行�
 
 ## 拓扑
 
-reverse instance 必须先由 Control 创建。Control 为该 instance 签发短期、单次使用的 device code。目标机器运行 `devshell-worker enroll`，用 device code 换取 instance 专属 device token，将凭据保存到 `~/.devshell/<instance>/`，安装当前 worker，并启动 worker daemon。
+首次接入可由 Control 的 Connect a device 创建 Invite，目标机器兑换时自动分配独立 Reverse Instance 与设备凭据。已有指定 Instance 则继续使用短期、单次使用的 device code。两种方式均由目标机器执行 `devshell-worker enroll`，安装 Worker、保存 Instance 专属凭据并启动 daemon。
 
 worker daemon 在整个生命周期内持有出站连接：
 
@@ -66,7 +66,22 @@ transport     wss | sse
 generation    当前活动 Channel 的正整数（普通重连递增）
 ```
 
-## 注册流程
+## Invite 首次接入
+
+在 Connect a device 中创建邀请并复制对应平台的接入命令：
+
+```text
+devshell-worker enroll --controller <publicBaseUrl> --invite <inviteCode>
+```
+
+Invite 的有效期与使用次数只限制新接入。成功设备使用独立 token 正常重连，不再消费邀请。首次请求发出前，Worker 持久化随机接入操作标识；同一 Control、Invite 和 `--instance` 的命令重试会恢复原接入，不再创建另一个已注册身份。Control 在持久化预约与 Instance 归属、签发凭据之后返回接入结果；本地 daemon 成功启动后提交预约。丢失响应不能视为取消或要求新 Invite。明确取消或过期后，Control 回收其所属的未提交资源；重试会明确提示是否需要开始新的接入。
+
+- 如果提示结果不确定，重试原 `enroll` 命令。不要重复生成邀请或删除已保存凭据。
+- 已注册设备的普通恢复使用 `devshell-worker start --instance <name>`，而不是重新注册。要在同一主机使用一个多次 Invite 接入不同 Worker，显式指定不同 `--instance`。
+- `installed`、`enrolled`、`daemonRunning`、`transportConnected` 和 `controlReady` 分别反映安装、注册、进程、实际链路和应用握手；原 `connected`/`ok` 仍表示 Ready。
+- 旧 Control 不支持首次请求的操作标识时，首次响应丢失后的幂等恢复无法保证；已收到的旧协议预约仍按其 commit/abort 结果处理。升级前已存在、缺乏持久归属信息的未提交 Instance 不按名称猜测并删除，应由管理员检查。
+
+## 指定 Instance 的 device code 注册流程
 
 1. CLI 请求 Control 的 `@control / connection / createCode`，消息为 `{ "instance": "<name>" }`，取得单次 device code；
 2. Worker 向 `POST /reverse/v1/enroll` 提交 code 和平台元数据；

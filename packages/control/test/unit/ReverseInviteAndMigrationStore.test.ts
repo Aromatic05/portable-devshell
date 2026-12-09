@@ -12,10 +12,14 @@ import { ReverseMigrationStore } from "../../src/instance/reverse/migration/Stor
 test("multi-device invite enrolls distinct instances with independent tokens and respects limits/revocation", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-test-"));
     try {
-        const instances = new Map<string, { config: { name: string; provider: "reverse" } }>();
+        const instances = new Map<string, { config: { name: string; provider: "reverse" }; allocationId: string }>();
         const credentials = new ReverseCredentials({
-            createReverseInstance: async (name) => {
-                instances.set(name, { config: { name, provider: "reverse" } });
+            createReverseInstance: async (name, allocationId) => {
+                instances.set(name, { config: { name, provider: "reverse" }, allocationId });
+            },
+            lookupInviteInstance: async (name) => {
+                const instance = instances.get(name);
+                return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
             credentialStore: new ReverseCredentialStore(home),
             homeDirectory: home,
@@ -127,12 +131,16 @@ test("ReverseInviteStore validates TTL and maxUses bounds", async () => {
 test("concurrent single-use invite enrollment allows only one winner and leaves zero orphans", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-race-"));
     try {
-        const instances = new Map<string, { config: { name: string; provider: "reverse" } }>();
+        const instances = new Map<string, { config: { name: string; provider: "reverse" }; allocationId: string }>();
         const deleted: string[] = [];
         const credentials = new ReverseCredentials({
-            createReverseInstance: async (name) => {
+            createReverseInstance: async (name, allocationId) => {
                 await new Promise((resolve) => setTimeout(resolve, 25));
-                instances.set(name, { config: { name, provider: "reverse" } });
+                instances.set(name, { config: { name, provider: "reverse" }, allocationId });
+            },
+            lookupInviteInstance: async (name) => {
+                const instance = instances.get(name);
+                return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
             credentialStore: new ReverseCredentialStore(home),
             deleteReverseInstance: async (name) => {
@@ -161,9 +169,13 @@ test("concurrent single-use invite enrollment allows only one winner and leaves 
         // If revocation happens mid-enrollment, compensation deletes the newly created instance.
         const second = await credentials.createInvite({ label: "revoke-mid", maxUses: 1 });
         const midCredentials = new ReverseCredentials({
-            createReverseInstance: async (name) => {
-                instances.set(name, { config: { name, provider: "reverse" } });
-                await credentials.revokeInvite(second.invite.inviteId);
+            createReverseInstance: async (name, allocationId) => {
+                instances.set(name, { config: { name, provider: "reverse" }, allocationId });
+                await new ReverseInviteStore(home).revokeInvite(second.invite.inviteId);
+            },
+            lookupInviteInstance: async (name) => {
+                const instance = instances.get(name);
+                return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
             credentialStore: new ReverseCredentialStore(home),
             deleteReverseInstance: async (name) => {
@@ -194,14 +206,18 @@ test("concurrent single-use invite enrollment allows only one winner and leaves 
 test("concurrent same-hostname invite enrollment auto-disambiguates and two-phase abort restores invite", async () => {
     const home = await mkdtemp(join(tmpdir(), "devshell-invite-samehost-"));
     try {
-        const instances = new Map<string, { config: { name: string; provider: "reverse" } }>();
+        const instances = new Map<string, { config: { name: string; provider: "reverse" }; allocationId: string }>();
         const credentials = new ReverseCredentials({
-            createReverseInstance: async (name) => {
+            createReverseInstance: async (name, allocationId) => {
                 await new Promise((resolve) => setTimeout(resolve, 15));
                 if (instances.has(name)) {
                     throw new Error(`duplicate instance ${name}`);
                 }
-                instances.set(name, { config: { name, provider: "reverse" } });
+                instances.set(name, { config: { name, provider: "reverse" }, allocationId });
+            },
+            lookupInviteInstance: async (name) => {
+                const instance = instances.get(name);
+                return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
             },
             credentialStore: new ReverseCredentialStore(home),
             deleteReverseInstance: async (name) => {
@@ -252,6 +268,10 @@ test("concurrent same-hostname invite enrollment auto-disambiguates and two-phas
         // after Control restart commits the same token idempotently without
         // double-incrementing usedCount.
         const afterRestart = new ReverseCredentials({
+            lookupInviteInstance: async (name) => {
+                const instance = instances.get(name);
+                return instance === undefined ? undefined : { provider: instance.config.provider, allocationId: instance.allocationId };
+            },
             credentialStore: new ReverseCredentialStore(home),
             homeDirectory: home,
             instanceRegistry: {

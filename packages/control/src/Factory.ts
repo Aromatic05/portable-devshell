@@ -464,15 +464,22 @@ export class ControlFactory {
                     credentialStore: new ReverseCredentialStore(
                         options.homeDirectory,
                     ),
-                    createReverseInstance: async (name) => {
+                    lookupInviteInstance: async (name) => await configEngine.runExclusive(async () => {
+                        const instance = configEngine.current.instances.find(entry => entry.name === name);
+                        return instance === undefined ? undefined : {
+                            provider: instance.provider,
+                            ...(instance.provider === "reverse" ? { allocationId: instance.reverseInviteReservation } : {}),
+                        };
+                    }),
+                    createReverseInstance: async (name, allocationId) => {
                         await instanceCreate.createInstance({
                             enabled: true,
                             name,
                             provider: "reverse",
-                        });
+                        }, allocationId);
                     },
-                    deleteReverseInstance: async (name) => {
-                        await instanceEditor.deleteInstance({ instance: name });
+                    deleteReverseInstance: async (name, allocationId) => {
+                        await instanceEditor.deleteInstance({ instanceName: name }, allocationId);
                     },
                     homeDirectory: options.homeDirectory,
                     instanceRegistry: options.instances.registry,

@@ -314,6 +314,7 @@ export class ReverseIngress {
                               ? {}
                               : { instance: body.instance }),
                           inviteCode: body.inviteCode,
+                          ...(body.attemptId === undefined ? {} : { attemptId: body.attemptId }),
                           twoPhase,
                       })
                     : await this.#credentials.consumeDeviceCode(
@@ -802,6 +803,7 @@ function asEnrollmentRequest(value: JsonValue): ReverseEnrollmentRequest {
     }
     return {
         arch: readString(value.arch, "arch"),
+        ...(typeof value.attemptId === "string" ? { attemptId: value.attemptId } : {}),
         ...(deviceCode === undefined ? {} : { deviceCode }),
         ...(typeof value.hostname === "string" ? { hostname: value.hostname } : {}),
         ...(typeof value.instance === "string" ? { instance: value.instance } : {}),

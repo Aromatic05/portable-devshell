@@ -205,6 +205,9 @@ export function normalizeConfigInstanceDraft(
         },
     };
 
+    if (draft.provider !== "reverse") {
+        assertAbsent(draft.reverseInviteReservation, ["reverseInviteReservation"], draft.provider);
+    }
     switch (draft.provider) {
         case "local":
         case "reverse":
@@ -212,10 +215,9 @@ export function normalizeConfigInstanceDraft(
             assertAbsent(draft.ssh, ["ssh"], draft.provider);
             assertAbsent(draft.dockerBinary, ["dockerBinary"], draft.provider);
             assertAbsent(draft.podmanBinary, ["podmanBinary"], draft.provider);
-            return {
-                ...common,
-                provider: draft.provider,
-            };
+            return draft.provider === "reverse"
+                ? { ...common, provider: "reverse", ...(draft.reverseInviteReservation === undefined ? {} : { reverseInviteReservation: draft.reverseInviteReservation }) }
+                : { ...common, provider: "local" };
         case "ssh": {
             assertAbsent(draft.container, ["container"], draft.provider);
             assertAbsent(draft.dockerBinary, ["dockerBinary"], draft.provider);
@@ -346,6 +348,7 @@ export function applyConfigInstancePatch(
             ? applyNullable(patch.podmanBinary, undefined)
             : applyNullable(patch.podmanBinary, base.podmanBinary),
         provider,
+        reverseInviteReservation: providerChanged ? undefined : base.reverseInviteReservation,
         security:
             patch.security === undefined
                 ? base.security
@@ -453,6 +456,7 @@ export function toConfigView(
         control: { ...config.control },
         instances: config.instances.map((instance) => {
             const draft = toConfigInstanceDraft(instance);
+            delete draft.reverseInviteReservation;
             if (draft.mcp?.auth === "token")
                 draft.mcp.token = MASKED_CONFIG_TOKEN;
             return {
@@ -542,6 +546,7 @@ export function toConfigInstanceDraft(
         name: instance.name,
         podmanBinary: instance.podmanBinary,
         provider: instance.provider,
+        ...(instance.provider === "reverse" && instance.reverseInviteReservation !== undefined ? { reverseInviteReservation: instance.reverseInviteReservation } : {}),
         security: {
             mode: instance.security.mode,
             ...(instance.security.remote === undefined

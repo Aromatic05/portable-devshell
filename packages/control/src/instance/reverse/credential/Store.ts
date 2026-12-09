@@ -157,8 +157,15 @@ export class ReverseCredentialStore {
         deviceToken: string,
         operation: (credentialReplacement: boolean) => Promise<void>,
     ): Promise<boolean> {
-        return await this.#exclusiveActivation(instance, async () =>
-            await this.#activateAuthenticatedToken(instance, deviceToken, operation));
+        return await this.#exclusiveActivation(
+            instance,
+            async () =>
+                await this.#activateAuthenticatedToken(
+                    instance,
+                    deviceToken,
+                    operation,
+                ),
+        );
     }
 
     async #activateAuthenticatedToken(
@@ -176,8 +183,8 @@ export class ReverseCredentialStore {
             }
             return {
                 replacement:
-                record.previousTokenHash !== undefined &&
-                safeHashEquals(record.tokenHash, hashSecret(deviceToken)),
+                    record.previousTokenHash !== undefined &&
+                    safeHashEquals(record.tokenHash, hashSecret(deviceToken)),
                 tokenHash: record.tokenHash,
                 previousTokenHash: record.previousTokenHash,
             };
@@ -208,9 +215,13 @@ export class ReverseCredentialStore {
         instance: string,
         operation: () => Promise<T>,
     ): Promise<T> {
-        const previous = this.#activationQueues.get(instance) ?? Promise.resolve();
+        const previous =
+            this.#activationQueues.get(instance) ?? Promise.resolve();
         const next = previous.then(operation, operation);
-        const tracked = next.then(() => undefined, () => undefined);
+        const tracked = next.then(
+            () => undefined,
+            () => undefined,
+        );
         this.#activationQueues.set(instance, tracked);
         void tracked.finally(() => {
             if (this.#activationQueues.get(instance) === tracked)
@@ -247,15 +258,48 @@ export class ReverseCredentialStore {
 
     async issueDeviceToken(
         instance: string,
+        requestedToken?: string,
+        inviteReservationId?: string,
     ): Promise<ReverseEnrollmentCredential> {
         return await this.#exclusive(async () => {
             const name = asInstanceName(instance);
-            const token = randomBytes(32).toString("base64url");
+            const previous = await this.#readOptional(instance);
+            if (
+                inviteReservationId !== undefined &&
+                previous?.inviteReservationId === inviteReservationId
+            ) {
+                if (
+                    requestedToken !== undefined &&
+                    credentialMatches(previous, requestedToken)
+                )
+                    return { deviceToken: requestedToken, instance: name };
+                throw reverseError(
+                    runtimeErrorCodes.reverseDeviceTokenInvalid,
+                    "The enrollment credential has already been issued or revoked.",
+                    false,
+                );
+            }
+            if (
+                inviteReservationId !== undefined &&
+                previous !== undefined &&
+                previous.enrollmentState !== "revoked"
+            ) {
+                throw reverseError(
+                    runtimeErrorCodes.reverseDeviceTokenInvalid,
+                    "The Instance already has a different enrollment credential.",
+                    false,
+                );
+            }
+            const token =
+                requestedToken ?? randomBytes(32).toString("base64url");
             const now = new Date().toISOString();
             await this.#write({
                 consumedAt: now,
                 enrollmentState: "enrolled",
                 instance: name,
+                ...(inviteReservationId === undefined
+                    ? {}
+                    : { inviteReservationId }),
                 tokenHash: hashSecret(token),
                 version: 1,
             });
@@ -285,6 +329,41 @@ export class ReverseCredentialStore {
         return await this.#exclusive(async () => {
             const record = await this.#readOptional(instance);
             if (record === undefined) return false;
+            await this.#write({
+                ...record,
+                deviceCodeExpiresAt: undefined,
+                deviceCodeHash: undefined,
+                enrollmentState: "revoked",
+                revokedAt: new Date().toISOString(),
+                previousTokenHash: undefined,
+                tokenHash: undefined,
+            });
+            return true;
+        });
+    }
+
+    async hasInviteCredential(
+        instance: string,
+        reservationId: string,
+    ): Promise<boolean> {
+        const record = await this.#readOptional(instance);
+        return (
+            record?.inviteReservationId === reservationId &&
+            record.enrollmentState === "enrolled" &&
+            record.tokenHash !== undefined &&
+            record.revokedAt === undefined
+        );
+    }
+
+    async retireInviteCredential(
+        instance: string,
+        reservationId: string,
+    ): Promise<boolean> {
+        return await this.#exclusive(async () => {
+            const record = await this.#readOptional(instance);
+            if (record === undefined || record.enrollmentState === "revoked")
+                return true;
+            if (record.inviteReservationId !== reservationId) return false;
             await this.#write({
                 ...record,
                 deviceCodeExpiresAt: undefined,

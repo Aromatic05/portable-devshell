@@ -105,6 +105,7 @@ export interface ReverseMigrationDirective {
 
 export interface ReverseEnrollmentRequest {
     arch: string;
+    attemptId?: string;
     deviceCode?: string;
     hostname?: string;
     instance?: string;

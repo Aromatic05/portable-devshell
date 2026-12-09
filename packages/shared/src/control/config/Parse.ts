@@ -49,6 +49,7 @@ const instanceKeys = [
     "name",
     "podmanBinary",
     "provider",
+    "reverseInviteReservation",
     "security",
     "ssh",
     "tags",
@@ -56,7 +57,7 @@ const instanceKeys = [
     "workspace",
 ] as const;
 
-const instancePatchKeys = instanceKeys.filter((key) => key !== "name");
+const instancePatchKeys = instanceKeys.filter((key) => key !== "name" && key !== "reverseInviteReservation");
 
 export function parseConfigDraft(value: unknown): ConfigDraft {
     const record = readRecord(value, []);
@@ -172,6 +173,7 @@ export function parseConfigInstanceDraft(
             [...path, "provider"],
             ["local", "ssh", "docker", "podman", "reverse"],
         ),
+        reverseInviteReservation: readOptionalTrimmedString(record.reverseInviteReservation, [...path, "reverseInviteReservation"]),
         security:
             record.security === undefined
                 ? undefined

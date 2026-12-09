@@ -100,8 +100,8 @@ export class InstanceEditorCoordinator implements ConfigBatchInstancePort {
         return await this.#updates.updateInstanceConfig(params);
     }
 
-    async deleteInstance(params?: JsonValue): Promise<JsonValue> {
-        return await this.#retirement.deleteInstance(params, this.#cleanup);
+    async deleteInstance(params?: JsonValue, expectedInviteReservation?: string): Promise<JsonValue> {
+        return await this.#retirement.deleteInstance(params, this.#cleanup, expectedInviteReservation);
     }
 
     async enableInstance(params?: JsonValue): Promise<JsonValue> {

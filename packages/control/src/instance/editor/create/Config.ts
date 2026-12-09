@@ -81,6 +81,9 @@ export function normalizeInstanceCreateDraft(
 ): ControlInstanceConfig {
     try {
         const draft = parseConfigInstanceDraft(params);
+        if (draft.reverseInviteReservation !== undefined) {
+            throw configInputError("semantic", ["reverseInviteReservation"], "config.instance.internalField", "is assigned by Invite enrollment");
+        }
         if (!listInstanceCreateProviders(platform).includes(draft.provider)) {
             throw configInputError(
                 "semantic",
