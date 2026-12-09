@@ -327,52 +327,21 @@ class ContainerManager(private val context: Context) {
         onProgress: (String) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val archHint = ArchRootfsSources.deviceArch()
-            if (hasRoot()) {
-                onProgress("Extracting rootfs into $DEFAULT_ROOTFS_DIR...")
-                val extractCmd = "${shellQuote(containerBinary.absolutePath)} extract-rootfs " +
-                    "--archive ${shellQuote(archive.absolutePath)} " +
-                    "--dest ${shellQuote(DEFAULT_ROOTFS_DIR)}"
-                val res = Shell.cmd(extractCmd).exec()
-                if (!res.isSuccess) {
-                    error("Rootfs extraction failed: ${(res.err + res.out).joinToString("\n")}")
-                }
-
-                onProgress("Applying Android kernel patches (aid_inet 3003, pacman DisableSandbox)...")
-                val mirrorArg = mirror?.takeIf { it.isNotBlank() }?.let { " --mirror ${shellQuote(it)}" } ?: ""
-                val bootstrapCmd = "${shellQuote(containerBinary.absolutePath)} bootstrap-config " +
-                    "--rootfs ${shellQuote(DEFAULT_ROOTFS_DIR)} --arch ${shellQuote(archHint)}$mirrorArg"
-                val bootRes = Shell.cmd(bootstrapCmd).exec()
-                if (!bootRes.isSuccess) {
-                    error("Bootstrap config failed: ${(bootRes.err + bootRes.out).joinToString("\n")}")
-                }
+            val rootful = hasRoot()
+            val dest = if (rootful) DEFAULT_ROOTFS_DIR else prootRootfsDir.absolutePath
+            onProgress("Extracting and preparing Arch rootfs into $dest...")
+            val args = mutableListOf(
+                "extract-rootfs", "--archive", archive.absolutePath, "--dest", dest,
+                "--arch", ArchRootfsSources.deviceArch(),
+            )
+            mirror?.takeIf { it.isNotBlank() }?.let { args += listOf("--mirror", it) }
+            val (ok, output) = if (rootful) {
+                val result = Shell.cmd((listOf(containerBinary.absolutePath) + args).joinToString(" ", transform = ::shellQuote)).exec()
+                result.isSuccess to (result.err + result.out).joinToString("\n")
             } else {
-                val dest = prootRootfsDir
-                onProgress("Extracting rootfs into ${dest.absolutePath} (PRoot)...")
-                val (extractOk, extractOut) = runLocalBinary(
-                    containerBinary,
-                    listOf("extract-rootfs", "--archive", archive.absolutePath, "--dest", dest.absolutePath),
-                )
-                if (!extractOk) {
-                    error("Rootless rootfs extraction failed: $extractOut")
-                }
-
-                onProgress("Applying Arch rootfs configuration (pacman DisableSandbox, mirrorlist)...")
-                val bootArgs = mutableListOf(
-                    "bootstrap-config",
-                    "--rootfs",
-                    dest.absolutePath,
-                    "--arch",
-                    archHint,
-                )
-                mirror?.takeIf { it.isNotBlank() }?.let {
-                    bootArgs += listOf("--mirror", it)
-                }
-                val (bootOk, bootOut) = runLocalBinary(containerBinary, bootArgs)
-                if (!bootOk) {
-                    error("Rootless bootstrap config failed: $bootOut")
-                }
+                runLocalBinary(containerBinary, args)
             }
+            if (!ok) error("Arch rootfs installation failed: $output")
             onProgress("Arch rootfs ready.")
         }
     }

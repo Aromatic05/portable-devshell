@@ -27,6 +27,10 @@ enum Commands {
         archive: PathBuf,
         #[arg(long)]
         dest: PathBuf,
+        #[arg(long)]
+        mirror: Option<String>,
+        #[arg(long)]
+        arch: Option<String>,
     },
     /// Prepare an unpacked Arch Linux rootfs for Android kernel execution.
     BootstrapConfig {
@@ -102,7 +106,7 @@ enum Commands {
 fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
-        Commands::ExtractRootfs { archive, dest } => extract::extract_rootfs(&archive, &dest)
+        Commands::ExtractRootfs { archive, dest, mirror, arch } => extract::extract_rootfs(&archive, &dest, mirror.as_deref(), arch.as_deref())
             .map(|()| serde_json::json!({ "ok": true }).to_string()),
         Commands::BootstrapConfig {
             rootfs,

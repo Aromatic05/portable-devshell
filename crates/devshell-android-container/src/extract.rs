@@ -2,6 +2,8 @@ use std::fs::{self, File};
 use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
+use crate::bootstrap::prepare_arch_rootfs;
+
 #[cfg(unix)]
 fn is_effective_root() -> bool {
     unsafe { libc::geteuid() == 0 }
@@ -99,7 +101,12 @@ use tar::Archive;
 /// into `dest`, unwrapping a nested `root.x86_64/` directory if present.
 ///
 /// Pure-Rust implementation avoids Android toybox `tar` limitations (notably missing `--zstd`).
-pub fn extract_rootfs(archive_path: &Path, dest: &Path) -> Result<(), String> {
+pub fn extract_rootfs(
+    archive_path: &Path,
+    dest: &Path,
+    mirror: Option<&str>,
+    arch: Option<&str>,
+) -> Result<(), String> {
     if !archive_path.is_file() {
         return Err(format!(
             "archive does not exist: {}",
@@ -136,6 +143,19 @@ pub fn extract_rootfs(archive_path: &Path, dest: &Path) -> Result<(), String> {
     } else {
         staging.clone()
     };
+
+    // Prepare and validate the staged tree before replacing the live rootfs.
+    let prepared = (|| {
+        let root = crate::rootfs_fs::RootfsDir::open(&new_root)?;
+        if !root.is_executable_file("usr/bin/bash")? || !root.is_executable_file("usr/bin/pacman")? {
+            return Err("archive is not an Arch rootfs (missing executable usr/bin/bash or usr/bin/pacman)".to_string());
+        }
+        prepare_arch_rootfs(&new_root, mirror, None, arch)
+    })();
+    if let Err(err) = prepared {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(err);
+    }
 
     // Transactional swap: move existing dest to a sibling backup first so a rename
     // failure never leaves the user without their previous rootfs.
@@ -451,11 +471,48 @@ mod tests {
         }
         fs::write(&bad_archive, &bytes).unwrap();
 
-        assert!(extract_rootfs(&bad_archive, &dest).is_err());
+        assert!(extract_rootfs(&bad_archive, &dest, None, None).is_err());
         assert_eq!(
             fs::read_to_string(dest.join("etc/marker")).unwrap(),
             "old-rootfs"
         );
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn valid_archive_keeps_old_rootfs_until_arch_bootstrap_succeeds() {
+        let root = temp_test_dir("tx-bootstrap");
+        let dest = root.join("arch-rootfs");
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("marker"), "old-rootfs").unwrap();
+        let archive = root.join("rootfs.tar");
+        let payload = b"fixture";
+        let write_archive = |paths: &[&str]| {
+            let mut builder = Builder::new(File::create(&archive).unwrap());
+            for path in paths {
+                let mut header = Header::new_gnu();
+                header.set_entry_type(EntryType::Regular);
+                header.set_size(payload.len() as u64);
+                header.set_mode(0o755);
+                builder.append_data(&mut header, path, &payload[..]).unwrap();
+            }
+            builder.finish().unwrap();
+        };
+
+        write_archive(&["README"]);
+        let error = extract_rootfs(&archive, &dest, None, Some("x64")).unwrap_err();
+        assert!(error.contains("not an Arch rootfs"), "{error}");
+        assert_eq!(fs::read_to_string(dest.join("marker")).unwrap(), "old-rootfs");
+
+        write_archive(&["usr/bin/bash", "usr/bin/pacman", "etc"]);
+        extract_rootfs(&archive, &dest, None, Some("x64")).unwrap_err();
+        assert_eq!(fs::read_to_string(dest.join("marker")).unwrap(), "old-rootfs");
+
+        write_archive(&["root.x86_64/usr/bin/bash", "root.x86_64/usr/bin/pacman"]);
+        extract_rootfs(&archive, &dest, None, Some("x64")).unwrap();
+        assert!(dest.join("etc/resolv.conf").is_file());
+        assert!(!dest.join("marker").exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
 }

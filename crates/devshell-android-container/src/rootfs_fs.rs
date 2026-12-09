@@ -114,6 +114,23 @@ impl RootfsDir {
 
     /// Read a regular file inside the rootfs without following symlinks.
     /// Returns `Ok(None)` if the file or a parent directory does not exist.
+    pub fn is_executable_file(&self, rel: &str) -> Result<bool, String> {
+        let (parents, name) = split_parent_and_name(rel)?;
+        let Some(parent) = self.open_existing_dir(&parents, rel)? else {
+            return Ok(false);
+        };
+        let name = CString::new(name).map_err(|_| format!("invalid file name in {rel}"))?;
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatat(parent.as_raw_fd(), name.as_ptr(), &mut stat, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::NotFound {
+                return Ok(false);
+            }
+            return Err(format!("failed to stat {rel} safely: {err}"));
+        }
+        Ok(stat.st_mode & libc::S_IFMT == libc::S_IFREG && stat.st_mode & 0o111 != 0)
+    }
+
     pub fn read_regular_to_string(&self, rel: &str) -> Result<Option<String>, String> {
         let (parents, name) = split_parent_and_name(rel)?;
         let Some(parent_fd) = self.open_existing_dir(&parents, rel)? else {
