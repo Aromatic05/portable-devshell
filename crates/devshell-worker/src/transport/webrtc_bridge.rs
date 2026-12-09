@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use socket2::{Domain, Socket, Type};
 use str0m::change::{SdpAnswer, SdpOffer, SdpPendingOffer};
 use str0m::channel::ChannelId;
 use str0m::net::{Protocol, Receive};
@@ -104,7 +105,6 @@ enum BridgeEvent {
 struct BoundSocket {
     local_addr: SocketAddr,
     socket: Arc<UdpSocket>,
-    publish_host: bool,
 }
 
 enum SessionMsg {
@@ -594,10 +594,7 @@ fn prepare_rtc_with_candidates(
     let mut rtc = Rtc::new(Instant::now());
     let mut added_addrs: HashSet<SocketAddr> = HashSet::new();
     for bound in &bound_sockets {
-        if bound.publish_host
-            && !bound.local_addr.ip().is_unspecified()
-            && let Ok(candidate) = Candidate::host(bound.local_addr, Protocol::Udp)
-        {
+        if let Ok(candidate) = Candidate::host(bound.local_addr, Protocol::Udp) {
             rtc.add_local_candidate(candidate);
             added_addrs.insert(bound.local_addr);
         }
@@ -1055,7 +1052,6 @@ fn bind_local_udp_sockets(
             bound.push(BoundSocket {
                 local_addr,
                 socket: Arc::new(socket),
-                publish_host: true,
             });
         }
     }
@@ -1075,24 +1071,18 @@ fn bind_local_udp_sockets(
         bound.push(BoundSocket {
             local_addr: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
             socket: Arc::new(socket),
-            publish_host: true,
         });
     }
 
     if needs_ipv6
         && let Some(socket) = bind_udp_on_ip(IpAddr::V6(Ipv6Addr::UNSPECIFIED), udp_port_range)
-            .or_else(|| bind_udp_on_ip(IpAddr::V6(Ipv6Addr::LOCALHOST), udp_port_range))
         && let Ok(local_addr) = socket.local_addr()
     {
-        let normalized_addr = if local_addr.ip().is_unspecified() {
-            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), local_addr.port())
-        } else {
-            local_addr
-        };
+        // The wildcard socket also reaches ::1. Use that address as the ICE host
+        // base and report it as the receive destination for this socket.
         bound.push(BoundSocket {
-            local_addr: normalized_addr,
+            local_addr: SocketAddr::new(Ipv6Addr::LOCALHOST.into(), local_addr.port()),
             socket: Arc::new(socket),
-            publish_host: false,
         });
     }
 
@@ -1126,14 +1116,24 @@ fn select_transmit_socket<'a>(
 }
 
 fn bind_udp_on_ip(ip: IpAddr, udp_port_range: Option<(u16, u16)>) -> Option<UdpSocket> {
+    let bind = |port| -> io::Result<UdpSocket> {
+        let addr = SocketAddr::new(ip, port);
+        let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, None)?;
+        if addr.is_ipv6() {
+            // Do not claim IPv4 addresses already bound on this port.
+            socket.set_only_v6(true)?;
+        }
+        socket.bind(&addr.into())?;
+        Ok(socket.into())
+    };
     let Some((min_port, max_port)) = udp_port_range else {
-        return UdpSocket::bind(SocketAddr::new(ip, 0)).ok();
+        return bind(0).ok();
     };
     let span = u32::from(max_port - min_port) + 1;
     let start_offset = (UDP_PORT_CURSOR.fetch_add(1, Ordering::Relaxed) % u64::from(span)) as u32;
     for step in 0..span {
         let port = min_port + ((start_offset + step) % span) as u16;
-        if let Ok(socket) = UdpSocket::bind(SocketAddr::new(ip, port)) {
+        if let Ok(socket) = bind(port) {
             return Some(socket);
         }
     }
@@ -1601,6 +1601,50 @@ mod tests {
         assert!(server_open, "server DataChannel should open");
         assert_eq!(server_received, c2s_payload);
         assert_eq!(client_received, s2c_payload);
+    }
+
+    #[test]
+    fn single_udp_port_serves_both_ice_address_families() {
+        let probe = UdpSocket::bind("127.0.0.1:0").expect("probe port");
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let (mut rtc, bound) = prepare_rtc_with_candidates(
+            &[],
+            &[],
+            &[],
+            Some((port, port)),
+            &["2001:db8::1".to_string()],
+        )
+        .expect("prepare dual-stack ICE on one port");
+
+        for (loopback, bind_ip) in [
+            (IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            (IpAddr::V6(Ipv6Addr::LOCALHOST), IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+        ] {
+            let addr = SocketAddr::new(loopback, port);
+            let receiver = bound.iter().find(|entry| entry.local_addr == addr).unwrap();
+            let peer = UdpSocket::bind(SocketAddr::new(loopback, 0)).unwrap();
+            peer.send_to(b"ice", addr).unwrap();
+            let mut packet = [0; 16];
+            let (len, source) = receiver.socket.recv_from(&mut packet).unwrap();
+            assert_eq!(&packet[..len], b"ice");
+            assert_eq!(source, peer.local_addr().unwrap());
+            // An IPv6 loopback-only bind could receive the test packet, but cannot
+            // serve the non-loopback IPv6 address advertised below.
+            assert_eq!(
+                receiver.socket.local_addr().unwrap(),
+                SocketAddr::new(bind_ip, port)
+            );
+        }
+
+        let mut change = rtc.sdp_api();
+        change.add_channel(RPC_CHANNEL_LABEL.to_string());
+        let (offer, _) = change.apply().unwrap();
+        let sdp = offer.to_sdp_string();
+        assert!(sdp.contains(&format!("127.0.0.1 {port} typ host")));
+        assert!(sdp.contains(&format!("::1 {port} typ host")));
+        assert!(sdp.contains(&format!("2001:db8::1 {port} typ srflx")));
     }
 
     #[test]
