@@ -882,6 +882,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 return@launchExclusiveArchOp
             }
 
+            val (workerAvailable, workerOutput) = containerManager.probeArchWorker()
+            if (!workerAvailable) {
+                _archState.value = _archState.value.copy(
+                    busyMessage = null,
+                    lastOutput = "Arch Worker could not execute:\n$workerOutput",
+                )
+                return@launchExclusiveArchOp
+            }
+
             _archState.value = _archState.value.copy(busyMessage = "Creating reverse instance '$instanceName' on Control...")
             val provision = webBridge.provisionLocalReverseWorker(instanceName)
             if (provision.isFailure) {

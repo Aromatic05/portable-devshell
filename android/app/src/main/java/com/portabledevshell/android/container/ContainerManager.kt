@@ -392,12 +392,10 @@ class ContainerManager(private val context: Context) {
         mirror: String? = null,
     ): Result<ContainerStatusInfo> = withContext(Dispatchers.IO) {
         runCatching {
+            val bundledWorker = linuxWorkerBinary
+            check(bundledWorker.isFile) { "APK is missing the bundled Arch Worker (${bundledWorker.name})." }
             if (hasRoot()) {
-                val workerArg = if (linuxWorkerBinary.isFile) {
-                    " --worker-bin ${shellQuote(linuxWorkerBinary.absolutePath)}"
-                } else {
-                    ""
-                }
+                val workerArg = " --worker-bin ${shellQuote(bundledWorker.absolutePath)}"
                 val bindArg = if (bindStorage) " --bind-storage" else ""
                 val optArg = if (optimizeAndroid) " --optimize-android" else ""
                 val mirrorArg = mirror?.takeIf { it.isNotBlank() }?.let { " --mirror ${shellQuote(it)}" } ?: ""
@@ -407,9 +405,10 @@ class ContainerManager(private val context: Context) {
                     "--hostname ${shellQuote(DEFAULT_HOSTNAME)} " +
                     "--arch ${shellQuote(ArchRootfsSources.deviceArch())}" +
                     "$workerArg$bindArg$optArg$mirrorArg"
-                val res = Shell.cmd(cmd).exec()
+                val res = Shell.cmd(cmd).to(mutableListOf(), mutableListOf()).exec()
                 if (!res.isSuccess) {
-                    error("Container start failed: ${(res.err + res.out).joinToString("\n")}")
+                    val detail = (res.err + res.out).joinToString("\n").trim()
+                    error(detail.ifEmpty { "Container start exited with code ${res.code} without output." })
                 }
                 val stdout = res.out.joinToString("\n").trim()
                 json.decodeFromString<ContainerStatusInfo>(stdout)
@@ -418,11 +417,10 @@ class ContainerManager(private val context: Context) {
                     if (prootBindStorage == null) {
                         val workerDest = File(prootRootfsDir, ARCH_WORKER.removePrefix("/"))
                         check(File(prootRootfsDir, "usr/bin/bash").isFile) { "Arch rootfs is not installed yet." }
-                        check(linuxWorkerBinary.isFile) { "Bundled Arch Worker binary not found." }
                         workerDest.parentFile?.mkdirs()
                         val staging = File(workerDest.parentFile, ".devshell-worker.tmp")
                         try {
-                            linuxWorkerBinary.copyTo(staging, overwrite = true)
+                            bundledWorker.copyTo(staging, overwrite = true)
                             check(staging.setExecutable(true, false) && staging.renameTo(workerDest)) {
                                 "Failed to install the bundled Arch Worker."
                             }
@@ -575,9 +573,11 @@ class ContainerManager(private val context: Context) {
             val args = command.joinToString(" ") { shellQuote(it) }
             val cmd = "${shellQuote(containerBinary.absolutePath)} enter " +
                 "--state-dir ${shellQuote(DEFAULT_STATE_DIR)} --user ${shellQuote(user)} -- $args"
-            val res = Shell.cmd(cmd).exec()
+            val res = Shell.cmd(cmd).to(mutableListOf(), mutableListOf()).exec()
             val combined = (res.out + res.err).joinToString("\n").trim()
-            res.isSuccess to combined
+            res.isSuccess to if (res.isSuccess) combined else combined.ifEmpty {
+                "Container command exited with code ${res.code} without output."
+            }
         } else {
             prootResult({ false to it }) {
                 val child = prootLifecycle.withLock {
@@ -661,6 +661,8 @@ class ContainerManager(private val context: Context) {
         prootWorkers.remove(instance)
         return false to output.ifEmpty { "Worker $instance did not become ready. Check Worker logs." }
     }
+
+    suspend fun probeArchWorker(): Pair<Boolean, String> = execInContainer(listOf(ARCH_WORKER, "--version"))
 
     suspend fun enrollWorker(controllerUrl: String, deviceCode: String): Pair<String?, String> =
         withContext(Dispatchers.IO) {
