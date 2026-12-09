@@ -718,21 +718,6 @@ class ContainerManager(private val context: Context) {
         if (ok) parseWorkerStatus(output) else WorkerStatusInfo()
     }
 
-    suspend fun isArchWorkerEnrolled(instance: String): Boolean = withContext(Dispatchers.IO) {
-        val safe = instance.trim()
-        if (hasRoot()) {
-            val check = Shell.cmd(
-                "[ -f ${shellQuote("$DEFAULT_ROOTFS_DIR/root/.portable-devshell/instances/$safe/reverse.json")} ] || " +
-                    "[ -f ${shellQuote("$DEFAULT_ROOTFS_DIR/root/.devshell/instances/$safe/reverse.json")} ] || " +
-                    "[ -f ${shellQuote("$DEFAULT_ROOTFS_DIR/root/.local/state/portable-devshell/instances/$safe/reverse.json")} ] || " +
-                    "find ${shellQuote("$DEFAULT_ROOTFS_DIR/root")} -maxdepth 5 -path ${shellQuote("*/$safe/*reverse*")} 2>/dev/null | grep -q .",
-            ).exec()
-            check.isSuccess
-        } else {
-            queryArchWorkerStatus(safe).enrolled
-        }
-    }
-
     suspend fun resetRootfs(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             if (hasRoot()) {

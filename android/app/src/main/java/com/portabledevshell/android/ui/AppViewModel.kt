@@ -780,11 +780,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 com.portabledevshell.android.container.WorkerStatusInfo()
             }
 
-            val archEnrolled = if (installed && root) {
-                containerManager.isArchWorkerEnrolled(archWorkerInstance)
-            } else {
-                archWorkerStatus.enrolled
-            }
             val nativeInstance = _archState.value.nativeWorkerInstance
             val nativeEnrolled = containerManager.isNativeAndroidWorkerEnrolled(nativeInstance)
             val nativeStatus = containerManager.queryNativeAndroidWorkerStatus(nativeInstance)
@@ -793,7 +788,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 hasRoot = root,
                 rootfsInstalled = installed,
                 containerStatus = status,
-                workerEnrolled = archEnrolled || archWorkerStatus.running,
+                workerEnrolled = archWorkerStatus.enrolled,
                 workerRunning = archWorkerStatus.running,
                 workerPid = archWorkerStatus.pid,
                 nativeWorkerEnrolled = nativeEnrolled || nativeStatus.running,
@@ -1083,7 +1078,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     containerStatus = status,
                 )
                 val instance = _archState.value.workerInstance
-                if (containerManager.isArchWorkerEnrolled(instance)) {
+                if (containerManager.queryArchWorkerStatus(instance).enrolled) {
                     _archState.value = _archState.value.copy(busyMessage = "Auto-starting enrolled Worker ($instance)...")
                     containerManager.startWorker(instance)
                     webBridge.refreshInstances()
