@@ -216,3 +216,23 @@ test("a local peer declared through a symlink resolves from the Worker canonical
         ok: true, issues: [], record,
     });
 });
+
+test("delete can remove a listed declaration after its local workspace disappears", async (t) => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-env-stale-workspace-"));
+    t.after(() => rm(home, { force: true, recursive: true }));
+    const directory = join(home, "repo");
+    await mkdir(directory);
+    const store = new WorkspaceEnvStore(home, (instance) => instance === "local");
+    const input = { instance: "local", workspace: directory, environments: [{ instance: "remote", workspace: "/repo" }] };
+    const record = await store.set(input);
+
+    await rm(directory, { recursive: true });
+    const [listed] = await store.list();
+    assert.ok(listed);
+    assert.deepEqual(listed, record);
+    assert.deepEqual(await store.delete({ instance: listed.instance, workspace: listed.workspace }), {
+        deleted: true, key: record.key,
+    });
+    assert.deepEqual(await store.list(), []);
+    await assert.rejects(store.set(input), { code: "ENOENT" });
+});

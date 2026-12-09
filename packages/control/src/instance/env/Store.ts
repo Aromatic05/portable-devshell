@@ -77,7 +77,7 @@ export class WorkspaceEnvStore {
                 const targetWorkspace = await this.#canonicalWorkspacePath(
                     targetInstance,
                     target.workspace,
-                    `environments[${targetInstance}].workspace`,
+                    { field: `environments[${targetInstance}].workspace` },
                 );
                 const previous = mergedByInstance.get(targetInstance);
                 const targetDescription =
@@ -166,7 +166,7 @@ export class WorkspaceEnvStore {
     ): Promise<{ deleted: boolean; key: string }> {
         return await this.#exclusive(async () => {
             const instance = asInstanceName(input.instance.trim());
-            const workspace = await this.#canonicalWorkspacePath(instance, input.workspace);
+            const workspace = await this.#canonicalWorkspacePath(instance, input.workspace, { allowMissing: true });
             const key = hashWorkspaceEnvKey(instance, workspace);
             const filePath = this.#paths.environmentFile(key);
             const existing = await this.#readFileIfPresent(key, filePath);
@@ -238,7 +238,11 @@ export class WorkspaceEnvStore {
         });
     }
 
-    async #canonicalWorkspacePath(instance: string, input: string, field = "workspace"): Promise<string> {
+    async #canonicalWorkspacePath(
+        instance: string,
+        input: string,
+        { allowMissing = false, field = "workspace" }: { allowMissing?: boolean; field?: string } = {},
+    ): Promise<string> {
         const workspace = normalizeWorkspaceEnvPath(input, field);
         // Only a local Worker shares Control's filesystem.
         if (!this.#isLocalInstance(instance)) return workspace;
@@ -249,7 +253,14 @@ export class WorkspaceEnvStore {
                 retryable: false,
             });
         }
-        return normalizeWorkspaceEnvPath(await realpath(workspace));
+        try {
+            return normalizeWorkspaceEnvPath(await realpath(workspace), field);
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            // Deleting a declaration only needs its stored identity, not a live directory.
+            if (allowMissing && (code === "ENOENT" || code === "ENOTDIR")) return workspace;
+            throw error;
+        }
     }
 
     async #resolveUnlocked(
