@@ -9,6 +9,9 @@ import type {
 
 import { readAgentId, readMessageInput, readStartInput } from "./AgentInput.js";
 import { openAgentToolSession } from "./AgentToolAdapter.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { PiWebServer } from "../provider/pi/render/PiWebServer.js";
 
 export const AGENT_WEB_RELATIVE_PATH = "extensions/agent/";
 
@@ -23,6 +26,8 @@ export class AgentExtensionRuntime {
     readonly #host: AgentHost;
     readonly #providers: AgentProviderRegistry;
     readonly #resolveProvider?: (requested?: string) => Promise<string>;
+    #piWebServer?: PiWebServer;
+    #piWebStarting?: Promise<PiWebServer>;
 
     constructor(
         context: ExtensionContext,
@@ -124,11 +129,50 @@ export class AgentExtensionRuntime {
 
     async webUpstream(): Promise<URL | undefined> {
         const provider = await this.#selectProvider();
+        if (provider === "pi") {
+            const webRoot = PiWebServer.resolveDefaultWebRoot();
+            const hasBuiltWeb =
+                existsSync(join(webRoot, ".next", "standalone", "server.js")) ||
+                existsSync(join(webRoot, ".next", "BUILD_ID"));
+            if (hasBuiltWeb) {
+                const server = await this.#ensurePiWebServer(webRoot);
+                return new URL(server.upstream.toString());
+            }
+        }
         const endpoint = await this.#host.ensureWebEndpoint(provider);
         return endpoint === undefined ? undefined : new URL(endpoint.upstream);
     }
 
+    async #ensurePiWebServer(webRoot: string): Promise<PiWebServer> {
+        if (this.#piWebServer?.isAlive()) {
+            return this.#piWebServer;
+        }
+        if (this.#piWebStarting !== undefined) {
+            return await this.#piWebStarting;
+        }
+        const starting = PiWebServer.start({
+            adaptExtensionPath: PiWebServer.resolveDefaultAdaptExtensionPath(),
+            basePath: "/web/extensions/agent",
+            webRoot,
+        });
+        this.#piWebStarting = starting;
+        try {
+            const server = await starting;
+            this.#piWebServer = server;
+            return server;
+        } finally {
+            if (this.#piWebStarting === starting) {
+                this.#piWebStarting = undefined;
+            }
+        }
+    }
+
     async dispose(): Promise<void> {
+        const piWeb = this.#piWebServer;
+        this.#piWebServer = undefined;
+        if (piWeb !== undefined) {
+            await piWeb.stop().catch(() => undefined);
+        }
         await this.#host.stopAll();
     }
 }

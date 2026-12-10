@@ -43,10 +43,7 @@ export function PageSwitcher({
             ? extensionPages.find((item) => item.id === active.id)
             : undefined;
     const currentLabel = extensionPage?.title ?? current.label;
-    const standaloneApplications = applications.filter(
-        (application) =>
-            !extensionPages.some((page) => page.id === application.id),
-    );
+    const standaloneApplications = applications;
 
     useEffect(() => {
         if (!open) return;
@@ -216,6 +213,18 @@ export function PageSwitcher({
                                     href={extensionApplicationHref(
                                         application.id,
                                     )}
+                                    key={`extension-app:${application.extensionId}:${application.id}`}
+                                    onClick={() => setOpen(false)}
+                                    rel="noreferrer"
+                                    target="_blank"
+                                >
+                                    {extensionPages.some(
+                                        (page) => page.id === application.id,
+                                    )
+                                        ? `${application.id} Web UI`
+                                        : application.id}
+                                </a>
+                            ))}
                                     key={`extension:${application.extensionId}:${application.id}`}
                                 >
                                     {application.title}
