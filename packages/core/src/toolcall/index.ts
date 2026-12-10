@@ -82,6 +82,8 @@ export function createToolCallExecutionRuntime(
         }),
         releaseSession: (connectionId) => serializeSession(() => releaseSession(connectionId)),
         refreshTools,
+        setPresentationImagePersister: (persister) =>
+            tool.setPresentationImagePersister(persister),
         close: async () => {
             if (closePromise !== undefined) return await closePromise;
             closed = true;

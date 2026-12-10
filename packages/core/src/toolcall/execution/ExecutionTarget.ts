@@ -3,6 +3,7 @@ import {
     errorMessage,
     runtimeErrorCodes,
     toRemoteErrorBody,
+    type ArtifactImageMediaType,
     type CommandResult,
     type InstanceName,
     type JsonValue,
@@ -13,7 +14,10 @@ import {
 } from "@portable-devshell/shared";
 
 import type { WorkerToolInvoker } from "../worker/Invoker.js";
-import type { ToolCallPresentedResult } from "../Api.js";
+import type {
+    ToolCallPresentationImagePersister,
+    ToolCallPresentedResult,
+} from "../Api.js";
 import {
     isUrgentTool,
     type WorkerToolCallScheduler,
@@ -66,6 +70,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
     readonly #log: WorkerInstanceToolLog;
     readonly #toolCallScheduler: WorkerToolCallScheduler;
     readonly #toolInvoker: Pick<WorkerToolInvoker, "invoke">;
+    #persistImage?: ToolCallPresentationImagePersister;
 
     constructor(options: ToolCallExecutionTargetOptions) {
         this.#assertReady = options.assertReady;
@@ -75,6 +80,12 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
         this.#log = options.log;
         this.#toolCallScheduler = options.toolCallScheduler;
         this.#toolInvoker = options.toolInvoker;
+    }
+
+    setPresentationImagePersister(
+        persister?: ToolCallPresentationImagePersister,
+    ): void {
+        this.#persistImage = persister;
     }
 
     async dispatch(request: ToolCallDispatchRequest): Promise<JsonValue> {
@@ -393,10 +404,22 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                     ? executed.presentation
                     : undefined;
             hasNativePresentation = presentation !== undefined;
-            const rawResult =
+            let rawResult =
                 presented
                     ? executed.result
                     : executed;
+            if (
+                hostRecorded &&
+                presentation?.content !== undefined &&
+                this.#persistImage !== undefined &&
+                hookValue.toolName === "file_read"
+            ) {
+                rawResult = await persistFileReadPresentationImages(
+                    rawResult,
+                    presentation,
+                    this.#persistImage,
+                );
+            }
             if (mutationActivityFailure !== undefined) {
                 failureStage = "postExecution";
                 throw createRemoteError({
@@ -455,14 +478,22 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
             const result = interpreted.result!;
             toolExecutionSucceeded = true;
             if (hostRecorded) {
+                const auditedResult =
+                    (hookValue.toolName === "file_read" ||
+                        hookValue.toolName === "artifact_viewImage") &&
+                    hasNativePresentation &&
+                    record(result) !== undefined &&
+                    "structuredContent" in (result as Record<string, JsonValue>)
+                        ? (result as Record<string, JsonValue>).structuredContent!
+                        : result;
                 const bashResult =
                     hookValue.toolName === "bash_run"
-                        ? asBashToolResult(result)
+                        ? asBashToolResult(auditedResult)
                         : undefined;
                 await recordAudit(() => this.#audit.completed(
                     scope,
                     runningContext,
-                    result,
+                    auditedResult,
                     bashResult,
                     async () => {
                         if (bashResult !== undefined) {
@@ -752,6 +783,77 @@ function withExecutionOutcome(
         message: errorMessage(error),
         retryable: !started && !completed && body?.retryable === true,
     });
+}
+
+function isArtifactImageMediaType(
+    value: string,
+): value is ArtifactImageMediaType {
+    return (
+        value === "image/png" ||
+        value === "image/jpeg" ||
+        value === "image/gif" ||
+        value === "image/webp"
+    );
+}
+
+async function persistFileReadPresentationImages(
+    rawResult: JsonValue,
+    presentation: ToolCallPresentation,
+    persistImage: ToolCallPresentationImagePersister,
+): Promise<JsonValue> {
+    const root = record(rawResult);
+    if (root === undefined || !Array.isArray(root.files)) return rawResult;
+    const imageBlocks = (presentation.content ?? []).filter(
+        (entry): entry is { type: "image"; data: string; mediaType: string } =>
+            entry.type === "image",
+    );
+    if (imageBlocks.length === 0) return rawResult;
+
+    let blockIndex = 0;
+    let mutated = false;
+    const nextFiles: JsonValue[] = [];
+    for (const fileValue of root.files) {
+        const file = record(fileValue);
+        if (file === undefined || !Array.isArray(file.images) || file.images.length === 0) {
+            nextFiles.push(fileValue);
+            continue;
+        }
+        const nextImages: JsonValue[] = [];
+        let fileMutated = false;
+        for (const imageValue of file.images) {
+            const block = imageBlocks[blockIndex++];
+            const imageRecord = record(imageValue);
+            if (
+                block === undefined ||
+                imageRecord === undefined ||
+                typeof imageRecord.imageRef === "string" ||
+                !isArtifactImageMediaType(block.mediaType)
+            ) {
+                nextImages.push(imageValue);
+                continue;
+            }
+            try {
+                const bytes = Buffer.from(block.data, "base64");
+                if (bytes.length === 0) {
+                    nextImages.push(imageValue);
+                    continue;
+                }
+                const stored = await persistImage(bytes, block.mediaType);
+                nextImages.push({
+                    ...imageRecord,
+                    blake3: stored.blake3,
+                    imageRef: stored.imageRef,
+                });
+                fileMutated = true;
+                mutated = true;
+            } catch (error) {
+                console.warn("Failed to persist file_read presentation image:", error);
+                nextImages.push(imageValue);
+            }
+        }
+        nextFiles.push(fileMutated ? { ...file, images: nextImages } : fileValue);
+    }
+    return mutated ? { ...root, files: nextFiles } : rawResult;
 }
 
 function isPresentedToolCallResult(

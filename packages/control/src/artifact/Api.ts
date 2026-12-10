@@ -52,6 +52,10 @@ export interface ArtifactDirectoryArchiveLimits {
 }
 
 export interface ArtifactImageApi {
+    persistImage?(
+        bytes: Buffer,
+        mediaType?: import("@portable-devshell/shared").ArtifactImageMediaType,
+    ): Promise<ArtifactImageContent>;
     readImage(imageRef: string): Promise<ArtifactImageContent>;
     viewImage(
         input: ArtifactViewImageInput,

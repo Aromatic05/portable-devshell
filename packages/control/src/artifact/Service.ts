@@ -150,6 +150,16 @@ export class ArtifactService implements ArtifactApi {
         return await this.#imageService.read(imageRef);
     }
 
+    async persistImage(
+        bytes: Buffer,
+        mediaType?: import("@portable-devshell/shared").ArtifactImageMediaType,
+    ): Promise<ArtifactImageContent> {
+        if (!this.#initialized) {
+            throw new Error("ArtifactService is not initialized.");
+        }
+        return await this.#imageService.persist(bytes, mediaType);
+    }
+
     async commitDirectory(
         instance: string,
         input: import("@portable-devshell/shared").ArtifactDirectoryCommitInput,

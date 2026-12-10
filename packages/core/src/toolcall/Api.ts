@@ -1,4 +1,5 @@
 import type {
+    ArtifactImageMediaType,
     Endpoint,
     InstanceName,
     JsonValue,
@@ -48,6 +49,11 @@ export type {
     ToolNameHandle,
 } from "@portable-devshell/shared";
 
+export type ToolCallPresentationImagePersister = (
+    bytes: Buffer,
+    mediaType: ArtifactImageMediaType,
+) => Promise<{ blake3: string; imageRef: string }>;
+
 export interface ToolCallExecutionRuntimeOptions {
     appendEvent(
         type: ToolEvent["type"] | "log.appended",
@@ -87,5 +93,8 @@ export interface ToolCallExecutionRuntime {
     ): Promise<WorkerWorkspacePrepareResult>;
     releaseSession(connectionId: string): Promise<void>;
     refreshTools(): Promise<ToolDefinition[]>;
+    setPresentationImagePersister(
+        persister?: ToolCallPresentationImagePersister,
+    ): void;
     close(): Promise<void>;
 }

@@ -281,6 +281,13 @@ export class Instance {
         });
     }
 
+    /** Persist file_read image blocks into Control's ArtifactImageStore for history previews. */
+    setPresentationImagePersister(
+        persister?: import("../../toolcall/Api.js").ToolCallPresentationImagePersister,
+    ): void {
+        this.#state.setPresentationImagePersister(persister);
+    }
+
     host(
         extensionPorts: readonly ControlPortDefinition[] = [],
         provenance?: ToolCallProvenanceApi,
