@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -780,5 +780,42 @@ for (const corruptDeclaration of ["destination", "unrelated"] as const) {
             activeInstance: "local", activeWorkspace: destination, principal, resolvedInstance,
             signal: new AbortController().signal,
         }), (error) => toRemoteErrorBody(error)?.code === contextErrorCodes.workspaceRequired);
+    });
+}
+
+for (const anchor of ["local", "remote"]) {
+    test(`symlinked local workspace attaches peers for ${anchor}-anchored declaration`, async (t) => {
+        const { registry, toolRuntime, unbind } = createBoundRegistry();
+        const home = await mkdtemp(join(tmpdir(), "pds-env-symlink-"));
+        const realCheckout = join(home, "real-project");
+        const linkedCheckout = join(home, "linked-project");
+        await mkdir(realCheckout);
+        await symlink(realCheckout, linkedCheckout);
+        const store = new WorkspaceEnvStore(home, instance => instance === "local");
+        await store.set(anchor === "local"
+            ? { instance: "local", workspace: linkedCheckout, environments: [{ instance: "remote", workspace: "/project" }] }
+            : { instance: "remote", workspace: "/project", environments: [{ instance: "local", workspace: linkedCheckout }] });
+        const options = {
+            contextFile: join(home, "context.jsonl"),
+            environment: () => environmentTransport,
+            leaseInstance: () => ({ release() {} }),
+            process: () => processTransport,
+            runtime: () => instanceRuntimeTransport,
+        };
+        const runtime = createContextRuntime(options);
+        const uninstall = installContextTools(runtime.api, registry, {
+            ...options,
+            workspaceEnv: { isRemoteAllowed: () => true, resolve: (instance, workspace) => store.resolve(instance, workspace) },
+        });
+        t.after(async () => {
+            uninstall();
+            unbind();
+            runtime.close();
+            await rm(home, { recursive: true, force: true });
+        });
+        await runtime.initialize();
+        const { ctxId } = await runtime.api.registry.create({ environments: [{ instance: "local" }], principal: "local" });
+        await toolRuntime.api.call("local", "environ_info", { ctxId, workspace: linkedCheckout }, { contextMode: "explicit", source: "mcp" });
+        assert.equal((await runtime.api.registry.resolveEnvironment(ctxId, "remote"))?.workspace, "/project");
     });
 }

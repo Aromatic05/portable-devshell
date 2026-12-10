@@ -425,7 +425,17 @@ class ContextToolRuntime {
             return { comments: ["Workspace env unavailable: declaration could not be read."], loaded: false };
         }
         if (envRecord === undefined) return { comments: [], loaded: true };
-        const peers = resolveWorkspaceEnvPeers(envRecord, entryInstance, workspace);
+        // `resolve()` may canonicalize symlinked local workspace paths (e.g. macOS `/var` -> `/private/var`),
+        // so project peers using the canonical workspace stored on the matched record entry.
+        const matchedEntryWorkspace =
+            envRecord.instance === entryInstance
+                ? envRecord.workspace
+                : envRecord.environments.find((entry) => entry.instance === entryInstance)?.workspace;
+        const peers = resolveWorkspaceEnvPeers(
+            envRecord,
+            entryInstance,
+            matchedEntryWorkspace ?? workspace,
+        );
 
         const comments: string[] = [];
         for (const peer of peers) {
