@@ -27,6 +27,12 @@ export class TuiRuntimeOperations {
     readonly createInstance: TuiRuntimeControlOperations["createInstance"];
     readonly createReverseCode: TuiRuntimeControlOperations["createReverseCode"];
     readonly revokeReverseToken: TuiRuntimeControlOperations["revokeReverseToken"];
+    readonly listReverseInvites: TuiRuntimeControlOperations["listReverseInvites"];
+    readonly createReverseInvite: TuiRuntimeControlOperations["createReverseInvite"];
+    readonly revokeReverseInvite: TuiRuntimeControlOperations["revokeReverseInvite"];
+    readonly getReverseMigrationStatus: TuiRuntimeControlOperations["getReverseMigrationStatus"];
+    readonly startReverseMigration: TuiRuntimeControlOperations["startReverseMigration"];
+    readonly cancelReverseMigration: TuiRuntimeControlOperations["cancelReverseMigration"];
     readonly decideApproval: TuiRuntimeExecutionOperations["decideApproval"];
     readonly decideOAuthApproval: TuiRuntimeControlOperations["decideOAuthApproval"];
     readonly deleteInstance: TuiRuntimeControlOperations["deleteInstance"];
@@ -72,6 +78,15 @@ export class TuiRuntimeOperations {
         this.createInstance = control.createInstance.bind(control);
         this.createReverseCode = control.createReverseCode.bind(control);
         this.revokeReverseToken = control.revokeReverseToken.bind(control);
+        this.listReverseInvites = control.listReverseInvites.bind(control);
+        this.createReverseInvite = control.createReverseInvite.bind(control);
+        this.revokeReverseInvite = control.revokeReverseInvite.bind(control);
+        this.getReverseMigrationStatus =
+            control.getReverseMigrationStatus.bind(control);
+        this.startReverseMigration =
+            control.startReverseMigration.bind(control);
+        this.cancelReverseMigration =
+            control.cancelReverseMigration.bind(control);
         this.decideOAuthApproval = control.decideOAuthApproval.bind(control);
         this.deleteInstance = control.deleteInstance.bind(control);
         this.disableContext = control.disableContext.bind(control);

@@ -32,6 +32,7 @@ export function buildHelpPageBoxes(state: TuiAppState): BoxModel[] {
         makeBox(state, "help", undefined, {
             detailLines: [
                 "On Instances, Enter on Create Instance opens the wizard; Space shows provider details. Expand an existing instance to attach, start, restart, stop, or delete.",
+                "On Instances, I/i opens Reverse Invites (create, inspect, revoke) and G/g opens Reverse Control Address Migration (status, start, cancel).",
                 "Configuration and Connections fields can be edited and saved with Ctrl+S.",
                 "Stop, delete, and other destructive actions open a confirmation dialog with Cancel focused.",
                 "Approval detail starts with Back focused; Enter never approves a list item.",

@@ -8,6 +8,8 @@ import type { TuiAppState } from "../../state/store/Model.js";
 import { topTuiOverlay } from "../../state/Overlay.js";
 import type { TuiDomainReader } from "../../app/control/Reader.js";
 import { TuiComponentConfirmDialog } from "./Confirm.js";
+import { TuiOverlayReverseInvites } from "./ReverseInvites.js";
+import { TuiOverlayReverseMigration } from "./ReverseMigration.js";
 import { TuiComponentTextDetail } from "../component/content/Detail.js";
 import {
     tuiApprovalActions,
@@ -103,6 +105,22 @@ export function TuiOverlayView(props: TuiOverlayViewProps) {
                     <Text dimColor>{`instance ${overlay.instance}`}</Text>
                     <Text>{overlay.input}</Text>
                 </Box>
+            );
+        case "reverse-invites":
+            return (
+                <TuiOverlayReverseInvites
+                    overlay={overlay}
+                    viewportRows={props.viewportRows}
+                    width={props.width}
+                />
+            );
+        case "reverse-migration":
+            return (
+                <TuiOverlayReverseMigration
+                    overlay={overlay}
+                    viewportRows={props.viewportRows}
+                    width={props.width}
+                />
             );
     }
 }

@@ -366,6 +366,7 @@ export interface TuiDomainHarnessOptions {
         snapshot?: Record<string, unknown>;
     }>;
     pingError?: Error;
+    reverse?: Partial<import("@portable-devshell/shared").ConnectionTransport>;
     toolCall?: (instance: string, toolName: string, input: unknown) => unknown;
     toolCallRecords?: ToolCallRecord[];
 }
@@ -762,14 +763,55 @@ export class TuiDomainHarness {
             validate: config.validate,
         };
         const reverse = {
+            cancelMigration: async () => ({ cancelled: true }),
             createCode: async (instance: string) => ({
                 controllerUrl: "https://example.test",
                 deviceCode: "device-code",
                 expiresAt: "2026-07-17T00:00:00.000Z",
                 instance,
             }),
+            createInvite: async () => ({
+                commands: {
+                    linux: "curl -fsSL https://example.test/enroll.sh | sh",
+                    macos: "curl -fsSL https://example.test/enroll.sh | sh",
+                    windows: "irm https://example.test/enroll.ps1 | iex",
+                },
+                controllerUrl: "https://example.test",
+                invite: {
+                    codePrefix: "inv_test",
+                    createdAt: "2026-07-17T00:00:00.000Z",
+                    enrolledInstances: [],
+                    expiresAt: "2099-07-18T00:00:00.000Z",
+                    inviteId: "inv-1",
+                    maxUses: 1,
+                    revoked: false,
+                    usedCount: 0,
+                },
+                inviteCode: "inv_test_secret",
+            }),
+            getMigrationStatus: async () => ({ migration: null }),
+            listInvites: async () => ({ invites: [] }),
+            revokeInvite: async (inviteId: string) => ({
+                inviteId,
+                revoked: true as const,
+            }),
             revokeToken: async () => undefined,
             rotateToken: async (instance: string) => ({ instance }),
+            startMigration: async (input: {
+                controllerUrl: string;
+                spkiSha256?: string;
+            }) => ({
+                completedInstances: [],
+                controllerUrl: input.controllerUrl,
+                createdAt: "2026-07-17T00:00:00.000Z",
+                failedInstances: {},
+                migrationId: "mig-1",
+                ...(input.spkiSha256 === undefined
+                    ? {}
+                    : { spkiSha256: input.spkiSha256 }),
+                targetInstances: [],
+            }),
+            ...this.#options.reverse,
         };
         const serverTransport = {
             hello: async () => ({

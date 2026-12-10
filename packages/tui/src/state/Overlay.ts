@@ -1,4 +1,8 @@
-import { type ArtifactViewImageResult } from "@portable-devshell/shared";
+import {
+    type ArtifactViewImageResult,
+    type ReverseInviteRecord,
+    type ReverseMigrationDirective,
+} from "@portable-devshell/shared";
 import { type TuiUiIntent } from "./Interaction.js";
 import { type TuiAppState } from "./store/Model.js";
 
@@ -7,7 +11,73 @@ export type TuiOverlay =
     | TuiApprovalOverlay
     | TuiTextDetailOverlay
     | TuiSearchOverlay
-    | TuiToolFormOverlay;
+    | TuiToolFormOverlay
+    | TuiReverseInvitesOverlay
+    | TuiReverseMigrationOverlay;
+
+export const TUI_REVERSE_INVITE_TTL_PRESETS = [
+    { label: "2h", seconds: 2 * 60 * 60 },
+    { label: "24h", seconds: 24 * 60 * 60 },
+    { label: "3d", seconds: 3 * 24 * 60 * 60 },
+    { label: "7d", seconds: 7 * 24 * 60 * 60 },
+] as const;
+
+export type TuiReverseInviteFormField = "label" | "maxUses" | "ttlSeconds";
+
+export interface TuiReverseInviteFormState {
+    readonly error?: string;
+    readonly focusedField: TuiReverseInviteFormField;
+    readonly label: string;
+    readonly maxUses: string;
+    readonly submitting?: boolean;
+    readonly ttlSeconds: string;
+}
+
+export interface TuiReverseInvitesOverlay {
+    readonly error?: string;
+    readonly form?: TuiReverseInviteFormState;
+    readonly invites: readonly ReverseInviteRecord[];
+    readonly kind: "reverse-invites";
+    readonly loading: boolean;
+    readonly selectedIndex: number;
+    readonly status?: string;
+}
+
+export type TuiReverseMigrationFormField = "controllerUrl" | "spkiSha256";
+
+export interface TuiReverseMigrationFormState {
+    readonly controllerUrl: string;
+    readonly error?: string;
+    readonly focusedField: TuiReverseMigrationFormField;
+    readonly spkiSha256: string;
+}
+
+export interface TuiReverseMigrationOverlay {
+    readonly error?: string;
+    readonly form?: TuiReverseMigrationFormState;
+    readonly kind: "reverse-migration";
+    readonly loading: boolean;
+    readonly migration?: ReverseMigrationDirective | null;
+    readonly scrollOffset: number;
+    readonly status?: string;
+}
+
+export type TuiReverseInviteStatus =
+    | "active"
+    | "revoked"
+    | "expired"
+    | "exhausted";
+
+export function reverseInviteStatus(
+    invite: ReverseInviteRecord,
+    nowMs = Date.now(),
+): TuiReverseInviteStatus {
+    if (invite.revoked) return "revoked";
+    const expiresAtMs = Date.parse(invite.expiresAt);
+    if (Number.isFinite(expiresAtMs) && expiresAtMs <= nowMs) return "expired";
+    if (invite.usedCount >= invite.maxUses) return "exhausted";
+    return "active";
+}
 
 export interface TuiConfirmationOverlay {
     readonly scrollOffset?: number;
@@ -102,4 +172,44 @@ export function popTuiOverlay(state: TuiAppState): TuiAppState {
             overlays: state.interaction.overlays.slice(0, -1),
         },
     };
+}
+
+export function findTuiOverlayByKind<K extends TuiOverlay["kind"]>(
+    overlays: readonly TuiOverlay[],
+    kind: K,
+): Extract<TuiOverlay, { kind: K }> | undefined {
+    for (let index = overlays.length - 1; index >= 0; index -= 1) {
+        const candidate = overlays[index];
+        if (candidate?.kind === kind) {
+            return candidate as Extract<TuiOverlay, { kind: K }>;
+        }
+    }
+    return undefined;
+}
+
+export function updateTuiOverlayByKind<K extends TuiOverlay["kind"]>(
+    state: TuiAppState,
+    kind: K,
+    update: (
+        overlay: Extract<TuiOverlay, { kind: K }>,
+    ) => Extract<TuiOverlay, { kind: K }>,
+): TuiAppState {
+    const overlays = state.interaction.overlays;
+    for (let index = overlays.length - 1; index >= 0; index -= 1) {
+        const candidate = overlays[index];
+        if (candidate?.kind === kind) {
+            const next = update(candidate as Extract<TuiOverlay, { kind: K }>);
+            if (next === candidate) return state;
+            const copy = overlays.slice();
+            copy[index] = next;
+            return {
+                ...state,
+                interaction: {
+                    ...state.interaction,
+                    overlays: copy,
+                },
+            };
+        }
+    }
+    return state;
 }

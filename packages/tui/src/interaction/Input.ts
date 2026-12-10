@@ -35,6 +35,8 @@ export class TuiKeyDispatcher {
                 case "wizard": return [{ text: press.input, type: "editor.append" }];
                 case "search": return [{ text: press.input, type: "search.append" }];
                 case "toolForm": return [{ text: press.input, type: "toolForm.append" }];
+                case "reverseInvitesForm": return [{ text: press.input, type: "reverseInvites.form.append" }];
+                case "reverseMigrationForm": return [{ text: press.input, type: "reverseMigration.form.append" }];
                 default: return [];
             }
         }
@@ -57,6 +59,14 @@ export class TuiKeyDispatcher {
                 return this.#forConfirm(press);
             case "textDetail":
                 return this.#forTextDetail(press);
+            case "reverseInvites":
+                return this.#forReverseInvites(press);
+            case "reverseInvitesForm":
+                return this.#forReverseInvitesForm(press);
+            case "reverseMigration":
+                return this.#forReverseMigration(press);
+            case "reverseMigrationForm":
+                return this.#forReverseMigrationForm(press);
             case "approvalDetail":
             case "denyConfirm":
                 return this.#forApprovalDetail(press);
@@ -132,6 +142,147 @@ export class TuiKeyDispatcher {
         }
         if (press.key.return) {
             return [{ type: "textDetail.close" }];
+        }
+        return [];
+    }
+
+    #forReverseInvites(press: TuiKeyPress): TuiUiIntent[] {
+        if (press.key.upArrow || press.input === "k") {
+            return [{ delta: -1, type: "reverseInvites.move" }];
+        }
+        if (press.key.downArrow || press.input === "j") {
+            return [{ delta: 1, type: "reverseInvites.move" }];
+        }
+        if (press.key.pageUp) {
+            return [{ delta: -10, type: "reverseInvites.move" }];
+        }
+        if (press.key.pageDown) {
+            return [{ delta: 10, type: "reverseInvites.move" }];
+        }
+        if (press.key.home) {
+            return [{ delta: -1_000_000, type: "reverseInvites.move" }];
+        }
+        if (press.key.end) {
+            return [{ delta: 1_000_000, type: "reverseInvites.move" }];
+        }
+        if (press.input === "r" || press.input === "R") {
+            return [{ type: "reverseInvites.refresh" }];
+        }
+        if (
+            press.input === "c" ||
+            press.input === "C" ||
+            press.input === "n" ||
+            press.input === "N"
+        ) {
+            return [{ type: "reverseInvites.openCreate" }];
+        }
+        if (
+            press.input === "x" ||
+            press.input === "X" ||
+            press.input === "d" ||
+            press.input === "D"
+        ) {
+            return [{ type: "reverseInvites.requestRevoke" }];
+        }
+        return [];
+    }
+
+    #forReverseInvitesForm(press: TuiKeyPress): TuiUiIntent[] {
+        if ((press.key.tab && press.key.shift) || press.key.upArrow) {
+            return [
+                { direction: "previous", type: "reverseInvites.form.moveField" },
+            ];
+        }
+        if (press.key.tab || press.key.downArrow) {
+            return [
+                { direction: "next", type: "reverseInvites.form.moveField" },
+            ];
+        }
+        if (press.key.leftArrow) {
+            return [{ delta: -1, type: "reverseInvites.form.stepValue" }];
+        }
+        if (press.key.rightArrow) {
+            return [{ delta: 1, type: "reverseInvites.form.stepValue" }];
+        }
+        if (press.key.backspace || press.key.delete) {
+            return [{ type: "reverseInvites.form.backspace" }];
+        }
+        if (press.key.return) {
+            return [{ type: "reverseInvites.form.submit" }];
+        }
+        if (press.input.length > 0 && !press.key.ctrl) {
+            return [
+                { text: press.input, type: "reverseInvites.form.append" },
+            ];
+        }
+        return [];
+    }
+
+    #forReverseMigration(press: TuiKeyPress): TuiUiIntent[] {
+        if (press.key.upArrow || press.input === "k") {
+            return [{ delta: -1, type: "reverseMigration.scroll" }];
+        }
+        if (press.key.downArrow || press.input === "j") {
+            return [{ delta: 1, type: "reverseMigration.scroll" }];
+        }
+        if (press.key.pageUp) {
+            return [{ delta: -10, type: "reverseMigration.scroll" }];
+        }
+        if (press.key.pageDown) {
+            return [{ delta: 10, type: "reverseMigration.scroll" }];
+        }
+        if (press.key.home) {
+            return [{ delta: -1_000_000, type: "reverseMigration.scroll" }];
+        }
+        if (press.key.end) {
+            return [{ delta: 1_000_000, type: "reverseMigration.scroll" }];
+        }
+        if (press.input === "r" || press.input === "R") {
+            return [{ type: "reverseMigration.refresh" }];
+        }
+        if (
+            press.input === "s" ||
+            press.input === "S" ||
+            press.input === "n" ||
+            press.input === "N"
+        ) {
+            return [{ type: "reverseMigration.openStart" }];
+        }
+        if (
+            press.input === "x" ||
+            press.input === "X" ||
+            press.input === "c" ||
+            press.input === "C"
+        ) {
+            return [{ type: "reverseMigration.requestCancel" }];
+        }
+        return [];
+    }
+
+    #forReverseMigrationForm(press: TuiKeyPress): TuiUiIntent[] {
+        if ((press.key.tab && press.key.shift) || press.key.upArrow) {
+            return [
+                {
+                    direction: "previous",
+                    type: "reverseMigration.form.moveField",
+                },
+            ];
+        }
+        if (press.key.tab || press.key.downArrow) {
+            return [
+                { direction: "next", type: "reverseMigration.form.moveField" },
+            ];
+        }
+        if (press.key.backspace || press.key.delete) {
+            return [{ type: "reverseMigration.form.backspace" }];
+        }
+        if (press.key.return) {
+            return [{ type: "reverseMigration.form.submit" }];
+        }
+        if (press.input.length > 0 && !press.key.ctrl) {
+            return [
+                { text: press.input, type: "reverseMigration.form.append" },
+            ];
         }
         return [];
     }
@@ -339,6 +490,12 @@ export class TuiKeyDispatcher {
         }
         if (press.input === "K") {
             return [{ type: "terminal.requestKill" }];
+        }
+        if (press.input === "i" || press.input === "I") {
+            return [{ type: "reverseInvites.open" }];
+        }
+        if (press.input === "g" || press.input === "G") {
+            return [{ type: "reverseMigration.open" }];
         }
         return [];
     }

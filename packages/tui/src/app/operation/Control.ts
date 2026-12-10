@@ -13,6 +13,10 @@ import {
     type InstanceCreateSchema,
     type InstanceCreateSummary,
     type JsonValue,
+    type ReverseInviteCreateInput,
+    type ReverseInviteCreateResult,
+    type ReverseInviteRecord,
+    type ReverseMigrationDirective,
 } from "@portable-devshell/shared";
 
 import type { TuiRuntimeOperationContext } from "../Operations.js";
@@ -139,6 +143,57 @@ export class TuiRuntimeControlOperations {
         await this.#refreshBestEffort(`connections:${instance}`, async () => {
             await this.options.domains.runtime(instance).load();
         });
+    }
+
+    async listReverseInvites(): Promise<{ invites: ReverseInviteRecord[] }> {
+        return await this.#request(
+            this.options.clients.reverse.listInvites(),
+            "reverse.listInvites",
+        );
+    }
+
+    async createReverseInvite(
+        input?: ReverseInviteCreateInput,
+    ): Promise<ReverseInviteCreateResult> {
+        return await this.#request(
+            this.options.clients.reverse.createInvite(input),
+            "reverse.createInvite",
+        );
+    }
+
+    async revokeReverseInvite(
+        inviteId: string,
+    ): Promise<{ inviteId: string; revoked: true }> {
+        return await this.#request(
+            this.options.clients.reverse.revokeInvite(inviteId),
+            `reverse.revokeInvite:${inviteId}`,
+        );
+    }
+
+    async getReverseMigrationStatus(): Promise<{
+        migration: ReverseMigrationDirective | null;
+    }> {
+        return await this.#request(
+            this.options.clients.reverse.getMigrationStatus(),
+            "reverse.getMigrationStatus",
+        );
+    }
+
+    async startReverseMigration(input: {
+        controllerUrl: string;
+        spkiSha256?: string;
+    }): Promise<ReverseMigrationDirective> {
+        return await this.#request(
+            this.options.clients.reverse.startMigration(input),
+            "reverse.startMigration",
+        );
+    }
+
+    async cancelReverseMigration(): Promise<{ cancelled: boolean }> {
+        return await this.#request(
+            this.options.clients.reverse.cancelMigration(),
+            "reverse.cancelMigration",
+        );
     }
 
     async createInstance(

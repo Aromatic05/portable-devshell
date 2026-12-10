@@ -102,6 +102,11 @@ export type TuiAppAction =
     | { page: TuiPageId; type: "ui.selectPage" }
     | { overlay: TuiOverlay; type: "overlay.push" }
     | { overlay: TuiOverlay; type: "overlay.replaceTop" }
+    | {
+          kind: TuiOverlay["kind"];
+          type: "overlay.updateByKind";
+          update: (overlay: TuiOverlay) => TuiOverlay;
+      }
     | { type: "overlay.pop" }
     | { route: TuiRoute; type: "route.push" }
     | { type: "route.pop" }

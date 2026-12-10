@@ -164,7 +164,41 @@ export type TuiUiIntent =
           type: "oauthApproval.configure";
       }
     | { type: "approval.back" }
-    | { approvalId: string; instance: string; type: "approval.confirmDeny" };
+    | { approvalId: string; instance: string; type: "approval.confirmDeny" }
+    | { type: "reverseInvites.open" }
+    | { type: "reverseInvites.refresh" }
+    | { delta: number; type: "reverseInvites.move" }
+    | { type: "reverseInvites.openCreate" }
+    | { type: "reverseInvites.requestRevoke" }
+    | { inviteId: string; type: "reverseInvites.revoke" }
+    | {
+          direction: "next" | "previous";
+          type: "reverseInvites.form.moveField";
+      }
+    | { delta: -1 | 1; type: "reverseInvites.form.stepValue" }
+    | { text: string; type: "reverseInvites.form.append" }
+    | { type: "reverseInvites.form.backspace" }
+    | { type: "reverseInvites.form.submit" }
+    | { type: "reverseInvites.form.cancel" }
+    | { type: "reverseMigration.open" }
+    | { type: "reverseMigration.refresh" }
+    | { delta: number; type: "reverseMigration.scroll" }
+    | { type: "reverseMigration.openStart" }
+    | { type: "reverseMigration.requestCancel" }
+    | {
+          controllerUrl: string;
+          spkiSha256?: string;
+          type: "reverseMigration.start";
+      }
+    | { type: "reverseMigration.cancel" }
+    | {
+          direction: "next" | "previous";
+          type: "reverseMigration.form.moveField";
+      }
+    | { text: string; type: "reverseMigration.form.append" }
+    | { type: "reverseMigration.form.backspace" }
+    | { type: "reverseMigration.form.submit" }
+    | { type: "reverseMigration.form.cancel" };
 
 export function createEmptyInteractionState(): TuiInteractionState {
     return {

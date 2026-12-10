@@ -7,6 +7,10 @@ import type {
     ArtifactViewImageResult,
     MessagePreferencesPatch,
     JsonValue,
+    ReverseInviteCreateInput,
+    ReverseInviteCreateResult,
+    ReverseInviteRecord,
+    ReverseMigrationDirective,
     ToolCallRecord,
 } from "@portable-devshell/shared";
 
@@ -23,6 +27,7 @@ import {
 } from "./action/Audit.js";
 import { TuiCommandDispatcherDetail } from "./action/Detail.js";
 import { TuiCommandDispatcherEditor } from "./action/Editor.js";
+import { TuiCommandDispatcherReverse } from "./action/Reverse.js";
 import { TuiCommandDispatcherFocus } from "./navigation/Focus.js";
 import { TuiCommandDispatcherNavigation } from "./navigation/Navigation.js";
 
@@ -49,6 +54,21 @@ export interface TuiCommandDispatcherOptions {
         instance: string,
     ): Promise<import("@portable-devshell/shared").ReverseDeviceCodeResult>;
     onRevokeReverseToken?(instance: string): Promise<void>;
+    onListReverseInvites?(): Promise<{ invites: ReverseInviteRecord[] }>;
+    onCreateReverseInvite?(
+        input?: ReverseInviteCreateInput,
+    ): Promise<ReverseInviteCreateResult>;
+    onRevokeReverseInvite?(
+        inviteId: string,
+    ): Promise<{ inviteId: string; revoked: true }>;
+    onGetReverseMigrationStatus?(): Promise<{
+        migration: ReverseMigrationDirective | null;
+    }>;
+    onStartReverseMigration?(input: {
+        controllerUrl: string;
+        spkiSha256?: string;
+    }): Promise<ReverseMigrationDirective>;
+    onCancelReverseMigration?(): Promise<{ cancelled: boolean }>;
     onOpenTerminal(instance: string): Promise<void>;
     onTerminalKill?(instance: string): Promise<void>;
     mainViewportRows(): number;
@@ -107,6 +127,7 @@ export class TuiCommandDispatcher {
     readonly #navigation: TuiCommandDispatcherNavigation;
     readonly #options: TuiCommandDispatcherOptions;
     readonly #projection: TuiInteractionProjection;
+    readonly #reverse: TuiCommandDispatcherReverse;
     readonly #store: TuiAppStore;
 
     constructor(options: TuiCommandDispatcherOptions) {
@@ -162,6 +183,17 @@ export class TuiCommandDispatcher {
             projection: options.projection,
             store: this.#store,
         });
+        this.#reverse = new TuiCommandDispatcherReverse({
+            dispatch: (intent) => this.dispatch(intent),
+            focusManager: this.#focusManager,
+            onCancelReverseMigration: options.onCancelReverseMigration,
+            onCreateReverseInvite: options.onCreateReverseInvite,
+            onGetReverseMigrationStatus: options.onGetReverseMigrationStatus,
+            onListReverseInvites: options.onListReverseInvites,
+            onRevokeReverseInvite: options.onRevokeReverseInvite,
+            onStartReverseMigration: options.onStartReverseMigration,
+            store: this.#store,
+        });
     }
 
     async dispatch(intent: TuiUiIntent): Promise<boolean> {
@@ -176,6 +208,10 @@ export class TuiCommandDispatcher {
         const navigationResult = await this.#navigation.dispatch(intent);
         if (navigationResult !== undefined) {
             return navigationResult;
+        }
+        const reverseResult = await this.#reverse.dispatch(intent);
+        if (reverseResult !== undefined) {
+            return reverseResult;
         }
 
         switch (intent.type) {
@@ -502,6 +538,12 @@ export class TuiCommandDispatcher {
         if (scope === "form" || scope === "wizard") {
             void this.#editor.discard();
             return true;
+        }
+        if (scope === "reverseInvitesForm") {
+            return this.#reverse.cancelInviteForm();
+        }
+        if (scope === "reverseMigrationForm") {
+            return this.#reverse.cancelMigrationForm();
         }
         return this.#navigation.cancelPassiveScope();
     }

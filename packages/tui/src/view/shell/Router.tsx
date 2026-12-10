@@ -202,6 +202,10 @@ export function buildFocusGraphForState(
     switch (state.interaction.focusScope) {
         case "terminal":
         case "textDetail":
+        case "reverseInvites":
+        case "reverseInvitesForm":
+        case "reverseMigration":
+        case "reverseMigrationForm":
             return new TuiFocusGraph([]);
         case "confirm":
             return buildLinearGraph([

@@ -145,6 +145,20 @@ export class TuiAppStore {
         this.dispatch({ overlay, type: "overlay.replaceTop" });
     }
 
+    updateOverlayByKind<K extends TuiOverlay["kind"]>(
+        kind: K,
+        update: (
+            overlay: Extract<TuiOverlay, { kind: K }>,
+        ) => Extract<TuiOverlay, { kind: K }>,
+    ): void {
+        this.dispatch({
+            kind,
+            type: "overlay.updateByKind",
+            update: (overlay) =>
+                update(overlay as Extract<TuiOverlay, { kind: K }>),
+        });
+    }
+
     popOverlay(): boolean {
         if (this.#state.interaction.overlays.length === 0) return false;
         this.dispatch({ type: "overlay.pop" });

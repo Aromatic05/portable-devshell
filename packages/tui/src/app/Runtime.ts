@@ -466,6 +466,24 @@ export class TuiRuntime {
             onRevokeReverseToken: async (instance) => {
                 await this.#operations.revokeReverseToken(instance);
             },
+            onListReverseInvites: async () => {
+                return await this.#operations.listReverseInvites();
+            },
+            onCreateReverseInvite: async (input) => {
+                return await this.#operations.createReverseInvite(input);
+            },
+            onRevokeReverseInvite: async (inviteId) => {
+                return await this.#operations.revokeReverseInvite(inviteId);
+            },
+            onGetReverseMigrationStatus: async () => {
+                return await this.#operations.getReverseMigrationStatus();
+            },
+            onStartReverseMigration: async (input) => {
+                return await this.#operations.startReverseMigration(input);
+            },
+            onCancelReverseMigration: async () => {
+                return await this.#operations.cancelReverseMigration();
+            },
             onGetInstanceCreateSchema: async () => {
                 return await this.#operations.getInstanceCreateSchema();
             },
@@ -963,6 +981,20 @@ export class TuiRuntime {
                 await this.commandDispatcher.dispatch({
                     delta,
                     type: "textDetail.scroll",
+                });
+                return;
+            }
+            if (overlay?.kind === "reverse-invites" && overlay.form === undefined) {
+                await this.commandDispatcher.dispatch({
+                    delta: delta < 0 ? -1 : 1,
+                    type: "reverseInvites.move",
+                });
+                return;
+            }
+            if (overlay?.kind === "reverse-migration" && overlay.form === undefined) {
+                await this.commandDispatcher.dispatch({
+                    delta,
+                    type: "reverseMigration.scroll",
                 });
                 return;
             }

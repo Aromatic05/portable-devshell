@@ -270,7 +270,9 @@ export class TuiCommandDispatcherOverlay {
             | TuiTextDetailOverlay["kind"]
             | "search"
             | "tool-form"
-            | "approval",
+            | "approval"
+            | "reverse-invites"
+            | "reverse-migration",
     ): boolean {
         const overlay = topTuiOverlay(
             this.#store.getState().interaction.overlays,

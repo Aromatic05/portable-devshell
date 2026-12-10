@@ -25,6 +25,7 @@ export function buildContextualHelpLines(state: TuiAppState): string[] {
         instances: [
             "Enter opens the focused item; Space expands actions and details.",
             "Lifecycle actions are inside the expanded Instance.",
+            "I opens Reverse Invites; G opens Reverse Control Address Migration.",
         ],
         config: [
             "Enter edits the focused field.",

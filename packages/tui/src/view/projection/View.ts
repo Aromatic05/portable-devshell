@@ -389,6 +389,9 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
                 "← sidebar",
                 "enter detail",
                 "space expand",
+                ...(state.ui.selectedPage === "instances"
+                    ? ["i invites", "g migrate"]
+                    : []),
                 ...(isAuditContextRoute(route) ? ["m comment"] : []),
                 ...(isTuiSearchablePage(state.ui.selectedPage) ? ["/"] : []),
                 "esc back",
@@ -399,6 +402,9 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
                 "space",
                 "r",
                 "↑↓",
+                ...(state.ui.selectedPage === "instances"
+                    ? ["i invites", "g migrate"]
+                    : []),
                 ...(isAuditContextRoute(route) ? ["m comment"] : []),
                 ...(isTuiSearchablePage(state.ui.selectedPage) ? ["/"] : []),
                 "esc back",
@@ -431,6 +437,14 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
         case "approvalDetail":
         case "denyConfirm":
             return ["tab", "↑↓", "enter", "esc"];
+        case "reverseInvites":
+            return ["↑↓/jk select", "c create", "x revoke", "r refresh", "esc"];
+        case "reverseInvitesForm":
+            return ["tab/↑↓ field", "←→ preset", "enter create", "esc"];
+        case "reverseMigration":
+            return ["s start", "x cancel", "r refresh", "↑↓ scroll", "esc"];
+        case "reverseMigrationForm":
+            return ["tab/↑↓ field", "enter confirm", "esc"];
         case "terminal":
             return [
                 "raw input",

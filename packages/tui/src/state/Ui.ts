@@ -32,6 +32,10 @@ export type TuiFocusScope =
     | "approvalDetail"
     | "denyConfirm"
     | "textDetail"
+    | "reverseInvites"
+    | "reverseInvitesForm"
+    | "reverseMigration"
+    | "reverseMigrationForm"
     | "terminal";
 
 export type TuiSidebarCursor =
