@@ -212,6 +212,7 @@ export async function readMcpAppActivityImage(
     artifacts: Pick<ArtifactTransport, "readImage">,
     ctxId: string,
     callId: string,
+    requestedImageRef?: string,
 ): Promise<ArtifactImageContent | undefined> {
     const records = await tools.listCalls({
         ctxId, callIds: [callId], limit: 1, includeInput: false,
@@ -219,10 +220,40 @@ export async function readMcpAppActivityImage(
     });
     const audited = records.find((entry) =>
         entry.callId === callId && entry.ctxId === ctxId &&
-        entry.toolName === "artifact_viewImage" && entry.status === "completed");
-    const imageRef = object(audited?.output)?.imageRef;
-    if (typeof imageRef !== "string" || !imageRef) return undefined;
-    return await artifacts.readImage(imageRef);
+        (entry.toolName === "file_read" || entry.toolName === "artifact_viewImage") &&
+        entry.status === "completed");
+    if (audited === undefined) return undefined;
+    const refs = extractAuditedImageRefs(audited.toolName, audited.output);
+    if (refs.length === 0) return undefined;
+    const selected =
+        requestedImageRef !== undefined && requestedImageRef.length > 0
+            ? refs.find((ref) => ref === requestedImageRef)
+            : refs[0];
+    if (selected === undefined) return undefined;
+    return await artifacts.readImage(selected);
+}
+
+function extractAuditedImageRefs(toolName: string, output: unknown): string[] {
+    const root = object(output);
+    if (root === undefined) return [];
+    if (toolName === "artifact_viewImage") {
+        return typeof root.imageRef === "string" && root.imageRef.length > 0
+            ? [root.imageRef]
+            : [];
+    }
+    if (toolName !== "file_read" || !Array.isArray(root.files)) return [];
+    const refs: string[] = [];
+    for (const entry of root.files) {
+        const file = object(entry);
+        if (file === undefined || !Array.isArray(file.images)) continue;
+        for (const image of file.images) {
+            const record = object(image);
+            if (typeof record?.imageRef === "string" && record.imageRef.length > 0) {
+                refs.push(record.imageRef);
+            }
+        }
+    }
+    return refs;
 }
 
 /** Loads terminal output only for a ToolCall owned by the requesting Context.

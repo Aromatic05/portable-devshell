@@ -64,15 +64,36 @@ function FileReadView({ result }: ToolCallPresentation): ReactNode {
         const view = string(file.view) ?? "content";
         const content = string(file.content);
         const metadata = record(file.metadata);
+        const images = entries(file.images);
         return <section className="tc-file" key={index}>
             <div className="tc-file-header"><span aria-hidden="true">▤</span>
                 <strong title={path}>{path}</strong><span className="tc-mini-label">{view}</span></div>
             {view === "metadata" ? <ValueRows value={metadata ?? file} /> :
+                images.length > 0 && !content ? <div className="tc-view">
+                    {result?.image ? <figure className="tc-image">
+                        <img src={result.image.src} alt={path} />
+                        <figcaption>{path}</figcaption>
+                    </figure> : output?.activityImageStatus === "loading"
+                        ? <Notice>Loading stored image preview…</Notice>
+                        : string(output?.activityImageError)
+                            ? <Notice tone="warning">{string(output?.activityImageError)}</Notice>
+                            : null}
+                    <div className="tc-stats">
+                        <Stat label="Type" value={string(images[0]?.mediaType) ?? string(file.mediaType)} />
+                        <Stat label="Size" value={
+                            number(images[0]?.width) !== undefined && number(images[0]?.height) !== undefined
+                                ? `${number(images[0]?.width)}x${number(images[0]?.height)}`
+                                : undefined
+                        } />
+                        <Stat label="Bytes" value={number(images[0]?.bytes)} />
+                        {images.length > 1 ? <Stat label="Images" value={images.length} /> : null}
+                    </div>
+                </div> :
                 content ? view === "outline" ? <OutlineView text={content} /> :
                     <CodeLines text={content} language={fileLanguage(path)} /> :
                     <Notice>No content returned for this file.</Notice>}
             {file.truncated === true || file.nextSelector
-                ? <InfoStrip>More lines available</InfoStrip> : null}
+                ? <InfoStrip>{file.mediaType === "application/pdf" ? "More pages available" : "More lines available"}</InfoStrip> : null}
         </section>;
     })}</div>;
 }

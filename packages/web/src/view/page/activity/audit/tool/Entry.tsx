@@ -179,28 +179,33 @@ function ToolCallDetails({
     onRefresh(): Promise<void>;
 }) {
     const output = resolveToolCallOutput(call, logs);
-    const imageMetadata = artifactImageMetadata(call);
-    const imageRef = imageMetadata?.imageRef;
-    const [image, setImage] = useState<ArtifactImageContent>();
+    const imageItems = auditImageMetadataList(call);
+    const imageRefsKey = imageItems.map((item) => item.imageRef).join("\n");
+    const [images, setImages] = useState<
+        Readonly<Record<string, ArtifactImageContent>>
+    >({});
     const [imageFailure, setImageFailure] = useState<string>();
     const [imageLoading, setImageLoading] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     const [refreshFailure, setRefreshFailure] = useState<string>();
     useEffect(() => {
-        if (imageRef === undefined) {
-            setImage(undefined);
+        if (imageRefsKey.length === 0) {
+            setImages({});
             setImageFailure(undefined);
             setImageLoading(false);
             return;
         }
+        const refs = [...new Set(imageRefsKey.split("\n"))];
         let active = true;
-        setImage(undefined);
+        setImages({});
         setImageFailure(undefined);
         setImageLoading(true);
-        void onLoadImage(imageRef).then(
-            (next) => {
+        void Promise.all(
+            refs.map(async (ref) => [ref, await onLoadImage(ref)] as const),
+        ).then(
+            (loaded) => {
                 if (!active) return;
-                setImage(next);
+                setImages(Object.fromEntries(loaded));
                 setImageLoading(false);
             },
             (error: unknown) => {
@@ -214,7 +219,7 @@ function ToolCallDetails({
         return () => {
             active = false;
         };
-    }, [imageRef, onLoadImage]);
+    }, [imageRefsKey, onLoadImage]);
     const refresh = async (): Promise<void> => {
         setRefreshing(true);
         setRefreshFailure(undefined);
@@ -290,22 +295,31 @@ function ToolCallDetails({
                 </div>
                 {hasOutput ? <pre>{outputText}</pre> : null}
             </section>
-            {imageMetadata === undefined ? null : (
+            {imageItems.length === 0 ? null : (
                 <section className="tool-call-section">
-                    <h3>Image</h3>
+                    <h3>{imageItems.length === 1 ? "Image" : `Images (${imageItems.length})`}</h3>
                     {imageLoading ? <p>Loading image preview…</p> : null}
                     {imageFailure === undefined ? null : (
                         <p className="error" role="alert">
                             {imageFailure}
                         </p>
                     )}
-                    {image === undefined ? null : (
-                        <img
-                            alt={imageMetadata.name}
-                            className="artifact-image-preview"
-                            src={`data:${image.mediaType};base64,${image.content}`}
-                        />
-                    )}
+                    {imageItems.map((item, index) => {
+                        const loaded = images[item.imageRef];
+                        if (loaded === undefined) return null;
+                        return (
+                            <figure key={`${item.imageRef}-${index}`}>
+                                <img
+                                    alt={item.name}
+                                    className="artifact-image-preview"
+                                    src={`data:${loaded.mediaType};base64,${loaded.content}`}
+                                />
+                                {imageItems.length > 1 ? (
+                                    <figcaption>{item.name}</figcaption>
+                                ) : null}
+                            </figure>
+                        );
+                    })}
                 </section>
             )}
             {refreshFailure === undefined ? null : (
@@ -413,19 +427,46 @@ function ToolCallDetails({
     );
 }
 
-function artifactImageMetadata(
+function auditImageMetadataList(
     call: ToolCallRecord,
-): { imageRef: string; name: string } | undefined {
-    if (call.toolName !== "artifact_viewImage" || !isRecord(call.output))
-        return undefined;
-    const imageRef = call.output.imageRef;
-    const name = call.output.name;
-    return typeof imageRef === "string" &&
-        imageRef.length > 0 &&
-        typeof name === "string" &&
-        name.length > 0
-        ? { imageRef, name }
-        : undefined;
+): Array<{ imageRef: string; name: string }> {
+    if (!isRecord(call.output)) return [];
+    if (call.toolName === "artifact_viewImage") {
+        const imageRef = call.output.imageRef;
+        const name = call.output.name;
+        return typeof imageRef === "string" &&
+            imageRef.length > 0 &&
+            typeof name === "string" &&
+            name.length > 0
+            ? [{ imageRef, name }]
+            : [];
+    }
+    if (call.toolName !== "file_read" || !Array.isArray(call.output.files)) {
+        return [];
+    }
+    const items: Array<{ imageRef: string; name: string }> = [];
+    for (const fileValue of call.output.files) {
+        if (!isRecord(fileValue) || !Array.isArray(fileValue.images)) continue;
+        const path =
+            typeof fileValue.path === "string" && fileValue.path.length > 0
+                ? fileValue.path
+                : "Image";
+        for (const imageValue of fileValue.images) {
+            if (!isRecord(imageValue)) continue;
+            const imageRef = imageValue.imageRef;
+            if (typeof imageRef !== "string" || imageRef.length === 0) continue;
+            const page =
+                typeof imageValue.page === "number"
+                    ? ` (page ${imageValue.page})`
+                    : "";
+            const label =
+                typeof imageValue.label === "string" && imageValue.label.length > 0
+                    ? ` (${imageValue.label})`
+                    : "";
+            items.push({ imageRef, name: `${path}${page}${label}` });
+        }
+    }
+    return items;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

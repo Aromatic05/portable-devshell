@@ -84,7 +84,9 @@ export class TuiCommandDispatcherAudit {
         const imageInput =
             record.toolName === "artifact_viewImage"
                 ? readArtifactViewImageInput(record.input, record.output)
-                : undefined;
+                : record.toolName === "file_read"
+                  ? readFileReadStoredImageRequest(record, instance)
+                  : undefined;
         if (
             imageInput !== undefined &&
             this.#onArtifactViewImage !== undefined
@@ -245,6 +247,45 @@ function readArtifactViewImageInput(
         };
     }
     return outputSource;
+}
+
+function readFileReadStoredImageRequest(
+    record: ToolCallRecord,
+    defaultInstance: string,
+): Extract<TuiArtifactViewImageRequest, { imageRef: string }> | undefined {
+    if (!isRecord(record.output) || !Array.isArray(record.output.files)) {
+        return undefined;
+    }
+    for (const fileValue of record.output.files) {
+        if (!isRecord(fileValue) || !Array.isArray(fileValue.images)) continue;
+        const path =
+            typeof fileValue.path === "string" && fileValue.path.length > 0
+                ? fileValue.path
+                : undefined;
+        for (const imageValue of fileValue.images) {
+            if (!isRecord(imageValue)) continue;
+            const imageRef =
+                typeof imageValue.imageRef === "string" &&
+                imageValue.imageRef.length > 0
+                    ? imageValue.imageRef
+                    : undefined;
+            if (imageRef === undefined) continue;
+            const name = path ?? imageRef;
+            return {
+                imageRef,
+                name,
+                source: {
+                    instance: record.instance || defaultInstance,
+                    path: name,
+                    type: "file",
+                    ...(record.workspace === undefined
+                        ? {}
+                        : { workspace: record.workspace }),
+                },
+            };
+        }
+    }
+    return undefined;
 }
 
 function readStoredArtifactViewImageRequest(

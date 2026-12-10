@@ -334,8 +334,9 @@ function toCallToolResult(result: McpEndpointResult, mirrorStructuredText: boole
         ? result.structuredContent : result;
     const originalContent = result instanceof McpNativeToolResult
         ? result.content : [];
-    const content = mirrorStructuredText && originalContent.length === 0
-        ? [{ type: "text" as const, text: JSON.stringify(structured) }]
+    const hasText = originalContent.some((entry) => entry.type === "text");
+    const content = mirrorStructuredText && !hasText
+        ? [{ type: "text" as const, text: JSON.stringify(structured) }, ...originalContent]
         : originalContent;
     if (result instanceof McpNativeToolResult) {
         return {

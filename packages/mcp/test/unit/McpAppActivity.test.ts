@@ -186,6 +186,41 @@ test("Activity resolves stored images only from completed image ToolCalls in the
     assert.deepEqual(imageRefs, ["stored.png"]);
 });
 
+test("Activity resolves stored file_read images and validates requested imageRef ownership", async () => {
+    const audited = call("read-img-call", "ctx-own", "file_read", 1, {
+        output: {
+            files: [
+                {
+                    images: [
+                        { bytes: 68, height: 16, imageRef: "page1.png", mediaType: "image/png", page: 1, width: 32 },
+                        { bytes: 72, height: 16, imageRef: "page2.png", mediaType: "image/png", page: 2, width: 32 },
+                    ],
+                    mediaType: "application/pdf",
+                    path: "scan.pdf",
+                    view: "image",
+                },
+            ],
+        },
+    });
+    const tools = { listCalls: async () => [audited] };
+    const artifacts = {
+        readImage: async (imageRef: string) => ({
+            blake3: "hash",
+            bytes: 68,
+            content: "aGVsbG8=",
+            encoding: "base64" as const,
+            imageRef,
+            mediaType: "image/png" as const,
+        }),
+    };
+    const first = await readMcpAppActivityImage(tools, artifacts, "ctx-own", "read-img-call");
+    assert.equal(first?.imageRef, "page1.png");
+    const second = await readMcpAppActivityImage(tools, artifacts, "ctx-own", "read-img-call", "page2.png");
+    assert.equal(second?.imageRef, "page2.png");
+    const foreign = await readMcpAppActivityImage(tools, artifacts, "ctx-own", "read-img-call", "other.png");
+    assert.equal(foreign, undefined);
+});
+
 test("Activity restores retained stdout/stderr for only the owning Context and masks secrets", async () => {
     const tool = call("call-shell", "ctx-own", "bash_run", 1, {
         output: { exitCode: 0, stdoutBytes: 32, stderrBytes: 5 },

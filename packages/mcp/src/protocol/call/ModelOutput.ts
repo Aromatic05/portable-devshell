@@ -87,7 +87,8 @@ export function projectMcpModelOutput(
     // Text-oriented MCP routes mirror structuredContent when no
     // presentation text exists. Both copies share the same model budget.
     const mirrored = mirrorStructuredText &&
-        (!(original instanceof McpNativeToolResult) || original.content.length === 0);
+        (!(original instanceof McpNativeToolResult) ||
+            !original.content.some((entry) => entry.type === "text"));
     const { maxBytes } = resolveToolOutputBudget(toolName, policy);
     const budget = Math.floor(maxBytes / (mirrored ? 2 : 1));
     const native = original instanceof McpNativeToolResult;
@@ -273,7 +274,12 @@ function projectFileRead(value: RecordValue, budget: number, content: CallToolRe
     for (let attempt = 0; attempt < 12; attempt++) {
         const rendered = files.map((file) => {
             if (typeof file.content !== "string") return file;
-            if (file.view === "outline") {
+            if (
+                file.view === "outline" ||
+                file.view === "image" ||
+                file.view === "metadata" ||
+                file.mediaType === "application/pdf"
+            ) {
                 const preview = shorten(file.content, perFile, "head");
                 return preview === file.content ? file : {
                     ...file,

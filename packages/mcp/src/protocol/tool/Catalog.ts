@@ -279,7 +279,7 @@ const statelessToolDescriptions: Readonly<Record<string, string>> = {
         "Execute JavaScript in DevShell Code Mode (QuickJS sandbox, top-level await, last expression returns) with global `devshell` bound to the stateless `workspace`. Pass `workspace` (absolute Worker path) when evaluating `source`; pass `describe` (\"\", \"file\", \"mcp\", \"file.read\") to inspect `.d.ts` docs without executing.",
     task_input: "Read/poll output from any stateless pipe or PTY task (omit or pass empty input), or send tmux send-keys style input tokens to a stateless PTY task. Pass the returned cursor when polling to avoid replaying output from byte 0.",
     task_inspect: "PTY-only: inspect the visible terminal screen of a stateless PTY task or terminal without consuming its output. For non-PTY command output, use task_input without input.",
-    file_read: "Read absolute Worker paths or retained bash_run output paths. Use nextSelector to continue a truncated read.",
+    file_read: "Read text/code files, images (PNG/JPEG/WebP/GIF), PDFs, Jupyter notebooks (.ipynb), or retained bash_run output paths using absolute Worker paths. Use nextSelector to continue a truncated read.",
     file_edit: "Apply one ordered change set using absolute Worker paths. No prior file_read is required; later operations do not execute after a failure.",
     file_glob: "Locate files and directories by absolute Worker paths or globs. Continue a paged traversal with cursor alone.",
     file_grep: "Search text across absolute Worker paths, directories or globs. Continue per-file truncation with startLine and traversal pages with cursor alone.",
