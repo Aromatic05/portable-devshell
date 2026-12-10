@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import test from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import React from "react";
 import { render } from "ink";
 import type {
@@ -16,7 +17,7 @@ import { TuiOverlayReverseMigration } from "../../src/view/overlay/ReverseMigrat
 import { TuiDomainHarness } from "../support/DomainHarness.ts";
 
 function stripAnsi(text: string): string {
-    return text.replace(/\u001B\[[0-9;?]*[ -/]*[@-~]/gu, "");
+    return stripVTControlCharacters(text);
 }
 
 async function renderToString(element: React.ReactElement): Promise<string> {
