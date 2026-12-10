@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
+    cp,
     lstat,
     mkdir,
     mkdtemp,
+    open,
     readFile,
     readdir,
     rm,
+    stat,
     writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +20,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolvePnpmCommand } from "./PnpmCommand.mjs";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
+export const PI_WEB_BASE_PATH = "/web/extensions/agent";
+const defaultPiWebDirectory = resolve(repoRoot, "extensions/agent/web");
+const NATIVE_BINARY_EXTENSION_PATTERN =
+    /\.(?:node|dll|exe|dylib|so)(?:\.\d+)*$/iu;
 
 /**
  * Build the platform-neutral Agent Extension archive used for local development
@@ -25,6 +33,11 @@ export async function packageAgentArtifacts(options = {}) {
     const outputDirectory = resolve(
         repoRoot,
         options.outputDirectory ?? "release-assets",
+    );
+    const skipPiWebBuild = options.skipPiWebBuild === true;
+    const piWebDirectory = resolve(
+        repoRoot,
+        options.piWebDirectory ?? defaultPiWebDirectory,
     );
     const stagingRoot = await mkdtemp(
         join(tmpdir(), "portable-devshell-agent-"),
@@ -45,9 +58,15 @@ export async function packageAgentArtifacts(options = {}) {
         );
         await sanitizeDeployTree(extensionDirectory);
         await shapeThinAgentExtensionTree(extensionDirectory);
+        if (!skipPiWebBuild) {
+            await buildPiWebStandalone(piWebDirectory);
+            await stagePiWebStandalone(extensionDirectory, piWebDirectory);
+        }
         await Promise.all([
             assertNoSymbolicLinks(extensionDirectory),
-            assertThinAgentExtensionTree(extensionDirectory),
+            assertThinAgentExtensionTree(extensionDirectory, {
+                requirePiWeb: !skipPiWebBuild,
+            }),
         ]);
 
         await rm(extensionAsset, { force: true });
@@ -59,14 +78,119 @@ export async function packageAgentArtifacts(options = {}) {
                 ),
             ).href
         );
-        await archiveModule.createArtifactDirectoryArchive(
+        const policyModule = await import(
+            pathToFileURL(
+                resolve(
+                    repoRoot,
+                    "packages/control/dist/extension/install/Policy.js",
+                ),
+            ).href
+        );
+        const manifest = await archiveModule.createArtifactDirectoryArchive(
             extensionDirectory,
             extensionAsset,
         );
+        await assertArchiveWithinPolicyLimits(
+            extensionAsset,
+            manifest,
+            policyModule.DEFAULT_EXTENSION_INSTALL_LIMITS,
+        );
         await writeSha256(extensionAsset);
-        return { extensionAsset };
+        return { extensionAsset, manifest };
     } finally {
         await rm(stagingRoot, { force: true, recursive: true });
+    }
+}
+
+export async function buildPiWebStandalone(
+    webDirectory = defaultPiWebDirectory,
+) {
+    if (!existsSync(join(webDirectory, "package.json"))) {
+        throw new Error(
+            `Vendored Pi Web package.json not found at ${webDirectory}.`,
+        );
+    }
+    if (!existsSync(join(webDirectory, "node_modules"))) {
+        runNpm(["ci", "--no-audit", "--no-fund"], webDirectory);
+    }
+    await rm(join(webDirectory, ".next", "standalone"), {
+        force: true,
+        recursive: true,
+    });
+    runNpm(["run", "build"], webDirectory, {
+        NEXT_TELEMETRY_DISABLED: "1",
+        PI_WEB_BASE_PATH,
+    });
+    const standaloneServer = join(
+        webDirectory,
+        ".next",
+        "standalone",
+        "server.js",
+    );
+    if (!existsSync(standaloneServer)) {
+        throw new Error(
+            `Vendored Pi Web build did not produce ${standaloneServer}.`,
+        );
+    }
+}
+
+export async function stagePiWebStandalone(
+    extensionDirectory,
+    webDirectory = defaultPiWebDirectory,
+) {
+    const sourcePackageJson = join(webDirectory, "package.json");
+    const sourceStandaloneDir = join(webDirectory, ".next", "standalone");
+    if (!existsSync(sourcePackageJson)) {
+        throw new Error(
+            `Vendored Pi Web package.json not found at ${sourcePackageJson}.`,
+        );
+    }
+    if (!existsSync(join(sourceStandaloneDir, "server.js"))) {
+        throw new Error(
+            `Vendored Pi Web standalone output not found at ${sourceStandaloneDir}.`,
+        );
+    }
+
+    const targetWebDir = join(extensionDirectory, "web");
+    const targetStandaloneDir = join(targetWebDir, ".next", "standalone");
+    await rm(targetWebDir, { force: true, recursive: true });
+    await mkdir(join(targetWebDir, ".next"), { recursive: true });
+    await cp(sourcePackageJson, join(targetWebDir, "package.json"), {
+        dereference: true,
+    });
+    await cp(sourceStandaloneDir, targetStandaloneDir, {
+        dereference: true,
+        recursive: true,
+    });
+    await pruneStandaloneRuntimeTree(targetStandaloneDir);
+}
+
+async function pruneStandaloneRuntimeTree(standaloneDir) {
+    await removeNodeModulesDeploymentMetadata(standaloneDir);
+    const nodeModulesDir = join(standaloneDir, "node_modules");
+    if (!existsSync(nodeModulesDir)) return;
+
+    // Vendored pi-web disables Next.js image optimization (`images.unoptimized: true`)
+    // and runs precompiled standalone output, so optional platform-specific sharp and
+    // SWC native binaries traced by Next.js are unused and break platform-neutrality.
+    await rm(join(nodeModulesDir, "sharp"), { force: true, recursive: true });
+    await rm(join(nodeModulesDir, "@img"), { force: true, recursive: true });
+
+    const nextScopeDir = join(nodeModulesDir, "@next");
+    if (existsSync(nextScopeDir)) {
+        const entries = await readdir(nextScopeDir, { withFileTypes: true });
+        for (const entry of entries) {
+            if (entry.name.startsWith("swc-")) {
+                await rm(join(nextScopeDir, entry.name), {
+                    force: true,
+                    recursive: true,
+                });
+            }
+        }
+        const remaining = await readdir(nextScopeDir);
+        if (remaining.length === 0) {
+            await rm(nextScopeDir, { force: true, recursive: true });
+        }
     }
 }
 
@@ -104,8 +228,9 @@ async function removeNodeModulesDeploymentMetadata(directory) {
 }
 
 /**
- * Keep provider adapter code in the Extension, but never package dependency
- * trees. Provider runtime dependencies are installed on the client.
+ * Keep provider adapter code in the Extension, but never package top-level
+ * dependency trees. Provider runtime dependencies are installed on the client,
+ * while the self-contained Next.js standalone server lives under web/.next/standalone.
  */
 export async function shapeThinAgentExtensionTree(root) {
     const builtinManifest = JSON.parse(
@@ -130,7 +255,84 @@ export async function assertNoSymbolicLinks(root) {
     });
 }
 
-export async function assertThinAgentExtensionTree(root) {
+export async function assertNoNativeBinaries(root) {
+    await walk(root, async (fullPath, relativePath, metadata) => {
+        if (!metadata.isFile()) return;
+        const normalized = relativePath.replaceAll("\\", "/");
+        if (NATIVE_BINARY_EXTENSION_PATTERN.test(basename(normalized))) {
+            throw new Error(
+                `packaged Agent artifact contains platform-specific native binary: ${normalized}`,
+            );
+        }
+        const binaryKind = await detectNativeBinaryHeader(
+            fullPath,
+            metadata.size,
+        );
+        if (binaryKind !== undefined) {
+            throw new Error(
+                `packaged Agent artifact contains platform-specific ${binaryKind} binary: ${normalized}`,
+            );
+        }
+    });
+}
+
+async function detectNativeBinaryHeader(path, size) {
+    if (size < 4) return undefined;
+    const handle = await open(path, "r");
+    try {
+        const headerLength = Math.min(size, 64);
+        const header = Buffer.alloc(headerLength);
+        const { bytesRead } = await handle.read(header, 0, headerLength, 0);
+        if (bytesRead < 4) return undefined;
+
+        // ELF: 0x7f 'E' 'L' 'F'
+        if (
+            header[0] === 0x7f &&
+            header[1] === 0x45 &&
+            header[2] === 0x4c &&
+            header[3] === 0x46
+        ) {
+            return "ELF";
+        }
+
+        // Mach-O (32/64-bit, both endiannesses) and Mach-O universal binaries
+        const magic = header.readUInt32BE(0);
+        if (
+            magic === 0xfeedface ||
+            magic === 0xcefaedfe ||
+            magic === 0xfeedfacf ||
+            magic === 0xcffaedfe ||
+            magic === 0xcafebabe ||
+            magic === 0xbebafeca
+        ) {
+            return "Mach-O";
+        }
+
+        // Windows PE/COFF: 'M' 'Z' with e_lfanew pointing to 'P' 'E' '\0' '\0'
+        if (header[0] === 0x4d && header[1] === 0x5a && bytesRead >= 64) {
+            const peOffset = header.readUInt32LE(0x3c);
+            if (peOffset >= 64 && peOffset + 4 <= size) {
+                const signature = Buffer.alloc(4);
+                const sigRead = await handle.read(signature, 0, 4, peOffset);
+                if (
+                    sigRead.bytesRead === 4 &&
+                    signature[0] === 0x50 &&
+                    signature[1] === 0x45 &&
+                    signature[2] === 0x00 &&
+                    signature[3] === 0x00
+                ) {
+                    return "PE";
+                }
+            }
+        }
+        return undefined;
+    } finally {
+        await handle.close();
+    }
+}
+
+export async function assertThinAgentExtensionTree(root, options = {}) {
+    let hasWeb = false;
     await walk(root, async (_path, relativePath) => {
         const normalized = relativePath.replaceAll("\\", "/");
         if (
@@ -161,7 +363,90 @@ export async function assertThinAgentExtensionTree(root) {
                 `Agent Extension payload must not contain source or test trees: ${normalized}`,
             );
         }
+        if (normalized === "web" || normalized.startsWith("web/")) {
+            hasWeb = true;
+            const allowedWebPath =
+                normalized === "web" ||
+                normalized === "web/package.json" ||
+                normalized === "web/.next" ||
+                normalized === "web/.next/standalone" ||
+                normalized.startsWith("web/.next/standalone/");
+            if (!allowedWebPath) {
+                throw new Error(
+                    `Agent Extension payload contains unexpected web artifact: ${normalized}`,
+                );
+            }
+        }
     });
+
+    if (options.requirePiWeb === true && !hasWeb) {
+        throw new Error(
+            "Agent Extension payload is missing vendored Pi Web standalone bundle (web/).",
+        );
+    }
+
+    if (hasWeb) {
+        await assertRequiredPath(root, "web/package.json", "file");
+        await assertRequiredPath(root, "web/.next/standalone/server.js", "file");
+        await assertRequiredPath(
+            root,
+            "web/.next/standalone/.next/static",
+            "directory",
+        );
+        await assertRequiredPath(
+            root,
+            "web/.next/standalone/node_modules/quickjs-wasi/quickjs.wasm",
+            "file",
+        );
+    }
+
+    await assertNoNativeBinaries(root);
+}
+
+async function assertRequiredPath(root, relativePath, expectedType) {
+    const fullPath = join(root, ...relativePath.split("/"));
+    let metadata;
+    try {
+        metadata = await lstat(fullPath);
+    } catch {
+        throw new Error(
+            `Agent Extension payload is missing required ${expectedType}: ${relativePath}`,
+        );
+    }
+    if (metadata.isSymbolicLink()) {
+        throw new Error(
+            `packaged Agent artifact contains symbolic link: ${relativePath}`,
+        );
+    }
+    if (expectedType === "file" && !metadata.isFile()) {
+        throw new Error(
+            `Agent Extension payload expected file at: ${relativePath}`,
+        );
+    }
+    if (expectedType === "directory" && !metadata.isDirectory()) {
+        throw new Error(
+            `Agent Extension payload expected directory at: ${relativePath}`,
+        );
+    }
+}
+
+async function assertArchiveWithinPolicyLimits(archivePath, manifest, limits) {
+    const compressedBytes = (await stat(archivePath)).size;
+    if (compressedBytes > limits.maxCompressedBytes) {
+        throw new Error(
+            `Agent Extension archive exceeds maxCompressedBytes (${compressedBytes} > ${limits.maxCompressedBytes}).`,
+        );
+    }
+    if (manifest.entryCount > limits.maxEntries) {
+        throw new Error(
+            `Agent Extension archive exceeds maxEntries (${manifest.entryCount} > ${limits.maxEntries}).`,
+        );
+    }
+    if (manifest.logicalBytes > limits.maxLogicalBytes) {
+        throw new Error(
+            `Agent Extension archive exceeds maxLogicalBytes (${manifest.logicalBytes} > ${limits.maxLogicalBytes}).`,
+        );
+    }
 }
 
 async function rewriteDeploymentPackage(root, options) {
@@ -235,6 +520,40 @@ function runPnpm(args) {
     if (result.status !== 0) {
         throw new Error(
             `pnpm ${args.join(" ")} failed with exit code ${result.status ?? "unknown"}.`,
+        );
+    }
+}
+
+function runNpm(args, cwd, extraEnv = {}) {
+    const cleanEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+        if (value === undefined) continue;
+        if (
+            key.startsWith("npm_config_") ||
+            key.startsWith("npm_package_") ||
+            key.startsWith("npm_lifecycle_") ||
+            key === "npm_execpath" ||
+            key === "npm_command" ||
+            key === "npm_node_execpath" ||
+            key === "INIT_CWD"
+        ) {
+            continue;
+        }
+        cleanEnv[key] = value;
+    }
+    const npmCommand = process.platform === "win32" ? "npm.cmd" : "npm";
+    const result = spawnSync(npmCommand, args, {
+        cwd,
+        env: { ...cleanEnv, ...extraEnv },
+        shell: process.platform === "win32",
+        stdio: "inherit",
+    });
+    if (result.error) {
+        throw result.error;
+    }
+    if (result.status !== 0) {
+        throw new Error(
+            `npm ${args.join(" ")} in ${cwd} failed with exit code ${result.status ?? "unknown"}.`,
         );
     }
 }
