@@ -883,6 +883,17 @@ test("artifact image persist stores deduplicated images readable via readImage",
     const loaded = await service.readImage(stored.imageRef);
     assert.equal(loaded.content, png.toString("base64"));
     assert.equal(loaded.blake3, stored.blake3);
+
+    await assert.rejects(
+        () => service.persistImage(Buffer.from("not-an-image"), "image/png"),
+        (error: unknown) =>
+            (error as { code?: string }).code === "artifact.imageUnsupported",
+    );
+    await assert.rejects(
+        () => service.persistImage(png, "image/jpeg"),
+        (error: unknown) =>
+            (error as { code?: string }).code === "artifact.imageUnsupported",
+    );
 });
 
 test("ArtifactImageStore.prune evicts expired images and oldest entries exceeding maxBytes", async (t) => {

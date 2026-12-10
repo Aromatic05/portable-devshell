@@ -86,7 +86,12 @@ export class ArtifactImageService {
                 retryable: false,
             });
         }
-        const detected = mediaType ?? detectArtifactImageMediaType(bytes.subarray(0, 16));
+        const detected = detectArtifactImageMediaType(bytes.subarray(0, 16));
+        if (mediaType !== undefined && mediaType !== detected) {
+            throw unsupported(
+                `Artifact image media type ${mediaType} does not match detected format ${detected}.`,
+            );
+        }
         return await this.#store.persist(bytes, detected);
     }
 
