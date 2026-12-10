@@ -154,7 +154,10 @@ async function startAgent(input: PiChildAgentStartMessage): Promise<void> {
     let session: PiSessionLike | undefined;
     try {
         await resourceLoader.reload();
-        const sessionManager = activeSdk.SessionManager.create(input.localCwd);
+        const sessionManager = activeSdk.SessionManager.create(
+            input.localCwd,
+            join(activeAgentDir, "sessions"),
+        );
         const created = await activeSdk.createAgentSession({
             agentDir: activeAgentDir,
             cwd: input.localCwd,

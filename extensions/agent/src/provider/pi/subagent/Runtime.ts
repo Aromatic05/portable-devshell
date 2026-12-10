@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 
 import type { BeforeAgentStartEvent } from "@earendil-works/pi-coding-agent";
 
@@ -138,7 +139,10 @@ export class PiSubagentRuntime {
             settingsManager,
         });
         await resourceLoader.reload();
-        const sessionManager = this.#sdk.SessionManager.create(this.#localCwd);
+        const sessionManager = this.#sdk.SessionManager.create(
+            this.#localCwd,
+            join(this.#agentDir, "sessions"),
+        );
         const created = await this.#sdk.createAgentSession({
             agentDir: this.#agentDir,
             cwd: this.#localCwd,
