@@ -404,22 +404,10 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                     ? executed.presentation
                     : undefined;
             hasNativePresentation = presentation !== undefined;
-            let rawResult =
+            const rawResult =
                 presented
                     ? executed.result
                     : executed;
-            if (
-                hostRecorded &&
-                presentation?.content !== undefined &&
-                this.#persistImage !== undefined &&
-                hookValue.toolName === "file_read"
-            ) {
-                rawResult = await persistFileReadPresentationImages(
-                    rawResult,
-                    presentation,
-                    this.#persistImage,
-                );
-            }
             if (mutationActivityFailure !== undefined) {
                 failureStage = "postExecution";
                 throw createRemoteError({
@@ -475,9 +463,20 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
             );
             finalizedTerminal = { ...interpreted, value: hookValue };
             if (interpreted.error !== undefined) throw interpreted.error;
-            const result = interpreted.result!;
+            let result: JsonValue = interpreted.result!;
             toolExecutionSucceeded = true;
             if (hostRecorded) {
+                if (
+                    hookValue.toolName === "file_read" &&
+                    hasNativePresentation &&
+                    this.#persistImage !== undefined
+                ) {
+                    result = await persistPostOutboundFileReadImages(
+                        result,
+                        presentation,
+                        this.#persistImage,
+                    );
+                }
                 const auditedResult =
                     (hookValue.toolName === "file_read" ||
                         hookValue.toolName === "artifact_viewImage") &&
@@ -796,20 +795,105 @@ function isArtifactImageMediaType(
     );
 }
 
-async function persistFileReadPresentationImages(
-    rawResult: JsonValue,
-    presentation: ToolCallPresentation,
-    persistImage: ToolCallPresentationImagePersister,
-): Promise<JsonValue> {
-    const root = record(rawResult);
-    if (root === undefined || !Array.isArray(root.files)) return rawResult;
-    const imageBlocks = (presentation.content ?? []).filter(
+interface OutboundImageBlock {
+    readonly data: string;
+    readonly mimeType: string;
+}
+
+function readOutboundImageBlocks(
+    content: JsonValue | undefined,
+): OutboundImageBlock[] {
+    if (!Array.isArray(content)) return [];
+    const blocks: OutboundImageBlock[] = [];
+    for (const entry of content) {
+        const rec = record(entry);
+        if (
+            rec !== undefined &&
+            rec.type === "image" &&
+            typeof rec.data === "string" &&
+            typeof rec.mimeType === "string"
+        ) {
+            blocks.push({ data: rec.data, mimeType: rec.mimeType });
+        }
+    }
+    return blocks;
+}
+
+function matchSurvivingImageSlots(
+    slotCount: number,
+    prePresentation: ToolCallPresentation | undefined,
+    postImages: readonly OutboundImageBlock[],
+): Map<number, OutboundImageBlock> {
+    const matched = new Map<number, OutboundImageBlock>();
+    if (postImages.length === 0 || slotCount === 0) return matched;
+    if (postImages.length === slotCount) {
+        for (let idx = 0; idx < slotCount; idx++) {
+            matched.set(idx, postImages[idx]!);
+        }
+        return matched;
+    }
+    // Partial removal by outbound Rewrite: match surviving image blocks in order
+    // against the pre-outbound presentation blocks so removed slots stay unpersisted.
+    const preImages = (prePresentation?.content ?? []).filter(
         (entry): entry is { type: "image"; data: string; mediaType: string } =>
             entry.type === "image",
     );
-    if (imageBlocks.length === 0) return rawResult;
+    if (preImages.length !== slotCount) return matched;
+    let searchFrom = 0;
+    for (const post of postImages) {
+        for (let slot = searchFrom; slot < preImages.length; slot++) {
+            const pre = preImages[slot]!;
+            if (pre.data === post.data && pre.mediaType === post.mimeType) {
+                matched.set(slot, post);
+                searchFrom = slot + 1;
+                break;
+            }
+        }
+    }
+    return matched;
+}
 
-    let blockIndex = 0;
+function stripImageAuditRefs(
+    imageRecord: Record<string, JsonValue>,
+): Record<string, JsonValue> {
+    if (!("imageRef" in imageRecord) && !("blake3" in imageRecord)) {
+        return imageRecord;
+    }
+    const { blake3: _blake3, imageRef: _imageRef, ...rest } = imageRecord;
+    return rest;
+}
+
+async function persistPostOutboundFileReadImages(
+    outboundEnvelope: JsonValue,
+    prePresentation: ToolCallPresentation | undefined,
+    persistImage: ToolCallPresentationImagePersister,
+): Promise<JsonValue> {
+    const envelope = record(outboundEnvelope);
+    if (envelope === undefined || !("structuredContent" in envelope)) {
+        return outboundEnvelope;
+    }
+    const root = record(envelope.structuredContent);
+    if (root === undefined || !Array.isArray(root.files)) {
+        return outboundEnvelope;
+    }
+
+    let slotCount = 0;
+    for (const fileValue of root.files) {
+        const file = record(fileValue);
+        if (file !== undefined && Array.isArray(file.images)) {
+            slotCount += file.images.length;
+        }
+    }
+    if (slotCount === 0) return outboundEnvelope;
+
+    const postImages = readOutboundImageBlocks(envelope.content);
+    const survivingSlots = matchSurvivingImageSlots(
+        slotCount,
+        prePresentation,
+        postImages,
+    );
+
+    let slotIndex = 0;
     let mutated = false;
     const nextFiles: JsonValue[] = [];
     for (const fileValue of root.files) {
@@ -821,39 +905,60 @@ async function persistFileReadPresentationImages(
         const nextImages: JsonValue[] = [];
         let fileMutated = false;
         for (const imageValue of file.images) {
-            const block = imageBlocks[blockIndex++];
+            const currentSlot = slotIndex++;
             const imageRecord = record(imageValue);
-            if (
-                block === undefined ||
-                imageRecord === undefined ||
-                typeof imageRecord.imageRef === "string" ||
-                !isArtifactImageMediaType(block.mediaType)
-            ) {
+            if (imageRecord === undefined) {
                 nextImages.push(imageValue);
+                continue;
+            }
+            const block = survivingSlots.get(currentSlot);
+            if (block === undefined || !isArtifactImageMediaType(block.mimeType)) {
+                const stripped = stripImageAuditRefs(imageRecord);
+                if (stripped !== imageRecord) {
+                    fileMutated = true;
+                    mutated = true;
+                }
+                nextImages.push(stripped);
                 continue;
             }
             try {
                 const bytes = Buffer.from(block.data, "base64");
                 if (bytes.length === 0) {
-                    nextImages.push(imageValue);
+                    const stripped = stripImageAuditRefs(imageRecord);
+                    if (stripped !== imageRecord) {
+                        fileMutated = true;
+                        mutated = true;
+                    }
+                    nextImages.push(stripped);
                     continue;
                 }
-                const stored = await persistImage(bytes, block.mediaType);
+                const stored = await persistImage(bytes, block.mimeType);
                 nextImages.push({
                     ...imageRecord,
                     blake3: stored.blake3,
+                    bytes: bytes.length,
                     imageRef: stored.imageRef,
+                    mediaType: block.mimeType,
                 });
                 fileMutated = true;
                 mutated = true;
             } catch (error) {
                 console.warn("Failed to persist file_read presentation image:", error);
-                nextImages.push(imageValue);
+                const stripped = stripImageAuditRefs(imageRecord);
+                if (stripped !== imageRecord) {
+                    fileMutated = true;
+                    mutated = true;
+                }
+                nextImages.push(stripped);
             }
         }
         nextFiles.push(fileMutated ? { ...file, images: nextImages } : fileValue);
     }
-    return mutated ? { ...root, files: nextFiles } : rawResult;
+    if (!mutated) return outboundEnvelope;
+    return {
+        ...envelope,
+        structuredContent: { ...root, files: nextFiles },
+    };
 }
 
 function isPresentedToolCallResult(

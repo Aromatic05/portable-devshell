@@ -219,6 +219,34 @@ test("Activity resolves stored file_read images and validates requested imageRef
     assert.equal(second?.imageRef, "page2.png");
     const foreign = await readMcpAppActivityImage(tools, artifacts, "ctx-own", "read-img-call", "other.png");
     assert.equal(foreign, undefined);
+
+    // Outbound-redacted file_read (imageRef stripped) cannot retrieve any stored image.
+    const redactedCall = call("read-redacted-call", "ctx-own", "file_read", 2, {
+        output: {
+            files: [
+                {
+                    images: [{ bytes: 68, height: 16, mediaType: "image/png", width: 32 }],
+                    mediaType: "image/png",
+                    path: "secret.png",
+                    view: "image",
+                },
+            ],
+        },
+    });
+    let readCalled = false;
+    const redactedResult = await readMcpAppActivityImage(
+        { listCalls: async () => [redactedCall] },
+        {
+            readImage: async () => {
+                readCalled = true;
+                throw new Error("should not be called");
+            },
+        },
+        "ctx-own",
+        "read-redacted-call",
+    );
+    assert.equal(redactedResult, undefined);
+    assert.equal(readCalled, false);
 });
 
 test("Activity restores retained stdout/stderr for only the owning Context and masks secrets", async () => {
