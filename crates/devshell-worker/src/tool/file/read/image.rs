@@ -306,13 +306,16 @@ fn process_image_bytes_with_probe(
         });
     }
 
-    let mut decoded = image::load_from_memory_with_format(bytes, probe.format.image_format())
-        .map_err(|error| {
-            ToolError::new(
-                "file.imageDecodeFailed",
-                format!("failed to decode {source_media_type}: {error}"),
-            )
-        })?;
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), probe.format.image_format());
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_IMAGE_PIXELS.saturating_mul(4).saturating_add(16 * 1024 * 1024));
+    reader.limits(limits);
+    let mut decoded = reader.decode().map_err(|error| {
+        ToolError::new(
+            "file.imageDecodeFailed",
+            format!("failed to decode {source_media_type}: {error}"),
+        )
+    })?;
     if probe.orientation != Orientation::NoTransforms {
         decoded.apply_orientation(probe.orientation);
     }

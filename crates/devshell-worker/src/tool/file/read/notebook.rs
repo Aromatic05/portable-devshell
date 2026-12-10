@@ -37,6 +37,13 @@ pub fn probe_ipynb_file(file: &mut File, file_len: u64) -> Option<u32> {
         .map(|cells| cells.len() as u32)
 }
 
+struct PendingCellImage {
+    line_index: usize,
+    label: String,
+    mime: &'static str,
+    b64: String,
+}
+
 pub fn try_read_ipynb_file(
     call: &ToolCall,
     input: &FileReadRequest,
@@ -84,8 +91,7 @@ pub fn try_read_ipynb_file(
     }
 
     let mut rendered_lines: Vec<String> = Vec::new();
-    let mut attachments: Vec<FileReadImageAttachment> = Vec::new();
-    let mut presented: Vec<PresentedImage> = Vec::new();
+    let mut pending_images: Vec<PendingCellImage> = Vec::new();
 
     for (cell_index, cell) in cells.iter().enumerate() {
         call.check_cancelled()?;
@@ -125,9 +131,7 @@ pub fn try_read_ipynb_file(
                     out_index,
                     out,
                     &mut rendered_lines,
-                    &mut attachments,
-                    &mut presented,
-                    image_budget,
+                    &mut pending_images,
                 );
             }
         }
@@ -135,24 +139,23 @@ pub fn try_read_ipynb_file(
 
     let total_lines = rendered_lines.len();
     let mut selector = parse_selector(input.selector.as_deref(), total_lines)?;
-    let mut content = String::new();
-    let mut first = true;
+    let mut selected_line_numbers: Vec<usize> = Vec::new();
+    let mut approx_bytes = 0usize;
     let mut next_line_overflow = None;
 
     'outer: for &(start, end) in &selector.ranges {
         for line_no in start..=end {
             let line = &rendered_lines[line_no - 1];
-            let formatted = format!("{line_no}:{line}");
-            let extra = usize::from(!first);
-            if !first && content.len() + extra + formatted.len() > MAX_NOTEBOOK_CONTENT_BYTES {
+            let extra = usize::from(!selected_line_numbers.is_empty());
+            let formatted_len = line_no.to_string().len() + 1 + line.len();
+            if !selected_line_numbers.is_empty()
+                && approx_bytes + extra + formatted_len > MAX_NOTEBOOK_CONTENT_BYTES
+            {
                 next_line_overflow = Some(line_no);
                 break 'outer;
             }
-            if !first {
-                content.push('\n');
-            }
-            content.push_str(&formatted);
-            first = false;
+            approx_bytes += extra + formatted_len;
+            selected_line_numbers.push(line_no);
         }
     }
 
@@ -163,6 +166,61 @@ pub fn try_read_ipynb_file(
             next_line,
             selector.next_selector.as_deref(),
         );
+    }
+
+    // Decode and attach only images whose placeholder line is within the selected slice.
+    let selected_set: std::collections::HashSet<usize> =
+        selected_line_numbers.iter().copied().collect();
+    let mut attachments: Vec<FileReadImageAttachment> = Vec::new();
+    let mut presented: Vec<PresentedImage> = Vec::new();
+    for candidate in pending_images {
+        if !selected_set.contains(&(candidate.line_index + 1)) {
+            continue;
+        }
+        call.check_cancelled()?;
+        rendered_lines[candidate.line_index] = match STANDARD.decode(&candidate.b64) {
+            Ok(raw_bytes) => {
+                match process_image_bytes(&raw_bytes, None, Some(candidate.label.clone())) {
+                    Ok(processed) => {
+                        if image_budget.reserve(processed.presented.bytes).is_ok() {
+                            let ordinal = attachments.len() + 1;
+                            let line = format!(
+                                "[output image#{ordinal}: {} ({}, {}x{}, {}B)]",
+                                candidate.label,
+                                processed.attachment.media_type,
+                                processed.attachment.width,
+                                processed.attachment.height,
+                                processed.attachment.bytes
+                            );
+                            attachments.push(processed.attachment);
+                            presented.push(processed.presented);
+                            line
+                        } else {
+                            format!(
+                                "[output image omitted: {} ({}, batch image limit reached)]",
+                                candidate.label, candidate.mime
+                            )
+                        }
+                    }
+                    Err(_) => format!(
+                        "[output image unreadable: {} ({})]",
+                        candidate.label, candidate.mime
+                    ),
+                }
+            }
+            Err(_) => format!(
+                "[output image invalid base64: {} ({})]",
+                candidate.label, candidate.mime
+            ),
+        };
+    }
+
+    let mut content = String::new();
+    for (idx, line_no) in selected_line_numbers.iter().enumerate() {
+        if idx > 0 {
+            content.push('\n');
+        }
+        content.push_str(&format!("{line_no}:{}", rendered_lines[line_no - 1]));
     }
 
     Ok(Some((
@@ -228,9 +286,7 @@ fn render_cell_output(
     out_index: usize,
     out: &Value,
     rendered_lines: &mut Vec<String>,
-    attachments: &mut Vec<FileReadImageAttachment>,
-    presented: &mut Vec<PresentedImage>,
-    image_budget: &mut BatchImageBudget,
+    pending_images: &mut Vec<PendingCellImage>,
 ) {
     let output_type = out.get("output_type").and_then(Value::as_str).unwrap_or("");
     match output_type {
@@ -253,7 +309,7 @@ fn render_cell_output(
             let Some(data) = out.get("data").and_then(Value::as_object) else {
                 return;
             };
-            // Extract raster images first and strip their base64 from text.
+            // Record raster images for deferred decoding after selector pagination.
             let mut extracted_image = false;
             for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
                 let Some(raw_val) = data.get(mime) else {
@@ -267,44 +323,16 @@ fn render_cell_output(
                     continue;
                 }
                 let label = format!("cell {cell_no} output {out_index}");
-                match STANDARD.decode(&b64) {
-                    Ok(raw_bytes) => match process_image_bytes(&raw_bytes, None, Some(label.clone())) {
-                        Ok(processed) => {
-                            if image_budget.reserve(processed.presented.bytes).is_ok() {
-                                let ordinal = attachments.len() + 1;
-                                rendered_lines.push(format!(
-                                    "[output image#{ordinal}: {label} ({}, {}x{}, {}B)]",
-                                    processed.attachment.media_type,
-                                    processed.attachment.width,
-                                    processed.attachment.height,
-                                    processed.attachment.bytes
-                                ));
-                                attachments.push(processed.attachment);
-                                presented.push(processed.presented);
-                            } else {
-                                rendered_lines.push(format!(
-                                    "[output image omitted: {label} ({mime}, batch image limit reached)]"
-                                ));
-                            }
-                            extracted_image = true;
-                            break;
-                        }
-                        Err(_) => {
-                            rendered_lines.push(format!(
-                                "[output image unreadable: {label} ({mime})]"
-                            ));
-                            extracted_image = true;
-                            break;
-                        }
-                    },
-                    Err(_) => {
-                        rendered_lines.push(format!(
-                            "[output image invalid base64: {label} ({mime})]"
-                        ));
-                        extracted_image = true;
-                        break;
-                    }
-                }
+                let line_index = rendered_lines.len();
+                rendered_lines.push(format!("[output image: {label} ({mime})]"));
+                pending_images.push(PendingCellImage {
+                    line_index,
+                    label,
+                    mime,
+                    b64,
+                });
+                extracted_image = true;
+                break;
             }
             if let Some(plain) = data.get("text/plain") {
                 let text = clip_chars(&join_notebook_text(Some(plain)), MAX_CELL_OUTPUT_CHARS);

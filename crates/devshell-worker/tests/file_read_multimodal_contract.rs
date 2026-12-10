@@ -467,11 +467,24 @@ fn file_read_renders_ipynb_cells_and_extracts_base64_output_images() {
     assert_eq!(blocks[0]["type"], "image");
     assert_eq!(blocks[0]["data"], plot_b64);
 
+    // Selecting only Cell 1 lines does not attach Cell 2's image or wrap in presentation
+    let slice = call(
+        &env,
+        instance,
+        "2",
+        "ctx-nb",
+        "file_read",
+        json!({ "files": [{ "path": "eval.ipynb", "selector": "1-2:raw" }] }),
+    );
+    assert_eq!(slice["type"], "reply", "{slice}");
+    assert!(slice["message"].get("presentation").is_none(), "{slice}");
+    assert!(slice["message"]["files"][0].get("images").is_none(), "{slice}");
+
     // view=raw returns the exact JSON source without presentation images
     let raw = call(
         &env,
         instance,
-        "2",
+        "3",
         "ctx-nb",
         "file_read",
         json!({ "files": [{ "path": "eval.ipynb", "view": "raw" }] }),

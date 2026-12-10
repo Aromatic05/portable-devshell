@@ -188,7 +188,12 @@ pub fn read_pdf_file(
                     ));
                 }
                 Ok(_) => {}
-                Err(error) if error.code == "file.imageBatchLimitExceeded" => return Err(error),
+                Err(error)
+                    if error.code == "file.imageBatchLimitExceeded"
+                        || error.code == "tool.cancelled" =>
+                {
+                    return Err(error);
+                }
                 Err(_) => {}
             }
         }
