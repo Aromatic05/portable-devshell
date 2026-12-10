@@ -221,13 +221,8 @@ export function PageSwitcher({
                                     {extensionPages.some(
                                         (page) => page.id === application.id,
                                     )
-                                        ? `${application.id} Web UI`
-                                        : application.id}
-                                </a>
-                            ))}
-                                    key={`extension:${application.extensionId}:${application.id}`}
-                                >
-                                    {application.title}
+                                        ? `${application.title} Web UI`
+                                        : application.title}
                                 </a>
                             ))}
                         </>
