@@ -99,11 +99,13 @@ export function installMcpAppLive(options: {
         }
         if (operation === "image") {
             const callId = url.searchParams.get("callId") ?? "";
-            if (!callId || callId.length > 256) {
+            const imageRefParam = url.searchParams.get("imageRef");
+            if (!callId || callId.length > 256 || (imageRefParam !== null && imageRefParam.length > 512)) {
                 reply(response, 400, { error: "Invalid image ToolCall query" });
                 return;
             }
-            const image = await options.view.activityImage(options.instance, ctxId, callId);
+            const imageRef = imageRefParam !== null && imageRefParam.length > 0 ? imageRefParam : undefined;
+            const image = await options.view.activityImage(options.instance, ctxId, callId, imageRef);
             const access = await revalidate(ctxId, token, workspace);
             if (access !== 200) {
                 reply(response, access, { error: "MCP App authorization expired" });

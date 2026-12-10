@@ -252,6 +252,228 @@ test("file_read renders image preview once for the first image file and supports
     expect(nbView.textContent).toContain("Cell 1 (code)");
 });
 
+test("file_read extracts and renders all live ImageContent blocks across PDF pages and multi-file batches without duplicates", async () => {
+    const img1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+uCPEAAAAASUVORK5CYII=";
+    const img2 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const img3 = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+    const pdfNative = {
+        _meta: {
+            "portable-devshell/toolcall": { name: "file_read" },
+            "portable-devshell/widgetPayload": {
+                schema: "portable-devshell.toolcall.v1",
+                toolName: "file_read",
+                isError: false,
+                output: {
+                    files: [{
+                        path: "report.pdf",
+                        view: "content",
+                        mediaType: "application/pdf",
+                        images: [
+                            { page: 1, mediaType: "image/png", width: 800, height: 1000, bytes: 68 },
+                            { page: 2, mediaType: "image/png", width: 800, height: 1000, bytes: 70 },
+                            { page: 3, mediaType: "image/gif", width: 800, height: 1000, bytes: 42 },
+                        ],
+                    }],
+                },
+            },
+        },
+        content: [
+            { type: "image", mimeType: "image/png", data: img1 },
+            { type: "image", mimeType: "image/png", data: img2 },
+            { type: "image", mimeType: "image/gif", data: img3 },
+        ],
+    };
+    const pdfResult = readToolCallResult(pdfNative);
+    expect(pdfResult?.images).toHaveLength(3);
+    expect(pdfResult?.image?.src).toBe(`data:image/png;base64,${img1}`);
+    const restoredPdf = restoreToolCallResult({
+        toolResponseMetadata: { ...pdfNative._meta, mcp_tool_result: pdfNative },
+    });
+    expect(restoredPdf?.images?.map((item) => item.src)).toEqual([
+        `data:image/png;base64,${img1}`,
+        `data:image/png;base64,${img2}`,
+        `data:image/gif;base64,${img3}`,
+    ]);
+
+    const pdfView = await display(pdfResult!);
+    expect(pdfView.querySelector(".tc-image-gallery")).not.toBeNull();
+    const pdfImgs = Array.from(pdfView.querySelectorAll<HTMLImageElement>("img"));
+    expect(pdfImgs).toHaveLength(3);
+    expect(pdfImgs.map((el) => el.getAttribute("src"))).toEqual([
+        `data:image/png;base64,${img1}`,
+        `data:image/png;base64,${img2}`,
+        `data:image/gif;base64,${img3}`,
+    ]);
+    expect(pdfImgs.map((el) => el.getAttribute("alt"))).toEqual([
+        "report.pdf · Page 1",
+        "report.pdf · Page 2",
+        "report.pdf · Page 3",
+    ]);
+
+    // If one image fails to render in the DOM, sibling previews still render cleanly.
+    await act(async () => {
+        pdfImgs[1]?.dispatchEvent(new Event("error"));
+    });
+    const remainingImgs = Array.from(pdfView.querySelectorAll<HTMLImageElement>("img"));
+    expect(remainingImgs).toHaveLength(2);
+    expect(remainingImgs.map((el) => el.getAttribute("alt"))).toEqual([
+        "report.pdf · Page 1",
+        "report.pdf · Page 3",
+    ]);
+    expect(pdfView.textContent).toContain("Image preview unavailable for report.pdf · Page 2.");
+
+    await act(async () => { root?.unmount(); root = undefined; });
+    container?.remove();
+
+    // Multi-file image batch: each file gets its own preview without duplicates or gallery chrome.
+    const batchResult = readToolCallResult({
+        _meta: { "portable-devshell/toolcall": { name: "file_read" } },
+        structuredContent: {
+            files: [
+                {
+                    path: "first.png",
+                    view: "image",
+                    mediaType: "image/png",
+                    images: [{ mediaType: "image/png", width: 10, height: 10, bytes: 68 }],
+                },
+                {
+                    path: "second.png",
+                    view: "image",
+                    mediaType: "image/png",
+                    images: [{ mediaType: "image/png", width: 20, height: 20, bytes: 70 }],
+                },
+            ],
+        },
+        content: [
+            { type: "image", mimeType: "image/png", data: img1 },
+            { type: "image", mimeType: "image/png", data: img2 },
+        ],
+    });
+    const batchView = await display(batchResult!);
+    expect(batchView.querySelector(".tc-image-gallery")).toBeNull();
+    const batchImgs = Array.from(batchView.querySelectorAll<HTMLImageElement>("img"));
+    expect(batchImgs).toHaveLength(2);
+    expect(batchImgs.map((el) => [el.getAttribute("alt"), el.getAttribute("src")])).toEqual([
+        ["first.png", `data:image/png;base64,${img1}`],
+        ["second.png", `data:image/png;base64,${img2}`],
+    ]);
+});
+
+test("Activity fetches all audited file_read images independently and retries only failed previews", async () => {
+    const img1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+uCPEAAAAASUVORK5CYII=";
+    const img2 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const img3 = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    let failSecond = true;
+    const requestedUrls: string[] = [];
+    const activityEntry = {
+        callId: "read-pdf-1",
+        name: "file_read",
+        state: "completed",
+        at: "2026-10-14T07:08:36Z",
+        output: {
+            files: [{
+                path: "slides.pdf",
+                view: "content",
+                mediaType: "application/pdf",
+                images: [
+                    { page: 1, imageRef: "ref-1.png", mediaType: "image/png", bytes: 68 },
+                    { page: 2, imageRef: "ref-2.png", mediaType: "image/png", bytes: 70 },
+                    { page: 3, imageRef: "ref-3.gif", mediaType: "image/gif", bytes: 42 },
+                ],
+            }],
+        },
+    };
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes("/timeline")) {
+            return new Response(JSON.stringify({ ctxId: "ctx-multi", activity: [activityEntry] }), { status: 200 });
+        }
+        const parsed = new URL(url);
+        const ref = parsed.searchParams.get("imageRef");
+        if (ref === "ref-1.png") {
+            return new Response(JSON.stringify({
+                imageRef: "ref-1.png", mediaType: "image/png", encoding: "base64", bytes: 68, content: img1,
+            }), { status: 200 });
+        }
+        if (ref === "ref-2.png") {
+            if (failSecond) {
+                return new Response(JSON.stringify({ error: "missing" }), { status: 503 });
+            }
+            return new Response(JSON.stringify({
+                imageRef: "ref-2.png", mediaType: "image/png", encoding: "base64", bytes: 70, content: img2,
+            }), { status: 200 });
+        }
+        if (ref === "ref-3.gif") {
+            return new Response(JSON.stringify({
+                imageRef: "ref-3.gif", mediaType: "image/gif", encoding: "base64", bytes: 42, content: img3,
+            }), { status: 200 });
+        }
+        return new Response("{}", { status: 404 });
+    }) as typeof fetch;
+
+    container = document.createElement("div");
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () => {
+        root?.render(<WorkspaceDashboard
+            renderItem={() => null}
+            session={{ ctxId: "ctx-multi", token: "private-multi-lease",
+                liveBaseUrl: "https://devshell.example/api/live/demo/workspace" }}
+            snapshot={{
+                ctxId: "ctx-multi", instance: "demo", cursor: 1, agentBusy: false,
+                presentation: { work: [], background: [] },
+                activity: [activityEntry],
+            }}
+        />);
+    });
+    await act(async () => {
+        Array.from(container!.querySelectorAll<HTMLButtonElement>(".dashboard-tabs button"))
+            .find((entry) => entry.textContent === "Activity")?.click();
+    });
+    expect(requestedUrls.filter((u) => u.includes("/image"))).toHaveLength(0);
+
+    await act(async () => {
+        container!.querySelector<HTMLButtonElement>(".dashboard-timeline .toolcall-compact")?.click();
+    });
+    await vi.waitFor(() => {
+        expect(container!.querySelectorAll(".tc-image-gallery img")).toHaveLength(2);
+    });
+    const imageUrls = requestedUrls.filter((u) => u.includes("/image"));
+    expect(imageUrls).toEqual([
+        "https://devshell.example/api/live/demo/workspace/image?callId=read-pdf-1&imageRef=ref-1.png&ctxId=ctx-multi",
+        "https://devshell.example/api/live/demo/workspace/image?callId=read-pdf-1&imageRef=ref-2.png&ctxId=ctx-multi",
+        "https://devshell.example/api/live/demo/workspace/image?callId=read-pdf-1&imageRef=ref-3.gif&ctxId=ctx-multi",
+    ]);
+    const loadedSrcs = Array.from(container!.querySelectorAll<HTMLImageElement>(".tc-image-gallery img"))
+        .map((img) => img.getAttribute("src"));
+    expect(loadedSrcs).toEqual([
+        `data:image/png;base64,${img1}`,
+        `data:image/gif;base64,${img3}`,
+    ]);
+    expect(container!.querySelector(".tc-image-gallery .tc-notice[data-tone='warning']")?.textContent)
+        .toContain("Image preview is temporarily unavailable");
+
+    // Retry only re-fetches the failed ref-2.png without duplicating loaded images.
+    failSecond = false;
+    await act(async () => {
+        container!.querySelector<HTMLButtonElement>(".tc-activity-actions button")?.click();
+    });
+    await vi.waitFor(() => {
+        expect(container!.querySelectorAll(".tc-image-gallery img")).toHaveLength(3);
+    });
+    expect(requestedUrls.filter((u) => u.includes("/image"))).toHaveLength(4);
+    expect(requestedUrls.at(-1)).toContain("imageRef=ref-2.png");
+    const allSrcs = Array.from(container!.querySelectorAll<HTMLImageElement>(".tc-image-gallery img"))
+        .map((img) => img.getAttribute("src"));
+    expect(allSrcs).toEqual([
+        `data:image/png;base64,${img1}`,
+        `data:image/png;base64,${img2}`,
+        `data:image/gif;base64,${img3}`,
+    ]);
+});
+
 test("Activity fetches an audited image only after expanding its card", async () => {
     const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+uCPEAAAAASUVORK5CYII=";
     const fetchImage = vi.fn(async (url: string, init: RequestInit) => {

@@ -1,5 +1,8 @@
-import type { ReactNode } from "react";
-import { number, record, redact, safeValue, string, type ToolCallPresentation } from "./ToolCallModel.js";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+    number, record, redact, safeValue, string,
+    type ToolCallImageSlot, type ToolCallPresentation,
+} from "./ToolCallModel.js";
 import {
     CodeLines, FileTree, InfoStrip, KeySummary, Notice, Stat, Terminal,
     UnifiedDiff, ValueRows, fileLanguage,
@@ -55,37 +58,135 @@ function ShellView({ name, input, result }: ToolCallPresentation): ReactNode {
     </div>;
 }
 
+function ImagePreview({ src, alt, caption, meta }: {
+    src: string; alt: string; caption: string; meta?: string;
+}): ReactNode {
+    const [failed, setFailed] = useState(false);
+    useEffect(() => { setFailed(false); }, [src]);
+    if (failed) {
+        return <div className="tc-image-fallback">
+            <Notice tone="warning">{`Image preview unavailable for ${caption}.`}</Notice>
+        </div>;
+    }
+    return <figure className="tc-image">
+        <img src={src} alt={alt} onError={() => setFailed(true)} />
+        <figcaption>
+            {meta ? <><span>{caption}</span><span className="tc-image-meta">{meta}</span></> : caption}
+        </figcaption>
+    </figure>;
+}
+
+function imageCaption(path: string, image: Item, index: number, total: number): string {
+    if (total <= 1) return path;
+    const page = number(image.page);
+    if (page !== undefined) return `${path} · Page ${page}`;
+    const label = string(image.label) ?? string(image.name);
+    if (label) return `${path} · ${label}`;
+    const cellIndex = number(image.cellIndex);
+    if (cellIndex !== undefined) return `${path} · Cell ${cellIndex + 1}`;
+    return `${path} · Image ${index + 1} of ${total}`;
+}
+
+function imageMetaText(image: Item): string | undefined {
+    const width = number(image.width);
+    const height = number(image.height);
+    const bytes = number(image.bytes);
+    const parts = [
+        width !== undefined && height !== undefined ? `${width}x${height}` : undefined,
+        bytes !== undefined ? `${bytes} B` : undefined,
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+function renderImageSlot(
+    state: ToolCallImageSlot,
+    caption: string,
+    meta?: string,
+): ReactNode {
+    if (state.status === "loaded") {
+        return <ImagePreview src={state.image.src} alt={caption} caption={caption} meta={meta} />;
+    }
+    if (state.status === "loading") {
+        return <Notice>Loading stored image preview…</Notice>;
+    }
+    return <Notice tone="warning">{state.error}</Notice>;
+}
+
 function FileReadView({ result }: ToolCallPresentation): ReactNode {
     const output = record(result?.output);
     const files = entries(output?.files);
-    if (!files.length) return <Notice>No file content was returned.</Notice>;
-    const firstImageFileIndex = files.findIndex((file) => entries(file.images).length > 0);
-    return <div className="tc-view tc-files">{files.slice(0, 12).map((file, index) => {
+    const resultImages = result?.images?.length
+        ? result.images
+        : result?.image
+            ? [result.image]
+            : [];
+    if (!files.length && !resultImages.length) return <Notice>No file content was returned.</Notice>;
+    const imageSlots = result?.imageSlots;
+    let globalSlot = 0;
+    const renderedFiles = files.slice(0, 12).map((file, index) => {
         const path = string(file.path) ?? "File " + (index + 1);
         const view = string(file.view) ?? "content";
         const content = string(file.content);
         const metadata = record(file.metadata);
         const images = entries(file.images);
-        const showPrimaryPreview = index === firstImageFileIndex;
+        const resolvedSlots = images.map((imgMeta, imgIndex) => {
+            const slotIndex = globalSlot++;
+            const ref = string(imgMeta.imageRef);
+            const caption = imageCaption(path, imgMeta, imgIndex, images.length);
+            const meta = images.length > 1 ? imageMetaText(imgMeta) : undefined;
+            if (ref && imageSlots && ref in imageSlots) {
+                return { slotIndex, ref, caption, meta, state: imageSlots[ref]! };
+            }
+            if (ref) {
+                const byRef = resultImages.find((candidate) => candidate.imageRef === ref);
+                if (byRef) {
+                    return { slotIndex, ref, caption, meta, state: { status: "loaded", image: byRef } as const };
+                }
+            }
+            const positional = resultImages[slotIndex];
+            if (positional && (!positional.imageRef || !ref || positional.imageRef === ref)) {
+                return { slotIndex, ref, caption, meta, state: { status: "loaded", image: positional } as const };
+            }
+            if (slotIndex === 0 && output?.activityImageStatus === "loading") {
+                return { slotIndex, ref, caption, meta, state: { status: "loading" } as const };
+            }
+            if (slotIndex === 0 && string(output?.activityImageError)) {
+                return { slotIndex, ref, caption, meta, state: { status: "error", error: string(output?.activityImageError)! } as const };
+            }
+            return { slotIndex, ref, caption, meta, state: undefined };
+        });
+        const visibleSlots = resolvedSlots.filter((slot): slot is typeof slot & { state: ToolCallImageSlot } =>
+            slot.state !== undefined);
+        const mediaTypes = Array.from(new Set(images
+            .map((entry) => string(entry.mediaType))
+            .filter((value): value is string => !!value)));
+        const byteValues = images
+            .map((entry) => number(entry.bytes))
+            .filter((value): value is number => value !== undefined);
+        const totalBytes = byteValues.length > 0
+            ? byteValues.reduce((sum, value) => sum + value, 0)
+            : undefined;
         const imageBlock = images.length > 0 ? <div className="tc-view">
-            {showPrimaryPreview ? (
-                result?.image ? <figure className="tc-image">
-                    <img src={result.image.src} alt={path} />
-                    <figcaption>{path}</figcaption>
-                </figure> : output?.activityImageStatus === "loading"
-                    ? <Notice>Loading stored image preview…</Notice>
-                    : string(output?.activityImageError)
-                        ? <Notice tone="warning">{string(output?.activityImageError)}</Notice>
-                        : null
-            ) : null}
+            {images.length === 1
+                ? (visibleSlots[0] ? renderImageSlot(visibleSlots[0].state, visibleSlots[0].caption) : null)
+                : visibleSlots.length > 0
+                    ? <div className="tc-image-gallery" role="list" aria-label={`${path} image previews`}>
+                        {visibleSlots.map((slot) => <div className="tc-image-gallery-item" role="listitem"
+                            key={slot.ref ? `${slot.slotIndex}:${slot.ref}` : slot.slotIndex}>
+                            {renderImageSlot(slot.state, slot.caption, slot.meta)}
+                        </div>)}
+                    </div>
+                    : null}
             <div className="tc-stats">
-                <Stat label="Type" value={string(images[0]?.mediaType) ?? string(file.mediaType)} />
-                <Stat label="Size" value={
+                <Stat label="Type" value={images.length === 1
+                    ? (string(images[0]?.mediaType) ?? string(file.mediaType))
+                    : (mediaTypes.join(", ") || string(file.mediaType))} />
+                {images.length === 1 ? <Stat label="Size" value={
                     number(images[0]?.width) !== undefined && number(images[0]?.height) !== undefined
                         ? `${number(images[0]?.width)}x${number(images[0]?.height)}`
                         : undefined
-                } />
-                <Stat label="Bytes" value={number(images[0]?.bytes)} />
+                } /> : null}
+                <Stat label="Bytes" value={images.length === 1 ? number(images[0]?.bytes) : totalBytes} />
                 {images.length > 1 ? <Stat label="Images" value={images.length} /> : null}
             </div>
         </div> : null;
@@ -101,7 +202,21 @@ function FileReadView({ result }: ToolCallPresentation): ReactNode {
             {file.truncated === true || file.nextSelector
                 ? <InfoStrip>{file.mediaType === "application/pdf" ? "More pages available" : "More lines available"}</InfoStrip> : null}
         </section>;
-    })}</div>;
+    });
+    const extraImages = resultImages.slice(globalSlot);
+    return <div className="tc-view tc-files">
+        {renderedFiles}
+        {extraImages.length === 1 ? <ImagePreview src={extraImages[0]!.src}
+            alt={`Image ${globalSlot + 1}`} caption={`Image ${globalSlot + 1}`} />
+            : extraImages.length > 1 ? <div className="tc-image-gallery" role="list" aria-label="Additional image previews">
+                {extraImages.map((img, index) => {
+                    const label = `Image ${globalSlot + index + 1}`;
+                    return <div className="tc-image-gallery-item" role="listitem" key={`extra:${globalSlot + index}`}>
+                        <ImagePreview src={img.src} alt={label} caption={label} />
+                    </div>;
+                })}
+            </div> : null}
+    </div>;
 }
 
 function SearchView({ input, result }: ToolCallPresentation): ReactNode {
@@ -261,11 +376,13 @@ function ProcessView({ name, input, result }: ToolCallPresentation): ReactNode {
 function ImageView({ input, result }: ToolCallPresentation): ReactNode {
     const output = record(result?.output);
     const source = record(output?.source);
+    const image = result?.image ?? result?.images?.[0];
     return <div className="tc-view">
-        {result?.image ? <figure className="tc-image">
-            <img src={result.image.src} alt={string(output?.name) ?? "Tool output image"} />
-            <figcaption>{string(output?.name) ?? "Image"}</figcaption>
-        </figure> : output?.activityImageStatus === "loading"
+        {image ? <ImagePreview
+            src={image.src}
+            alt={string(output?.name) ?? "Tool output image"}
+            caption={string(output?.name) ?? "Image"}
+        /> : output?.activityImageStatus === "loading"
             ? <Notice>Loading stored image preview…</Notice>
             : string(output?.activityImageError)
                 ? <Notice tone="warning">{string(output?.activityImageError)}</Notice>

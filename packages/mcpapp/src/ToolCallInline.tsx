@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useToolCallDisplay } from "./Preferences.js";
 import { ToolCallCard, readToolCallResult, readToolCallWidgetPayload,
-    restoreToolCallInput, restoreToolCallResult, type ToolCallResult } from "./ToolCall.js";
+    restoreToolCallInput, restoreToolCallResult, type ToolCallImage, type ToolCallResult } from "./ToolCall.js";
 
 declare const __MCPAPP_VERSION__: string;
 
@@ -23,12 +23,14 @@ export function ToolCallInline() {
             if (restored && (!initialName || !restored.name || restored.name === initialName))
                 setResult((previous) => {
                     // Host globals can update after a native tool-result event.
-                    // Keep the image only for the exact same content-addressed result.
-                    const imageRef = primaryImageRef(restored.output);
-                    return !restored.image && previous?.image && typeof imageRef === "string" &&
-                        restored.name === previous.name &&
-                        imageRef === primaryImageRef(previous.output)
-                        ? { ...restored, image: previous.image } : restored;
+                    // Keep images only for the exact same content-addressed result.
+                    const restoredImages = resultImages(restored);
+                    const prevImages = resultImages(previous);
+                    const refs = outputImageRefs(restored.output);
+                    return restoredImages.length === 0 && prevImages.length > 0 && refs.length > 0 &&
+                        restored.name === previous?.name &&
+                        sameRefList(refs, outputImageRefs(previous?.output))
+                        ? { ...restored, image: prevImages[0], images: prevImages } : restored;
                 });
             const restoredInput = restoreToolCallInput(globals);
             if (restoredInput !== undefined) setInput(restoredInput);
@@ -53,12 +55,13 @@ export function ToolCallInline() {
                 const globalMeta = record(record((window as Window & { openai?: unknown }).openai)?.toolResponseMetadata);
                 const widget = readToolCallWidgetPayload(globalMeta)?.result;
                 const next = readToolCallResult(record(params.result) ?? params);
-                if (next?.image && (!widget?.name || !next.name || widget.name === next.name)) {
-                    const nativeRef = primaryImageRef(next.output);
-                    const widgetRef = primaryImageRef(widget?.output);
-                    const current = widget && (nativeRef === undefined || nativeRef === widgetRef)
-                        ? widget : next;
-                    setResult({ ...current, image: next.image });
+                const nextImages = resultImages(next);
+                if (nextImages.length > 0 && (!widget?.name || !next?.name || widget.name === next.name)) {
+                    const nativeRefs = outputImageRefs(next?.output);
+                    const widgetRefs = outputImageRefs(widget?.output);
+                    const current = widget && (nativeRefs.length === 0 || sameRefList(nativeRefs, widgetRefs))
+                        ? widget : next!;
+                    setResult({ ...current, image: nextImages[0], images: nextImages });
                 } else if (!widget && next) setResult(next);
             }
         };
@@ -112,21 +115,31 @@ export function ToolCallInline() {
         enabled={enabled} onEnabledChange={setEnabled} />;
 }
 
-function primaryImageRef(output: unknown): string | undefined {
+function resultImages(result: ToolCallResult | undefined): readonly ToolCallImage[] {
+    if (result?.images && result.images.length > 0) return result.images;
+    return result?.image ? [result.image] : [];
+}
+
+function outputImageRefs(output: unknown): string[] {
     const root = record(output);
     if (typeof root?.imageRef === "string" && root.imageRef.length > 0) {
-        return root.imageRef;
+        return [root.imageRef];
     }
-    if (!Array.isArray(root?.files)) return undefined;
+    if (!Array.isArray(root?.files)) return [];
+    const refs: string[] = [];
     for (const fileEntry of root.files) {
         const file = record(fileEntry);
         if (!Array.isArray(file?.images)) continue;
         for (const imageEntry of file.images) {
             const ref = record(imageEntry)?.imageRef;
-            if (typeof ref === "string" && ref.length > 0) return ref;
+            if (typeof ref === "string" && ref.length > 0) refs.push(ref);
         }
     }
-    return undefined;
+    return refs;
+}
+
+function sameRefList(left: readonly string[], right: readonly string[]): boolean {
+    return left.length === right.length && left.every((value, index) => value === right[index]);
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {

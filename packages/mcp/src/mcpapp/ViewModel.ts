@@ -217,9 +217,9 @@ export function createMcpAppViewModel(endpoint: Endpoint, actions?: McpAppAction
     const activityOutput = (instance: string, ctxId: string, callId: string, fromSeq = 1, offset = 0) =>
         readMcpAppActivityOutput(createToolTransport(endpoint, instance),
             createProcessTransport(endpoint, instance), ctxId, callId, fromSeq, offset);
-    const activityImage = (instance: string, ctxId: string, callId: string) =>
+    const activityImage = (instance: string, ctxId: string, callId: string, requestedImageRef?: string) =>
         readMcpAppActivityImage(createToolTransport(endpoint, instance),
-            createArtifactTransport(endpoint), ctxId, callId);
+            createArtifactTransport(endpoint), ctxId, callId, requestedImageRef);
     const approvalInput = async (instance: string, ctxId: string, workspace: string | undefined, approvalId: string) => {
         const pending = await createApprovalTransport(endpoint, instance).get(approvalId);
         if (pending.status !== "pending" || pending.instance !== instance ||

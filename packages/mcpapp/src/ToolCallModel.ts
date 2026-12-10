@@ -1,9 +1,24 @@
+export interface ToolCallImage {
+    src: string;
+    mediaType: string;
+    imageRef?: string;
+}
+
+export type ToolCallImageSlot =
+    | { status: "loading"; imageRef?: string }
+    | { status: "loaded"; image: ToolCallImage }
+    | { status: "error"; error: string; imageRef?: string };
+
 export interface ToolCallResult {
     name?: string;
     isError: boolean;
     output?: unknown;
     /** Native MCP image content, if the Host provides it; never fetched from a remote URL. */
-    image?: { src: string; mediaType: string };
+    image?: ToolCallImage;
+    /** All native or audited MCP images associated with this result in slot order. */
+    images?: readonly ToolCallImage[];
+    /** Per-imageRef preview state for audited Activity image fetches. */
+    imageSlots?: Readonly<Record<string, ToolCallImageSlot>>;
 }
 
 export interface ToolCallPresentation {

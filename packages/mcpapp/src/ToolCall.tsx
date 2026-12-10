@@ -1,14 +1,35 @@
 import { useState, type ReactNode } from "react";
 import {
     headlineFor, number, record, titleFor,
-    type ToolCallPresentation, type ToolCallResult,
+    type ToolCallImage, type ToolCallPresentation, type ToolCallResult,
 } from "./ToolCallModel.js";
 import { ToolCallDetails } from "./ToolCallRenderers.js";
 
-export type { ToolCallResult } from "./ToolCallModel.js";
+export type { ToolCallImage, ToolCallResult } from "./ToolCallModel.js";
 
 const widgetPayloadKey = "portable-devshell/widgetPayload";
 const widgetPayloadSchema = "portable-devshell.toolcall.v1";
+const allowedImageMediaType = /^(image\/png|image\/jpeg|image\/gif|image\/webp)$/u;
+const allowedBase64 = /^[A-Za-z0-9+/=\s]+$/u;
+const maxInlineImages = 64;
+const maxInlineImageChars = 14_000_000;
+
+function extractContentImages(contents: readonly unknown[]): ToolCallImage[] {
+    const images: ToolCallImage[] = [];
+    for (const entry of contents) {
+        if (images.length >= maxInlineImages) break;
+        const part = record(entry);
+        if (part?.type !== "image" || typeof part.data !== "string") continue;
+        const imageType = part.mimeType ?? part.mediaType;
+        if (typeof imageType !== "string" || !allowedImageMediaType.test(imageType)) continue;
+        if (part.data.length === 0 || part.data.length > maxInlineImageChars || !allowedBase64.test(part.data)) continue;
+        images.push({
+            src: "data:" + imageType + ";base64," + part.data.replace(/\s/gu, ""),
+            mediaType: imageType,
+        });
+    }
+    return images;
+}
 
 export function readToolCallWidgetPayload(metadata: unknown): {
     input?: unknown; result: ToolCallResult;
@@ -32,21 +53,14 @@ export function readToolCallResult(raw: unknown): ToolCallResult | undefined {
     const widget = readToolCallWidgetPayload(meta)?.result;
     if (!("structuredContent" in value) && !("content" in value) && !identity && !widget) return undefined;
     const contents = Array.isArray(value.content) ? value.content : [];
-    const image = contents.map(record).find((part) =>
-        part?.type === "image" && typeof part.data === "string" &&
-        typeof (part.mimeType ?? part.mediaType) === "string" &&
-        /^(image\/png|image\/jpeg|image\/gif|image\/webp)$/u.test(
-            (part.mimeType ?? part.mediaType) as string) &&
-        /^[A-Za-z0-9+/=\s]+$/u.test(part.data) && part.data.length <= 14_000_000);
-    const imageType = image?.mimeType ?? image?.mediaType;
+    const images = extractContentImages(contents);
     return {
         ...(widget?.name ? { name: widget.name } :
             typeof identity?.name === "string" ? { name: identity.name } : {}),
         isError: widget?.isError ?? (value.isError === true),
         ...(widget ? { output: widget.output } : "structuredContent" in value ? { output: value.structuredContent } :
             "content" in value ? { output: value.content } : {}),
-        ...(image ? { image: { src: "data:" + imageType + ";base64," +
-            (image.data as string).replace(/\s/gu, ""), mediaType: imageType as string } } : {}),
+        ...(images.length > 0 ? { image: images[0], images } : {}),
     };
 }
 
@@ -60,7 +74,11 @@ export function restoreToolCallResult(globals?: unknown): ToolCallResult | undef
         // Widget payload is authoritative for structured text; native MCP image
         // bytes remain in the actual Tool Result, never duplicated in metadata.
         const native = nested ? readToolCallResult(nested) : undefined;
-        return native?.image ? { ...widget.result, image: native.image } : widget.result;
+        const nativeImages = native?.images?.length ? native.images
+            : native?.image ? [native.image] : [];
+        return nativeImages.length > 0
+            ? { ...widget.result, image: nativeImages[0], images: nativeImages }
+            : widget.result;
     }
     if (nested) return readToolCallResult({
         ...nested,

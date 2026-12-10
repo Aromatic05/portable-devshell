@@ -58,17 +58,22 @@ export interface McpAppActivityOutput {
 export interface McpAppActivityImage {
     src: string;
     mediaType: string;
+    imageRef?: string;
 }
 
 /** Fetch a persisted image only when its audited Activity card is expanded. */
 export async function readMcpAppActivityImage(
-    session: McpAppSession, callId: string, signal: AbortSignal,
+    session: McpAppSession, callId: string, signal: AbortSignal, imageRef?: string,
 ): Promise<McpAppActivityImage> {
-    const image = record(await request(session,
-        `/image?callId=${encodeURIComponent(callId)}`, signal));
+    const query = imageRef !== undefined && imageRef.length > 0
+        ? `/image?callId=${encodeURIComponent(callId)}&imageRef=${encodeURIComponent(imageRef)}`
+        : `/image?callId=${encodeURIComponent(callId)}`;
+    const image = record(await request(session, query, signal));
     const mediaType = image?.mediaType;
     const content = image?.content;
     const bytes = image?.bytes;
+    const returnedRef = typeof image?.imageRef === "string" && image.imageRef.length > 0
+        ? image.imageRef : undefined;
     if (typeof mediaType !== "string" ||
         !/^(image\/png|image\/jpeg|image\/gif|image\/webp)$/u.test(mediaType) ||
         image?.encoding !== "base64" || typeof content !== "string" ||
@@ -77,7 +82,14 @@ export async function readMcpAppActivityImage(
         typeof bytes !== "number" || !Number.isSafeInteger(bytes) ||
         bytes < 1 || bytes > 10 * 1024 * 1024)
         throw new McpAppReadError("invalid", "Invalid MCP App Activity image");
-    return { src: `data:${mediaType};base64,${content}`, mediaType };
+    if (imageRef !== undefined && imageRef.length > 0 && returnedRef !== undefined && returnedRef !== imageRef)
+        throw new McpAppReadError("unavailable", "Requested MCP App Activity image did not match");
+    const resolvedRef = returnedRef ?? (imageRef && imageRef.length > 0 ? imageRef : undefined);
+    return {
+        src: `data:${mediaType};base64,${content}`,
+        mediaType,
+        ...(resolvedRef ? { imageRef: resolvedRef } : {}),
+    };
 }
 
 export async function readMcpAppActivityOutput(

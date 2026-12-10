@@ -151,7 +151,12 @@ p { max-width: 360px; margin: 7px 0 0; font-size: 12px; line-height: 1.6; opacit
 .tc-report { font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tc-image { margin: 0; display: grid; justify-items: center; gap: 5px; }
 .tc-image img { display: block; max-width: 100%; max-height: 500px; object-fit: contain; border-radius: 6px; }
-.tc-image figcaption { font-size: 10px; opacity: .7; }
+.tc-image figcaption { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; font-size: 10px; opacity: .7; text-align: center; overflow-wrap: anywhere; }
+.tc-image-meta { font-family: ui-monospace, monospace; opacity: .82; }
+.tc-image-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 8px; max-height: 460px; overflow: auto; padding: 2px; }
+.tc-image-gallery-item { display: grid; align-content: start; gap: 5px; border: 1px solid color-mix(in srgb,currentColor 10%,transparent); border-radius: 7px; padding: 6px; background: color-mix(in srgb,currentColor 2%,transparent); min-width: 0; }
+.tc-image-gallery .tc-image img { max-height: 240px; }
+.tc-image-fallback { width: 100%; }
 .tc-values, .tc-fields { margin: 0; min-width: 0; }
 .tc-values { padding-left: 17px; }
 .tc-field { display: grid; grid-template-columns: minmax(80px,1fr) minmax(0,2fr); padding: 5px 0; gap: 10px; border-bottom: 1px solid color-mix(in srgb,currentColor 8%,transparent); }

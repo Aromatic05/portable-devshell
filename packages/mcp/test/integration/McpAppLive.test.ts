@@ -38,7 +38,7 @@ test("MCP App Live requires a valid Instance+Context Lease, validates Context an
     let requestedCursor = -1;
     let timelineReads = 0;
     let requestedOutput: [string, string, string, number] | undefined;
-    let requestedImage: [string, string, string] | undefined;
+    let requestedImage: [string, string, string] | [string, string, string, string] | undefined;
     const stop = installMcpAppLive({
         host, instance: "demo", leases, presence,
         contexts: {
@@ -56,10 +56,12 @@ test("MCP App Live requires a valid Instance+Context Lease, validates Context an
                 timelineReads++;
                 return [{ callId: "call-a", name: "bash_run", at: "", state: "completed" as const }];
             },
-            async activityImage(instance, ctxId, callId) {
-                requestedImage = [instance, ctxId, callId];
+            async activityImage(instance, ctxId, callId, imageRef) {
+                requestedImage = imageRef === undefined
+                    ? [instance, ctxId, callId]
+                    : [instance, ctxId, callId, imageRef];
                 return callId === "image-a"
-                    ? { imageRef: "stored.png", blake3: "hash", bytes: 68,
+                    ? { imageRef: imageRef ?? "stored.png", blake3: "hash", bytes: 68,
                         content: "aGVsbG8=", encoding: "base64" as const, mediaType: "image/png" as const }
                     : undefined;
             },
@@ -140,6 +142,11 @@ test("MCP App Live requires a valid Instance+Context Lease, validates Context an
         assert.equal(preview.headers.get("cache-control"), "no-store");
         assert.equal((await preview.json() as { content: string }).content, "aGVsbG8=");
         assert.deepEqual(requestedImage, ["demo", "ctx-a", "image-a"]);
+        const specificPreview = await fetch(`${imageUrl}&imageRef=${encodeURIComponent("aa/page-2.png")}`, { headers });
+        assert.equal(specificPreview.status, 200);
+        assert.equal((await specificPreview.json() as { imageRef: string }).imageRef, "aa/page-2.png");
+        assert.deepEqual(requestedImage, ["demo", "ctx-a", "image-a", "aa/page-2.png"]);
+        assert.equal((await fetch(`${imageUrl}&imageRef=${"x".repeat(513)}`, { headers })).status, 400);
 
         unavailable = true;
         const unavailableResponse = await fetch(url, { headers });

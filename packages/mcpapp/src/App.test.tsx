@@ -800,6 +800,74 @@ test("ToolCall Inline preserves a native image after metadata-only Host globals 
     }
 });
 
+test("ToolCall Inline preserves all multi-image file_read previews across metadata-only Host globals updates", async () => {
+    const previousOpenai = (window as Window & { openai?: unknown }).openai;
+    const previousName = document.documentElement.getAttribute("data-tool-name");
+    const img1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+uCPEAAAAASUVORK5CYII=";
+    const img2 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const output = {
+        files: [{
+            path: "slides.pdf",
+            view: "content",
+            mediaType: "application/pdf",
+            images: [
+                { page: 1, imageRef: "slide-1.png", mediaType: "image/png", bytes: 68 },
+                { page: 2, imageRef: "slide-2.png", mediaType: "image/png", bytes: 70 },
+            ],
+        }],
+    };
+    const metadata = { "portable-devshell/widgetPayload": {
+        schema: "portable-devshell.toolcall.v1", toolName: "file_read",
+        isError: false, output,
+    } };
+    const globals = { toolResponseMetadata: metadata };
+    document.documentElement.setAttribute("data-tool-name", "file_read");
+    Object.assign(window, { openai: globals });
+    globalThis.fetch = vi.fn(() => { throw new Error("Inline multi-image must not fetch"); }) as typeof fetch;
+    try {
+        container = document.createElement("div");
+        document.body.append(container);
+        root = createRoot(container);
+        await act(async () => { root?.render(<AppView view="toolcall" />); });
+        await act(async () => { window.dispatchEvent(new MessageEvent("message", {
+            source: window.parent, data: {
+                method: "ui/notifications/tool-result",
+                params: { result: {
+                    _meta: { "portable-devshell/toolcall": { name: "file_read" } },
+                    structuredContent: output,
+                    content: [
+                        { type: "image", mimeType: "image/png", data: img1 },
+                        { type: "image", mimeType: "image/png", data: img2 },
+                    ],
+                } },
+            },
+        })); });
+        await act(async () => {
+            container?.querySelector<HTMLButtonElement>(".toolcall-compact")?.click();
+        });
+        const initialSrcs = Array.from(container.querySelectorAll<HTMLImageElement>(".tc-image-gallery img"))
+            .map((el) => el.getAttribute("src"));
+        expect(initialSrcs).toEqual([
+            `data:image/png;base64,${img1}`,
+            `data:image/png;base64,${img2}`,
+        ]);
+        await act(async () => { window.dispatchEvent(new CustomEvent("openai:set_globals", {
+            detail: { globals },
+        })); });
+        const retainedSrcs = Array.from(container.querySelectorAll<HTMLImageElement>(".tc-image-gallery img"))
+            .map((el) => el.getAttribute("src"));
+        expect(retainedSrcs).toEqual([
+            `data:image/png;base64,${img1}`,
+            `data:image/png;base64,${img2}`,
+        ]);
+        expect(globalThis.fetch).not.toHaveBeenCalled();
+    } finally {
+        Object.assign(window, { openai: previousOpenai });
+        if (previousName === null) document.documentElement.removeAttribute("data-tool-name");
+        else document.documentElement.setAttribute("data-tool-name", previousName);
+    }
+});
+
 test("Workspace toggle updates ToolCall presentation preference without changing tool execution", async () => {
     container = document.createElement("div");
     document.body.append(container);

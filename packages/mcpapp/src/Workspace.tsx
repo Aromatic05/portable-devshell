@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { mcpAppReadErrorMessage, readMcpAppActivityImage, readMcpAppActivityOutput, readMcpAppTimeline, type McpAppActivity, type McpAppActivityImage, type McpAppItem, type McpAppSnapshot } from "./Connection.js";
 import type { McpAppSession } from "./Session.js";
 import { ToolCallCard } from "./ToolCall.js";
-import { record } from "./ToolCallModel.js";
+import { record, type ToolCallImage, type ToolCallImageSlot } from "./ToolCallModel.js";
 
 type Tab = "overview" | "activity";
 type Activity = McpAppActivity;
@@ -69,6 +69,7 @@ function ActivityCard({ item, reads, session }: {
     const [image, setImage] = useState<McpAppActivityImage>();
     const [imageLoading, setImageLoading] = useState(false);
     const [imageError, setImageError] = useState<string>();
+    const [imageSlots, setImageSlots] = useState<Record<string, ToolCallImageSlot>>({});
     const controller = useRef<AbortController>();
     const imageController = useRef<AbortController>();
     useEffect(() => () => {
@@ -100,26 +101,79 @@ function ActivityCard({ item, reads, session }: {
         });
     };
     const isShell = item.name === "bash_run";
-    const isImage =
-        item.name === "artifact_viewImage" ||
-        (item.name === "file_read" && hasFileReadImageRef(item.output));
+    const isArtifactImage = item.name === "artifact_viewImage";
+    const fileReadImageRefs = item.name === "file_read" ? extractFileReadImageRefs(item.output) : [];
+    const isImage = isArtifactImage || fileReadImageRefs.length > 0;
+    const anySlotLoading = fileReadImageRefs.some((ref) => imageSlots[ref]?.status === "loading");
+    const anySlotError = fileReadImageRefs.some((ref) => imageSlots[ref]?.status === "error");
+    const allSlotsLoaded = fileReadImageRefs.length > 0 &&
+        fileReadImageRefs.every((ref) => imageSlots[ref]?.status === "loaded");
     const loadImage = () => {
-        if (!session || imageLoading || image) return;
+        if (!session) return;
+        if (isArtifactImage) {
+            if (imageLoading || image) return;
+            imageController.current?.abort();
+            const pending = new AbortController();
+            imageController.current = pending;
+            setImageError(undefined);
+            setImageLoading(true);
+            void readMcpAppActivityImage(session, item.callId, pending.signal).then((next) => {
+                if (pending.signal.aborted) return;
+                setImage(next);
+                setImageLoading(false);
+            }).catch((error: unknown) => {
+                if (pending.signal.aborted) return;
+                setImageError(mcpAppReadErrorMessage(error, "Image preview"));
+                setImageLoading(false);
+            });
+            return;
+        }
+        if (fileReadImageRefs.length === 0 || anySlotLoading) return;
+        const refsToFetch = fileReadImageRefs.filter((ref) => {
+            const current = imageSlots[ref];
+            return current === undefined || current.status === "error";
+        });
+        if (refsToFetch.length === 0) return;
         imageController.current?.abort();
         const pending = new AbortController();
         imageController.current = pending;
-        setImageError(undefined);
-        setImageLoading(true);
-        void readMcpAppActivityImage(session, item.callId, pending.signal).then((next) => {
-            if (pending.signal.aborted) return;
-            setImage(next);
-            setImageLoading(false);
-        }).catch((error: unknown) => {
-            if (pending.signal.aborted) return;
-            setImageError(mcpAppReadErrorMessage(error, "Image preview"));
-            setImageLoading(false);
+        setImageSlots((previous) => {
+            const next = { ...previous };
+            for (const ref of refsToFetch) {
+                next[ref] = { status: "loading", imageRef: ref };
+            }
+            return next;
         });
+        const useExplicitRef = fileReadImageRefs.length > 1;
+        for (const ref of refsToFetch) {
+            void readMcpAppActivityImage(
+                session,
+                item.callId,
+                pending.signal,
+                useExplicitRef ? ref : undefined,
+            ).then((loaded) => {
+                if (pending.signal.aborted) return;
+                setImageSlots((previous) => ({
+                    ...previous,
+                    [ref]: { status: "loaded", image: { ...loaded, imageRef: ref } },
+                }));
+            }).catch((error: unknown) => {
+                if (pending.signal.aborted) return;
+                setImageSlots((previous) => ({
+                    ...previous,
+                    [ref]: {
+                        status: "error",
+                        error: mcpAppReadErrorMessage(error, "Image preview"),
+                        imageRef: ref,
+                    },
+                }));
+            });
+        }
     };
+    const loadedFileImages: ToolCallImage[] = fileReadImageRefs
+        .map((ref) => imageSlots[ref])
+        .filter((slot): slot is Extract<ToolCallImageSlot, { status: "loaded" }> => slot?.status === "loaded")
+        .map((slot) => slot.image);
     const failed = item.state === "failed" || item.state === "denied";
     const summary = [item.summary ?? (item.exitCode === undefined
         ? undefined : "exit " + item.exitCode), item.name === "bash_run" && reads.length
@@ -129,21 +183,31 @@ function ActivityCard({ item, reads, session }: {
         activityRetained: true,
         ...(terminal.loading ? { activityStatus: "loading" } : {}),
         ...(terminal.error ? { activityError: terminal.error } : {}),
-    } : isImage && session ? {
+    } : isArtifactImage && session ? {
         ...record(item.output),
         ...(imageLoading ? { activityImageStatus: "loading" } : {}),
         ...(imageError ? { activityImageError: imageError } : {}),
     } : taskTranscript(item, reads);
+    const resolvedImages = isArtifactImage
+        ? (image ? [image] : [])
+        : loadedFileImages;
+    const anyImageLoading = imageLoading || anySlotLoading;
+    const hasRetryableImageError = isArtifactImage ? !!imageError : anySlotError;
     return <ToolCallCard name={item.name}
         input={item.input ?? (isShell || item.name === "bash_run"
             ? { command: item.target } : { path: item.target })}
         purpose={item.purpose} summary={summary}
         detail={item.detail} state={item.state}
-        result={{ name: item.name, isError: failed, output,
-            ...(image ? { image } : {}) }}
+        result={{
+            name: item.name,
+            isError: failed,
+            output,
+            ...(resolvedImages.length > 0 ? { image: resolvedImages[0], images: resolvedImages } : {}),
+            ...(fileReadImageRefs.length > 0 && session ? { imageSlots } : {}),
+        }}
         onExpandedChange={(open) => {
             if (open && isShell && session && !terminal.loading && !terminal.loaded) load(1);
-            if (open && isImage && session && !imageLoading && !image) loadImage();
+            if (open && isImage && session && !anyImageLoading && !(isArtifactImage ? !!image : allSlotsLoaded)) loadImage();
             if (!open && isShell) {
                 controller.current?.abort();
                 setTerminal(emptyTerminal);
@@ -152,12 +216,14 @@ function ActivityCard({ item, reads, session }: {
                 imageController.current?.abort();
                 setImage(undefined);
                 setImageLoading(false);
+                setImageError(undefined);
+                setImageSlots({});
             }
         }}
-        expandedFooter={isImage && session && imageError
+        expandedFooter={isImage && session && hasRetryableImageError
             ? <div className="tc-activity-actions">
-                <button type="button" disabled={imageLoading} onClick={loadImage}>
-                    {imageLoading ? "Loading…" : "Retry image"}
+                <button type="button" disabled={anyImageLoading} onClick={loadImage}>
+                    {anyImageLoading ? "Loading…" : "Retry image"}
                 </button>
             </div> : isShell && session && (terminal.nextSeq !== undefined || terminal.error)
             ? <div className="tc-activity-actions">
@@ -278,16 +344,21 @@ export function WorkspaceDashboard({ snapshot, renderItem, session, fresh = true
     </div>;
 }
 
-function hasFileReadImageRef(output: unknown): boolean {
+function extractFileReadImageRefs(output: unknown): string[] {
     const root = record(output);
     const files = Array.isArray(root?.files) ? root.files : [];
+    const seen = new Set<string>();
+    const refs: string[] = [];
     for (const file of files) {
         const entry = record(file);
         const images = Array.isArray(entry?.images) ? entry.images : [];
         for (const image of images) {
             const ref = record(image)?.imageRef;
-            if (typeof ref === "string" && ref.length > 0) return true;
+            if (typeof ref === "string" && ref.length > 0 && !seen.has(ref)) {
+                seen.add(ref);
+                refs.push(ref);
+            }
         }
     }
-    return false;
+    return refs;
 }
