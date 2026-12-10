@@ -17,6 +17,7 @@ const projectionModulePath = resolve(
 const VENDORED_SHARED_ENTRYPOINTS = [
     "execution/toolcall/AgentTaskHandles.js",
     "execution/toolcall/AgentProjection.js",
+    "execution/toolcall/Type.js",
 ];
 
 const RELATIVE_IMPORT_PATTERN =
@@ -73,6 +74,7 @@ async function main() {
         [
             'export * from "./execution/toolcall/AgentProjection.js";',
             'export * from "./execution/toolcall/AgentTaskHandles.js";',
+            'export * from "./execution/toolcall/Type.js";',
             "",
         ].join("\n"),
         "utf8",
@@ -91,6 +93,37 @@ async function main() {
     await writeFile(projectionModulePath, rewritten, "utf8");
 
     await assertNoInternalDevshellImports(builtinDistRoot);
+    await assertNoInternalDevshellImportsFromEntrypoint(
+        resolve(extensionRoot, "dist/index.js"),
+    );
+}
+
+async function assertNoInternalDevshellImportsFromEntrypoint(entryFile) {
+    const visited = new Set();
+    const queue = [entryFile];
+    while (queue.length > 0) {
+        const current = queue.shift();
+        if (visited.has(current)) continue;
+        visited.add(current);
+        const content = await readFile(current, "utf8");
+        for (const match of content.matchAll(INTERNAL_DEVSHELL_IMPORT_PATTERN)) {
+            const specifier = match[1];
+            if (
+                specifier !== "@portable-devshell/extension" &&
+                !specifier.startsWith("@portable-devshell/extension/")
+            ) {
+                throw new Error(
+                    `Extension runtime graph module ${current} must not import internal package ${specifier}.`,
+                );
+            }
+        }
+        for (const match of content.matchAll(RELATIVE_IMPORT_PATTERN)) {
+            const nextFile = resolve(dirname(current), match[1]);
+            if (nextFile.endsWith(".js") && !visited.has(nextFile)) {
+                queue.push(nextFile);
+            }
+        }
+    }
 }
 
 async function assertNoInternalDevshellImports(directory) {

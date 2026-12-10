@@ -1,6 +1,7 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import {
     AgentTaskHandleRegistry,
+    extractToolResultPresentation,
     hasExplicitAgentTaskCursor,
     isAgentCodeModeEnabled,
     isAgentRemoteEnabled,
@@ -22,6 +23,7 @@ import type {
 
 export {
     AgentTaskHandleRegistry,
+    extractToolResultPresentation,
     hasExplicitAgentTaskCursor,
     isAgentCodeModeEnabled,
     isAgentRemoteEnabled,
