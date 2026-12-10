@@ -11,6 +11,7 @@ import {
     readFile,
     readdir,
     readlink,
+    realpath,
     rm,
     symlink,
     writeFile,
@@ -2561,7 +2562,9 @@ test("release installer restores Control and instances from a stable home cwd ra
         assert.equal(initial.status, 0, `${initial.stdout}${initial.stderr}`);
 
         fakeControl = await startFakeControl(
-            resolve(installRoot, "versions", "1.3.0"),
+            windows
+                ? resolve(installRoot, "current")
+                : resolve(installRoot, "versions", "1.3.0"),
             devshellHome,
         );
 
@@ -2597,9 +2600,20 @@ test("release installer restores Control and instances from a stable home cwd ra
             instanceEntry,
             `expected recorded instance start cwd in: ${lines.join(", ")}`,
         );
-        assert.equal(startEntry.slice("start@".length), home);
-        assert.equal(instanceEntry.slice("instance:ready-local@".length), home);
-        assert.notEqual(startEntry.slice("start@".length), ephemeralLaunchDir);
+        const canonicalHome = await realpath(home);
+        const canonicalEphemeral = await realpath(ephemeralLaunchDir);
+        assert.equal(
+            await realpath(startEntry.slice("start@".length)),
+            canonicalHome,
+        );
+        assert.equal(
+            await realpath(instanceEntry.slice("instance:ready-local@".length)),
+            canonicalHome,
+        );
+        assert.notEqual(
+            await realpath(startEntry.slice("start@".length)),
+            canonicalEphemeral,
+        );
     } finally {
         if (fakeControl !== undefined && fakeControl.exitCode === null) {
             fakeControl.kill("SIGKILL");
