@@ -381,7 +381,6 @@ function renderFileReadModelToolResult(
     const contentLengths = files.map((file) => {
         if (isRecord(file.error)) return 0;
         if (file.view === "metadata" && isRecord(file.metadata)) return 0;
-        if (file.view === "image") return 0;
         return typeof file.content === "string" ? file.content.length : 0;
     });
     const budgets = allocateWaterFillingBudgets(

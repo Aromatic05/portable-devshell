@@ -188,3 +188,53 @@ test("extractToolResultPresentation leaves plain tool results untouched", () => 
     assert.deepEqual(extracted.images, []);
     assert.deepEqual(extracted.texts, []);
 });
+
+test("createPiToolDefinition preserves both text layer and page images for PDF view=image results", async () => {
+    const structured: JsonValue = {
+        files: [
+            {
+                content: "--- Page 1 / 4 ---\nArchitecture Overview",
+                hasTextLayer: true,
+                images: [
+                    {
+                        bytes: 42_000,
+                        height: 1200,
+                        mediaType: "image/png",
+                        page: 1,
+                        width: 900,
+                    },
+                ],
+                mediaType: "application/pdf",
+                pageCount: 4,
+                pages: "1",
+                path: "paper.pdf",
+                view: "image",
+            },
+        ],
+    };
+    const envelope: JsonValue = {
+        content: [{ data: SAMPLE_BASE64, mimeType: "image/png", type: "image" }],
+        structuredContent: structured,
+    };
+    const tool = createPiToolDefinition(
+        {
+            description: "Read files",
+            inputSchema: { properties: {}, type: "object" },
+            name: "file_read",
+        },
+        createStubSession(envelope),
+        new Map<string, ProjectedStructuredToolError>(),
+    );
+    const output = await tool.execute(
+        "call-pdf-visual",
+        { files: [{ path: "paper.pdf", selector: "1", view: "image" }] },
+        undefined,
+        undefined,
+        { model: { input: ["text", "image"] } } as never,
+    );
+    assert.equal(output.content.length, 2);
+    const text = (output.content[0] as { text: string; type: "text" }).text;
+    assert.match(text, /Architecture Overview/u);
+    assert.match(text, /image#1 page=1 mediaType=image\/png size=900x1200/u);
+    assert.equal(output.content[1]?.type, "image");
+});
