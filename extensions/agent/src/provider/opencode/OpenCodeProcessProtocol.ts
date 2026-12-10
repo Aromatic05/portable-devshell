@@ -22,9 +22,15 @@ export interface OpenCodeChildOwnerHeartbeatMessage {
     type: "owner.heartbeat";
 }
 
+export interface OpenCodeToolImageBlock {
+    readonly data: string;
+    readonly mimeType: string;
+}
+
 export interface OpenCodeParentToolResultMessage {
     callId: string;
     error?: string;
+    images?: readonly OpenCodeToolImageBlock[];
     ok: boolean;
     result?: string;
     type: "tool.result";
