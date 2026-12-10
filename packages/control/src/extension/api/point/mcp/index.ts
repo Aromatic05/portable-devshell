@@ -203,14 +203,21 @@ function validateToolResult(value: unknown, toolName: string): McpToolResult {
                 (entry) =>
                     typeof entry !== "object" ||
                     entry === null ||
-                    entry.type !== "text" ||
-                    typeof entry.text !== "string",
+                    !(
+                        (entry.type === "text" &&
+                            typeof entry.text === "string") ||
+                        (entry.type === "image" &&
+                            typeof entry.data === "string" &&
+                            entry.data.length > 0 &&
+                            typeof entry.mediaType === "string" &&
+                            entry.mediaType.length > 0)
+                    ),
             ))
     )
         throw new TypeError(
             "MCP tool " +
                 toolName +
-                " result content must contain text entries.",
+                " result content must contain valid text or image entries.",
         );
     return Object.freeze({
         ...(result.content === undefined
@@ -218,10 +225,16 @@ function validateToolResult(value: unknown, toolName: string): McpToolResult {
             : {
                   content: Object.freeze(
                       result.content.map((entry) =>
-                          Object.freeze({
-                              text: entry.text,
-                              type: "text" as const,
-                          }),
+                          entry.type === "text"
+                              ? Object.freeze({
+                                    text: entry.text,
+                                    type: "text" as const,
+                                })
+                              : Object.freeze({
+                                    data: entry.data,
+                                    mediaType: entry.mediaType,
+                                    type: "image" as const,
+                                }),
                       ),
                   ),
               }),
@@ -239,10 +252,18 @@ function toolPresentation(
         ...(result.content === undefined
             ? {}
             : {
-                  content: result.content.map((entry) => ({
-                      text: entry.text,
-                      type: "text" as const,
-                  })),
+                  content: result.content.map((entry) =>
+                      entry.type === "text"
+                          ? {
+                                text: entry.text,
+                                type: "text" as const,
+                            }
+                          : {
+                                data: entry.data,
+                                mediaType: entry.mediaType,
+                                type: "image" as const,
+                            },
+                  ),
               }),
         ...(result.isError === undefined ? {} : { isError: result.isError }),
     };

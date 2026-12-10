@@ -173,3 +173,123 @@ test("MCP Extension tools publish definitions and execute through ToolCall hooks
         unbind();
     }
 });
+
+test("MCP Extension tools accept and forward native image content blocks", async () => {
+    const pngBase64 = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]).toString("base64");
+    const service = new McpExtensionService({
+        listDeclarations() {
+            return [
+                {
+                    declaration: {
+                        description: "Capture desktop screenshot.",
+                        id: "computer_screenshot",
+                        inputSchema: { properties: {}, type: "object" },
+                        outputSchema: {
+                            properties: { width: { type: "number" } },
+                            type: "object",
+                        },
+                    },
+                    extensionId: "computer",
+                    id: "computer_screenshot",
+                },
+            ] as never;
+        },
+        onChange() {
+            return () => undefined;
+        },
+        async acquireRegistration() {
+            return {
+                extensionId: "computer",
+                lease: { release() {} },
+                registration: {
+                    binding: async () => ({
+                        content: [
+                            { text: "Captured frame", type: "text" },
+                            {
+                                data: pngBase64,
+                                mediaType: "image/png",
+                                type: "image",
+                            },
+                        ],
+                        structuredContent: { width: 1280 },
+                    }),
+                },
+            } as never;
+        },
+    } as never);
+    const executes = new Map<
+        string,
+        Parameters<ToolCallHooks["registerExecute"]>[1]
+    >();
+    const hooks = {
+        registerContributor: () => () => undefined,
+        registerExecute: (
+            name: string,
+            execute: Parameters<ToolCallHooks["registerExecute"]>[1],
+        ) => {
+            executes.set(name, execute);
+            return () => executes.delete(name);
+        },
+        registerReview: () => () => undefined,
+    } as ToolCallHooks;
+
+    const registry = createToolCallRegistry();
+    const unbind = registry.bind({
+        changes: { onChange: () => () => undefined },
+        instances: {
+            onAdding: () => () => undefined,
+            list: () => [
+                {
+                    config: { mcpEnabled: true, name: "local" },
+                    toolCallHooks: hooks,
+                    toolDefinitions: {
+                        register: () => ({
+                            replace: () => undefined,
+                            dispose: () => undefined,
+                        }),
+                        list: () => [],
+                    },
+                },
+            ],
+        },
+    });
+    const uninstall = service.install(registry);
+    try {
+        const execute = executes.get("computer_screenshot");
+        assert.ok(execute);
+        const result = await execute(
+            "call-shot",
+            {},
+            {
+                context: {
+                    instance: "local" as InstanceName,
+                    source: "mcp",
+                },
+                kind: "call",
+                payload: {},
+                toolName: "computer_screenshot",
+            },
+        );
+        assert.deepEqual(
+            result,
+            presentToolCallResult(
+                { width: 1280 },
+                {
+                    content: [
+                        { text: "Captured frame", type: "text" },
+                        {
+                            data: pngBase64,
+                            mediaType: "image/png",
+                            type: "image",
+                        },
+                    ],
+                },
+            ),
+        );
+    } finally {
+        uninstall();
+        unbind();
+    }
+});
