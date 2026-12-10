@@ -24,10 +24,10 @@ export function ToolCallInline() {
                 setResult((previous) => {
                     // Host globals can update after a native tool-result event.
                     // Keep the image only for the exact same content-addressed result.
-                    const imageRef = record(restored.output)?.imageRef;
+                    const imageRef = primaryImageRef(restored.output);
                     return !restored.image && previous?.image && typeof imageRef === "string" &&
                         restored.name === previous.name &&
-                        imageRef === record(previous.output)?.imageRef
+                        imageRef === primaryImageRef(previous.output)
                         ? { ...restored, image: previous.image } : restored;
                 });
             const restoredInput = restoreToolCallInput(globals);
@@ -54,8 +54,8 @@ export function ToolCallInline() {
                 const widget = readToolCallWidgetPayload(globalMeta)?.result;
                 const next = readToolCallResult(record(params.result) ?? params);
                 if (next?.image && (!widget?.name || !next.name || widget.name === next.name)) {
-                    const nativeRef = record(next.output)?.imageRef;
-                    const widgetRef = record(widget?.output)?.imageRef;
+                    const nativeRef = primaryImageRef(next.output);
+                    const widgetRef = primaryImageRef(widget?.output);
                     const current = widget && (nativeRef === undefined || nativeRef === widgetRef)
                         ? widget : next;
                     setResult({ ...current, image: next.image });
@@ -110,6 +110,23 @@ export function ToolCallInline() {
 
     return <ToolCallCard name={initialName} input={input} result={result}
         enabled={enabled} onEnabledChange={setEnabled} />;
+}
+
+function primaryImageRef(output: unknown): string | undefined {
+    const root = record(output);
+    if (typeof root?.imageRef === "string" && root.imageRef.length > 0) {
+        return root.imageRef;
+    }
+    if (!Array.isArray(root?.files)) return undefined;
+    for (const fileEntry of root.files) {
+        const file = record(fileEntry);
+        if (!Array.isArray(file?.images)) continue;
+        for (const imageEntry of file.images) {
+            const ref = record(imageEntry)?.imageRef;
+            if (typeof ref === "string" && ref.length > 0) return ref;
+        }
+    }
+    return undefined;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {

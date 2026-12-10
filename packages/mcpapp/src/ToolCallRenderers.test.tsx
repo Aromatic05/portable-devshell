@@ -205,6 +205,53 @@ test("artifact_viewImage renders the standard MCP mimeType image without copying
     expect(view.querySelector("figcaption")?.textContent).toBe("icon.png");
 });
 
+test("file_read renders image preview once for the first image file and supports notebook content plus image", async () => {
+    const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+uCPEAAAAASUVORK5CYII=";
+    const batchView = await display({
+        name: "file_read",
+        isError: false,
+        image: { src: `data:image/png;base64,${imageData}`, mediaType: "image/png" },
+        output: {
+            files: [
+                {
+                    path: "first.png",
+                    view: "image",
+                    mediaType: "image/png",
+                    images: [{ mediaType: "image/png", width: 10, height: 10, bytes: 68 }],
+                },
+                {
+                    path: "second.png",
+                    view: "image",
+                    mediaType: "image/png",
+                    images: [{ mediaType: "image/png", width: 20, height: 20, bytes: 120 }],
+                },
+            ],
+        },
+    });
+    const imgs = batchView.querySelectorAll("img");
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0]?.getAttribute("alt")).toBe("first.png");
+
+    const nbView = await display({
+        name: "file_read",
+        isError: false,
+        image: { src: `data:image/png;base64,${imageData}`, mediaType: "image/png" },
+        output: {
+            files: [
+                {
+                    path: "analysis.ipynb",
+                    view: "content",
+                    mediaType: "application/x-ipynb+json",
+                    content: "1:## Cell 1 (code)",
+                    images: [{ mediaType: "image/png", width: 40, height: 30, bytes: 68 }],
+                },
+            ],
+        },
+    });
+    expect(nbView.querySelectorAll("img")).toHaveLength(1);
+    expect(nbView.textContent).toContain("Cell 1 (code)");
+});
+
 test("Activity fetches an audited image only after expanding its card", async () => {
     const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+uCPEAAAAASUVORK5CYII=";
     const fetchImage = vi.fn(async (url: string, init: RequestInit) => {
