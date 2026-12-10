@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, win32 as win32Path } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
@@ -116,13 +116,49 @@ export function formatDevshellWorkspaceLabel(cwd: string): string | null {
   return anchor.label ?? `[${anchor.instance}] ${anchor.workspace}`;
 }
 
-export async function listDevshellInstances(): Promise<DevshellInstanceSummary[]> {
-  const cliBin = process.env.DEVSHELL_CLI_BIN?.trim() || "devshell";
-  try {
-    const { stdout } = await execFileAsync(cliBin, ["instance", "list"], {
+export function getDefaultDevshellCliFallbackPath(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (platform === "win32") {
+    const userProfile = env.USERPROFILE?.trim() || homedir();
+    return win32Path.join(userProfile, ".local", "bin", "devshell.cmd");
+  }
+  const home = env.HOME?.trim() || homedir();
+  return join(home, ".local", "bin", "devshell");
+}
+
+function isEnoentError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && (error as NodeJS.ErrnoException).code === "ENOENT";
+}
+
+async function execDevshellCli(args: string[]): Promise<{ stdout: string }> {
+  const configuredBin = process.env.DEVSHELL_CLI_BIN?.trim();
+  const primaryBin = configuredBin || "devshell";
+  const run = (bin: string) =>
+    execFileAsync(bin, args, {
       timeout: 8_000,
       env: process.env,
+      ...(process.platform === "win32" && /\.(cmd|bat)$/i.test(bin) ? { shell: true } : {}),
     });
+
+  try {
+    return await run(primaryBin);
+  } catch (error) {
+    if (configuredBin || !isEnoentError(error)) {
+      throw error;
+    }
+    const fallbackBin = getDefaultDevshellCliFallbackPath(process.platform, process.env);
+    if (!existsSync(fallbackBin)) {
+      throw error;
+    }
+    return run(fallbackBin);
+  }
+}
+
+export async function listDevshellInstances(): Promise<DevshellInstanceSummary[]> {
+  try {
+    const { stdout } = await execDevshellCli(["instance", "list"]);
     const trimmed = stdout.trim();
     if (!trimmed) return [];
     if (trimmed.startsWith("[") || trimmed.startsWith("{")) {

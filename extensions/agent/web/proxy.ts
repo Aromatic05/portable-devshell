@@ -30,6 +30,24 @@ function isApiPath(pathname: string): boolean {
   return pathname === "/api" || pathname.startsWith("/api/");
 }
 
+function normalizeBasePath(value: string | undefined): string {
+  const trimmed = value?.trim() ?? "";
+  if (!trimmed || trimmed === "/") return "";
+  const leading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return leading.replace(/\/+$/, "");
+}
+
+function getRequestBasePath(request: NextRequest): string {
+  return normalizeBasePath(request.nextUrl.basePath || process.env.PI_WEB_BASE_PATH);
+}
+
+function withRequestBasePath(request: NextRequest, pathname: string): string {
+  const basePath = getRequestBasePath(request);
+  if (!basePath) return pathname;
+  if (pathname === basePath || pathname.startsWith(`${basePath}/`)) return pathname;
+  return `${basePath}${pathname}`;
+}
+
 export function proxy(request: NextRequest) {
   const response = routeRequest(request);
   // Every page answer, the redirects and refusals included, says who may
@@ -56,7 +74,7 @@ function routeRequest(request: NextRequest): NextResponse {
   const password = process.env.PI_WEB_PASSWORD;
   if (!isWebPasswordEnabled(password)) {
     if (request.nextUrl.pathname === "/login") {
-      return NextResponse.redirect(new URL("/", request.url));
+      return NextResponse.redirect(new URL(withRequestBasePath(request, "/"), request.url));
     }
     return NextResponse.next();
   }
@@ -77,16 +95,19 @@ function routeRequest(request: NextRequest): NextResponse {
   }
   if (request.nextUrl.pathname === "/login") {
     return authenticated
-      ? NextResponse.redirect(new URL("/", request.url))
+      ? NextResponse.redirect(new URL(withRequestBasePath(request, "/"), request.url))
       : NextResponse.next();
   }
   if (request.nextUrl.pathname === "/api/web-auth") return NextResponse.next();
 
   if (!authenticated) {
     if (!isApiRequest) {
-      const loginUrl = new URL("/login", request.url);
+      const loginUrl = new URL(withRequestBasePath(request, "/login"), request.url);
       if (request.nextUrl.search) {
-        loginUrl.searchParams.set("next", `${request.nextUrl.pathname}${request.nextUrl.search}`);
+        loginUrl.searchParams.set(
+          "next",
+          `${withRequestBasePath(request, request.nextUrl.pathname)}${request.nextUrl.search}`,
+        );
       }
       return NextResponse.redirect(loginUrl);
     }
