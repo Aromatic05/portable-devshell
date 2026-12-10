@@ -25,11 +25,14 @@ const MAX_PDF_OUTLINE_DEPTH: usize = 12;
 const RASTER_TIMEOUT: Duration = Duration::from_secs(15);
 const RASTER_DPI: &str = "150";
 
+const MIN_SIGNIFICANT_IMAGE_DIM: i64 = 128;
+
 #[derive(Clone, Debug)]
 pub struct PdfMetadataProbe {
     pub page_count: u32,
     pub title: Option<String>,
     pub has_text_layer: bool,
+    pub has_embedded_images: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +91,8 @@ pub fn read_pdf_file(
     let bytes = read_bounded_bytes(file, file_len)?;
     call.check_cancelled()?;
     let doc = load_pdf_document(&bytes)?;
-    let page_count = doc.get_pages().len() as u32;
+    let page_map = doc.get_pages();
+    let page_count = page_map.len() as u32;
 
     if input.view == FileReadView::Outline {
         return Ok((read_pdf_outline(&doc, page_count), Vec::new()));
@@ -114,6 +118,10 @@ pub fn read_pdf_file(
         ));
     }
 
+    if input.view == FileReadView::Image {
+        return read_pdf_visual_pages(call, input, &doc, &bytes, page_count, image_budget);
+    }
+
     let text_probe_pages = (1..=page_count.min(3)).collect::<Vec<_>>();
     let doc_has_text = text_probe_pages
         .iter()
@@ -129,22 +137,105 @@ pub fn read_pdf_file(
         },
     )?;
 
-    let mut extracted_pages: Vec<(u32, String)> = Vec::with_capacity(selected.pages.len());
+    let mut extracted_pages: Vec<ExtractedPdfPage> = Vec::with_capacity(selected.pages.len());
     let mut any_meaningful = false;
+    let mut blank_pages: Vec<u32> = Vec::new();
     for &page_num in &selected.pages {
         call.check_cancelled()?;
         let text = extract_page_text(&doc, page_num).unwrap_or_default();
-        if has_meaningful_text(&text) {
+        let meaningful = has_meaningful_text(&text);
+        if meaningful {
             any_meaningful = true;
+        } else {
+            blank_pages.push(page_num);
         }
-        extracted_pages.push((page_num, text));
+        let has_images = page_map
+            .get(&page_num)
+            .is_some_and(|page_id| page_has_embedded_images(&doc, *page_id));
+        extracted_pages.push(ExtractedPdfPage {
+            page_num,
+            text,
+            has_text: meaningful,
+            has_images,
+        });
     }
 
     if any_meaningful {
-        return Ok((
-            render_text_pages(extracted_pages, page_count, selected.next_selector),
-            Vec::new(),
-        ));
+        // Hybrid PDF: if some selected pages have no extractable text layer, try rasterizing
+        // those scanned pages alongside the extracted text pages.
+        let mut raster_map: std::collections::HashMap<u32, usize> =
+            std::collections::HashMap::new();
+        let mut attachments: Vec<FileReadImageAttachment> = Vec::new();
+        let mut presented: Vec<PresentedImage> = Vec::new();
+        let mut raster_omitted_pages: Vec<u32> = Vec::new();
+
+        if !blank_pages.is_empty()
+            && call
+                .policy
+                .check_capability(FilesystemCapability::ProcessExecute)
+                .is_ok()
+        {
+            if let Some(rasterizer) = detect_rasterizer() {
+                let to_raster = blank_pages
+                    .iter()
+                    .copied()
+                    .take(MAX_PDF_SCANNED_PAGES)
+                    .collect::<Vec<_>>();
+                if blank_pages.len() > MAX_PDF_SCANNED_PAGES {
+                    raster_omitted_pages.extend_from_slice(&blank_pages[MAX_PDF_SCANNED_PAGES..]);
+                }
+                match rasterize_pdf_pages(call, &bytes, &to_raster, rasterizer, image_budget) {
+                    Ok((imgs, pres)) => {
+                        for (idx, att) in imgs.into_iter().enumerate() {
+                            if let Some(p) = att.page {
+                                raster_map.insert(p, idx + 1);
+                            }
+                            attachments.push(att);
+                        }
+                        presented = pres;
+                    }
+                    Err(error)
+                        if error.code == "file.imageBatchLimitExceeded"
+                            || error.code == "tool.cancelled" =>
+                    {
+                        return Err(error);
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
+
+        let mut output = render_text_pages(
+            extracted_pages,
+            page_count,
+            selected.next_selector,
+            &raster_map,
+            &raster_omitted_pages,
+        );
+        if !attachments.is_empty() {
+            // Keep only attachments for pages that actually survived text pagination.
+            let included_pages = output
+                .pages
+                .as_deref()
+                .and_then(|spec| parse_page_selector(Some(spec), page_count, 1).ok())
+                .map(|parsed| parsed.pages.into_iter().collect::<HashSet<_>>());
+            if let Some(included) = included_pages {
+                let mut filtered_att = Vec::new();
+                let mut filtered_pres = Vec::new();
+                for (att, pres) in attachments.into_iter().zip(presented.into_iter()) {
+                    if att.page.is_none_or(|p| included.contains(&p)) {
+                        filtered_att.push(att);
+                        filtered_pres.push(pres);
+                    }
+                }
+                attachments = filtered_att;
+                presented = filtered_pres;
+            }
+            if !attachments.is_empty() {
+                output.images = Some(attachments);
+            }
+        }
+        return Ok((output, presented));
     }
 
     // No extractable text layer in the selected pages — try rasterizing scanned pages if permitted.
@@ -222,27 +313,143 @@ pub fn read_pdf_file(
     ))
 }
 
+struct ExtractedPdfPage {
+    page_num: u32,
+    text: String,
+    has_text: bool,
+    has_images: bool,
+}
+
+fn read_pdf_visual_pages(
+    call: &ToolCall,
+    input: &FileReadRequest,
+    doc: &Document,
+    pdf_bytes: &[u8],
+    page_count: u32,
+    image_budget: &mut BatchImageBudget,
+) -> Result<(FileReadOutput, Vec<PresentedImage>), ToolError> {
+    call.policy
+        .check_capability(FilesystemCapability::ProcessExecute)
+        .map_err(|_| {
+            ToolError::new(
+                "file.pdfRasterFailed",
+                "view=image on PDF requires process execution permission on the Worker host",
+            )
+        })?;
+    let rasterizer = detect_rasterizer().ok_or_else(|| {
+        ToolError::new(
+            "file.pdfRasterFailed",
+            "view=image on PDF requires `pdftoppm` or `mutool` installed on the Worker host",
+        )
+    })?;
+
+    let selected = parse_page_selector(
+        input.selector.as_deref(),
+        page_count,
+        DEFAULT_PDF_SCANNED_PAGES,
+    )?;
+    let raster_pages = selected
+        .pages
+        .iter()
+        .copied()
+        .take(MAX_PDF_SCANNED_PAGES)
+        .collect::<Vec<_>>();
+    let next_selector = if selected.pages.len() > MAX_PDF_SCANNED_PAGES {
+        Some(format_page_list(&selected.pages[MAX_PDF_SCANNED_PAGES..]))
+    } else {
+        selected.next_selector
+    };
+
+    let (attachments, presented) =
+        rasterize_pdf_pages(call, pdf_bytes, &raster_pages, rasterizer, image_budget)?;
+
+    // Also include extracted text layer alongside rendered page images when present.
+    let mut text_sections = Vec::new();
+    let mut any_text = false;
+    for &page_num in &raster_pages {
+        call.check_cancelled()?;
+        let raw_text = extract_page_text(doc, page_num).unwrap_or_default();
+        if has_meaningful_text(&raw_text) {
+            any_text = true;
+            let cleaned = normalize_extracted_text(&raw_text);
+            text_sections.push(format!("--- Page {page_num} / {page_count} ---\n{cleaned}"));
+        }
+    }
+    let content = if any_text {
+        let joined = text_sections.join("\n\n");
+        if joined.len() > MAX_PDF_TEXT_BYTES {
+            let mut end = MAX_PDF_TEXT_BYTES;
+            while end > 0 && !joined.is_char_boundary(end) {
+                end -= 1;
+            }
+            Some(format!("{}\n... [page text truncated]", &joined[..end]))
+        } else {
+            Some(joined)
+        }
+    } else {
+        None
+    };
+
+    Ok((
+        FileReadOutput {
+            view: FileReadResolvedView::Image,
+            content,
+            metadata: None,
+            truncated: next_selector.is_some().then_some(true),
+            next_selector,
+            language: None,
+            parse_status: None,
+            media_type: Some("application/pdf".to_string()),
+            images: Some(attachments),
+            page_count: Some(page_count),
+            pages: Some(format_page_list(&raster_pages)),
+            has_text_layer: Some(any_text),
+        },
+        presented,
+    ))
+}
+
 fn render_text_pages(
-    pages: Vec<(u32, String)>,
+    pages: Vec<ExtractedPdfPage>,
     page_count: u32,
     default_next: Option<String>,
+    raster_map: &std::collections::HashMap<u32, usize>,
+    raster_omitted_pages: &[u32],
 ) -> FileReadOutput {
     let mut content = String::new();
     let mut included_pages = Vec::new();
     let mut truncated = false;
     let mut next_selector = default_next;
 
-    for (idx, (page_num, raw_text)) in pages.iter().enumerate() {
-        let cleaned = normalize_extracted_text(raw_text);
-        let section = if cleaned.is_empty() {
-            format!("--- Page {page_num} / {page_count} ---\n(no text on this page)")
+    for (idx, page) in pages.iter().enumerate() {
+        let page_num = page.page_num;
+        let section = if page.has_text {
+            let cleaned = normalize_extracted_text(&page.text);
+            let header = if page.has_images {
+                format!(
+                    "--- Page {page_num} / {page_count} [contains embedded images; re-read with view=\"image\" to inspect visuals] ---"
+                )
+            } else {
+                format!("--- Page {page_num} / {page_count} ---")
+            };
+            format!("{header}\n{cleaned}")
+        } else if let Some(&img_ordinal) = raster_map.get(&page_num) {
+            format!(
+                "--- Page {page_num} / {page_count} ---\n[scanned page rendered as image#{img_ordinal}]"
+            )
+        } else if raster_omitted_pages.contains(&page_num) {
+            format!(
+                "--- Page {page_num} / {page_count} ---\n(no extractable text; re-read with selector=\"{page_num}\" and view=\"image\" to render)"
+            )
         } else {
-            format!("--- Page {page_num} / {page_count} ---\n{cleaned}")
+            format!(
+                "--- Page {page_num} / {page_count} ---\n(no extractable text on this page; install pdftoppm/mutool or re-read with view=\"image\" to inspect visuals)"
+            )
         };
         let extra = if content.is_empty() { 0 } else { 2 };
         if !content.is_empty() && content.len() + extra + section.len() > MAX_PDF_TEXT_BYTES {
             truncated = true;
-            let remaining = pages[idx..].iter().map(|(p, _)| *p).collect::<Vec<_>>();
+            let remaining = pages[idx..].iter().map(|p| p.page_num).collect::<Vec<_>>();
             next_selector = Some(format_page_list(&remaining));
             break;
         }
@@ -256,16 +463,16 @@ fn render_text_pages(
             }
             content.push_str(&section[..end]);
             content.push_str("\n... [page text truncated]");
-            included_pages.push(*page_num);
+            included_pages.push(page_num);
             truncated = true;
             if idx + 1 < pages.len() {
-                let remaining = pages[idx + 1..].iter().map(|(p, _)| *p).collect::<Vec<_>>();
+                let remaining = pages[idx + 1..].iter().map(|p| p.page_num).collect::<Vec<_>>();
                 next_selector = Some(format_page_list(&remaining));
             }
             break;
         }
         content.push_str(&section);
-        included_pages.push(*page_num);
+        included_pages.push(page_num);
     }
 
     if next_selector.is_some() {
@@ -438,15 +645,106 @@ fn page_from_dest(
 }
 
 fn inspect_document(doc: &Document) -> PdfMetadataProbe {
-    let page_count = doc.get_pages().len() as u32;
+    let page_map = doc.get_pages();
+    let page_count = page_map.len() as u32;
     let title = extract_title(doc);
     let has_text_layer = (1..=page_count.min(3))
         .any(|p| extract_page_text(doc, p).is_some_and(|text| has_meaningful_text(&text)));
+    let has_embedded_images = (1..=page_count.min(10))
+        .any(|p| page_map.get(&p).is_some_and(|id| page_has_embedded_images(doc, *id)));
     PdfMetadataProbe {
         page_count,
         title,
         has_text_layer,
+        has_embedded_images,
     }
+}
+
+fn page_has_embedded_images(doc: &Document, page_id: ObjectId) -> bool {
+    let mut visited = HashSet::new();
+    // Walk page dictionary and up to 8 inherited Parent dictionaries for /Resources.
+    let mut current_id = Some(page_id);
+    for _ in 0..8 {
+        let Some(id) = current_id else {
+            break;
+        };
+        let Ok(dict) = doc.get_dictionary(id) else {
+            break;
+        };
+        if let Ok(res_obj) = dict.get(b"Resources") {
+            if let Some(res_dict) = resolve_dict(doc, res_obj) {
+                if resources_have_significant_image(doc, res_dict, 0, &mut visited) {
+                    return true;
+                }
+            }
+        }
+        current_id = dict.get(b"Parent").ok().and_then(|p| p.as_reference().ok());
+    }
+    false
+}
+
+fn resources_have_significant_image(
+    doc: &Document,
+    resources: &Dictionary,
+    depth: usize,
+    visited: &mut HashSet<ObjectId>,
+) -> bool {
+    if depth > 3 {
+        return false;
+    }
+    let Ok(xobj_entry) = resources.get(b"XObject") else {
+        return false;
+    };
+    let Some(xobjects) = resolve_dict(doc, xobj_entry) else {
+        return false;
+    };
+    for (_, val) in xobjects.iter() {
+        let stream_dict = match val {
+            Object::Reference(id) => {
+                if !visited.insert(*id) {
+                    continue;
+                }
+                match doc.get_object(*id) {
+                    Ok(Object::Stream(stream)) => &stream.dict,
+                    _ => continue,
+                }
+            }
+            Object::Stream(stream) => &stream.dict,
+            _ => continue,
+        };
+        let subtype = stream_dict
+            .get(b"Subtype")
+            .ok()
+            .and_then(|o| o.as_name().ok());
+        match subtype {
+            Some(b"Image") => {
+                let width = stream_dict
+                    .get(b"Width")
+                    .ok()
+                    .and_then(|o| o.as_i64().ok())
+                    .unwrap_or(0);
+                let height = stream_dict
+                    .get(b"Height")
+                    .ok()
+                    .and_then(|o| o.as_i64().ok())
+                    .unwrap_or(0);
+                if width >= MIN_SIGNIFICANT_IMAGE_DIM && height >= MIN_SIGNIFICANT_IMAGE_DIM {
+                    return true;
+                }
+            }
+            Some(b"Form") => {
+                if let Ok(inner_res) = stream_dict.get(b"Resources") {
+                    if let Some(inner_dict) = resolve_dict(doc, inner_res) {
+                        if resources_have_significant_image(doc, inner_dict, depth + 1, visited) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn extract_title(doc: &Document) -> Option<String> {
@@ -953,9 +1251,24 @@ mod tests {
         );
         let doc = load_pdf_document(&pdf).unwrap();
         let pages = (1..=5)
-            .map(|p| (p, extract_page_text(&doc, p).unwrap_or_default()))
+            .map(|p| {
+                let text = extract_page_text(&doc, p).unwrap_or_default();
+                let has_text = has_meaningful_text(&text);
+                ExtractedPdfPage {
+                    page_num: p,
+                    text,
+                    has_text,
+                    has_images: false,
+                }
+            })
             .collect();
-        let output = render_text_pages(pages, 6, Some("6-6".to_string()));
+        let output = render_text_pages(
+            pages,
+            6,
+            Some("6-6".to_string()),
+            &std::collections::HashMap::new(),
+            &[],
+        );
         assert_eq!(output.page_count, Some(6));
         assert_eq!(output.pages.as_deref(), Some("1-5"));
         assert_eq!(output.next_selector.as_deref(), Some("6-6"));

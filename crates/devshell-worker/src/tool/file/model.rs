@@ -7,6 +7,8 @@ pub enum FileReadView {
     #[default]
     Auto,
     Content,
+    /// Visual page rendering for PDFs (returns rendered page images alongside any extracted text layer) or direct image reading.
+    Image,
     Metadata,
     Outline,
     /// Exact unnumbered text lines without `N:` prefixes (ideal for JSON/JSONL or programmatic parsing).
@@ -58,6 +60,8 @@ pub struct FileReadMetadata {
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub has_text_layer: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_embedded_images: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cell_count: Option<u32>,
 }

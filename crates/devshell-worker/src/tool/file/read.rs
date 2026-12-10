@@ -50,7 +50,7 @@ impl ToolHandler for FileReadTool {
     fn catalog_entry(&self) -> ToolCatalogEntry {
         crate::tool::contract::catalog_entry_with_meta::<FileReadBatchInput, FileReadBatchOutput>(
             &self.name,
-            "Read text/code files, images (PNG/JPEG/WebP/GIF), PDFs, Jupyter notebooks (.ipynb), structural outlines, metadata, or retained tool outputs. Default text views prefix lines with 'N:' and establish file_edit coverage; use view=raw for exact unnumbered text, view=metadata for file/image/PDF metadata without payloads, and selectors/nextSelector to paginate large files or PDF pages.".to_string(),
+            "Read text/code files, images (PNG/JPEG/WebP/GIF), PDFs, Jupyter notebooks (.ipynb), structural outlines, metadata, or retained tool outputs. Default text views prefix lines with 'N:' and establish file_edit coverage; use view=raw for exact unnumbered text, view=metadata for file/image/PDF metadata without payloads, view=image to render PDF pages visually alongside any text layer, and selectors/nextSelector to paginate large files or PDF pages.".to_string(),
             [ToolCapability::Read],
             serde_json::json!({
                 "devshell": { "mcp": {
@@ -157,7 +157,7 @@ impl FileReadTool {
         {
             return Err(ToolError::new(
                 "tool.invalidArguments",
-                "selector is only valid with view=content, view=raw, or view=auto",
+                "selector is only valid with view=content, view=raw, view=image, or view=auto",
             ));
         }
         if input.view == FileReadView::Metadata {
@@ -199,6 +199,13 @@ impl FileReadTool {
         }
         drop(sniff_file);
 
+        if input.view == FileReadView::Image {
+            return Err(ToolError::new(
+                "file.imageUnavailable",
+                "view=image is only supported for images, PDFs, and Jupyter notebooks",
+            ));
+        }
+
         let metadata = TextMetadata::inspect_file(
             resolved
                 .open_file()
@@ -211,8 +218,8 @@ impl FileReadTool {
             FileReadView::Outline => {
                 self.read_outline(call, &resolved, &resolved.canonical, &metadata, ordinal)?
             }
-            FileReadView::Metadata => {
-                unreachable!("metadata view is handled before text resolution")
+            FileReadView::Metadata | FileReadView::Image => {
+                unreachable!("metadata and image views are handled before text resolution")
             }
             FileReadView::Content | FileReadView::Auto | FileReadView::Raw => self.read_content(
                 call,
@@ -285,7 +292,7 @@ impl FileReadTool {
         if matches!(input.view, FileReadView::Outline | FileReadView::Metadata) {
             return Err(ToolError::new(
                 "tool.invalidArguments",
-                "tool result paths support only view=auto, view=content, or view=raw",
+                "tool result paths support only view=auto, view=content, view=raw, or view=image",
             ));
         }
         let raw_view = input.view == FileReadView::Raw;
@@ -321,6 +328,13 @@ impl FileReadTool {
                 return pdf::read_pdf_file(call, input, &mut sniff_file, len, image_budget);
             }
             drop(sniff_file);
+
+            if input.view == FileReadView::Image {
+                return Err(ToolError::new(
+                    "file.imageUnavailable",
+                    "view=image is only supported for images and PDFs",
+                ));
+            }
 
             let metadata = TextMetadata::inspect_file(
                 fs::File::open(&lease.data_path)
@@ -587,6 +601,7 @@ impl FileReadTool {
                 page_count: None,
                 title: None,
                 has_text_layer: None,
+                has_embedded_images: None,
                 cell_count: None,
             },
             ResolvedEntry::Existing { target, metadata } => {
@@ -610,6 +625,7 @@ impl FileReadTool {
                 let mut page_count = None;
                 let mut title = None;
                 let mut has_text_layer = None;
+                let mut has_embedded_images = None;
                 let mut cell_count = None;
                 if entry_type == FileEntryType::File && metadata.len() > 0 {
                     if let Ok(mut file) = target.open_file() {
@@ -627,6 +643,7 @@ impl FileReadTool {
                                     page_count = Some(probe.page_count);
                                     title = probe.title;
                                     has_text_layer = Some(probe.has_text_layer);
+                                    has_embedded_images = Some(probe.has_embedded_images);
                                 }
                             } else if notebook::is_ipynb_path(target.path()) {
                                 if let Some(cells) =
@@ -652,6 +669,7 @@ impl FileReadTool {
                     page_count,
                     title,
                     has_text_layer,
+                    has_embedded_images,
                     cell_count,
                 }
             }
@@ -723,6 +741,7 @@ fn is_batch_item_error(error: &ToolError) -> bool {
             | "file.imageTooLarge"
             | "file.imageDecodeFailed"
             | "file.imageBatchLimitExceeded"
+            | "file.imageUnavailable"
             | "file.pdfTooLarge"
             | "file.pdfParseFailed"
             | "file.pdfRasterFailed"
@@ -754,6 +773,7 @@ fn resolve_view(
         FileReadView::Content => FileReadView::Content,
         FileReadView::Metadata => FileReadView::Metadata,
         FileReadView::Outline => FileReadView::Outline,
+        FileReadView::Image => FileReadView::Image,
         FileReadView::Raw => FileReadView::Raw,
         FileReadView::Auto => {
             if metadata.total_lines <= AUTO_CONTENT_MAX_LINES

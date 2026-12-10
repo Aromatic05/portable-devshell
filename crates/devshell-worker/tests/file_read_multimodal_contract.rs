@@ -495,3 +495,176 @@ fn file_read_renders_ipynb_cells_and_extracts_base64_output_images() {
 
     env.json_command(&["stop", "--instance", instance]);
 }
+
+fn make_pdf_with_xobject_image(text: &str, img_width: i64, img_height: i64) -> Vec<u8> {
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+    });
+    let img_xobj_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => img_width,
+            "Height" => img_height,
+            "ColorSpace" => "DeviceGray",
+            "BitsPerComponent" => 8,
+        },
+        vec![0u8; (img_width * img_height).min(64) as usize],
+    ));
+    let resources_id = doc.add_object(dictionary! {
+        "Font" => dictionary! { "F1" => font_id },
+        "XObject" => dictionary! { "Im0" => img_xobj_id },
+    });
+    let content = Content {
+        operations: vec![
+            Operation::new("BT", vec![]),
+            Operation::new("Tf", vec!["F1".into(), 12.into()]),
+            Operation::new("Td", vec![72.into(), 720.into()]),
+            Operation::new("Tj", vec![Object::string_literal(text)]),
+            Operation::new("ET", vec![]),
+        ],
+    };
+    let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+        "Contents" => content_id,
+        "Resources" => resources_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    let mut out = Vec::new();
+    doc.save_to(&mut out).unwrap();
+    out
+}
+
+#[test]
+fn file_read_supports_pdf_view_image_hybrid_pages_and_embedded_image_hints() {
+    let env = TestEnv::new();
+    let instance = "file-read-pdf-hybrid";
+    let hybrid_pdf = make_pdf(
+        &["Intro Text Page One", "", "Conclusion Text Page Three"],
+        Some("Hybrid Report"),
+        &[],
+    );
+    let diagram_pdf = make_pdf_with_xobject_image("Figure 1 Architecture Diagram", 400, 300);
+    let tiny_icon_pdf = make_pdf_with_xobject_image("Plain Text With Tiny Logo", 32, 32);
+    fs::write(env.workspace().join("hybrid.pdf"), &hybrid_pdf).unwrap();
+    fs::write(env.workspace().join("diagram.pdf"), &diagram_pdf).unwrap();
+    fs::write(env.workspace().join("tiny.pdf"), &tiny_icon_pdf).unwrap();
+    fs::write(env.workspace().join("notes.txt"), "plain text").unwrap();
+    start(&env, instance);
+
+    // 1. Metadata detects significant embedded images (>=128x128) and ignores tiny logos
+    let meta = call(
+        &env,
+        instance,
+        "1",
+        "ctx-hybrid",
+        "file_read",
+        json!({
+            "files": [
+                { "path": "diagram.pdf", "view": "metadata" },
+                { "path": "tiny.pdf", "view": "metadata" }
+            ]
+        }),
+    );
+    assert_eq!(meta["type"], "reply", "{meta}");
+    assert_eq!(meta["message"]["files"][0]["metadata"]["hasEmbeddedImages"], true);
+    assert_eq!(meta["message"]["files"][1]["metadata"]["hasEmbeddedImages"], false);
+
+    // 2. view=auto on diagram.pdf annotates embedded image hint in page header
+    let diag_auto = call(
+        &env,
+        instance,
+        "2",
+        "ctx-hybrid",
+        "file_read",
+        json!({ "files": [{ "path": "diagram.pdf" }] }),
+    );
+    assert_eq!(diag_auto["type"], "reply", "{diag_auto}");
+    let diag_text = diag_auto["message"]["files"][0]["content"].as_str().unwrap();
+    assert!(diag_text.contains("contains embedded images"), "{diag_text}");
+    assert!(diag_text.contains("Figure 1 Architecture Diagram"), "{diag_text}");
+
+    // 3. Hybrid PDF: pages 1 & 3 return text, page 2 is rasterized alongside text when pdftoppm/mutool exists
+    let hybrid = call(
+        &env,
+        instance,
+        "3",
+        "ctx-hybrid",
+        "file_read",
+        json!({ "files": [{ "path": "hybrid.pdf", "selector": "1-3" }] }),
+    );
+    assert_eq!(hybrid["type"], "reply", "{hybrid}");
+    if hybrid["message"]["type"] == "presented-tool-call-result" {
+        let entry = &hybrid["message"]["result"]["files"][0];
+        assert_eq!(entry["view"], "content");
+        let text = entry["content"].as_str().unwrap();
+        assert!(text.contains("Intro Text Page One"), "{text}");
+        assert!(text.contains("[scanned page rendered as image#1]"), "{text}");
+        assert!(text.contains("Conclusion Text Page Three"), "{text}");
+        assert_eq!(entry["images"].as_array().unwrap().len(), 1);
+        assert_eq!(entry["images"][0]["page"], 2);
+        assert_eq!(hybrid["message"]["presentation"]["content"].as_array().unwrap().len(), 1);
+    } else {
+        let text = hybrid["message"]["files"][0]["content"].as_str().unwrap();
+        assert!(text.contains("Intro Text Page One"), "{text}");
+        assert!(text.contains("Conclusion Text Page Three"), "{text}");
+    }
+
+    // 4. Explicit view=image on a text-layer PDF returns BOTH extracted text and rendered page images
+    let visual = call(
+        &env,
+        instance,
+        "4",
+        "ctx-hybrid",
+        "file_read",
+        json!({ "files": [{ "path": "hybrid.pdf", "view": "image", "selector": "1,3" }] }),
+    );
+    assert_eq!(visual["type"], "reply", "{visual}");
+    if visual["message"]["type"] == "presented-tool-call-result" {
+        let entry = &visual["message"]["result"]["files"][0];
+        assert_eq!(entry["view"], "image");
+        assert_eq!(entry["hasTextLayer"], true);
+        let text = entry["content"].as_str().unwrap();
+        assert!(text.contains("Intro Text Page One"), "{text}");
+        assert!(text.contains("Conclusion Text Page Three"), "{text}");
+        assert_eq!(entry["images"].as_array().unwrap().len(), 2);
+        assert_eq!(entry["images"][0]["page"], 1);
+        assert_eq!(entry["images"][1]["page"], 3);
+        assert_eq!(visual["message"]["presentation"]["content"].as_array().unwrap().len(), 2);
+    } else {
+        assert_eq!(visual["message"]["files"][0]["error"]["code"], "file.pdfRasterFailed");
+    }
+
+    // 5. view=image on a plain text file returns per-item file.imageUnavailable error
+    let plain_err = call(
+        &env,
+        instance,
+        "5",
+        "ctx-hybrid",
+        "file_read",
+        json!({ "files": [{ "path": "notes.txt", "view": "image" }] }),
+    );
+    assert_eq!(plain_err["type"], "reply", "{plain_err}");
+    assert_eq!(plain_err["message"]["files"][0]["error"]["code"], "file.imageUnavailable");
+
+    env.json_command(&["stop", "--instance", instance]);
+}
