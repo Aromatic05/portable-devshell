@@ -14,7 +14,7 @@
                 "id": "instance",
                 "title": "Instance",
                 "summary": "Inspect and create portable-devshell instances and obtain Context-scoped remote handles",
-                "usage": "instance <list|status|logs|create>"
+                "usage": "instance <list|status|logs|env|create>"
             }
         ],
         "skill.entries": [

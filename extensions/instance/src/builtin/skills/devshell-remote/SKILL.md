@@ -29,9 +29,9 @@ Inspect your available tool list to determine which routing mode applies:
   (Always pass an absolute `workspace`; omitting `workspace` does **not** attach `$HOME` and subsequent calls will fail with `mcp.contextWorkspaceRequired`.)
 - `environ_remote(attach)` returns the attached instance's `name`. Use `instance: "<name>"` on subsequent Worker tools; in `code_eval`, reference the attached peer by opaque `handle` (`devshell.instance({ handle: "<opaque-handle>", workspace: "/absolute/remote/path" })`).
 
-### C. Stateless MCP Endpoint (`/stateless` — neither `environ_remote` nor `code_eval` is present)
-- Discover allowed instances via `bash_run`: `devshell instance list` (with an explicit absolute `cwd`).
-- There is no Context or default `$HOME` attachment: pass `instance: "<name>"` together with explicit absolute paths (`file_*`) or absolute `cwd` (`bash_run`, `task_manage(create)`) on every call.
+### C. Stateless MCP Endpoint (`/stateless` — `environ_info` and `environ_remote` are hidden; stateless `code_eval` requires explicit absolute `workspace` for `source`)
+- Discover allowed instances via `bash_run`: `devshell instance list` (with an explicit absolute `cwd`), or in stateless `code_eval` via `await devshell.instance.list()` (passing an explicit absolute `workspace` alongside `source`).
+- There is no Context or default `$HOME` attachment: pass `instance: "<name>"` together with explicit absolute paths (`file_*`), absolute `cwd` (`bash_run`, `task_manage(create)`), or an explicit absolute `workspace` (`code_eval` `source`) on every call.
 
 ## 2. Remote Path Discipline
 
