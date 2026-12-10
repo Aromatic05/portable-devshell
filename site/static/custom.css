@@ -7,6 +7,14 @@
     background: var(--md-surface-lowest);
 }
 
+.article-body img[src$="favicon.svg"],
+.article-body img[src$="avatar.svg"] {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+}
+
 .article-body a:has(> img) {
     display: inline-block;
     text-decoration: none;

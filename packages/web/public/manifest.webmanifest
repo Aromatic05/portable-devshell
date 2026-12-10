@@ -5,5 +5,12 @@
     "start_url": "./",
     "scope": "./",
     "background_color": "#0f1218",
-    "theme_color": "#0f1218"
+    "theme_color": "#0f1218",
+    "icons": [
+        {
+            "src": "./favicon.svg",
+            "sizes": "any",
+            "type": "image/svg+xml"
+        }
+    ]
 }

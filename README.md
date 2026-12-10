@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="site/static/favicon.svg" alt="portable-devshell" width="96" height="96" />
+</p>
+
 # portable-devshell
 
 [English](README.en.md) | [完整文档](docs/README.md) | [快速开始](docs/getting-started/quickstart.md) | [故障排查](docs/operations/troubleshooting.md)

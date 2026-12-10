@@ -255,6 +255,7 @@ flowchart TD
 ```"""
 
 LINK_PATTERN = re.compile(r"(!?\[[^\]]*\])\(([^)\s]+)([^)]*)\)")
+HTML_IMG_SRC_PATTERN = re.compile(r"""(<img\b[^>]*?\bsrc=["'])([^"']+)(["'])""", re.IGNORECASE)
 
 # GitHub strips punctuation (like `、` and `（`) when generating heading anchors,
 # while Formlight Folio collapses punctuation runs to `-`. Map known GitHub-style
@@ -284,11 +285,29 @@ def rewrite_repo_links(body, rel_path, repo, staged_rels):
     """Rewrite relative links pointing to non-staged source files/dirs to GitHub URLs."""
     source_dir = posixpath.dirname(rel_path)
 
+    def resolve_static_asset(target):
+        if re.match(r"^(?:https?://|mailto:|#|data:)", target, re.IGNORECASE):
+            return None
+        path_part, sep, fragment = target.partition("#")
+        if not path_part:
+            return None
+        normalized = posixpath.normpath(posixpath.join(source_dir, path_part))
+        if normalized.startswith("site/static/"):
+            fs_target = repo / Path(*normalized.split("/"))
+            if fs_target.is_file():
+                static_rel = normalized[len("site/static/"):]
+                mapped = posixpath.relpath(static_rel, source_dir or ".")
+                return f"{mapped}#{fragment}" if sep else mapped
+        return None
+
     def replace_in_segment(segment):
         def repl(match):
             prefix, target, tail = match.group(1), match.group(2), match.group(3)
             if re.match(r"^(?:https?://|mailto:|#|data:)", target, re.IGNORECASE):
                 return match.group(0)
+            static_target = resolve_static_asset(target)
+            if static_target is not None:
+                return f"{prefix}({static_target}{tail})"
             path_part, sep, fragment = target.partition("#")
             if not path_part:
                 return match.group(0)
@@ -312,10 +331,18 @@ def rewrite_repo_links(body, rel_path, repo, staged_rels):
                 return f"{prefix}({gh_url}{tail})"
             return match.group(0)
 
+        def repl_html_img(match):
+            prefix, target, suffix = match.group(1), match.group(2), match.group(3)
+            static_target = resolve_static_asset(target)
+            if static_target is not None:
+                return f"{prefix}{static_target}{suffix}"
+            return match.group(0)
+
         # Preserve inline code spans inside normal lines
         parts = re.split(r"(`[^`\n]+`)", segment)
         for i in range(0, len(parts), 2):
             parts[i] = LINK_PATTERN.sub(repl, parts[i])
+            parts[i] = HTML_IMG_SRC_PATTERN.sub(repl_html_img, parts[i])
         return "".join(parts)
 
     # Walk line-by-line so fenced code blocks are untouched
@@ -378,8 +405,8 @@ def format_frontmatter(meta):
 
 def stage_document(source, destination, rel_path, repo, staged_rels):
     body = source.read_text(encoding="utf-8").replace("\r\n", "\n")
-    first_line = body.partition("\n")[0]
-    fallback_title = first_line[2:].strip() if first_line.startswith("# ") else source.stem
+    heading_match = re.search(r"^#\s+(.+)$", body, flags=re.MULTILINE)
+    fallback_title = heading_match.group(1).strip() if heading_match else source.stem
 
     if rel_path == "README.md" and README_ASCII_ARCH in body:
         body = body.replace(README_ASCII_ARCH, README_MERMAID_ARCH, 1)

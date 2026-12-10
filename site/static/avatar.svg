@@ -1,26 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
-  <defs>
-    <linearGradient id="pds-av-bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0ea5e9"/>
-      <stop offset="52%" stop-color="#2563eb"/>
-      <stop offset="100%" stop-color="#4338ca"/>
-    </linearGradient>
-    <radialGradient id="pds-av-glow" cx="32" cy="20" r="30" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="pds-av-fg" x1="16" y1="16" x2="48" y2="48" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#e0f2fe"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" fill="url(#pds-av-bg)"/>
-  <circle cx="32" cy="32" r="32" fill="url(#pds-av-glow)"/>
-  <rect x="15" y="15.5" width="34" height="23" rx="6" stroke="url(#pds-av-fg)" stroke-width="2.6" fill="rgba(255,255,255,0.10)"/>
-  <path d="M21.5 23L26.8 27L21.5 31" stroke="url(#pds-av-fg)" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M30.5 31H37.5" stroke="url(#pds-av-fg)" stroke-width="2.8" stroke-linecap="round"/>
-  <path d="M32 38.5V44.5M21.5 44.5H42.5" stroke="#bae6fd" stroke-width="2.3" stroke-linecap="round"/>
-  <circle cx="21.5" cy="46.5" r="2.7" fill="#ffffff"/>
-  <circle cx="32" cy="46.5" r="2.7" fill="#7dd3fc"/>
-  <circle cx="42.5" cy="46.5" r="2.7" fill="#ffffff"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108" fill="none">
+  <rect width="108" height="108" fill="#0E1117"/>
+  <g transform="translate(7.56 7.56) scale(0.86)">
+    <rect x="12" y="20" width="84" height="68" rx="12" fill="#1A2233"/>
+    <path d="M31 42L47 54L31 66" stroke="#7AA2F7" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M53 66H77" stroke="#9ECE6A" stroke-width="6" stroke-linecap="round"/>
+  </g>
 </svg>
