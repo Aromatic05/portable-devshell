@@ -366,24 +366,6 @@ html[data-theme="md3-dark"],
   --success: #81c995;
 }
 
-/* Material 3 expressive shape tokens (pill buttons/nav, softer surface containers) */
-:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-new-button,
-:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-search-toggle,
-:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-tab-button {
-  border-radius: 999px;
-}
-:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-tree-main {
-  border-radius: 999px;
-}
-:is([data-theme="md3-light"], [data-theme="md3-dark"]) .composer-card,
-:is([data-theme="md3-light"], [data-theme="md3-dark"]) .chat-composer-box {
-  border-radius: 24px;
-}
-:is([data-theme="md3-light"], [data-theme="md3-dark"]) .tool-call-card,
-:is([data-theme="md3-light"], [data-theme="md3-dark"]) .message-user {
-  border-radius: 18px;
-}
-
 /* WebKit reports dvh/innerHeight without the status-bar strip for installed
    home-screen apps even though the layout still starts at the screen's top.
    In standalone mode there is no browser toolbar to make vh unstable, and vh

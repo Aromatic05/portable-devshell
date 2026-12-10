@@ -489,6 +489,7 @@ function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, forkEntryI
     >
       <div style={{ display: "flex", alignItems: "flex-end", gap: 6, maxWidth: "85%" }}>
         <div
+          className="user-message-bubble"
           style={{
             flex: 1,
             minWidth: 0,

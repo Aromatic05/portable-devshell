@@ -1,0 +1,346 @@
+/* ==========================================================================
+   Material Design 3 (Material You) Expressive Theme Layer
+   Scoped strictly to [data-theme="md3-light"] and [data-theme="md3-dark"]
+   so all existing Pi Web themes remain 100% untouched.
+   ========================================================================== */
+
+[data-theme="md3-light"] {
+  --md3-surface: #f8f9fd;
+  --md3-surface-container-lowest: #ffffff;
+  --md3-surface-container-low: #eff3fa;
+  --md3-surface-container: #e9eef6;
+  --md3-surface-container-high: #e3e9f4;
+  --md3-surface-container-highest: #dce3f0;
+  --md3-primary: #0b57d0;
+  --md3-on-primary: #ffffff;
+  --md3-primary-container: #d3e3fd;
+  --md3-on-primary-container: #041e49;
+  --md3-secondary-container: #c2e7ff;
+  --md3-on-secondary-container: #001d35;
+  --md3-outline-variant: rgba(116, 119, 127, 0.28);
+  --md3-elevation-1: 0 1px 2px rgba(11, 27, 56, 0.08), 0 1px 3px 1px rgba(11, 27, 56, 0.05);
+  --md3-elevation-2: 0 1px 2px rgba(11, 27, 56, 0.10), 0 2px 6px 2px rgba(11, 27, 56, 0.06);
+  --md3-elevation-3: 0 4px 8px 3px rgba(11, 27, 56, 0.08), 0 1px 3px rgba(11, 27, 56, 0.12);
+}
+
+[data-theme="md3-dark"] {
+  --md3-surface: #111318;
+  --md3-surface-container-lowest: #0c0e13;
+  --md3-surface-container-low: #181b22;
+  --md3-surface-container: #1d2028;
+  --md3-surface-container-high: #262a34;
+  --md3-surface-container-highest: #313643;
+  --md3-primary: #a8c7fa;
+  --md3-on-primary: #062e6f;
+  --md3-primary-container: #0842a0;
+  --md3-on-primary-container: #d3e3fd;
+  --md3-secondary-container: #004a77;
+  --md3-on-secondary-container: #c2e7ff;
+  --md3-outline-variant: rgba(142, 145, 153, 0.26);
+  --md3-elevation-1: 0 1px 3px rgba(0, 0, 0, 0.36), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --md3-elevation-2: 0 2px 6px 2px rgba(0, 0, 0, 0.34), 0 1px 2px rgba(0, 0, 0, 0.42);
+  --md3-elevation-3: 0 6px 14px 4px rgba(0, 0, 0, 0.40), 0 2px 6px rgba(0, 0, 0, 0.48);
+}
+
+/* ---------- 1. Navigation Drawer (Sidebar) ---------- */
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-container,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-sidebar {
+  background: var(--md3-surface-container-low) !important;
+  border-right-color: transparent !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-header {
+  border-bottom: 0 !important;
+  padding: 6px 10px !important;
+  gap: 6px;
+  align-items: center !important;
+  height: auto !important;
+  min-height: 48px;
+}
+
+/* Strip Swiss 1px vertical grid lines in favor of MD3 tonal pills & icon buttons */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-tab,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-new-button,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-search-toggle {
+  border: 0 !important;
+  margin-left: 0 !important;
+  height: 32px !important;
+  border-radius: 999px !important;
+  transition: background-color 0.16s cubic-bezier(0.2, 0, 0, 1), box-shadow 0.16s cubic-bezier(0.2, 0, 0, 1), color 0.16s ease !important;
+}
+
+/* Extended Tonal FAB for "+ New" */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-new-button {
+  background: var(--md3-primary-container) !important;
+  color: var(--md3-on-primary-container) !important;
+  padding: 0 14px !important;
+  border-radius: 16px !important;
+  font-weight: 600 !important;
+  box-shadow: var(--md3-elevation-1);
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-new-button:not(:disabled):hover {
+  filter: brightness(0.97);
+  box-shadow: var(--md3-elevation-2);
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-search-toggle {
+  width: 32px !important;
+  padding: 0 !important;
+  justify-content: center;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-search-toggle:hover,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-search-toggle.is-active {
+  background: var(--md3-surface-container-highest) !important;
+  color: var(--text) !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-tab {
+  padding: 0 12px !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-tab[aria-selected="true"] {
+  background: var(--md3-secondary-container) !important;
+  color: var(--md3-on-secondary-container) !important;
+  font-weight: 600;
+}
+
+/* MD3 Navigation Drawer full-pill items */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-tree-item,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-tree-group,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .file-tree-row {
+  border-radius: 999px !important;
+  margin-left: 6px;
+  margin-right: 6px;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-tree-item.is-selected,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-tree-item.is-current,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-tree-main[aria-current="true"] {
+  background: var(--md3-secondary-container) !important;
+  color: var(--md3-on-secondary-container) !important;
+  border-radius: 999px !important;
+  font-weight: 600;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-tree-item:hover:not(.is-selected):not(.is-current),
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-tree-group:hover,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .file-tree-row:hover {
+  background: var(--md3-surface-container-highest) !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-files-section {
+  border-top-color: var(--md3-outline-variant) !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-footer {
+  border-top: 0 !important;
+  padding: 6px 8px !important;
+  gap: 4px;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-tool-button {
+  border-radius: 999px !important;
+  padding: 6px 10px !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-tool-button:hover {
+  background: var(--md3-surface-container-highest) !important;
+}
+
+/* ---------- 2. Main Chat Canvas, Composer & Message Bubbles ---------- */
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .chat-content {
+  background: var(--md3-surface);
+}
+
+/* Floating MD3 Prompt / Search Bar */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .chat-composer-row {
+  background: var(--md3-surface-container-lowest) !important;
+  border: 1px solid var(--md3-outline-variant) !important;
+  border-radius: 28px !important;
+  padding: 10px 12px 10px 18px !important;
+  box-shadow: var(--md3-elevation-2) !important;
+  transition: box-shadow 0.2s cubic-bezier(0.2, 0, 0, 1), border-color 0.2s ease, background-color 0.2s ease !important;
+}
+
+[data-theme="md3-dark"] .chat-composer-row {
+  background: var(--md3-surface-container) !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .chat-composer-row:focus-within {
+  border-color: var(--md3-primary) !important;
+  box-shadow: 0 0 0 1px var(--md3-primary), var(--md3-elevation-3) !important;
+}
+
+/* Pill-shaped Send / Action / Control buttons inside Composer */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .chat-composer-row button,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .chat-input-controls button {
+  border-radius: 999px !important;
+}
+
+/* MD3 Expressive User Message Bubble */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .user-message-bubble {
+  background: var(--md3-primary-container) !important;
+  color: var(--md3-on-primary-container) !important;
+  border: none !important;
+  border-radius: 22px 22px 6px 22px !important;
+  padding: 10px 16px !important;
+  box-shadow: var(--md3-elevation-1);
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .user-message-bubble a {
+  color: var(--md3-primary) !important;
+}
+
+/* MD3 Small FAB for Scroll-to-Bottom */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .chat-scroll-to-bottom {
+  border-radius: 16px !important;
+  border: none !important;
+  background: var(--md3-primary-container) !important;
+  color: var(--md3-on-primary-container) !important;
+  box-shadow: var(--md3-elevation-2) !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .chat-scroll-to-bottom.is-visible {
+  opacity: 0.92 !important;
+}
+
+/* Markdown Code Blocks & Tables */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .markdown-code-block {
+  border-radius: 18px !important;
+  border-color: var(--md3-outline-variant) !important;
+  overflow: hidden;
+  background: var(--md3-surface-container-low) !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .markdown-code-header {
+  background: var(--md3-surface-container-high) !important;
+  border-bottom-color: var(--md3-outline-variant) !important;
+  padding: 6px 14px !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .markdown-code-action {
+  border-radius: 999px !important;
+}
+
+/* ---------- 3. Dialogs, Popovers, Menus & Bottom Sheets ---------- */
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-dialog-surface,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .project-trust-dialog {
+  border-radius: 28px !important;
+  background: var(--md3-surface-container-high) !important;
+  border: 1px solid var(--md3-outline-variant) !important;
+  box-shadow: var(--md3-elevation-3) !important;
+  overflow: hidden;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-dialog-header {
+  border-bottom: 1px solid var(--md3-outline-variant) !important;
+  background: var(--md3-surface-container-high) !important;
+  padding: 8px 16px !important;
+  gap: 8px;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-section-tabs {
+  gap: 6px !important;
+  align-items: center !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-section-tab {
+  border-radius: 999px !important;
+  height: 34px !important;
+  border-bottom: 0 !important;
+  margin: 4px 0 !important;
+  transition: background-color 0.16s ease, color 0.16s ease !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-section-tab[aria-selected="true"],
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-section-tab.is-active {
+  background: var(--md3-secondary-container) !important;
+  color: var(--md3-on-secondary-container) !important;
+  font-weight: 600 !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-section-tab[aria-selected="true"]::after,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-section-tab.is-active::after {
+  display: none !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-dialog-close {
+  border-radius: 999px !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-dialog-main {
+  background: var(--md3-surface) !important;
+}
+
+/* Menus & Popovers */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-menu,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-info-popover {
+  border-radius: 18px !important;
+  background: var(--md3-surface-container-high) !important;
+  border: 1px solid var(--md3-outline-variant) !important;
+  box-shadow: var(--md3-elevation-2) !important;
+  padding: 6px !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-menu-item {
+  border-radius: 12px !important;
+}
+
+/* MD3 Modal Bottom Sheet on Mobile */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-sheet {
+  border-radius: 28px 28px 0 0 !important;
+  border-top: none !important;
+  background: var(--md3-surface-container-low) !important;
+  box-shadow: var(--md3-elevation-3) !important;
+  padding-top: 12px !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-sheet::before {
+  content: "";
+  display: block;
+  width: 36px;
+  height: 4px;
+  margin: 0 auto 10px;
+  border-radius: 999px;
+  background: var(--text-dim);
+  opacity: 0.45;
+}
+
+/* MD3 Full-Pill Buttons across Config / Directory Picker / Trust Dialog */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .config-button-primary,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .config-button-secondary,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .config-button-default,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .config-button-danger,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .project-trust-button,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .directory-picker-action,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .file-viewer-mode-button {
+  border-radius: 999px !important;
+  font-weight: 500 !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .directory-picker-entry {
+  border-radius: 12px !important;
+}
+
+/* MD3 Theme Swatch Cards & Rounded Inputs */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .settings-theme-swatch {
+  border-radius: 16px !important;
+}
+
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) input[type="text"],
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) input[type="search"],
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) input[type="password"],
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) select {
+  border-radius: 12px;
+}
+
+/* File Viewer & Right Panel tonal surface */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .right-panel-container {
+  background: var(--md3-surface-container-low) !important;
+  border-left-color: var(--md3-outline-variant) !important;
+}
