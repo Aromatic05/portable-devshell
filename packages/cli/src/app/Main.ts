@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join, parse } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
@@ -250,7 +250,7 @@ export class CliMain {
                 import("@portable-devshell/control"),
                 import("../command/extension/Builtin.js"),
             ]);
-        return new lifecycle.ControlLifecycleManager({
+        const manager = new lifecycle.ControlLifecycleManager({
             daemonModulePath: control.controlDaemonModulePath(),
             env: {
                 [control.CONTROL_BUILTIN_EXTENSION_SOURCES_ENV]: JSON.stringify(
@@ -260,6 +260,26 @@ export class CliMain {
             homeDirectory: this.#homeDirectory,
             xdgRuntimeDir: this.#xdgRuntimeDir,
         });
+        const homeDirectory = this.#homeDirectory;
+        return {
+            logs: () => manager.logs(),
+            start: async (options) =>
+                hasCwdDependentNodeLoaderArgs(
+                    process.execArgv,
+                    process.env.NODE_OPTIONS,
+                )
+                    ? await manager.start(options)
+                    : await withStableWorkingDirectory(
+                          () =>
+                              resolveStableControlWorkingDirectory(
+                                  lifecycle.ControlPathHome,
+                                  homeDirectory,
+                              ),
+                          async () => await manager.start(options),
+                      ),
+            status: (options) => manager.status(options),
+            stop: () => manager.stop(),
+        };
     }
 
     async #rootUsage(controlNegotiated: boolean): Promise<string> {
@@ -574,6 +594,7 @@ async function runSelfUpdate(
                   ]
                 : [installerPath];
         const result = spawnSync(command, args, {
+            cwd: resolveStableFallbackWorkingDirectory(),
             env: {
                 ...environment,
                 PORTABLE_DEVSHELL_RELEASE_BASE_URL: releaseBase,
@@ -684,4 +705,117 @@ function nonEmpty(value: string | undefined): string | undefined {
     return normalized === undefined || normalized.length === 0
         ? undefined
         : normalized;
+}
+
+async function withStableWorkingDirectory<T>(
+    resolveDirectory: () => string,
+    operation: () => Promise<T>,
+): Promise<T> {
+    let previousCwd: string | undefined;
+    try {
+        previousCwd = process.cwd();
+    } catch {
+        previousCwd = undefined;
+    }
+    const stableDirectory = resolveDirectory();
+    let changed = false;
+    try {
+        process.chdir(stableDirectory);
+        changed = true;
+    } catch {
+        changed = false;
+    }
+    try {
+        return await operation();
+    } finally {
+        if (changed && previousCwd !== undefined && previousCwd !== stableDirectory) {
+            try {
+                process.chdir(previousCwd);
+            } catch {
+                // Ignore if the caller's original working directory was removed.
+            }
+        }
+    }
+}
+
+function resolveStableControlWorkingDirectory(
+    ControlPathHomeConstructor: new (homeDirectory?: string) => {
+        readonly controlHomeDir: string;
+    },
+    homeDirectory?: string,
+): string {
+    try {
+        const controlHomeDir = new ControlPathHomeConstructor(homeDirectory)
+            .controlHomeDir;
+        mkdirSync(controlHomeDir, { recursive: true });
+        if (isExistingDirectory(controlHomeDir)) return controlHomeDir;
+    } catch {
+        // Fall back to an existing persistent directory below.
+    }
+    return resolveStableFallbackWorkingDirectory(homeDirectory);
+}
+
+function resolveStableFallbackWorkingDirectory(homeDirectory?: string): string {
+    let userHome: string | undefined;
+    try {
+        const home = homedir();
+        userHome = home.length > 0 ? home : undefined;
+    } catch {
+        userHome = undefined;
+    }
+    const root = parse(process.execPath).root || "/";
+    for (const candidate of [homeDirectory, userHome, root]) {
+        if (candidate !== undefined && isExistingDirectory(candidate)) {
+            return candidate;
+        }
+    }
+    return root;
+}
+
+function isExistingDirectory(path: string): boolean {
+    try {
+        return statSync(path).isDirectory();
+    } catch {
+        return false;
+    }
+}
+
+function hasCwdDependentNodeLoaderArgs(
+    execArgv: readonly string[],
+    nodeOptions: string | undefined,
+): boolean {
+    const isCwdDependentSpecifier = (specifier: string): boolean =>
+        specifier.length > 0 &&
+        !isAbsolute(specifier) &&
+        !specifier.startsWith("file://") &&
+        !specifier.startsWith("data:");
+    for (let index = 0; index < execArgv.length; index += 1) {
+        const arg = execArgv[index]!;
+        if (
+            (arg === "--import" || arg === "--loader") &&
+            execArgv[index + 1] !== undefined
+        ) {
+            if (isCwdDependentSpecifier(execArgv[index + 1]!)) return true;
+            index += 1;
+        } else if (arg.startsWith("--import=")) {
+            if (isCwdDependentSpecifier(arg.slice("--import=".length))) {
+                return true;
+            }
+        } else if (arg.startsWith("--loader=")) {
+            if (isCwdDependentSpecifier(arg.slice("--loader=".length))) {
+                return true;
+            }
+        }
+    }
+    if (typeof nodeOptions === "string" && nodeOptions.length > 0) {
+        const matches = nodeOptions.matchAll(
+            /(?:^|\s)--(?:import|loader)(?:=|\s+)([^\s"']+)/gu,
+        );
+        for (const match of matches) {
+            if (match[1] !== undefined && isCwdDependentSpecifier(match[1])) {
+                return true;
+            }
+        }
+    }
+    return false;
 }

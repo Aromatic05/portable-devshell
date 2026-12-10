@@ -3,6 +3,9 @@ import {
     type ChildProcess,
     type SpawnOptions,
 } from "node:child_process";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, parse } from "node:path";
 
 import {
     runtimeErrorCodes,
@@ -29,9 +32,19 @@ export class ProcessRunner {
         errorCode: string = runtimeErrorCodes.providerFailed,
     ): ChildProcess {
         const [command, ...args] = context.command;
+        const spawnOptions: SpawnOptions =
+            options.cwd !== undefined
+                ? options
+                : {
+                      ...options,
+                      cwd: resolveStableWorkerProcessWorkingDirectory(
+                          context.instance,
+                          options.env,
+                      ),
+                  };
 
         try {
-            return this.#spawn(command, args, options);
+            return this.#spawn(command, args, spawnOptions);
         } catch (error) {
             throw this.createError(context, error, { errorCode });
         }
@@ -138,4 +151,105 @@ export class ProcessRunner {
         cause: unknown,
         options?: { errorCode?: string; result?: Partial<CommandResult> },
     ): RemoteError => createProviderError(context, cause, options);
+}
+
+export function resolveStableWorkerProcessWorkingDirectory(
+    instance?: string,
+    env?: NodeJS.ProcessEnv,
+): string {
+    const environment = env ?? process.env;
+    const configuredHome = resolveConfiguredHomeDirectory(environment);
+    const devshellHome = resolveDevshellHomeDirectory(
+        environment,
+        configuredHome,
+    );
+    const candidates: (string | undefined)[] = [];
+    if (
+        devshellHome !== undefined &&
+        instance !== undefined &&
+        instance.length > 0 &&
+        instance !== "." &&
+        instance !== ".." &&
+        !/[\\/]/u.test(instance)
+    ) {
+        candidates.push(join(devshellHome, instance));
+    }
+    candidates.push(
+        devshellHome,
+        configuredHome,
+        safeHomeDirectory(),
+        rootWorkingDirectory(),
+    );
+    for (const candidate of candidates) {
+        if (candidate !== undefined && isExistingDirectory(candidate)) {
+            return candidate;
+        }
+    }
+    return rootWorkingDirectory();
+}
+
+function resolveConfiguredHomeDirectory(
+    environment: NodeJS.ProcessEnv,
+): string | undefined {
+    if (process.platform === "win32") {
+        if (
+            typeof environment.USERPROFILE === "string" &&
+            environment.USERPROFILE.length > 0
+        ) {
+            return environment.USERPROFILE;
+        }
+        if (
+            typeof environment.HOMEDRIVE === "string" &&
+            environment.HOMEDRIVE.length > 0 &&
+            typeof environment.HOMEPATH === "string" &&
+            environment.HOMEPATH.length > 0
+        ) {
+            return `${environment.HOMEDRIVE}${environment.HOMEPATH}`;
+        }
+        return typeof environment.HOME === "string" && environment.HOME.length > 0
+            ? environment.HOME
+            : undefined;
+    }
+    if (typeof environment.HOME === "string" && environment.HOME.length > 0) {
+        return environment.HOME;
+    }
+    return typeof environment.USERPROFILE === "string" &&
+        environment.USERPROFILE.length > 0
+        ? environment.USERPROFILE
+        : undefined;
+}
+
+function resolveDevshellHomeDirectory(
+    environment: NodeJS.ProcessEnv,
+    configuredHome: string | undefined,
+): string | undefined {
+    if (
+        typeof environment.PORTABLE_DEVSHELL_HOME === "string" &&
+        environment.PORTABLE_DEVSHELL_HOME.length > 0
+    ) {
+        return environment.PORTABLE_DEVSHELL_HOME;
+    }
+    const baseHome = configuredHome ?? safeHomeDirectory();
+    return baseHome === undefined ? undefined : join(baseHome, ".devshell");
+}
+
+function safeHomeDirectory(): string | undefined {
+    try {
+        const home = homedir();
+        return home.length > 0 ? home : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function rootWorkingDirectory(): string {
+    return parse(process.execPath).root || "/";
+}
+
+function isExistingDirectory(path: string): boolean {
+    try {
+        return statSync(path).isDirectory();
+    } catch {
+        return false;
+    }
 }

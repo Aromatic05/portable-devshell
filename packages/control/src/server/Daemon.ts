@@ -1,7 +1,11 @@
+import { mkdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { parse } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
     ControlLogger,
+    ControlPathHome,
     ControlPidFile,
     ControlSocketFile,
 } from "@portable-devshell/shared";
@@ -121,11 +125,55 @@ export function controlDaemonModulePath(): string {
     return fileURLToPath(import.meta.url);
 }
 
+export function resolveControlDaemonWorkingDirectory(
+    homeDirectory?: string,
+): string {
+    const controlHomeDir = new ControlPathHome(homeDirectory).controlHomeDir;
+    try {
+        mkdirSync(controlHomeDir, { recursive: true });
+        if (isExistingDirectory(controlHomeDir)) return controlHomeDir;
+    } catch {
+        // Fall back to an existing persistent directory below.
+    }
+    for (const candidate of [
+        homeDirectory,
+        safeHomeDirectory(),
+        rootWorkingDirectory(),
+    ]) {
+        if (candidate !== undefined && isExistingDirectory(candidate)) {
+            return candidate;
+        }
+    }
+    return rootWorkingDirectory();
+}
+
+export function ensureControlDaemonWorkingDirectory(
+    homeDirectory?: string,
+): string {
+    const candidates = [
+        resolveControlDaemonWorkingDirectory(homeDirectory),
+        homeDirectory,
+        safeHomeDirectory(),
+        rootWorkingDirectory(),
+    ];
+    for (const candidate of candidates) {
+        if (candidate === undefined || candidate.length === 0) continue;
+        try {
+            process.chdir(candidate);
+            return candidate;
+        } catch {
+            // Try the next stable fallback directory.
+        }
+    }
+    return rootWorkingDirectory();
+}
+
 async function main(): Promise<void> {
     const args = process.argv.slice(2);
     if (args.length !== 0 && !(args.length === 1 && args[0] === "--no-sandbox"))
         throw new Error("Unknown Control daemon arguments.");
     const noSandbox = args[0] === "--no-sandbox";
+    ensureControlDaemonWorkingDirectory();
     if (noSandbox) console.warn("Extension Sandbox disabled: extensions execute with Control process privileges.");
     const daemon = new ControlDaemon({ noSandbox });
     const stopAndExit = (signal: NodeJS.Signals) => {
@@ -167,4 +215,25 @@ function renderStartupFailure(error: unknown): string {
 
 function writeStartupDiagnostic(message: string): void {
     process.stderr.write(`[${new Date().toISOString()}] STARTUP ${message}\n`);
+}
+
+function isExistingDirectory(path: string): boolean {
+    try {
+        return statSync(path).isDirectory();
+    } catch {
+        return false;
+    }
+}
+
+function safeHomeDirectory(): string | undefined {
+    try {
+        const home = homedir();
+        return home.length > 0 ? home : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function rootWorkingDirectory(): string {
+    return parse(process.execPath).root || "/";
 }

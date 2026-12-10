@@ -6,13 +6,14 @@ import {
 } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter, once } from "node:events";
-import { readFile, readlink, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readlink, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { createContainerWorkerEnvironment } from "../../../src/instance/transport/endpoint/channel/worker/Container.ts";
+import { resolveStableWorkerProcessWorkingDirectory } from "../../../src/instance/transport/endpoint/channel/worker/Process.ts";
 import { LocalExecution } from "../../../src/instance/runtime/execution/provider/Local.ts";
 import { SshExecution } from "../../../src/instance/runtime/execution/provider/Ssh.ts";
 import { ContainerExecution } from "../../../src/instance/runtime/execution/provider/Container.ts";
@@ -67,6 +68,10 @@ test("local transport builds start command and transport channel", async () => {
         instanceName: "task-3-local",
     });
 
+    const expectedCwd = resolveStableWorkerProcessWorkingDirectory(
+        "task-3-local",
+        sanitizedWorkerEnv(),
+    );
     assert.equal(startResult.exitCode, 0);
     assert.equal(recorder.calls[0]?.command, "/worker/bin");
     assert.deepEqual(recorder.calls[0]?.args, [
@@ -74,7 +79,7 @@ test("local transport builds start command and transport channel", async () => {
         "--instance",
         "task-3-local",
     ]);
-    assert.equal(recorder.calls[0]?.options.cwd, undefined);
+    assert.equal(recorder.calls[0]?.options.cwd, expectedCwd);
     assert.deepEqual(recorder.calls[0]?.options.env, sanitizedWorkerEnv());
     assert.deepEqual(recorder.calls[0]?.options.stdio, [
         "ignore",
@@ -91,7 +96,7 @@ test("local transport builds start command and transport channel", async () => {
         "--instance",
         "task-3-local",
     ]);
-    assert.equal(recorder.calls[1]?.options.cwd, undefined);
+    assert.equal(recorder.calls[1]?.options.cwd, expectedCwd);
     assert.deepEqual(recorder.calls[1]?.options.env, sanitizedWorkerEnv());
     assert.deepEqual(recorder.calls[1]?.options.stdio, [
         "pipe",
@@ -99,6 +104,63 @@ test("local transport builds start command and transport channel", async () => {
         "pipe",
     ]);
     channel.close();
+});
+
+test("local transport uses an explicit stable cwd instead of inheriting an ephemeral cwd", async (t) => {
+    const ephemeralCwd = await createTestTempDirectory("transport-ephemeral-cwd");
+    const homeWithInstance = await createTestTempDirectory("transport-stable-home");
+    const bareHome = await createTestTempDirectory("transport-bare-home");
+    const devshellHome = join(homeWithInstance, ".devshell");
+    const instanceDir = join(devshellHome, "stable-inst");
+    await mkdir(instanceDir, { recursive: true });
+    const originalCwd = process.cwd();
+    t.after(async () => {
+        try {
+            process.chdir(originalCwd);
+        } catch {
+            // Best-effort restore.
+        }
+        await rm(ephemeralCwd, { force: true, recursive: true });
+        await rm(homeWithInstance, { force: true, recursive: true });
+        await rm(bareHome, { force: true, recursive: true });
+    });
+
+    process.chdir(ephemeralCwd);
+    const recorder = createSpawnRecorder();
+    const transport = new LocalExecution({
+        workerBinary: new WorkerBinary("/worker/bin"),
+        spawnFunction: recorder.spawn,
+    });
+
+    const envWithInstance = {
+        HOME: homeWithInstance,
+        PORTABLE_DEVSHELL_HOME: devshellHome,
+        USERPROFILE: homeWithInstance,
+    };
+    const existingChannel = await transport.connectChannel({
+        env: envWithInstance,
+        instanceName: "stable-inst",
+    });
+    assert.equal(recorder.calls[0]?.options.cwd, instanceDir);
+    existingChannel.close();
+
+    const missingInstanceChannel = await transport.connectChannel({
+        env: envWithInstance,
+        instanceName: "not-created-yet",
+    });
+    assert.equal(recorder.calls[1]?.options.cwd, devshellHome);
+    missingInstanceChannel.close();
+
+    const bareChannel = await transport.connectChannel({
+        env: {
+            HOME: bareHome,
+            PORTABLE_DEVSHELL_HOME: join(bareHome, ".devshell"),
+            USERPROFILE: bareHome,
+        },
+        instanceName: "not-created-yet",
+    });
+    assert.equal(recorder.calls[2]?.options.cwd, bareHome);
+    bareChannel.close();
 });
 
 test(
@@ -255,7 +317,10 @@ test("local transport runs installWorker probe", async () => {
         command: "/worker/bin",
         args: ["--version"],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(
+                undefined,
+                sanitizedWorkerEnv(),
+            ),
             env: sanitizedWorkerEnv(),
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -512,7 +577,12 @@ test("local transport preserves base process env when instance env is provided",
         FOO: "bar",
     };
 
+    let expectedCwd: string;
     try {
+        expectedCwd = resolveStableWorkerProcessWorkingDirectory(
+            "task-3-local",
+            expectedEnv,
+        );
         await transport.runWorkerCommand("start", {
             env: { FOO: "bar" },
             instanceName: "task-3-local",
@@ -527,7 +597,7 @@ test("local transport preserves base process env when instance env is provided",
         command: "/worker/bin",
         args: ["start", "--instance", "task-3-local"],
         options: {
-            cwd: undefined,
+            cwd: expectedCwd,
             env: expectedEnv,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -563,7 +633,7 @@ test("ssh transport starts the worker without a workspace cwd", async () => {
             ),
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -763,7 +833,7 @@ test("ssh transport runs installWorker probe via remote shell", async () => {
             shellEscape("'/usr/local/bin/devshell-worker' '--version'"),
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -834,7 +904,7 @@ test("ssh transport probes remote target before installing default worker", asyn
             shellEscape("'sh' '-lc' 'uname -s && uname -m'"),
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -855,7 +925,7 @@ test("ssh transport probes remote target before installing default worker", asyn
             ),
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -896,7 +966,7 @@ test("ssh transport probes remote target before installing default worker", asyn
             ),
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1177,7 +1247,7 @@ test("ssh transport interactive start establishes a reusable control socket", as
             ),
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1201,7 +1271,7 @@ test("ssh transport interactive start establishes a reusable control socket", as
             ),
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["pipe", "pipe", "pipe"],
         },
@@ -1240,7 +1310,7 @@ test("docker transport builds exec command", async () => {
             "worker-container",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1257,7 +1327,7 @@ test("docker transport builds exec command", async () => {
             "task-3-docker",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1293,7 +1363,7 @@ test("docker transport runs installWorker probe via exec", async () => {
             "worker-container",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1308,7 +1378,7 @@ test("docker transport runs installWorker probe via exec", async () => {
             "--version",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1380,7 +1450,7 @@ test("docker transport installs default worker before exec command", async (t) =
             "worker-container",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1396,7 +1466,7 @@ test("docker transport installs default worker before exec command", async (t) =
             "uname -s && uname -m",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1412,7 +1482,7 @@ test("docker transport installs default worker before exec command", async (t) =
             'printf %s "${HOME:?HOME is required to install the worker}"',
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1449,7 +1519,7 @@ test("docker transport installs default worker before exec command", async (t) =
             "task-3-docker",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1492,7 +1562,7 @@ test("podman transport builds exec command", async () => {
             "worker-container",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1509,7 +1579,7 @@ test("podman transport builds exec command", async () => {
             "task-3-podman",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1518,7 +1588,7 @@ test("podman transport builds exec command", async () => {
         command: "podman-bin",
         args: ["stop", "worker-container"],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1672,7 +1742,7 @@ test("podman transport runs installWorker probe via exec", async () => {
             "worker-container",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1687,7 +1757,7 @@ test("podman transport runs installWorker probe via exec", async () => {
             "--version",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1758,7 +1828,7 @@ test("podman transport installs default worker before spawning rpc", async (t) =
             "worker-container",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1774,7 +1844,7 @@ test("podman transport installs default worker before spawning rpc", async (t) =
             "uname -s && uname -m",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1790,7 +1860,7 @@ test("podman transport installs default worker before spawning rpc", async (t) =
             'printf %s "${HOME:?HOME is required to install the worker}"',
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["ignore", "pipe", "pipe"],
         },
@@ -1827,7 +1897,7 @@ test("podman transport installs default worker before spawning rpc", async (t) =
             "task-3-podman",
         ],
         options: {
-            cwd: undefined,
+            cwd: resolveStableWorkerProcessWorkingDirectory(),
             env: undefined,
             stdio: ["pipe", "pipe", "pipe"],
         },

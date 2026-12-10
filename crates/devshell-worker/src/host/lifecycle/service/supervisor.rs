@@ -62,6 +62,7 @@ pub fn run(instance_raw: &str, home_override: Option<&str>) -> Result<String, St
     let paths = InstancePaths::resolve(&instance)?;
     let sockets = EndpointPaths::resolve(&instance)?;
     ensure_dir(&paths.instance_root, 0o700)?;
+    let _ = crate::host::home::set_stable_working_directory(Some(&paths.instance_root));
     ensure_dir(&paths.state_dir, 0o700)?;
     ensure_dir(&paths.logs_dir, 0o700)?;
 

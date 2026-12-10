@@ -1,5 +1,8 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { parse } from "node:path";
 
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
@@ -8,6 +11,7 @@ import type {
     ExtensionProcessExit,
     ExtensionProcessStartInput,
 } from "@portable-devshell/extension/process";
+import { ControlPathHome } from "@portable-devshell/shared";
 
 const PROCESS_TERMINATE_GRACE_MS = 2_000;
 
@@ -58,7 +62,9 @@ export class ExtensionProcessCapabilityControl implements ExtensionProcessCapabi
         }
         const normalized = normalizeStartInput(input);
         const child = this.#spawn(normalized.command, normalized.args, {
-            cwd: normalized.cwd,
+            cwd:
+                normalized.cwd ??
+                resolveStableExtensionProcessWorkingDirectory(),
             env: {
                 ...process.env,
                 ...normalized.environment,
@@ -306,6 +312,32 @@ function toJsonValue(value: unknown): ExtensionJsonValue | undefined {
     } catch {
         return undefined;
     }
+}
+
+function resolveStableExtensionProcessWorkingDirectory(): string {
+    let controlHomeDir: string | undefined;
+    try {
+        controlHomeDir = new ControlPathHome().controlHomeDir;
+    } catch {
+        controlHomeDir = undefined;
+    }
+    let userHome: string | undefined;
+    try {
+        const home = homedir();
+        userHome = home.length > 0 ? home : undefined;
+    } catch {
+        userHome = undefined;
+    }
+    const root = parse(process.execPath).root || "/";
+    for (const candidate of [controlHomeDir, userHome, root]) {
+        if (candidate === undefined || candidate.length === 0) continue;
+        try {
+            if (statSync(candidate).isDirectory()) return candidate;
+        } catch {
+            // Try the next stable fallback directory.
+        }
+    }
+    return root;
 }
 
 async function settlesWithin(

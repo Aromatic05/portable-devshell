@@ -162,3 +162,26 @@ test("Extension managed message process is reclaimed when its IPC channel discon
     assert.equal(exit.signal, "SIGTERM");
     await capability.closeAll();
 });
+
+test("Extension process defaults to a stable working directory when cwd is omitted", async () => {
+    const observedCwds: Array<unknown> = [];
+    const { spawn } = await import("node:child_process");
+    const capability = new ExtensionProcessCapabilityControl({
+        allowed: true,
+        extensionId: "example",
+        generation: "g1",
+        spawn(command, args, options) {
+            observedCwds.push(options.cwd);
+            return spawn(command, [...args], options);
+        },
+    });
+    const managed = await capability.start({
+        args: ["-e", "process.exit(0);"],
+        command: process.execPath,
+    });
+    assert.deepEqual(await managed.closed, { code: 0 });
+    assert.equal(observedCwds.length, 1);
+    assert.equal(typeof observedCwds[0], "string");
+    assert.ok((observedCwds[0] as string).length > 0);
+    await capability.closeAll();
+});

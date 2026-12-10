@@ -2,7 +2,9 @@ use std::io::{self, Read, Write};
 use std::sync::mpsc;
 use std::thread;
 
+use crate::host::home::set_stable_working_directory;
 use crate::instance::InstanceName;
+use crate::instance::storage::InstancePaths;
 use crate::transport::endpoint::channel::{EndpointPaths, LocalIpcStream};
 
 pub mod endpoint;
@@ -15,6 +17,10 @@ pub mod wire;
 
 pub fn run(instance: &str) -> Result<String, String> {
     let instance = InstanceName::parse(instance)?;
+    let preferred_dir = InstancePaths::resolve(&instance)
+        .ok()
+        .map(|paths| paths.instance_root);
+    let _ = set_stable_working_directory(preferred_dir.as_deref());
     let socket_paths = EndpointPaths::resolve(&instance)?;
     let stream = LocalIpcStream::connect(&socket_paths.transport_socket_file).map_err(|error| {
         format!(

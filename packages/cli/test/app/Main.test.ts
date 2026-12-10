@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readlinkSync, realpathSync } from "node:fs";
 import {
     mkdir,
     mkdtemp,
@@ -11,9 +13,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { CONTROL_PROTOCOL_VERSION } from "@portable-devshell/shared";
+import {
+    CONTROL_PROTOCOL_VERSION,
+    ControlPathHome,
+} from "@portable-devshell/shared";
 
 import { CliMain } from "../../src/app/Main.js";
 
@@ -164,6 +169,88 @@ test("CliMain self-update verifies and executes one pinned local release install
         else process.env.UPDATE_MARKER = previousMarker;
         await rm(root, { force: true, recursive: true });
     }
+});
+
+test("CliMain start switches out of an ephemeral directory before spawning Control", async (t) => {
+    const ephemeralCwd = await mkdtemp(join(tmpdir(), "devshell-cli-ephemeral-"));
+    const homeDirectory = await mkdtemp(join(tmpdir(), "devshell-cli-home-"));
+    const xdgRuntimeDir = await mkdtemp(join(tmpdir(), "devshell-cli-runtime-"));
+    const homePaths = new ControlPathHome(homeDirectory);
+    const cliEntry = fileURLToPath(
+        new URL("../../dist/app/Entry.js", import.meta.url),
+    );
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        DEVSHELL_BUILTIN_EXTENSION_SOURCES: "[]",
+        HOME: homeDirectory,
+        PORTABLE_DEVSHELL_HOME: join(homeDirectory, ".devshell"),
+        USERPROFILE: homeDirectory,
+        XDG_RUNTIME_DIR: xdgRuntimeDir,
+    };
+    delete env.NODE_OPTIONS;
+
+    await mkdir(homePaths.controlHomeDir, { recursive: true });
+    await writeFile(
+        homePaths.configFile,
+        "version = 2\n\n[control]\nlogLevel = \"info\"\n\n[mcp]\nenabled = false\nlistenHost = \"127.0.0.1\"\nlistenPort = 0\n",
+        "utf8",
+    );
+
+    t.after(async () => {
+        spawnSync(process.execPath, [cliEntry, "stop"], {
+            cwd: homeDirectory,
+            encoding: "utf8",
+            env,
+            timeout: 15_000,
+        });
+        await rm(ephemeralCwd, { force: true, recursive: true });
+        await rm(homeDirectory, { force: true, recursive: true });
+        await rm(xdgRuntimeDir, { force: true, recursive: true });
+    });
+
+    const startResult = spawnSync(
+        process.execPath,
+        [cliEntry, "--output", "json", "start"],
+        {
+            cwd: ephemeralCwd,
+            encoding: "utf8",
+            env,
+            timeout: 20_000,
+        },
+    );
+    assert.equal(startResult.status, 0, `${startResult.stdout}${startResult.stderr}`);
+    const started = JSON.parse(startResult.stdout) as {
+        pid?: number;
+        running: boolean;
+    };
+    assert.equal(started.running, true);
+    assert.ok(typeof started.pid === "number" && started.pid > 0);
+
+    await rm(ephemeralCwd, { force: true, recursive: true });
+
+    if (process.platform === "linux") {
+        const daemonCwd = readlinkSync(`/proc/${started.pid}/cwd`);
+        assert.equal(daemonCwd, realpathSync(homePaths.controlHomeDir));
+        assert.equal(daemonCwd.endsWith("(deleted)"), false);
+    }
+
+    const statusResult = spawnSync(
+        process.execPath,
+        [cliEntry, "--output", "json", "status"],
+        {
+            cwd: homeDirectory,
+            encoding: "utf8",
+            env,
+            timeout: 15_000,
+        },
+    );
+    assert.equal(statusResult.status, 0, `${statusResult.stdout}${statusResult.stderr}`);
+    const status = JSON.parse(statusResult.stdout) as {
+        pid?: number;
+        running: boolean;
+    };
+    assert.equal(status.running, true);
+    assert.equal(status.pid, started.pid);
 });
 
 test("CliMain handles control lifecycle commands and exit code mapping", async () => {
