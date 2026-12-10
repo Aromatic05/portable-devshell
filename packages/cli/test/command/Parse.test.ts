@@ -407,3 +407,276 @@ test("CliParser parses instance env subcommands", () => {
         /--target-description reverse-mac=\.\.\. must match/u,
     );
 });
+
+test("CliParser parses instance invite and migration subcommands", () => {
+    const parser = new CliParser();
+
+    assert.deepEqual(parser.parse(["instance", "invite", "list"]), {
+        kind: "instance.invite.list",
+    });
+    assert.deepEqual(parser.parse(["instance", "invite", "create"]), {
+        kind: "instance.invite.create",
+    });
+    assert.deepEqual(
+        parser.parse([
+            "instance",
+            "invite",
+            "create",
+            "--label",
+            "Build Fleet",
+            "--max-uses",
+            "5",
+            "--ttl",
+            "3600",
+        ]),
+        {
+            kind: "instance.invite.create",
+            label: "Build Fleet",
+            maxUses: 5,
+            ttlSeconds: 3600,
+        },
+    );
+    assert.deepEqual(
+        parser.parse([
+            "instance",
+            "invite",
+            "create",
+            "--label=CI Runners",
+            "--max-uses=100",
+            "--expires-in=7200",
+        ]),
+        {
+            kind: "instance.invite.create",
+            label: "CI Runners",
+            maxUses: 100,
+            ttlSeconds: 7200,
+        },
+    );
+    assert.deepEqual(
+        parser.parse([
+            "instance",
+            "invite",
+            "create",
+            "--expires-in",
+            "60",
+        ]),
+        {
+            kind: "instance.invite.create",
+            ttlSeconds: 60,
+        },
+    );
+    assert.deepEqual(
+        parser.parse(["instance", "invite", "revoke", "inv-uuid-123"]),
+        {
+            inviteId: "inv-uuid-123",
+            kind: "instance.invite.revoke",
+        },
+    );
+
+    assert.deepEqual(parser.parse(["instance", "migration", "status"]), {
+        kind: "instance.migration.status",
+    });
+    assert.deepEqual(
+        parser.parse([
+            "instance",
+            "migration",
+            "start",
+            "https://new.controller.example",
+        ]),
+        {
+            controllerUrl: "https://new.controller.example",
+            kind: "instance.migration.start",
+        },
+    );
+    assert.deepEqual(
+        parser.parse([
+            "instance",
+            "migration",
+            "start",
+            "https://new.controller.example",
+            "--spki-sha256",
+            "abc123pin",
+        ]),
+        {
+            controllerUrl: "https://new.controller.example",
+            kind: "instance.migration.start",
+            spkiSha256: "abc123pin",
+        },
+    );
+    assert.deepEqual(
+        parser.parse([
+            "instance",
+            "migration",
+            "start",
+            "--spki-sha256=pin-xyz",
+            "https://new.controller.example",
+        ]),
+        {
+            controllerUrl: "https://new.controller.example",
+            kind: "instance.migration.start",
+            spkiSha256: "pin-xyz",
+        },
+    );
+    assert.deepEqual(parser.parse(["instance", "migration", "cancel"]), {
+        kind: "instance.migration.cancel",
+    });
+
+    assert.deepEqual(parser.parse(["instance", "invite", "--help"]), {
+        command: "invite",
+        kind: "instance.help",
+    });
+    assert.deepEqual(parser.parse(["instance", "invite", "help"]), {
+        command: "invite",
+        kind: "instance.help",
+    });
+    assert.deepEqual(
+        parser.parse(["instance", "invite", "create", "--help"]),
+        {
+            command: "invite create",
+            kind: "instance.help",
+        },
+    );
+    assert.deepEqual(parser.parse(["instance", "migration", "--help"]), {
+        command: "migration",
+        kind: "instance.help",
+    });
+    assert.deepEqual(parser.parse(["instance", "migration", "help"]), {
+        command: "migration",
+        kind: "instance.help",
+    });
+    assert.deepEqual(
+        parser.parse(["instance", "migration", "start", "-h"]),
+        {
+            command: "migration start",
+            kind: "instance.help",
+        },
+    );
+});
+
+test("CliParser rejects invalid instance invite and migration arguments", () => {
+    const parser = new CliParser();
+
+    assert.throws(() => parser.parse(["instance", "invite"]));
+    assert.throws(() => parser.parse(["instance", "invite", "unknown"]));
+    assert.throws(() => parser.parse(["instance", "invite", "list", "extra"]));
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "list", "--unknown"]),
+    );
+
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--label"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--label", "   "]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--label="]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--max-uses"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--max-uses", "0"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--max-uses", "101"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--max-uses", "1.5"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--max-uses", "abc"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--ttl"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--ttl", "0"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--ttl", "-10"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--expires-in", "1.5"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "--unknown"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "create", "positional"]),
+    );
+
+    assert.throws(() => parser.parse(["instance", "invite", "revoke"]));
+    assert.throws(() => parser.parse(["instance", "invite", "revoke", "   "]));
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "revoke", "inv-1", "extra"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "invite", "revoke", "--unknown"]),
+    );
+
+    assert.throws(() => parser.parse(["instance", "migration"]));
+    assert.throws(() => parser.parse(["instance", "migration", "unknown"]));
+    assert.throws(() =>
+        parser.parse(["instance", "migration", "status", "extra"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "migration", "status", "--unknown"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "migration", "cancel", "extra"]),
+    );
+    assert.throws(() =>
+        parser.parse(["instance", "migration", "cancel", "--unknown"]),
+    );
+    assert.throws(() => parser.parse(["instance", "migration", "start"]));
+    assert.throws(() =>
+        parser.parse(["instance", "migration", "start", "   "]),
+    );
+    assert.throws(() =>
+        parser.parse([
+            "instance",
+            "migration",
+            "start",
+            "https://new.example",
+            "extra",
+        ]),
+    );
+    assert.throws(() =>
+        parser.parse([
+            "instance",
+            "migration",
+            "start",
+            "https://new.example",
+            "--spki-sha256",
+        ]),
+    );
+    assert.throws(() =>
+        parser.parse([
+            "instance",
+            "migration",
+            "start",
+            "https://new.example",
+            "--spki-sha256",
+            "   ",
+        ]),
+    );
+    assert.throws(() =>
+        parser.parse([
+            "instance",
+            "migration",
+            "start",
+            "https://new.example",
+            "--spki-sha256=",
+        ]),
+    );
+    assert.throws(() =>
+        parser.parse([
+            "instance",
+            "migration",
+            "start",
+            "https://new.example",
+            "--unknown",
+        ]),
+    );
+});

@@ -5,6 +5,12 @@ import type { WorkspaceEnvRecord } from "@portable-devshell/shared";
 import { renderInstanceList, renderInstanceSnapshot } from "./Render.js";
 import {
     renderReverseDeviceCode,
+    renderReverseInviteCreate,
+    renderReverseInviteList,
+    renderReverseInviteRevoke,
+    renderReverseMigrationCancel,
+    renderReverseMigrationStart,
+    renderReverseMigrationStatus,
     renderReverseTokenRevocation,
     renderReverseTokenRotation,
 } from "./Reverse.js";
@@ -133,6 +139,54 @@ export async function executeInstanceLifecycle(
                 command.instance,
             );
             context.writeValue(result, renderReverseTokenRevocation(result));
+            return true;
+        }
+        case "instance.invite.list": {
+            const result = await context.clients.reverse.listInvites();
+            context.writeValue(result, renderReverseInviteList(result.invites));
+            return true;
+        }
+        case "instance.invite.create": {
+            const result = await context.clients.reverse.createInvite({
+                ...(command.label === undefined ? {} : { label: command.label }),
+                ...(command.maxUses === undefined
+                    ? {}
+                    : { maxUses: command.maxUses }),
+                ...(command.ttlSeconds === undefined
+                    ? {}
+                    : { ttlSeconds: command.ttlSeconds }),
+            });
+            context.writeValue(result, renderReverseInviteCreate(result));
+            return true;
+        }
+        case "instance.invite.revoke": {
+            const result = await context.clients.reverse.revokeInvite(
+                command.inviteId,
+            );
+            context.writeValue(result, renderReverseInviteRevoke(result));
+            return true;
+        }
+        case "instance.migration.status": {
+            const result = await context.clients.reverse.getMigrationStatus();
+            context.writeValue(
+                result,
+                renderReverseMigrationStatus(result.migration),
+            );
+            return true;
+        }
+        case "instance.migration.start": {
+            const result = await context.clients.reverse.startMigration({
+                controllerUrl: command.controllerUrl,
+                ...(command.spkiSha256 === undefined
+                    ? {}
+                    : { spkiSha256: command.spkiSha256 }),
+            });
+            context.writeValue(result, renderReverseMigrationStart(result));
+            return true;
+        }
+        case "instance.migration.cancel": {
+            const result = await context.clients.reverse.cancelMigration();
+            context.writeValue(result, renderReverseMigrationCancel(result));
             return true;
         }
         case "instance.status": {

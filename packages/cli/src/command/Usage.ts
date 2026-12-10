@@ -210,6 +210,12 @@ export function renderInstanceUsage(command?: string): string {
         "  devshell instance device-code <instance>",
         "  devshell instance rotate-token <instance>",
         "  devshell instance revoke-token <instance>",
+        "  devshell instance invite list",
+        "  devshell instance invite create [--label <text>] [--max-uses <n>] [--ttl <seconds>]",
+        "  devshell instance invite revoke <inviteId>",
+        "  devshell instance migration status",
+        "  devshell instance migration start <controllerUrl> [--spki-sha256 <pin>]",
+        "  devshell instance migration cancel",
     ].join("\n");
     return command === undefined
         ? usage

@@ -135,6 +135,21 @@ export type CliParsedCommand =
     | { instance: string; kind: "instance.stop" }
     | { instance: string; kind: "instance.revokeToken" }
     | { instance: string; kind: "instance.rotateToken" }
+    | { kind: "instance.invite.list" }
+    | {
+          kind: "instance.invite.create";
+          label?: string;
+          maxUses?: number;
+          ttlSeconds?: number;
+      }
+    | { inviteId: string; kind: "instance.invite.revoke" }
+    | { kind: "instance.migration.status" }
+    | {
+          controllerUrl: string;
+          kind: "instance.migration.start";
+          spkiSha256?: string;
+      }
+    | { kind: "instance.migration.cancel" }
     | { instance: string; kind: "watch.logs" }
     | { instance: string; kind: "watch.status" }
     | { command?: string; kind: "watch.help" }
