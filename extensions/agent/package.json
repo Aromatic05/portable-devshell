@@ -25,8 +25,8 @@
     ],
     "devDependencies": {
         "@agentclientprotocol/sdk": "1.4.0",
-        "@earendil-works/pi-coding-agent": "1.7.0",
-        "@earendil-works/pi-tui": "1.7.0",
+        "@earendil-works/pi-coding-agent": "1.9.0",
+        "@earendil-works/pi-tui": "1.9.0",
         "@modelcontextprotocol/node": "2.0.0",
         "@modelcontextprotocol/server": "2.0.0",
         "@portable-devshell/extension": "workspace:*",
