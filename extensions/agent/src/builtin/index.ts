@@ -38,6 +38,7 @@ import {
     PI_PROVIDER_RUNTIME_DEPENDENCIES,
     hasManagedPiInstallation,
     removeManagedPiInstallation,
+    syncManagedPiInstallation,
 } from "../provider/pi/install/ProviderInstaller.js";
 import {
     OPENCODE_PROVIDER_ID,
@@ -156,6 +157,9 @@ function createProviderDefinitions(
             id: PI_PROVIDER_ID,
             install: async (runtime, options) => {
                 await packages.install(runtime, piPackage, options);
+                if (options?.force === true) {
+                    await syncManagedPiInstallation(runtime);
+                }
                 await publishPiCommand(context);
             },
             isInstalled: async (runtime) =>

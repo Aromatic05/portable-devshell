@@ -24,6 +24,7 @@ import {
     PI_BOOTSTRAP_VERSION,
     PI_PACKAGE_NAME,
     PiProviderInstaller,
+    syncManagedPiInstallation,
 } from "../../src/provider/pi/install/ProviderInstaller.ts";
 
 test("Pi provider implementation version is independent from the Pi bootstrap version", () => {
@@ -267,6 +268,67 @@ test("Pi provider can start its Web hub without creating an Agent session", asyn
                 webBasePath: "/agent/",
             },
         ]);
+    } finally {
+        await rm(rootDirectory, { force: true, recursive: true });
+    }
+});
+
+test("syncManagedPiInstallation upgrades an existing managed Pi install to the new bootstrap version while preserving state", async () => {
+    const rootDirectory = await mkdtemp(join(tmpdir(), "devshell-agentd-pi-sync-"));
+    try {
+        const runtime = new AgentProviderRuntimePaths({
+            provider: "pi",
+            rootDirectory,
+            version: PI_PROVIDER_VERSION,
+        });
+        const writeSeed = async (version: string) => {
+            const packageRoot = join(
+                runtime.prefixDirectory,
+                "node_modules",
+                "@earendil-works",
+                "pi-coding-agent",
+            );
+            await mkdir(join(packageRoot, "dist"), { recursive: true });
+            await writeFile(
+                join(runtime.prefixDirectory, "package.json"),
+                JSON.stringify({ private: true, type: "module" }),
+                "utf8",
+            );
+            await writeFile(
+                join(packageRoot, "package.json"),
+                JSON.stringify({
+                    exports: { ".": { import: "./dist/index.js" } },
+                    name: PI_PACKAGE_NAME,
+                    version,
+                }),
+                "utf8",
+            );
+            await writeFile(
+                join(packageRoot, "dist", "index.js"),
+                `export const version = "${version}";\n`,
+                "utf8",
+            );
+        };
+
+        await writeSeed("1.7.0");
+        const initial = await new PiProviderInstaller({
+            version: "1.7.0",
+        }).ensureInstalled(runtime);
+        assert.equal(initial.version, "1.7.0");
+
+        const userStateFile = join(initial.agentDirectory, "settings.json");
+        await mkdir(initial.agentDirectory, { recursive: true });
+        await writeFile(userStateFile, '{"theme":"dark"}\n', "utf8");
+
+        await writeSeed(PI_BOOTSTRAP_VERSION);
+        const upgraded = await syncManagedPiInstallation(runtime);
+        assert.equal(upgraded.version, PI_BOOTSTRAP_VERSION);
+        assert.equal(upgraded.agentDirectory, initial.agentDirectory);
+
+        const reloaded = await new PiProviderInstaller({
+            version: PI_BOOTSTRAP_VERSION,
+        }).ensureInstalled(runtime);
+        assert.equal(reloaded.version, PI_BOOTSTRAP_VERSION);
     } finally {
         await rm(rootDirectory, { force: true, recursive: true });
     }

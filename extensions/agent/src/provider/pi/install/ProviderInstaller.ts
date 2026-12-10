@@ -182,6 +182,129 @@ export async function removeManagedPiInstallation(
     });
 }
 
+export async function syncManagedPiInstallation(
+    runtime: AgentProviderRuntimePaths,
+    options: { packageName?: string; version?: string } = {},
+): Promise<PiProviderInstallation> {
+    const packageName = options.packageName ?? PI_PACKAGE_NAME;
+    const version = options.version ?? PI_BOOTSTRAP_VERSION;
+    assertReleaseVersion(version);
+
+    const existing = await resolveManagedInstallation(
+        runtime.installationDirectory,
+        runtime.stateDirectory,
+        packageName,
+    ).catch(() => undefined);
+    if (existing === undefined) {
+        return await new PiProviderInstaller({
+            packageName,
+            version,
+        }).ensureInstalled(runtime);
+    }
+
+    const seedRoot = runtime.prefixDirectory;
+    const seedPackageRoot = join(
+        seedRoot,
+        "node_modules",
+        ...packageName.split("/"),
+    );
+    const seedManifest = await readPackageManifest(seedPackageRoot).catch(
+        (error) => {
+            if (isMissingFile(error)) {
+                throw new Error(
+                    "Pi Provider runtime is not installed. Run devshell agent provider install pi first.",
+                    { cause: error },
+                );
+            }
+            throw error;
+        },
+    );
+    if (
+        seedManifest.name !== packageName ||
+        seedManifest.version !== version
+    ) {
+        throw new Error(
+            "Client-installed Pi bootstrap version mismatch: expected " +
+                packageName +
+                "@" +
+                version +
+                ", found " +
+                String(seedManifest.name) +
+                "@" +
+                String(seedManifest.version) +
+                ".",
+        );
+    }
+
+    const releasesDir = join(runtime.installationDirectory, "releases");
+    const targetReleaseRoot = join(releasesDir, version);
+    const stagingReleaseRoot = join(
+        releasesDir,
+        ".sync-" + version + "-" + process.pid + "-" + Date.now(),
+    );
+    const previousReleaseBackup = join(
+        releasesDir,
+        ".prev-" + version + "-" + process.pid + "-" + Date.now(),
+    );
+    const versionTmpPath = join(
+        runtime.installationDirectory,
+        ".current-version-" + process.pid + "-" + Date.now(),
+    );
+    let movedPrevious = false;
+    await mkdir(releasesDir, { recursive: true });
+    try {
+        await cp(seedRoot, stagingReleaseRoot, {
+            dereference: true,
+            recursive: true,
+        });
+        try {
+            await rename(targetReleaseRoot, previousReleaseBackup);
+            movedPrevious = true;
+        } catch (error) {
+            if (!isMissingFile(error)) throw error;
+        }
+        try {
+            await rename(stagingReleaseRoot, targetReleaseRoot);
+        } catch (error) {
+            if (movedPrevious) {
+                await rename(previousReleaseBackup, targetReleaseRoot).catch(
+                    () => undefined,
+                );
+                movedPrevious = false;
+            }
+            throw error;
+        }
+        await writeFile(versionTmpPath, version + "\n", { mode: 0o600 });
+        await rename(
+            versionTmpPath,
+            join(runtime.installationDirectory, "current-version"),
+        );
+    } finally {
+        await rm(stagingReleaseRoot, { force: true, recursive: true }).catch(
+            () => undefined,
+        );
+        await rm(versionTmpPath, { force: true }).catch(() => undefined);
+        if (movedPrevious) {
+            await rm(previousReleaseBackup, {
+                force: true,
+                recursive: true,
+            }).catch(() => undefined);
+        }
+    }
+
+    const updated = await resolveManagedInstallation(
+        runtime.installationDirectory,
+        runtime.stateDirectory,
+        packageName,
+    );
+    if (updated === undefined) {
+        throw new Error(
+            "Pi managed installation update did not produce a readable installation.",
+        );
+    }
+    return updated;
+}
+
 async function resolveManagedInstallation(
     managedInstallRoot: string,
     stateDirectory: string,

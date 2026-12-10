@@ -115,7 +115,14 @@ export async function executeExtensionCommand(
         }
         case "extension.install":
             context.writeJson(
-                await context.clients.extension.install(resolve(command.source)),
+                await withTtySpinner(
+                    context.stderr,
+                    `Installing extension from ${command.source}`,
+                    async () =>
+                        await context.clients.extension.install(
+                            resolve(command.source),
+                        ),
+                ),
             );
             return true;
         case "extension.remove":
@@ -150,19 +157,35 @@ export async function executeExtensionCommand(
             );
             return true;
         case "cli.command": {
-            const result = await context.clients.cli.command(
-                command.commandId,
-                command.args,
-                {
-                    relay: {
-                        input: context.stdin,
-                        stderr: context.stderr,
-                        stdout:
-                            context.outputFormat === "text"
-                                ? context.stdout
-                                : context.stderr,
-                    },
-                    workingDirectory: process.cwd(),
+            const label = ["devshell", command.commandId, ...command.args]
+                .slice(0, 5)
+                .join(" ");
+            const result = await withTtySpinner(
+                context.stderr,
+                `Running ${label}`,
+                async (pauseSpinner) => {
+                    const wrapRelay = (target: CliTextSink): CliTextSink => ({
+                        write(chunk: string) {
+                            pauseSpinner();
+                            target.write(chunk);
+                        },
+                    });
+                    return await context.clients.cli.command(
+                        command.commandId,
+                        command.args,
+                        {
+                            relay: {
+                                input: context.stdin,
+                                stderr: wrapRelay(context.stderr),
+                                stdout: wrapRelay(
+                                    context.outputFormat === "text"
+                                        ? context.stdout
+                                        : context.stderr,
+                                ),
+                            },
+                            workingDirectory: process.cwd(),
+                        },
+                    );
                 },
             );
             if (result.kind === "text") {
@@ -185,6 +208,70 @@ export async function executeExtensionCommand(
         }
         default:
             return false;
+    }
+}
+
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER_DELAY_MS = 250;
+const SPINNER_INTERVAL_MS = 80;
+
+interface CliTextSink {
+    isTTY?: boolean;
+    write(chunk: string): void;
+}
+
+async function withTtySpinner<T>(
+    stderr: CliTextSink,
+    label: string,
+    action: (pauseSpinner: () => void) => Promise<T>,
+): Promise<T> {
+    if (stderr.isTTY !== true) {
+        return await action(() => undefined);
+    }
+    let frame = 0;
+    let active = false;
+    let paused = false;
+    const startedAt = Date.now();
+    let interval: NodeJS.Timeout | undefined;
+
+    const clear = () => {
+        if (!active) return;
+        stderr.write("\r\x1b[2K");
+        active = false;
+    };
+
+    const render = () => {
+        if (paused) return;
+        const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+        const suffix = elapsedSec > 0 ? ` (${elapsedSec}s)` : "";
+        const glyph = SPINNER_FRAMES[frame % SPINNER_FRAMES.length]!;
+        frame += 1;
+        stderr.write(`\r\x1b[2K${glyph} ${label}...${suffix}`);
+        active = true;
+    };
+
+    const delay = setTimeout(() => {
+        if (paused) return;
+        render();
+        interval = setInterval(render, SPINNER_INTERVAL_MS);
+        interval.unref();
+    }, SPINNER_DELAY_MS);
+    delay.unref();
+
+    const pauseSpinner = () => {
+        paused = true;
+        clearTimeout(delay);
+        if (interval !== undefined) {
+            clearInterval(interval);
+            interval = undefined;
+        }
+        clear();
+    };
+
+    try {
+        return await action(pauseSpinner);
+    } finally {
+        pauseSpinner();
     }
 }
 
