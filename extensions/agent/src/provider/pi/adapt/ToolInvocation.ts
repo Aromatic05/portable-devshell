@@ -1,5 +1,6 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
+    extractToolResultPresentation,
     hasExplicitAgentTaskCursor,
     prepareAgentModelToolInput,
     projectAgentModelToolResult,
@@ -117,7 +118,7 @@ export function createPiToolDefinition(
               : fileEditMode === "local"
                 ? PI_FILE_EDIT_DESCRIPTION
                 : definition.description,
-        async execute(toolCallId, params, signal, onUpdate) {
+        async execute(toolCallId, params, signal, onUpdate, ctx) {
             signal?.throwIfAborted();
             const updateCursor = !hasExplicitAgentTaskCursor(
                 definition.name,
@@ -186,14 +187,43 @@ export function createPiToolDefinition(
                 };
             }
             signal?.throwIfAborted();
+            const extracted = extractToolResultPresentation(result);
+            const structured = extracted.structured;
+            const projected = projectText(structured, callInstance, updateCursor);
+            const structuredJson =
+                extracted.texts.length === 0
+                    ? undefined
+                    : JSON.stringify(structured);
+            const extraTexts = extracted.texts.filter(
+                (entry) =>
+                    entry.length > 0 &&
+                    entry !== projected &&
+                    entry !== structuredJson,
+            );
+            const allowImages = modelSupportsImageInput(ctx);
+            const textParts = [projected, ...extraTexts];
+            if (extracted.images.length > 0 && !allowImages) {
+                textParts.push(
+                    "[image blocks omitted: current model does not support image input; metadata returned above]",
+                );
+            }
+            const combinedText = textParts.filter(Boolean).join("\n");
+            const content: Array<
+                | { text: string; type: "text" }
+                | { data: string; mimeType: string; type: "image" }
+            > = [{ text: combinedText, type: "text" }];
+            if (allowImages) {
+                for (const image of extracted.images) {
+                    content.push({
+                        data: image.data,
+                        mimeType: image.mimeType,
+                        type: "image",
+                    });
+                }
+            }
             return {
-                content: [
-                    {
-                        text: projectText(result, callInstance, updateCursor),
-                        type: "text",
-                    },
-                ],
-                details: result,
+                content,
+                details: structured,
             };
         },
         label: definition.name,
@@ -234,6 +264,15 @@ export function createPiToolDefinition(
             );
         },
     };
+}
+
+function modelSupportsImageInput(ctx: unknown): boolean {
+    if (typeof ctx !== "object" || ctx === null) return true;
+    const model = (ctx as { model?: unknown }).model;
+    if (typeof model !== "object" || model === null) return true;
+    const input = (model as { input?: unknown }).input;
+    if (!Array.isArray(input)) return true;
+    return input.includes("image");
 }
 
 function readDynamicCodeLarkGrammar(

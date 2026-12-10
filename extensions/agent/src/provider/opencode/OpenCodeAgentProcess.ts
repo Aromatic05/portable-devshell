@@ -3,6 +3,10 @@ import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import {
+    extractToolResultPresentation,
+    type JsonValue,
+} from "@portable-devshell/shared";
 import type {
     ExtensionManagedProcess,
     ExtensionProcessCapability,
@@ -310,18 +314,21 @@ class OpenCodeManagedProcess {
                 input.instance.trim().length > 0
                     ? input.instance.trim()
                     : undefined;
-            const result = await this.#options.tools.callTool(
+            const rawResult = await this.#options.tools.callTool(
                 message.toolName,
                 input,
                 message.operationId,
                 this.#controller.signal,
+            );
+            const extracted = extractToolResultPresentation(
+                rawResult as JsonValue,
             );
             await this.#send({
                 callId: message.callId,
                 ok: true,
                 result: projectAgentModelToolResult(
                     message.toolName,
-                    result,
+                    extracted.structured as ExtensionJsonValue,
                     taskHandles === undefined
                         ? undefined
                         : {

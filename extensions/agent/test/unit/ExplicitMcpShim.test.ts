@@ -775,3 +775,48 @@ test("ExplicitMcpShim serializes concurrent root rebinds and keeps previous stat
     assert.equal(shim.ctxId, "ctx-3");
     assert.equal(taskHandles.getById(1), undefined);
 });
+
+test("ExplicitMcpShim downstream MCP server preserves image content blocks from file_read", async (t) => {
+    const sampleBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString("base64");
+    const upstream: ExplicitMcpClientLike = {
+        async initialize() {},
+        async listTools() {
+            return fakeUpstreamTools();
+        },
+        async callTool(name) {
+            if (name === "environ_info") {
+                return { content: [{ text: "ctxId=ctx-img", type: "text" }] };
+            }
+            return {
+                content: [
+                    { text: "file=diagram.png view=image mediaType=image/png", type: "text" },
+                    { data: sampleBase64, mimeType: "image/png", type: "image" },
+                ],
+            };
+        },
+    };
+
+    const shim = await ExplicitMcpShim.createForClient(upstream, {
+        workspace: "/work/images",
+    });
+    const server = shim.createDownstreamServer();
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "shim-image-test", version: "0.0.1" });
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    t.after(async () => {
+        await client.close();
+        await server.close();
+        await shim.close();
+    });
+
+    const result = await client.callTool({
+        arguments: { files: [{ path: "diagram.png" }] },
+        name: "file_read",
+    });
+    assert.equal(result.isError, false);
+    assert.deepEqual(result.content, [
+        { text: "file=diagram.png view=image mediaType=image/png", type: "text" },
+        { data: sampleBase64, mimeType: "image/png", type: "image" },
+    ]);
+});

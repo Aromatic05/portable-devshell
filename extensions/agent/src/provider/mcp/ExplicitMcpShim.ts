@@ -9,6 +9,7 @@ import {
 } from "@modelcontextprotocol/server";
 import {
     AgentTaskHandleRegistry,
+    extractToolResultPresentation,
     hasExplicitAgentTaskCursor,
     isAgentCodeModeEnabled,
     isAgentRemoteEnabled,
@@ -599,24 +600,42 @@ async function createControlShimBackend(options: {
                             signal,
                         },
                     );
+                    const extracted = extractToolResultPresentation(result);
+                    const projectedText = projectAgentModelToolResult(
+                        toolName,
+                        extracted.structured,
+                        {
+                            defaultInstance: session.instance,
+                            ...(isRemote
+                                ? { instance: targetInstance }
+                                : {}),
+                            taskHandles: options.taskHandles,
+                            updateCursor,
+                        },
+                    );
+                    const structuredJson =
+                        extracted.texts.length === 0
+                            ? undefined
+                            : JSON.stringify(extracted.structured);
+                    const extraTexts = extracted.texts.filter(
+                        (entry) =>
+                            entry.length > 0 &&
+                            entry !== projectedText &&
+                            entry !== structuredJson,
+                    );
+                    const text = [projectedText, ...extraTexts]
+                        .filter(Boolean)
+                        .join("\n");
                     return {
                         content: [
-                            {
-                                text: projectAgentModelToolResult(
-                                    toolName,
-                                    result,
-                                    {
-                                        defaultInstance: session.instance,
-                                        ...(isRemote
-                                            ? { instance: targetInstance }
-                                            : {}),
-                                        taskHandles: options.taskHandles,
-                                        updateCursor,
-                                    },
-                                ),
-                                type: "text",
-                            },
+                            { text, type: "text" },
+                            ...extracted.images.map((image) => ({
+                                data: image.data,
+                                mimeType: image.mimeType,
+                                type: "image",
+                            })),
                         ],
+                        ...(extracted.isError === true ? { isError: true } : {}),
                     };
                 },
                 signal,

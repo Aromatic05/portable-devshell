@@ -58,7 +58,7 @@ export function buildDevshellPiSystemPrompt(
     const toolLines = [
         ...(activeToolSet === undefined || activeToolSet.has("file_read")
             ? [
-                  "- file_read: Read file contents, outlines, or metadata from the devshell workspace",
+                  "- file_read: Read text/code files, images (PNG/JPEG/WebP/GIF), PDFs, Jupyter notebooks (.ipynb), outlines, or metadata from the devshell workspace",
               ]
             : []),
         ...(activeToolSet === undefined || activeToolSet.has("file_grep")
