@@ -110,6 +110,10 @@ pub fn run() -> Result<String, String> {
         }
         Command::ProcessHost(args) => {
             let instance = crate::instance::InstanceName::parse(&args.instance)?;
+            let preferred = crate::instance::storage::InstancePaths::resolve(&instance)
+                .ok()
+                .map(|paths| paths.instance_root);
+            let _ = crate::host::home::set_stable_working_directory(preferred.as_deref());
             crate::capability::process::host::serve(&instance)?;
             Ok(String::new())
         }

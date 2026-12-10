@@ -37,6 +37,10 @@ fn run() -> Result<String, String> {
     #[cfg(windows)]
     if let Some(instance) = std::env::var_os("DEVSHELL_WORKER_INTERNAL_PROCESS_HOST") {
         let instance = InstanceName::parse(&instance.to_string_lossy())?;
+        let preferred = instance::storage::InstancePaths::resolve(&instance)
+            .ok()
+            .map(|paths| paths.instance_root);
+        let _ = host::home::set_stable_working_directory(preferred.as_deref());
         capability::process::host::serve(&instance)?;
         return Ok(String::new());
     }
@@ -45,6 +49,10 @@ fn run() -> Result<String, String> {
             .into_string()
             .map_err(|_| "internal daemon instance name is not valid utf-8".to_string())?;
         let instance = InstanceName::parse(&raw_instance)?;
+        let preferred = instance::storage::InstancePaths::resolve(&instance)
+            .ok()
+            .map(|paths| paths.instance_root);
+        let _ = host::home::set_stable_working_directory(preferred.as_deref());
         if let Err(error) = daemon::server::serve(instance.clone()) {
             if let Ok(paths) = instance::storage::InstancePaths::resolve(&instance) {
                 let _ = daemon::log::append_log(&paths, &format!("daemon failed: {error}"));

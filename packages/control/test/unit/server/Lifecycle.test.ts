@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { writeSync } from "node:fs";
+import { readlinkSync, realpathSync, writeSync } from "node:fs";
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
@@ -12,11 +12,14 @@ import {
     Endpoint,
     LocalChannel,
     Rpc,
+    asInstanceName,
     ControlLifecycleManager,
     ControlPathHome,
     ControlPathRuntime,
     createInstanceTransport,
+    createProcessTransport,
     createServerTransport,
+    createToolTransport,
     type JsonValue,
 } from "@portable-devshell/shared";
 
@@ -25,6 +28,8 @@ import { CONTROL_BUILTIN_EXTENSION_SOURCES_ENV } from "../../../src/extension/in
 import {
     createTestIpcPath,
     installUniqueWindowsTestIdentity,
+    resolveTestWorkerBinary,
+    workerPathEnvironmentName,
 } from "../../../../../test/TestPlatformSupport.ts";
 import {
     encodeGlobalConfig,
@@ -793,6 +798,120 @@ test("start keeps real worker config registered and does not auto-start worker",
     assert.equal(listed[0]?.name, "demo-local");
     assert.equal(listed[0]?.snapshot.ready, false);
     assert.equal(listed[0]?.snapshot.daemonState, "stopped");
+});
+
+test("Control daemon started from a deleted ephemeral directory keeps a valid cwd and runs local bash_run", async (t) => {
+    const ephemeralCwd = await createTestTempDirectory("control-ephemeral-cwd");
+    const homeDirectory = await createTestTempDirectory("control-ephemeral-home");
+    const xdgRuntimeDir = await createTestTempDirectory("control-ephemeral-runtime");
+    const workspacePath = await createTestTempDirectory("control-ephemeral-workspace");
+    const restoreWindowsIdentity = installUniqueWindowsTestIdentity(
+        "control-ephemeral-cwd",
+    );
+    const workerBinaryPath = resolveTestWorkerBinary();
+    const workerEnvName = workerPathEnvironmentName();
+    const homePaths = new ControlPathHome(homeDirectory);
+    const runtimePaths = new ControlPathRuntime(xdgRuntimeDir);
+    const distDaemonModulePath = fileURLToPath(
+        new URL("../../../dist/server/Daemon.js", import.meta.url),
+    );
+    const manager = new ControlLifecycleManager({
+        daemonModulePath: distDaemonModulePath,
+        env: {
+            ...isolatedControlEnvironment,
+            ...(workerBinaryPath === undefined
+                ? {}
+                : { [workerEnvName]: workerBinaryPath }),
+        },
+        homeDirectory,
+        spawnFunction: (command, _args, options) =>
+            spawn(command, [distDaemonModulePath], {
+                ...options,
+                cwd: ephemeralCwd,
+            }),
+        xdgRuntimeDir,
+        waitTimeoutMs: 10_000,
+    });
+
+    await mkdir(homePaths.controlHomeDir, { recursive: true });
+    await mkdir(homePaths.instancesDir, { recursive: true });
+    await writeFile(
+        homePaths.configFile,
+        encodeGlobalConfig({
+            control: { logLevel: "info" },
+            mcp: { enabled: false, listenHost: "127.0.0.1", listenPort: 0 },
+        }),
+        "utf8",
+    );
+    if (workerBinaryPath !== undefined) {
+        await writeFile(
+            homePaths.instanceConfigFile("ephemeral-local"),
+            encodeInstanceConfig({
+                enabled: true,
+                env: {},
+                name: "ephemeral-local",
+                provider: "local",
+                security: { mode: "disabled" },
+            }),
+            "utf8",
+        );
+    }
+
+    t.after(async () => {
+        await manager.stop().catch(() => undefined);
+        restoreWindowsIdentity();
+        await rm(ephemeralCwd, { force: true, recursive: true });
+        await rm(homeDirectory, { force: true, recursive: true });
+        await rm(xdgRuntimeDir, { force: true, recursive: true });
+        await rm(workspacePath, { force: true, recursive: true });
+    });
+
+    const started = await manager.start();
+    await rm(ephemeralCwd, { force: true, recursive: true });
+
+    assert.equal(started.running, true);
+    assert.ok(started.pid !== undefined);
+
+    if (process.platform === "linux") {
+        const daemonCwd = readlinkSync(`/proc/${started.pid}/cwd`);
+        assert.equal(daemonCwd, realpathSync(homePaths.controlHomeDir));
+        assert.equal(daemonCwd.endsWith("(deleted)"), false);
+    }
+
+    const status = await readControlStatus(runtimePaths.socketFile);
+    assert.equal(status.ready, true);
+
+    if (workerBinaryPath !== undefined) {
+        const endpoint = new Endpoint({
+            connectChannel: (signal) =>
+                LocalChannel.connect(runtimePaths.socketFile, { signal }),
+        });
+        try {
+            await createServerTransport(endpoint, { clientKind: "cli" }).hello();
+            const instanceName = asInstanceName("ephemeral-local");
+            const processes = createProcessTransport(endpoint, instanceName);
+            const tools = createToolTransport(endpoint, instanceName);
+            const startedInstance = await (await processes.start()).snapshot;
+            assert.equal(startedInstance.ready, true);
+
+            const result = (await tools.call(
+                "bash_run",
+                {
+                    command:
+                        process.platform === "win32"
+                            ? "Write-Output 'ephemeral-cwd-ok'"
+                            : "printf 'ephemeral-cwd-ok\\n'",
+                    waitMs: 15_000,
+                },
+                workspacePath,
+            )) as { exitCode: number; stdout: string };
+            assert.equal(result.exitCode, 0);
+            assert.match(result.stdout, /ephemeral-cwd-ok/u);
+            await processes.stop();
+        } finally {
+            endpoint.close();
+        }
+    }
 });
 
 async function createHarness(): Promise<{

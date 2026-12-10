@@ -7,6 +7,8 @@ import type { Readable, Writable } from "node:stream";
 
 import { ChannelBase, type Channel } from "@portable-devshell/shared";
 
+import { resolveControlDaemonWorkingDirectory } from "../Daemon.js";
+
 const KIND_CTRL_IN = 0x01;
 const KIND_CTRL_OUT = 0x02;
 const KIND_DATA = 0x03;
@@ -349,6 +351,7 @@ export class ControlWebRtcBridge implements ControlWebRtcBridgeLike {
             workerExecutable: this.#workerExecutable,
         });
         const child = spawn(executable, ["_webrtc-bridge"], {
+            cwd: resolveControlDaemonWorkingDirectory(this.#homeDirectory),
             stdio: ["pipe", "pipe", "pipe"],
             windowsHide: true,
         });

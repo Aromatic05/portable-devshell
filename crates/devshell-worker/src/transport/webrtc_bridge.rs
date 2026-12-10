@@ -388,6 +388,7 @@ impl FrameWriter {
 }
 
 pub fn run_stdio() -> Result<String, String> {
+    let _ = crate::host::home::set_stable_working_directory(None);
     let writer = Arc::new(FrameWriter::new(Box::new(io::stdout())));
     let sessions: Arc<Mutex<HashMap<String, SessionHandle>>> = Arc::new(Mutex::new(HashMap::new()));
     let next_generation = Arc::new(AtomicU64::new(1));

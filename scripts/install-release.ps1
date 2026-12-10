@@ -460,22 +460,47 @@ function Assert-RunningControlMatchesApplication([string]$ApplicationDirectory, 
     }
 }
 
+function Resolve-StableWorkingDirectory([string]$FallbackPath) {
+    if (-not [string]::IsNullOrWhiteSpace($homeDirectory) -and (Test-Path -LiteralPath $homeDirectory -PathType Container)) {
+        return $homeDirectory
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:USERPROFILE) -and (Test-Path -LiteralPath $env:USERPROFILE -PathType Container)) {
+        return $env:USERPROFILE
+    }
+    return [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($FallbackPath))
+}
+
 function Restore-InstalledControl([string]$Cli, $RuntimeState) {
     if (-not $RuntimeState.ControlRunning) { return }
-    & node $Cli start *> $null
-    if ($LASTEXITCODE -ne 0) {
+    $resolvedCli = [IO.Path]::GetFullPath($Cli)
+    $stableDirectory = Resolve-StableWorkingDirectory $resolvedCli
+    Push-Location -LiteralPath $stableDirectory
+    try {
+        & node $resolvedCli start *> $null
+        $exitCode = $LASTEXITCODE
+    } finally {
+        Pop-Location
+    }
+    if ($exitCode -ne 0) {
         throw "新版本已安装，但无法恢复安装前运行的 control。"
     }
 }
 
 function Restore-InstalledInstances([string]$Cli, $RuntimeState) {
     if (-not $RuntimeState.ControlRunning) { return }
+    $resolvedCli = [IO.Path]::GetFullPath($Cli)
+    $stableDirectory = Resolve-StableWorkingDirectory $resolvedCli
     $failedInstances = @()
-    foreach ($instance in $RuntimeState.Instances) {
-        & node $Cli instance start $instance *> $null
-        if ($LASTEXITCODE -ne 0) {
-            $failedInstances += [string]$instance
+    Push-Location -LiteralPath $stableDirectory
+    try {
+        foreach ($instance in $RuntimeState.Instances) {
+            & node $resolvedCli instance start $instance *> $null
+            if ($LASTEXITCODE -ne 0) {
+                $failedInstances += [string]$instance
+            }
         }
+    } finally {
+        Pop-Location
     }
     if ($failedInstances.Count -gt 0) {
         throw "无法恢复以下实例：$($failedInstances -join ', ')"

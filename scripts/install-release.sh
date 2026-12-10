@@ -238,12 +238,29 @@ NODE
     fi
 }
 
+resolve_cli_path() {
+    case "$1" in
+        /*) printf '%s' "$1" ;;
+        *) node -e 'process.stdout.write(require("node:path").resolve(process.argv[1]))' "$1" ;;
+    esac
+}
+
+run_cli_in_stable_directory() {
+    cli_path=$1
+    shift
+    resolved_cli=$(resolve_cli_path "$cli_path") || return 1
+    (
+        cd "$home" 2>/dev/null || cd / || exit 1
+        exec node "$resolved_cli" "$@"
+    )
+}
+
 restore_installed_control() {
     cli=$1
     if [ "${runtime_restore_control:-0}" -ne 1 ]; then
         return 0
     fi
-    if ! node "$cli" start >/dev/null; then
+    if ! run_cli_in_stable_directory "$cli" start >/dev/null; then
         echo "新版本已安装，但无法恢复安装前运行的 control。" >&2
         return 1
     fi
@@ -257,7 +274,7 @@ restore_installed_instances() {
     restore_failed=0
     while IFS= read -r instance; do
         [ -n "$instance" ] || continue
-        if ! node "$cli" instance start "$instance" >/dev/null; then
+        if ! run_cli_in_stable_directory "$cli" instance start "$instance" >/dev/null; then
             echo "新版本已安装，但无法恢复实例：$instance" >&2
             restore_failed=1
         fi

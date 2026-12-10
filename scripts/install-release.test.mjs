@@ -2361,6 +2361,7 @@ async function writeTransactionalReleaseFixture({
     failAfterActivation = false,
     failInstanceRestore = false,
     failRuntimeRestore = false,
+    recordCwd = false,
     release,
     version,
     workerContent,
@@ -2428,13 +2429,19 @@ async function writeTransactionalReleaseFixture({
                 ? [
                       "else if (command === 'start') { record('candidate-start-failed'); process.stderr.write('real-state start failure\\n'); process.exit(1); }",
                   ]
-                : ["else if (command === 'start') record('start');"]),
+                : [
+                      recordCwd
+                          ? "else if (command === 'start') record(`start@${process.cwd()}`);"
+                          : "else if (command === 'start') record('start');",
+                  ]),
             ...(failInstanceRestore
                 ? [
                       "else if (command === 'instance' && process.argv[3] === 'start') { record(`instance:${process.argv[4]}`); if (process.argv[4] === 'ready-local') { if (process.env.PORTABLE_DEVSHELL_TEST_LIVE_HOME) appendFileSync(`${process.env.PORTABLE_DEVSHELL_TEST_LIVE_HOME}/data-before-upgrade.txt`, 'candidate-write\\n'); process.stderr.write('instance restore failure\\n'); process.exit(1); } }",
                   ]
                 : [
-                      "else if (command === 'instance' && process.argv[3] === 'start') record(`instance:${process.argv[4]}`);",
+                      recordCwd
+                          ? "else if (command === 'instance' && process.argv[3] === 'start') record(`instance:${process.argv[4]}@${process.cwd()}`);"
+                          : "else if (command === 'instance' && process.argv[3] === 'start') record(`instance:${process.argv[4]}`);",
                   ]),
             "else { process.stderr.write(`unsupported test command: ${command}\\n`); process.exit(2); }",
             "",
@@ -2479,7 +2486,7 @@ async function startFakeControl(applicationDirectory, devshellHome) {
     return child;
 }
 
-function runInstallerRaw(environment, windows) {
+function runInstallerRaw(environment, windows, cwd = repositoryRoot) {
     const executable = windows ? "powershell.exe" : "sh";
     const args = windows
         ? [
@@ -2492,12 +2499,114 @@ function runInstallerRaw(environment, windows) {
           ]
         : [resolve(repositoryRoot, "scripts", "install-release.sh")];
     return spawnSync(executable, args, {
-        cwd: repositoryRoot,
+        cwd,
         encoding: "utf8",
         env: environment,
         timeout: 30_000,
     });
 }
+
+test("release installer restores Control and instances from a stable home cwd rather than an ephemeral launch directory", async () => {
+    const psSource = await readFile(
+        resolve(repositoryRoot, "scripts", "install-release.ps1"),
+        "utf8",
+    );
+    assert.match(psSource, /function Resolve-StableWorkingDirectory/u);
+    assert.match(
+        psSource,
+        /function Restore-InstalledControl[\s\S]*?Push-Location -LiteralPath \$stableDirectory/u,
+    );
+    assert.match(
+        psSource,
+        /function Restore-InstalledInstances[\s\S]*?Push-Location -LiteralPath \$stableDirectory/u,
+    );
+
+    const windows = process.platform === "win32";
+    const root = await createTestTempDirectory("release-stable-cwd-test");
+    const home = resolve(root, "home");
+    const ephemeralLaunchDir = resolve(root, "ephemeral-download-dir");
+    const dataHome = resolve(home, ".local", "share");
+    const localAppData = resolve(home, "AppData", "Local");
+    const installRoot = resolve(root, "install-root");
+    const binDirectory = resolve(root, "bin");
+    const devshellHome = resolve(home, ".devshell");
+    const release = resolve(root, "release");
+    const app = resolve(root, "app");
+    const runtimeLog = resolve(root, "runtime-cwd.log");
+    let fakeControl;
+
+    try {
+        await mkdir(home, { recursive: true });
+        await mkdir(ephemeralLaunchDir, { recursive: true });
+        await mkdir(dataHome, { recursive: true });
+        await mkdir(localAppData, { recursive: true });
+        await writeTransactionalReleaseFixture({
+            app,
+            release,
+            version: "1.3.0",
+            workerContent: "old-worker\n",
+        });
+        const baseEnv = {
+            ...process.env,
+            HOME: home,
+            LOCALAPPDATA: localAppData,
+            PORTABLE_DEVSHELL_BIN_DIR: binDirectory,
+            PORTABLE_DEVSHELL_HOME: devshellHome,
+            PORTABLE_DEVSHELL_INSTALL_ROOT: installRoot,
+            PORTABLE_DEVSHELL_RELEASE_BASE_URL: pathToFileURL(`${release}/`).href,
+            USERPROFILE: home,
+            XDG_DATA_HOME: dataHome,
+        };
+        const initial = runInstallerRaw(baseEnv, windows, ephemeralLaunchDir);
+        assert.equal(initial.status, 0, `${initial.stdout}${initial.stderr}`);
+
+        fakeControl = await startFakeControl(
+            resolve(installRoot, "versions", "1.3.0"),
+            devshellHome,
+        );
+
+        await writeTransactionalReleaseFixture({
+            app,
+            release,
+            version: "1.3.1",
+            workerContent: "new-worker\n",
+            recordCwd: true,
+        });
+        const upgraded = runInstallerRaw(
+            {
+                ...baseEnv,
+                PORTABLE_DEVSHELL_TEST_LIVE_HOME: devshellHome,
+                PORTABLE_DEVSHELL_TEST_RUNNING: "1",
+                PORTABLE_DEVSHELL_TEST_RUNTIME_LOG: runtimeLog,
+            },
+            windows,
+            ephemeralLaunchDir,
+        );
+        assert.equal(upgraded.status, 0, `${upgraded.stdout}${upgraded.stderr}`);
+
+        const lines = (await readFile(runtimeLog, "utf8"))
+            .trim()
+            .split(/\r?\n/u)
+            .filter(Boolean);
+        const startEntry = lines.find((line) => line.startsWith("start@"));
+        const instanceEntry = lines.find((line) =>
+            line.startsWith("instance:ready-local@"),
+        );
+        assert.ok(startEntry, `expected recorded start cwd in: ${lines.join(", ")}`);
+        assert.ok(
+            instanceEntry,
+            `expected recorded instance start cwd in: ${lines.join(", ")}`,
+        );
+        assert.equal(startEntry.slice("start@".length), home);
+        assert.equal(instanceEntry.slice("instance:ready-local@".length), home);
+        assert.notEqual(startEntry.slice("start@".length), ephemeralLaunchDir);
+    } finally {
+        if (fakeControl !== undefined && fakeControl.exitCode === null) {
+            fakeControl.kill("SIGKILL");
+        }
+        await rm(root, { force: true, recursive: true });
+    }
+});
 
 function workerAssetName() {
     const target = hostTarget();

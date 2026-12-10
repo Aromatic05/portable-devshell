@@ -286,6 +286,7 @@ pub fn isolate_daemon_in_systemd_scope(pid: u32, role: &str, instance: &str) -> 
         let pid_str = pid.to_string();
 
         let mut child = match Command::new("busctl")
+            .current_dir("/")
             .args([
                 "--user",
                 "call",
