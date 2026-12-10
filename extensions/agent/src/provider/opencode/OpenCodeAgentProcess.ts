@@ -3,10 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
-import {
-    extractToolResultPresentation,
-    type JsonValue,
-} from "@portable-devshell/shared";
+import type { JsonValue } from "@portable-devshell/shared";
 import type {
     ExtensionManagedProcess,
     ExtensionProcessCapability,
@@ -16,6 +13,7 @@ import type { AgentProviderHandle } from "../../builtin/provider/AgentProvider.j
 import { formatAgentToolError } from "../shared/AgentToolError.js";
 import {
     AgentTaskHandleRegistry,
+    extractToolResultPresentation,
     hasExplicitAgentTaskCursor,
     modelToolsUseTaskHandles,
     prepareAgentModelToolInput,
