@@ -102,6 +102,22 @@ export class TuiKeyDispatcher {
         if (press.key.downArrow) {
             return [{ delta: 1, type: "textDetail.scroll" }];
         }
+        if (
+            press.key.leftArrow ||
+            press.input === "p" ||
+            press.input === "P" ||
+            press.input === "["
+        ) {
+            return [{ delta: -1, type: "textDetail.stepImage" }];
+        }
+        if (
+            press.key.rightArrow ||
+            press.input === "n" ||
+            press.input === "N" ||
+            press.input === "]"
+        ) {
+            return [{ delta: 1, type: "textDetail.stepImage" }];
+        }
         if (press.key.pageUp) {
             return [{ delta: -10, type: "textDetail.scroll" }];
         }

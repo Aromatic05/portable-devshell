@@ -51,6 +51,7 @@ export function TuiOverlayView(props: TuiOverlayViewProps) {
                     detail={{
                         body: overlay.body,
                         image: overlay.image,
+                        imageGallery: overlay.imageGallery,
                         scrollOffset: overlay.scrollOffset,
                         title: overlay.title,
                     }}

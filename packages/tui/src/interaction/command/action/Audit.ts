@@ -37,6 +37,8 @@ interface CommandAuditOptions {
 export class TuiCommandDispatcherAudit {
     readonly #dispatch: CommandAuditOptions["dispatch"];
     readonly #focusManager: TuiFocusManager;
+    readonly #imageSessions = new Map<string, AuditImageSession>();
+    #imageSessionSeq = 0;
     readonly #onArtifactViewImage?: CommandAuditOptions["onArtifactViewImage"];
     readonly #onToolCallDetail?: CommandAuditOptions["onToolCallDetail"];
     readonly #projection: TuiInteractionProjection;
@@ -81,20 +83,20 @@ export class TuiCommandDispatcherAudit {
         const record = await this.#readToolCall(instance, callId);
         if (record === undefined) return false;
         const output = this.#projection.resolveAuditOutput(record.output, instance, callId);
-        const imageInput =
+        const imageInputs =
             record.toolName === "artifact_viewImage"
-                ? readArtifactViewImageInput(record.input, record.output)
+                ? wrapOptional(readArtifactViewImageInput(record.input, record.output))
                 : record.toolName === "file_read"
-                  ? readFileReadStoredImageRequest(record, instance)
-                  : undefined;
+                  ? readFileReadStoredImageRequests(record, instance)
+                  : [];
         if (
-            imageInput !== undefined &&
+            imageInputs.length > 0 &&
             this.#onArtifactViewImage !== undefined
         ) {
-            return await this.#openImageOutput(
+            return await this.#openImageOutputs(
                 instance,
                 record.toolName,
-                imageInput,
+                imageInputs,
                 output,
             );
         }
@@ -103,6 +105,30 @@ export class TuiCommandDispatcherAudit {
             title: `${record.toolName} · output`,
             type: "textDetail.open",
         });
+    }
+
+    async stepImage(delta: number): Promise<boolean> {
+        const overlay = topTuiOverlay(
+            this.#store.getState().interaction.overlays,
+        );
+        if (
+            overlay?.kind !== "text-detail" ||
+            overlay.imageSessionId === undefined ||
+            overlay.imageGallery === undefined ||
+            overlay.imageGallery.count <= 1
+        ) {
+            return false;
+        }
+        const session = this.#imageSessions.get(overlay.imageSessionId);
+        if (session === undefined || session.requests.length <= 1) {
+            return false;
+        }
+        const count = session.requests.length;
+        const nextIndex =
+            (((overlay.imageGallery.activeIndex + delta) % count) + count) %
+            count;
+        await this.#loadSessionImage(overlay.imageSessionId, nextIndex);
+        return true;
     }
 
     returnToPage(): boolean {
@@ -186,43 +212,175 @@ export class TuiCommandDispatcherAudit {
         return (await this.#onToolCallDetail?.(instance, callId)) ?? compact;
     }
 
-    async #openImageOutput(
+    #pruneImageSessions(): void {
+        const activeIds = new Set(
+            this.#store
+                .getState()
+                .interaction.overlays.flatMap((overlay) =>
+                    overlay.kind === "text-detail" &&
+                    overlay.imageSessionId !== undefined
+                        ? [overlay.imageSessionId]
+                        : [],
+                ),
+        );
+        for (const id of this.#imageSessions.keys()) {
+            if (!activeIds.has(id)) {
+                this.#imageSessions.delete(id);
+            }
+        }
+    }
+
+    async #openImageOutputs(
         instance: string,
         toolName: string,
-        input: TuiArtifactViewImageRequest,
+        requests: readonly TuiArtifactViewImageRequest[],
         output: JsonValue | undefined,
     ): Promise<boolean> {
+        this.#pruneImageSessions();
         const title = `${toolName} · output`;
+        const baseBody = this.#projection.auditOutputText(output);
+        const sessionId = `audit-image:${++this.#imageSessionSeq}`;
+        const multi = requests.length > 1;
+        this.#imageSessions.set(sessionId, {
+            baseBody,
+            cache: new Map(),
+            instance,
+            requestToken: 0,
+            requests,
+            title,
+        });
         await this.#dispatch({
-            body: `${this.#projection.auditOutputText(output)}\n\nLoading image preview...`,
+            body: `${baseBody}\n\nLoading image preview${multi ? ` [1/${requests.length}]` : ""}...`,
+            ...(multi
+                ? {
+                      imageGallery: {
+                          activeIndex: 0,
+                          count: requests.length,
+                          loading: true,
+                      },
+                  }
+                : {}),
+            imageSessionId: sessionId,
             title,
             type: "textDetail.open",
         });
-        try {
-            const image = await this.#onArtifactViewImage!(instance, input);
+        await this.#loadSessionImage(sessionId, 0);
+        return true;
+    }
+
+    async #loadSessionImage(sessionId: string, index: number): Promise<void> {
+        const session = this.#imageSessions.get(sessionId);
+        const request = session?.requests[index];
+        if (session === undefined || request === undefined) return;
+        const count = session.requests.length;
+        const multi = count > 1;
+        const token = ++session.requestToken;
+
+        const cached = session.cache.get(index);
+        if (cached !== undefined) {
             const overlay = topTuiOverlay(
                 this.#store.getState().interaction.overlays,
             );
-            if (overlay?.kind !== "text-detail" || overlay.title !== title)
-                return true;
+            if (
+                overlay?.kind !== "text-detail" ||
+                overlay.imageSessionId !== sessionId
+            ) {
+                return;
+            }
             this.#store.replaceTopOverlay({
                 ...overlay,
-                body: this.#projection.auditOutputText(output),
+                body: session.baseBody,
+                image: cached,
+                ...(multi
+                    ? { imageGallery: { activeIndex: index, count } }
+                    : {}),
+            });
+            return;
+        }
+
+        if (multi) {
+            const current = topTuiOverlay(
+                this.#store.getState().interaction.overlays,
+            );
+            if (
+                current?.kind === "text-detail" &&
+                current.imageSessionId === sessionId &&
+                (current.image !== undefined ||
+                    current.imageGallery?.activeIndex !== index)
+            ) {
+                this.#store.replaceTopOverlay({
+                    ...current,
+                    body: `${session.baseBody}\n\nLoading image preview [${index + 1}/${count}]...`,
+                    image: undefined,
+                    imageGallery: { activeIndex: index, count, loading: true },
+                });
+            }
+        }
+
+        try {
+            const image = await this.#onArtifactViewImage!(
+                session.instance,
+                request,
+            );
+            session.cache.set(index, image);
+            const overlay = topTuiOverlay(
+                this.#store.getState().interaction.overlays,
+            );
+            if (
+                overlay?.kind !== "text-detail" ||
+                overlay.imageSessionId !== sessionId ||
+                session.requestToken !== token
+            ) {
+                return;
+            }
+            this.#store.replaceTopOverlay({
+                ...overlay,
+                body: session.baseBody,
                 image,
+                ...(multi
+                    ? { imageGallery: { activeIndex: index, count } }
+                    : {}),
             });
         } catch (error) {
             const overlay = topTuiOverlay(
                 this.#store.getState().interaction.overlays,
             );
-            if (overlay?.kind === "text-detail" && overlay.title === title) {
+            if (
+                overlay?.kind === "text-detail" &&
+                overlay.imageSessionId === sessionId &&
+                session.requestToken === token
+            ) {
+                const message = readErrorMessage(error);
                 this.#store.replaceTopOverlay({
                     ...overlay,
-                    body: `${this.#projection.auditOutputText(output)}\n\nImage preview unavailable: ${readErrorMessage(error)}`,
+                    body: `${session.baseBody}\n\nImage preview${multi ? ` [${index + 1}/${count}]` : ""} unavailable: ${message}`,
+                    image: undefined,
+                    ...(multi
+                        ? {
+                              imageGallery: {
+                                  activeIndex: index,
+                                  count,
+                                  error: message,
+                              },
+                          }
+                        : {}),
                 });
             }
         }
-        return true;
     }
+}
+
+interface AuditImageSession {
+    readonly baseBody: string;
+    readonly cache: Map<number, ArtifactViewImageResult>;
+    readonly instance: string;
+    requestToken: number;
+    readonly requests: readonly TuiArtifactViewImageRequest[];
+    readonly title: string;
+}
+
+function wrapOptional<T>(value: T | undefined): T[] {
+    return value === undefined ? [] : [value];
 }
 
 function readArtifactViewImageInput(
@@ -249,20 +407,24 @@ function readArtifactViewImageInput(
     return outputSource;
 }
 
-function readFileReadStoredImageRequest(
+function readFileReadStoredImageRequests(
     record: ToolCallRecord,
     defaultInstance: string,
-): Extract<TuiArtifactViewImageRequest, { imageRef: string }> | undefined {
+): Extract<TuiArtifactViewImageRequest, { imageRef: string }>[] {
     if (!isRecord(record.output) || !Array.isArray(record.output.files)) {
-        return undefined;
+        return [];
     }
+    const requests: Extract<TuiArtifactViewImageRequest, { imageRef: string }>[] =
+        [];
     for (const fileValue of record.output.files) {
         if (!isRecord(fileValue) || !Array.isArray(fileValue.images)) continue;
         const path =
             typeof fileValue.path === "string" && fileValue.path.length > 0
                 ? fileValue.path
                 : undefined;
-        for (const imageValue of fileValue.images) {
+        const totalInFile = fileValue.images.length;
+        for (let index = 0; index < totalInFile; index += 1) {
+            const imageValue = fileValue.images[index];
             if (!isRecord(imageValue)) continue;
             const imageRef =
                 typeof imageValue.imageRef === "string" &&
@@ -270,22 +432,53 @@ function readFileReadStoredImageRequest(
                     ? imageValue.imageRef
                     : undefined;
             if (imageRef === undefined) continue;
-            const name = path ?? imageRef;
-            return {
+            const baseName = path ?? imageRef;
+            const name = formatFileReadImageName(
+                baseName,
+                imageValue,
+                index,
+                totalInFile,
+            );
+            requests.push({
                 imageRef,
                 name,
                 source: {
                     instance: record.instance || defaultInstance,
-                    path: name,
+                    path: baseName,
                     type: "file",
                     ...(record.workspace === undefined
                         ? {}
                         : { workspace: record.workspace }),
                 },
-            };
+            });
         }
     }
-    return undefined;
+    return requests;
+}
+
+function formatFileReadImageName(
+    baseName: string,
+    imageValue: Record<string, JsonValue>,
+    index: number,
+    totalInFile: number,
+): string {
+    if (totalInFile <= 1) return baseName;
+    if (typeof imageValue.page === "number" && Number.isFinite(imageValue.page)) {
+        return `${baseName} · page ${imageValue.page}`;
+    }
+    if (typeof imageValue.label === "string" && imageValue.label.length > 0) {
+        return `${baseName} · ${imageValue.label}`;
+    }
+    if (typeof imageValue.name === "string" && imageValue.name.length > 0) {
+        return `${baseName} · ${imageValue.name}`;
+    }
+    if (
+        typeof imageValue.cellIndex === "number" &&
+        Number.isFinite(imageValue.cellIndex)
+    ) {
+        return `${baseName} · cell ${imageValue.cellIndex + 1}`;
+    }
+    return `${baseName} · image ${index + 1}/${totalInFile}`;
 }
 
 function readStoredArtifactViewImageRequest(

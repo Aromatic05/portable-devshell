@@ -4,7 +4,10 @@ import type {
     InstanceCreateSummary,
 } from "@portable-devshell/shared";
 
-import type { TuiOverlay } from "./Overlay.js";
+import type {
+    TuiOverlay,
+    TuiTextDetailImageGallery,
+} from "./Overlay.js";
 import type { TuiFocusScope, TuiPageId, TuiSidebarCursor } from "./Ui.js";
 
 export type TuiEditorKind = "comment" | "config" | "connector" | "create";
@@ -87,11 +90,14 @@ export type TuiUiIntent =
     | {
           body: string;
           image?: ArtifactViewImageResult;
+          imageGallery?: TuiTextDetailImageGallery;
+          imageSessionId?: string;
           title: string;
           type: "textDetail.open";
       }
     | { type: "textDetail.close" }
     | { delta: number; type: "textDetail.scroll" }
+    | { delta: number; type: "textDetail.stepImage" }
     | {
           delta: number;
           section: "context" | "instances";

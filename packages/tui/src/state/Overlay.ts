@@ -30,9 +30,18 @@ export interface TuiApprovalOverlay {
     readonly selectedAction: "back" | "input" | "deny" | "approve";
 }
 
+export interface TuiTextDetailImageGallery {
+    readonly activeIndex: number;
+    readonly count: number;
+    readonly error?: string;
+    readonly loading?: boolean;
+}
+
 export interface TuiTextDetailOverlay {
     readonly body: string;
     readonly image?: ArtifactViewImageResult;
+    readonly imageGallery?: TuiTextDetailImageGallery;
+    readonly imageSessionId?: string;
     readonly kind: "text-detail";
     readonly scrollOffset: number;
     readonly title: string;

@@ -41,7 +41,10 @@ import { choiceLine, fieldLine } from "../../src/view/component/Editor.ts";
 import { tuiMessagesHistoryRows } from "../../src/view/page/activity/messages/Projection.ts";
 import { tuiTextDetailBodyRows } from "../../src/view/component/content/Detail.tsx";
 import { TuiTestDomains } from "../support/DomainHarness.js";
-import { selectHeaderSummary } from "../../src/view/projection/View.ts";
+import {
+    selectFooterShortcuts,
+    selectHeaderSummary,
+} from "../../src/view/projection/View.ts";
 
 {
     test("TUI header tolerates instances before their runtime snapshots arrive", () => {
@@ -2939,6 +2942,208 @@ import { selectHeaderSummary } from "../../src/view/projection/View.ts";
             overlay?.kind === "text-detail" &&
                 overlay.body.includes("preview.png"),
             true,
+        );
+    });
+    test("file_read multi-image audit output supports cycling, caching, and per-image fallback", async () => {
+        const calls: Array<{ input: unknown; instance: string }> = [];
+        const img1 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        const img3 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+uCPEAAAAASUVORK5CYII=";
+        const harness = createHarness({
+            onArtifactViewImage: async (instance, input) => {
+                calls.push({ input, instance });
+                const ref =
+                    typeof input === "object" && input !== null && "imageRef" in input
+                        ? String((input as { imageRef: string }).imageRef)
+                        : "";
+                if (ref === "page-2.png") {
+                    throw new Error("stored image expired");
+                }
+                const name =
+                    typeof input === "object" && input !== null && "name" in input
+                        ? String((input as { name: string }).name)
+                        : ref;
+                return {
+                    blake3: (ref === "page-1.png" ? "1" : "3").repeat(64),
+                    bytes: ref === "page-1.png" ? 68 : 72,
+                    content: ref === "page-1.png" ? img1 : img3,
+                    encoding: "base64",
+                    imageRef: ref,
+                    mediaType: "image/png",
+                    name,
+                    source: { instance, path: "./report.pdf", type: "file" },
+                };
+            },
+        });
+        harness.domains.setToolCalls("alpha", [
+            {
+                callId: "read-pdf-call",
+                completedAt: "2026-07-18T00:00:02.000Z",
+                ctxId: "ctx-pdf",
+                input: { files: [{ path: "./report.pdf" }, { path: "./chart.png" }] },
+                inputSummary: '{"files":["./report.pdf","./chart.png"]}',
+                instance: "alpha" as never,
+                output: {
+                    files: [
+                        {
+                            path: "./report.pdf",
+                            view: "content",
+                            mediaType: "application/pdf",
+                            images: [
+                                { page: 1, imageRef: "page-1.png", mediaType: "image/png", bytes: 68 },
+                                { page: 2, imageRef: "page-2.png", mediaType: "image/png", bytes: 70 },
+                            ],
+                        },
+                        {
+                            path: "./chart.png",
+                            view: "image",
+                            mediaType: "image/png",
+                            images: [
+                                { imageRef: "chart-3.png", mediaType: "image/png", bytes: 72 },
+                            ],
+                        },
+                    ],
+                },
+                source: "mcp",
+                startedAt: "2026-07-18T00:00:00.000Z",
+                status: "completed",
+                toolName: "file_read",
+            },
+        ]);
+        enterAuditContext(harness, "ctx-pdf");
+        const audit = expandBox(harness, "audit-call:read-pdf-call");
+        harness.store.setFocusScope("boxDetail");
+        harness.store.setMainFocusId(audit.id);
+        harness.store.setSelectedDetailLine(
+            audit.expandedKey,
+            "audit-call:read-pdf-call:output",
+        );
+        await harness.dispatch({ type: "focus.activate" });
+
+        const keys = new TuiKeyDispatcher();
+        let overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        assert.equal(overlay?.kind, "text-detail");
+        assert.equal(overlay?.kind === "text-detail" ? overlay.image?.imageRef : undefined, "page-1.png");
+        assert.equal(overlay?.kind === "text-detail" ? overlay.image?.name : undefined, "./report.pdf · page 1");
+        assert.deepEqual(
+            overlay?.kind === "text-detail" ? overlay.imageGallery : undefined,
+            { activeIndex: 0, count: 3 },
+        );
+        assert.equal(
+            selectFooterShortcuts(harness.store.getState()).includes("←→/pn image"),
+            true,
+        );
+
+        // Step right to image 2/3 (which fails to load); overlay stays navigable.
+        for (const intent of keys.dispatch("textDetail", { input: "", key: { rightArrow: true } })) {
+            await harness.dispatch(intent);
+        }
+        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        assert.equal(overlay?.kind, "text-detail");
+        assert.equal(overlay?.kind === "text-detail" ? overlay.image : "unexpected", undefined);
+        assert.equal(
+            overlay?.kind === "text-detail" && overlay.body.includes("Image preview [2/3] unavailable: stored image expired"),
+            true,
+        );
+        assert.deepEqual(
+            overlay?.kind === "text-detail" ? overlay.imageGallery : undefined,
+            { activeIndex: 1, count: 3, error: "stored image expired" },
+        );
+
+        // Step forward with 'n' to image 3/3 (from second file ./chart.png).
+        for (const intent of keys.dispatch("textDetail", { input: "n", key: {} })) {
+            await harness.dispatch(intent);
+        }
+        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        assert.equal(overlay?.kind === "text-detail" ? overlay.image?.imageRef : undefined, "chart-3.png");
+        assert.equal(overlay?.kind === "text-detail" ? overlay.image?.name : undefined, "./chart.png");
+        assert.deepEqual(
+            overlay?.kind === "text-detail" ? overlay.imageGallery : undefined,
+            { activeIndex: 2, count: 3 },
+        );
+
+        // Wrap forward to 1/3 -> served from cache without redundant onArtifactViewImage call.
+        assert.equal(calls.length, 3);
+        for (const intent of keys.dispatch("textDetail", { input: "", key: { rightArrow: true } })) {
+            await harness.dispatch(intent);
+        }
+        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        assert.equal(overlay?.kind === "text-detail" ? overlay.image?.imageRef : undefined, "page-1.png");
+        assert.deepEqual(
+            overlay?.kind === "text-detail" ? overlay.imageGallery : undefined,
+            { activeIndex: 0, count: 3 },
+        );
+        assert.equal(calls.length, 3);
+
+        // Wrap backward with 'p' to 3/3 -> also served from cache.
+        for (const intent of keys.dispatch("textDetail", { input: "p", key: {} })) {
+            await harness.dispatch(intent);
+        }
+        overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        assert.equal(overlay?.kind === "text-detail" ? overlay.image?.imageRef : undefined, "chart-3.png");
+        assert.deepEqual(
+            overlay?.kind === "text-detail" ? overlay.imageGallery : undefined,
+            { activeIndex: 2, count: 3 },
+        );
+        assert.equal(calls.length, 3);
+    });
+    test("single-image file_read audit output keeps single-image overlay without gallery chrome", async () => {
+        const harness = createHarness({
+            onArtifactViewImage: async (instance) => ({
+                blake3: "a".repeat(64),
+                bytes: 68,
+                content:
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                encoding: "base64",
+                imageRef: "single.png",
+                mediaType: "image/png",
+                name: "./single.png",
+                source: { instance, path: "./single.png", type: "file" },
+            }),
+        });
+        harness.domains.setToolCalls("alpha", [
+            {
+                callId: "read-single-call",
+                completedAt: "2026-07-18T00:00:02.000Z",
+                ctxId: "ctx-single",
+                input: { files: [{ path: "./single.png" }] },
+                inputSummary: '{"files":["./single.png"]}',
+                instance: "alpha" as never,
+                output: {
+                    files: [{
+                        path: "./single.png",
+                        view: "image",
+                        mediaType: "image/png",
+                        images: [{ imageRef: "single.png", mediaType: "image/png", bytes: 68 }],
+                    }],
+                },
+                source: "mcp",
+                startedAt: "2026-07-18T00:00:00.000Z",
+                status: "completed",
+                toolName: "file_read",
+            },
+        ]);
+        enterAuditContext(harness, "ctx-single");
+        const audit = expandBox(harness, "audit-call:read-single-call");
+        harness.store.setFocusScope("boxDetail");
+        harness.store.setMainFocusId(audit.id);
+        harness.store.setSelectedDetailLine(
+            audit.expandedKey,
+            "audit-call:read-single-call:output",
+        );
+        await harness.dispatch({ type: "focus.activate" });
+
+        const overlay = topTuiOverlay(harness.store.getState().interaction.overlays);
+        assert.equal(overlay?.kind, "text-detail");
+        assert.equal(overlay?.kind === "text-detail" ? overlay.imageGallery : "unexpected", undefined);
+        assert.equal(
+            selectFooterShortcuts(harness.store.getState()).includes("←→/pn image"),
+            false,
+        );
+        assert.equal(
+            await harness.commandDispatcher.dispatch({ delta: 1, type: "textDetail.stepImage" }),
+            false,
         );
     });
     test("audit renders legacy records without an input summary", () => {

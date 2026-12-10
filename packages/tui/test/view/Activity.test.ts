@@ -34,6 +34,8 @@ import {
 } from "../../src/view/page/activity/messages/Projection.ts";
 import { TuiMessagesView } from "../../src/view/page/activity/messages/View.tsx";
 import { TuiRootLayout } from "../../src/view/shell/Layout.tsx";
+import { TuiComponentTextDetail } from "../../src/view/component/content/Detail.tsx";
+import React from "react";
 
 {
     const share: ArtifactShareResult = {
@@ -892,5 +894,41 @@ import { TuiRootLayout } from "../../src/view/shell/Layout.tsx";
             first,
             "editing must not re-wrap unchanged message history",
         );
+    });
+
+    test("TuiComponentTextDetail renders multi-image index badge and navigation hint", async () => {
+        const stdout = new PassThrough();
+        Object.assign(stdout, { columns: 100, isTTY: true, rows: 24 });
+        const chunks: string[] = [];
+        stdout.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+        const app = render(
+            React.createElement(TuiComponentTextDetail, {
+                detail: {
+                    body: "files:\n  - ./slides.pdf",
+                    image: {
+                        blake3: "2".repeat(64),
+                        bytes: 120,
+                        content:
+                            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+                        encoding: "base64",
+                        imageRef: "slide-2.png",
+                        mediaType: "image/png",
+                        name: "./slides.pdf · page 2",
+                        source: { instance: "alpha", path: "./slides.pdf", type: "file" },
+                    },
+                    imageGallery: { activeIndex: 1, count: 3 },
+                    scrollOffset: 0,
+                    title: "file_read · output",
+                },
+                viewportRows: 20,
+                width: 96,
+            }),
+            { debug: true, stdout: stdout as unknown as WriteStream },
+        );
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        app.unmount();
+        const output = stripVTControlCharacters(chunks.join(""));
+        assert.match(output, /\[2\/3\] \.\/slides\.pdf · page 2 · image\/png · 120 bytes · native preview/u);
+        assert.match(output, /←\/→ or p\/n image \[2\/3\] · Esc\/Enter back/u);
     });
 }

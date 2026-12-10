@@ -228,6 +228,8 @@ export class TuiCommandDispatcher {
                 return true;
             case "focus.activate":
                 return await this.#activateCurrentScope();
+            case "textDetail.stepImage":
+                return await this.#audit.stepImage(intent.delta);
             case "ui.cancel":
                 return this.#cancel();
             case "messages.hideFocused":

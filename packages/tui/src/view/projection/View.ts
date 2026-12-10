@@ -412,8 +412,20 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
         case "form":
         case "wizard":
             return ["tab", "enter", "ctrl+s", "ctrl+[", "ctrl+d"];
-        case "textDetail":
-            return ["↑↓", "pgup/pgdn", "home/end", "enter", "esc"];
+        case "textDetail": {
+            const overlay = topTuiOverlay(state.interaction.overlays);
+            const multiImage =
+                overlay?.kind === "text-detail" &&
+                (overlay.imageGallery?.count ?? 0) > 1;
+            return [
+                "↑↓",
+                ...(multiImage ? ["←→/pn image"] : []),
+                "pgup/pgdn",
+                "home/end",
+                "enter",
+                "esc",
+            ];
+        }
         case "confirm":
             return ["tab", "←→", "enter", "esc"];
         case "approvalDetail":

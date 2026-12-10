@@ -226,6 +226,12 @@ export class TuiCommandDispatcherOverlay {
         this.#store.pushOverlay({
             body: intent.body,
             image: intent.image,
+            ...(intent.imageGallery === undefined
+                ? {}
+                : { imageGallery: intent.imageGallery }),
+            ...(intent.imageSessionId === undefined
+                ? {}
+                : { imageSessionId: intent.imageSessionId }),
             kind: "text-detail",
             scrollOffset: 0,
             title: intent.title,
