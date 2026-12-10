@@ -80,29 +80,55 @@ export async function readProjectVersions(root = defaultRepoRoot) {
     const packageJson = JSON.parse(
         await readFile(resolve(root, "package.json"), "utf8"),
     );
-    const cargoToml = await readFile(
+    const workerCargoToml = await readFile(
         resolve(root, "crates/devshell-worker/Cargo.toml"),
+        "utf8",
+    );
+    const androidContainerCargoToml = await readFile(
+        resolve(root, "crates/devshell-android-container/Cargo.toml"),
         "utf8",
     );
     const cargoLock = await readFile(resolve(root, "Cargo.lock"), "utf8");
     return {
         app: requireVersion(packageJson.version, "package.json"),
-        workerManifest: readCargoPackageVersion(cargoToml, "Cargo.toml"),
-        workerLock: readCargoLockVersion(cargoLock),
+        workerManifest: readCargoPackageVersion(
+            workerCargoToml,
+            "crates/devshell-worker/Cargo.toml",
+        ),
+        workerLock: readCargoLockVersion(cargoLock, "devshell-worker"),
+        androidContainerManifest: readCargoPackageVersion(
+            androidContainerCargoToml,
+            "crates/devshell-android-container/Cargo.toml",
+        ),
+        androidContainerLock: readCargoLockVersion(
+            cargoLock,
+            "devshell-android-container",
+        ),
     };
 }
 
 export async function setProjectVersion(version, root = defaultRepoRoot) {
     parseVersion(version);
     const packagePath = resolve(root, "package.json");
-    const cargoTomlPath = resolve(root, "crates/devshell-worker/Cargo.toml");
+    const workerCargoTomlPath = resolve(
+        root,
+        "crates/devshell-worker/Cargo.toml",
+    );
+    const androidContainerCargoTomlPath = resolve(
+        root,
+        "crates/devshell-android-container/Cargo.toml",
+    );
     const cargoLockPath = resolve(root, "Cargo.lock");
     const installLocalTestPath = resolve(
         root,
         "scripts/install-local.test.mjs",
     );
     const packageJson = JSON.parse(await readFile(packagePath, "utf8"));
-    const cargoToml = await readFile(cargoTomlPath, "utf8");
+    const workerCargoToml = await readFile(workerCargoTomlPath, "utf8");
+    const androidContainerCargoToml = await readFile(
+        androidContainerCargoTomlPath,
+        "utf8",
+    );
     const cargoLock = await readFile(cargoLockPath, "utf8");
     const installLocalTest = await readFile(installLocalTestPath, "utf8");
 
@@ -113,15 +139,34 @@ export async function setProjectVersion(version, root = defaultRepoRoot) {
         "utf8",
     );
     await writeFile(
-        cargoTomlPath,
-        replaceCargoPackageVersion(cargoToml, version),
+        workerCargoTomlPath,
+        replaceCargoPackageVersion(
+            workerCargoToml,
+            version,
+            "crates/devshell-worker/Cargo.toml",
+        ),
         "utf8",
     );
     await writeFile(
-        cargoLockPath,
-        replaceCargoLockVersion(cargoLock, version),
+        androidContainerCargoTomlPath,
+        replaceCargoPackageVersion(
+            androidContainerCargoToml,
+            version,
+            "crates/devshell-android-container/Cargo.toml",
+        ),
         "utf8",
     );
+    let updatedCargoLock = replaceCargoLockVersion(
+        cargoLock,
+        "devshell-worker",
+        version,
+    );
+    updatedCargoLock = replaceCargoLockVersion(
+        updatedCargoLock,
+        "devshell-android-container",
+        version,
+    );
+    await writeFile(cargoLockPath, updatedCargoLock, "utf8");
     await writeFile(
         installLocalTestPath,
         replaceCurrentDevelopmentVersion(installLocalTest, version),
@@ -185,7 +230,7 @@ async function requireSynchronizedVersions(root) {
     const unique = new Set(Object.values(versions));
     if (unique.size !== 1) {
         throw new Error(
-            `project versions are inconsistent: app=${versions.app}, workerManifest=${versions.workerManifest}, workerLock=${versions.workerLock}`,
+            `project versions are inconsistent: app=${versions.app}, workerManifest=${versions.workerManifest}, workerLock=${versions.workerLock}, androidContainerManifest=${versions.androidContainerManifest}, androidContainerLock=${versions.androidContainerLock}`,
         );
     }
     return versions.app;
@@ -256,24 +301,29 @@ function readCargoPackageVersion(content, source) {
     return requireVersion(version, source);
 }
 
-function readCargoLockVersion(content) {
-    const version =
-        /\[\[package\]\]\r?\nname = "devshell-worker"\r?\nversion = "([^"]+)"/u.exec(
-            content,
-        )?.[1];
-    if (version === undefined)
-        throw new Error("Cargo.lock devshell-worker version is missing");
-    return requireVersion(version, "Cargo.lock");
+function escapeRegExp(value) {
+    return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
-function replaceCargoPackageVersion(content, version) {
+function readCargoLockVersion(content, packageName = "devshell-worker") {
+    const pattern = new RegExp(
+        `\\[\\[package\\]\\]\\r?\\nname = "${escapeRegExp(packageName)}"\\r?\\nversion = "([^"]+)"`,
+        "u",
+    );
+    const version = pattern.exec(content)?.[1];
+    if (version === undefined)
+        throw new Error(`Cargo.lock ${packageName} version is missing`);
+    return requireVersion(version, `Cargo.lock (${packageName})`);
+}
+
+function replaceCargoPackageVersion(content, version, source = "Cargo.toml") {
     const packageBlockPattern = /\[package\][\s\S]*?(?=\n\[|$)/u;
     const packageBlock = packageBlockPattern.exec(content)?.[0];
     if (
         packageBlock === undefined ||
         !/^version = "[^"]+"$/mu.test(packageBlock)
     ) {
-        throw new Error("Cargo.toml package version is missing");
+        throw new Error(`${source} package version is missing`);
     }
     return content.replace(
         packageBlockPattern,
@@ -281,11 +331,13 @@ function replaceCargoPackageVersion(content, version) {
     );
 }
 
-function replaceCargoLockVersion(content, version) {
-    const pattern =
-        /(\[\[package\]\]\r?\nname = "devshell-worker"\r?\nversion = ")[^"]+("\r?\n)/u;
+function replaceCargoLockVersion(content, packageName, version) {
+    const pattern = new RegExp(
+        `(\\[\\[package\\]\\]\\r?\\nname = "${escapeRegExp(packageName)}"\\r?\\nversion = ")[^"]+("(?:\\r?\\n|$))`,
+        "u",
+    );
     if (!pattern.test(content))
-        throw new Error("Cargo.lock devshell-worker version is missing");
+        throw new Error(`Cargo.lock ${packageName} version is missing`);
     return content.replace(pattern, `$1${version}$2`);
 }
 

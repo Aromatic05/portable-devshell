@@ -79,11 +79,41 @@ test("release automation writes a scoped conventional version bump commit", asyn
     const workflow = await readReleaseWorkflow();
     assert.match(
         workflow,
-        /git add package\.json crates\/devshell-worker\/Cargo\.toml Cargo\.lock scripts\/install-local\.test\.mjs/u,
+        /git diff --quiet -- package\.json crates\/devshell-worker\/Cargo\.toml crates\/devshell-android-container\/Cargo\.toml Cargo\.lock scripts\/install-local\.test\.mjs/u,
+    );
+    assert.match(
+        workflow,
+        /git add package\.json crates\/devshell-worker\/Cargo\.toml crates\/devshell-android-container\/Cargo\.toml Cargo\.lock scripts\/install-local\.test\.mjs/u,
     );
     assert.match(
         workflow,
         /git commit -m "chore\(release\): bump version to \$next_version"/u,
+    );
+});
+
+test("release publish hashes installer scripts using bare filenames inside release-assets", async () => {
+    const workflow = await readReleaseWorkflow();
+    const publishStart = workflow.indexOf("    publish:\n");
+    const bumpStart = workflow.indexOf(
+        "    bump-next-development-version:\n",
+        publishStart,
+    );
+    assert.ok(
+        publishStart > 0 && bumpStart > publishStart,
+        "release workflow must include publish before bump-next-development-version",
+    );
+    const publishJob = workflow.slice(publishStart, bumpStart);
+    assert.match(
+        publishJob,
+        /\(cd \.\/release-assets && sha256sum install-release\.sh > install-release\.sh\.sha256\)/u,
+    );
+    assert.match(
+        publishJob,
+        /\(cd \.\/release-assets && sha256sum install-release\.ps1 > install-release\.ps1\.sha256\)/u,
+    );
+    assert.doesNotMatch(
+        publishJob,
+        /sha256sum \.\/release-assets\/install-release\.(?:sh|ps1)/u,
     );
 });
 

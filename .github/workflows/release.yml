@@ -322,7 +322,7 @@ jobs:
                   chmod 755 ./release-assets/install-release.sh
                   (cd ./release-assets && sha256sum install-release.sh > install-release.sh.sha256)
                   cp ./scripts/install-release.ps1 ./release-assets/install-release.ps1
-                  sha256sum ./release-assets/install-release.ps1 > ./release-assets/install-release.ps1.sha256
+                  (cd ./release-assets && sha256sum install-release.ps1 > install-release.ps1.sha256)
 
             - name: 发布 GitHub Release
               env:
@@ -370,7 +370,7 @@ jobs:
                     exit 1
                   fi
                   node ./scripts/version-state.mjs advance-after-release "$RELEASE_TAG" "${ADVANCE_ARGS[@]}"
-                  if git diff --quiet -- package.json crates/devshell-worker/Cargo.toml Cargo.lock scripts/install-local.test.mjs; then
+                  if git diff --quiet -- package.json crates/devshell-worker/Cargo.toml crates/devshell-android-container/Cargo.toml Cargo.lock scripts/install-local.test.mjs; then
                     echo "$TARGET_BRANCH has already advanced beyond $RELEASE_TAG"
                     exit 0
                   fi
@@ -379,6 +379,6 @@ jobs:
                   next_version=$(node -p 'require("./package.json").version')
                   git config user.name "github-actions[bot]"
                   git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-                  git add package.json crates/devshell-worker/Cargo.toml Cargo.lock scripts/install-local.test.mjs
+                  git add package.json crates/devshell-worker/Cargo.toml crates/devshell-android-container/Cargo.toml Cargo.lock scripts/install-local.test.mjs
                   git commit -m "chore(release): bump version to $next_version"
                   git push origin "HEAD:$TARGET_BRANCH"

@@ -12,6 +12,9 @@ const script = fileURLToPath(new URL("./version-state.mjs", import.meta.url));
 async function createRepository(version, releaseTag) {
     const root = await createTestTempDirectory("version");
     await mkdir(join(root, "crates/devshell-worker"), { recursive: true });
+    await mkdir(join(root, "crates/devshell-android-container"), {
+        recursive: true,
+    });
     await mkdir(join(root, "scripts"), { recursive: true });
     await writeFile(
         join(root, "package.json"),
@@ -22,8 +25,12 @@ async function createRepository(version, releaseTag) {
         `[package]\nname = "devshell-worker"\nversion = "${version}"\nedition = "2024"\n`,
     );
     await writeFile(
+        join(root, "crates/devshell-android-container/Cargo.toml"),
+        `[package]\nname = "devshell-android-container"\nversion = "${version}"\nedition = "2024"\n`,
+    );
+    await writeFile(
         join(root, "Cargo.lock"),
-        `[[package]]\nname = "devshell-worker"\nversion = "${version}"\n`,
+        `[[package]]\nname = "devshell-android-container"\nversion = "${version}"\n\n[[package]]\nname = "devshell-worker"\nversion = "${version}"\n`,
     );
     await writeFile(
         join(root, "scripts/install-local.test.mjs"),
@@ -68,7 +75,7 @@ test("development version must be newer than the latest release tag", async () =
     }
 });
 
-test("set keeps app and worker versions synchronized", async () => {
+test("set keeps app, worker, and android-container versions synchronized", async () => {
     const root = await createRepository("0.4.2", "v0.4.1");
     try {
         assert.equal(run(root, "set", "0.4.3").status, 0);
@@ -85,8 +92,20 @@ test("set keeps app and worker versions synchronized", async () => {
             /version = "0\.4\.3"/u,
         );
         assert.match(
-            await readFile(join(root, "Cargo.lock"), "utf8"),
+            await readFile(
+                join(root, "crates/devshell-android-container/Cargo.toml"),
+                "utf8",
+            ),
             /version = "0\.4\.3"/u,
+        );
+        const lockText = await readFile(join(root, "Cargo.lock"), "utf8");
+        assert.match(
+            lockText,
+            /\[\[package\]\]\nname = "devshell-worker"\nversion = "0\.4\.3"/u,
+        );
+        assert.match(
+            lockText,
+            /\[\[package\]\]\nname = "devshell-android-container"\nversion = "0\.4\.3"/u,
         );
         assert.match(
             await readFile(
@@ -95,6 +114,37 @@ test("set keeps app and worker versions synchronized", async () => {
             ),
             /CURRENT_DEVELOPMENT_VERSION = "0\.4\.3"/u,
         );
+    } finally {
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
+test("version checks detect drift in devshell-android-container manifest or Cargo.lock", async () => {
+    const root = await createRepository("0.4.2", "v0.4.1");
+    try {
+        await writeFile(
+            join(root, "crates/devshell-android-container/Cargo.toml"),
+            `[package]\nname = "devshell-android-container"\nversion = "0.4.1"\nedition = "2024"\n`,
+            "utf8",
+        );
+        const manifestDrift = run(root, "check-development");
+        assert.equal(manifestDrift.status, 1);
+        assert.match(manifestDrift.stderr, /androidContainerManifest=0\.4\.1/u);
+        assert.equal(run(root, "check-release", "v0.4.2").status, 1);
+
+        await writeFile(
+            join(root, "crates/devshell-android-container/Cargo.toml"),
+            `[package]\nname = "devshell-android-container"\nversion = "0.4.2"\nedition = "2024"\n`,
+            "utf8",
+        );
+        await writeFile(
+            join(root, "Cargo.lock"),
+            `[[package]]\nname = "devshell-android-container"\nversion = "0.4.1"\n\n[[package]]\nname = "devshell-worker"\nversion = "0.4.2"\n`,
+            "utf8",
+        );
+        const lockDrift = run(root, "check-development");
+        assert.equal(lockDrift.status, 1);
+        assert.match(lockDrift.stderr, /androidContainerLock=0\.4\.1/u);
     } finally {
         await rm(root, { force: true, recursive: true });
     }
@@ -125,6 +175,17 @@ test("release check requires an exact tag and post-release advance bumps one min
             JSON.parse(await readFile(resolve(root, "package.json"), "utf8"))
                 .version,
             "0.5.0",
+        );
+        assert.match(
+            await readFile(
+                join(root, "crates/devshell-android-container/Cargo.toml"),
+                "utf8",
+            ),
+            /version = "0\.5\.0"/u,
+        );
+        assert.match(
+            await readFile(join(root, "Cargo.lock"), "utf8"),
+            /\[\[package\]\]\nname = "devshell-android-container"\nversion = "0\.5\.0"/u,
         );
         assert.equal(run(root, "advance-after-release", "v0.4.2").status, 0);
         assert.equal(
