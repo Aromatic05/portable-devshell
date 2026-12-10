@@ -42,9 +42,9 @@ ARTICLE_METADATA = {
     },
     "docs/getting-started/agent.md": {
         "title": "Agent 接入",
-        "description": "通过 Agent Extension 启用 Pi 原生工具投影、Code Mode 与免 HTTP/OAuth 的本地 MCP Shim。",
+        "description": "通过 Agent Extension 启用 Pi 1.9.0 原生工具投影、内置 MD3 pi-web、Code Mode 与免 HTTP/OAuth 的本地 MCP Shim。",
         "category": ["入门"],
-        "tags": ["Agent", "MCP Shim", "Code Mode"],
+        "tags": ["Agent", "pi-web", "MCP Shim", "Code Mode"],
         "star": False,
     },
     "docs/concepts/architecture.md": {
@@ -84,9 +84,9 @@ ARTICLE_METADATA = {
     },
     "docs/tools/file.md": {
         "title": "文件读取与编辑",
-        "description": "使用 file_read、file_edit、file_glob 与 file_grep 进行结构化阅读、搜索与有序补丁编辑。",
+        "description": "使用 file_read、file_edit、file_glob 与 file_grep 进行源码阅读、多模态读取（图片 / PDF / .ipynb）、搜索与有序补丁编辑。",
         "category": ["核心工具"],
-        "tags": ["文件工具", "补丁", "搜索"],
+        "tags": ["文件工具", "多模态", "补丁", "搜索"],
         "star": False,
     },
     "docs/tools/browser.md": {
@@ -161,9 +161,16 @@ ARTICLE_METADATA = {
     },
     "docs/operations/reverse-connections.md": {
         "title": "反向 Worker 连接协议",
-        "description": "NAT 后设备的反向注册、单端口 TLS 复用、局域网无感直连升级（Peer 路由）与断线重连。",
+        "description": "NAT 后设备的反向注册、多设备邀请、入口迁移、原生用户服务、单端口 TLS 复用与局域网直连升级。",
         "category": ["运维与安全"],
         "tags": ["Reverse Worker", "Peer 路由", "网络"],
+        "star": False,
+    },
+    "docs/operations/android.md": {
+        "title": "Android 客户端与本地 Arch 运行环境",
+        "description": "分架构 APK 安装与应用内更新、二维码配对（devshell mobile）、原生终端接管、轻量 Worker 与本地 Arch Linux（Root 容器 / 无 Root PRoot）。",
+        "category": ["运维与安全"],
+        "tags": ["Android", "移动端", "PRoot", "Arch Linux"],
         "star": False,
     },
     "docs/operations/windows.md": {

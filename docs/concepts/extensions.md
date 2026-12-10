@@ -473,6 +473,8 @@ CLI、Web 与 TUI 因此只共享 Extension lifecycle、Config、generation leas
 
 `mcp.tools` 使用静态 tool declaration 建立模型可见 catalog，执行时 acquire binding；Comment 的 `progress_report` 属于这一入口。它与 shell shim 的 `cli.model-commands`、`[extensions].model` allowlist 是不同入口。
 
+`McpToolResult` 除必填的 `structuredContent` 外，还可通过可选 `content[]` 返回 `text`（`{ type: "text", text }`）与原生 `image`（`{ type: "image", data, mediaType }`）内容块。Control 在传输前会校验 `mediaType`（匹配 `image/*`）与单次结果的序列化总载荷上限（`structuredContent` 与全部 `content` 合计不超过 7 MiB）；返回的图片块会进入统一 ToolCall presentation（在 MCP 与 Agent 端点透传原生 `ImageContent`，在 `code_eval` 内部自动拆包还原结构化结果）。
+
 `toolcall.review` 返回 `continue` / `reject`，按稳定 hook 顺序执行，首个 reject 停止。人工审批由 Core Review hook 等待。`toolcall.rewrite` 接收和返回完整调用值，可改变 tool、payload 与路由；Host 保留 principal、external bindings、context mode 和 extension attribution。两方向都按同一升序执行，不自动反序；outbound 可能重新获取同 owner 的已替换 generation。
 
 当前执行链是 Review（含审批）→ inbound Rewrite → target preparation / Audit scope → Scheduler → Execute / adaptation → outbound Rewrite / Review → terminal Audit。Audit input 来自 inbound Rewrite 后，部分 Audit 写失败不会改变调用结果；不能承诺审计落盘是执行前置屏障。

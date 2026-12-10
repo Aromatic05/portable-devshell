@@ -1,6 +1,6 @@
 # 配置与运行目录
 
-这份文档记录当前 1.0 系列的持久配置、运行路径和运维入口。命令参数以当前 `devshell <command> --help` 为准；配置结构以 Control 的 normalize/validate 结果为准。
+这份文档记录当前 1.x 系列的持久配置、运行路径和运维入口。命令参数以当前 `devshell <command> --help` 为准；配置结构以 Control 的 normalize/validate 结果为准。
 
 ## 支持平台
 
@@ -67,6 +67,7 @@ CLI 的主要 Control 管理面包括：
 
 ```text
 devshell overview
+devshell mobile
 devshell config --help
 devshell approval --help
 devshell oauth --help
@@ -168,6 +169,33 @@ resourceName = "portable-devshell-web"
 requiredScopes = ["web"]
 documentationUrl = "https://devshell.example.com/docs"
 ```
+
+## 统一网络与 WebRTC 配置
+
+全局配置文件支持可选的 `[network]` 段，用于控制统一端口监听、局域网/直连候选地址广播以及 WebRTC UDP 传输边界：
+
+```toml
+[network]
+mode = "unified" # "legacy" | "unified"
+listenHost = "0.0.0.0"
+listenPort = 17890
+publicBaseUrl = "https://devshell.example.com"
+direct = true
+advertisePorts = ["192.168.1.10:17890"]
+stunServers = ["stun:stun.l.google.com:19302"]
+includeInterfaces = []
+excludeInterfaces = []
+udpPortMin = 40000
+udpPortMax = 40100
+iceCandidates = ["203.0.113.10", "devshell.example.com:40000"]
+```
+
+关键约束与热重载语义：
+
+- `mode = "unified"` 要求已启用的 `[mcp]` 与 `[web]` 共享 `[network]` 的 `listenHost` / `listenPort`，且禁止 `web.auth = "none"`（必须配置 `token` 或 `oauth2`）。
+- `advertisePorts`：声明用于 Reverse Worker 直连探测的候选地址（支持 `host`、`host:port`、`[ipv6]:port` 或完整 `wss://` URL）；通过配置 API 修改时支持**热重载**并立即向在线 Reverse Worker 广播新候选。
+- `udpPortMin` / `udpPortMax`：限定 WebRTC 媒体/数据通道使用的 UDP 端口范围（1–65535，两者必须同时配置且 `udpPortMin <= udpPortMax`），支持**热重载**；单端口（`udpPortMin == udpPortMax`）会同时绑定 IPv4 与 IPv6。
+- `iceCandidates`：显式声明供 WebRTC ICE 使用的外部候选地址（支持 IP、主机名、`host:port` 或 `[ipv6]:port`，不含 URL scheme），支持**热重载**，适合 NAT / 端口映射或云服务器弹性公网 IP 场景。
 
 ## Instance MCP 认证
 
@@ -378,14 +406,16 @@ worker 实体          ~/.devshell/workers/<target>/<sha256>/devshell-worker
 
 ## Worker 目标
 
-| portable-devshell target | Rust target                  |
-| ------------------------ | ---------------------------- |
-| `linux-x64`              | `x86_64-unknown-linux-musl`  |
-| `linux-arm64`            | `aarch64-unknown-linux-musl` |
-| `darwin-x64`             | `x86_64-apple-darwin`        |
-| `darwin-arm64`           | `aarch64-apple-darwin`       |
-| `windows-x64`            | `x86_64-pc-windows-msvc`     |
-| `windows-arm64`          | `aarch64-pc-windows-msvc`    |
+| portable-devshell target | Rust target                  | 分发方式 |
+| ------------------------ | ---------------------------- | -------- |
+| `linux-x64`              | `x86_64-unknown-linux-musl`  | Core Release（按需下载） |
+| `linux-arm64`            | `aarch64-unknown-linux-musl` | Core Release（按需下载） |
+| `darwin-x64`             | `x86_64-apple-darwin`        | Core Release（按需下载） |
+| `darwin-arm64`           | `aarch64-apple-darwin`       | Core Release（按需下载） |
+| `windows-x64`            | `x86_64-pc-windows-msvc`     | Core Release（按需下载） |
+| `windows-arm64`          | `aarch64-pc-windows-msvc`    | Core Release（按需下载） |
+| `android-x64`            | `x86_64-linux-android`       | 随 Android x64 APK 内置  |
+| `android-arm64`          | `aarch64-linux-android`      | 随 Android arm64 APK 内置 |
 
 ## Worker 覆盖变量
 
@@ -428,3 +458,4 @@ PORTABLE_DEVSHELL_RELEASE_BASE_URL
 - [Context](../concepts/context.md)
 - [OAuth](oauth.md)
 - [Reverse Worker](reverse-connections.md)
+- [Android 客户端](android.md)

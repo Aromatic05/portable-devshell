@@ -4,7 +4,7 @@
 
 ## `file_read`
 
-`file_read` 批量读取文件正文、结构或路径元数据。正文读取会为实际返回的源码行建立隐式编辑 coverage；outline 只为实际渲染出来且来自源码的精确 signature 行建立 coverage，不等于读过整个文件。metadata 只观察文件系统状态，不建立编辑 coverage。调用方不需要复制 snapshot ID、tag 或 revision。
+`file_read` 批量读取文本/源码文件、图片（PNG/JPEG/GIF/WebP）、PDF、Jupyter Notebook（`.ipynb`）、代码结构纲要、路径元数据或保留的工具输出。正文读取会为实际返回的源码行建立隐式编辑 coverage；outline 只为实际渲染出来且来自源码的精确 signature 行建立 coverage，不等于读过整个文件。metadata 与多模态（图片/PDF/Notebook）只读视图不建立编辑 coverage。调用方不需要复制 snapshot ID、tag 或 revision。
 
 输入：
 
@@ -22,9 +22,12 @@
 
 `view` 可以省略，默认是 `auto`：
 
-- 小文件返回完整 `content`。
+- 小文本文件返回完整 `content`。
 - 较大的受支持源文件返回 Tree-sitter outline。
-- 其他较大文件返回前 200 行正文。
+- 其他较大文本文件返回前 200 行正文。
+- 栅格图片（PNG / JPEG / GIF / WebP）返回原生图像内容块与元数据（SVG 保持文本源码读取）。
+- PDF 默认优先提取文本层（每次最多 5 页），纯扫描页自动栅格化为图像（每次默认 2 页）。
+- Jupyter Notebook（`.ipynb`）渲染为带 cell 编号与输出的 Markdown 视图，并提取 cell 内嵌图像输出。
 
 可选模式：
 
@@ -32,17 +35,20 @@
 auto
 content
 raw
+image
 metadata
 outline
 ```
 
-`metadata` 不跟随最后一级符号链接，并允许路径不存在。它返回稳定的 `exists` 布尔值，以及存在时的 `type`、`sizeBytes`、`modifiedAtMs`、`mode` 和可选 `targetType`。`type` / `targetType` 取值为 `file | directory | symlink | other`。metadata 不接受 `selector`。
+`metadata` 不跟随最后一级符号链接，并允许路径不存在。它返回稳定的 `exists` 布尔值，以及存在时的 `type`、`sizeBytes`、`modifiedAtMs`、`mode` 和可选 `targetType`。`type` / `targetType` 取值为 `file | directory | symlink | other`。对受支持的多模态文件，还会按类型补充 `mediaType`、图片尺寸（`width` / `height`）、PDF 元数据（`pageCount`、`title`、`hasTextLayer`、`hasEmbeddedImages`）或 Notebook 元数据（`cellCount`），且不返回二进制载荷。metadata 不接受 `selector`。
 
-`view=raw` 返回不带 `N:` 行号前缀的文本，仍支持 selector、输出预算、分页及已观察源码的编辑 coverage。它不是任意二进制文件读取接口。`selector=raw` / `50-100:raw` 控制范围的上下文扩展，与 `view=raw` 去除行号前缀不是同一个参数。
+`view=raw` 返回不带 `N:` 行号前缀的文本，仍支持 selector、输出预算、分页及已观察源码的编辑 coverage。对 `.ipynb` 传 `view=raw` 会回退为原始未编号 JSON 源码；它不支持 PDF 或二进制图片。`selector=raw` / `50-100:raw` 控制范围的上下文扩展，与 `view=raw` 去除行号前缀不是同一个参数。
 
-输出中的 `view` 为实际解析后的 `content`、`raw`、`outline` 或 `metadata`，不会返回 `auto`。
+`view=image` 用于直接读取图片，或在读取 PDF 时显式将指定页渲染为视觉图像（同时保留该页已提取的文本层），适合查看包含图表、公式或图文混排的 PDF 页面。
 
-`bash_run` 还可能返回 `/.devshell/tool-results/<id>/stdout` 或 `/.devshell/tool-results/<id>/stderr`。这些是 Worker 内部 ResultStore 的只读虚拟路径，不是宿主绝对路径，也不要求 `AbsoluteRead` 权限。`file_read` 对它们支持 `auto` / `content` / `raw` 和相同的 selector 分页，但不支持 `metadata` / `outline`，也不会建立 `file_edit` snapshot/coverage。引用受内部 ArtifactStore TTL 与配额约束；过期后按 `file.notFound` 处理。
+输出中的 `view` 为实际解析后的 `content`、`raw`、`image`、`outline` 或 `metadata`，不会返回 `auto`。
+
+`bash_run` 还可能返回 `/.devshell/tool-results/<id>/stdout` 或 `/.devshell/tool-results/<id>/stderr`。这些是 Worker 内部 ResultStore 的只读虚拟路径，不是宿主绝对路径，也不要求 `AbsoluteRead` 权限。`file_read` 对它们同样支持文本（`auto` / `content` / `raw` 及 selector 分页）以及保留的二进制图片/PDF 多模态读取（替代已退役的 `artifact_viewImage`），但不支持 `metadata` / `outline`，也不会建立 `file_edit` snapshot/coverage。引用受内部 ArtifactStore TTL 与配额约束；过期后按 `file.notFound` 处理。
 
 `content` selector 使用一基行号：
 
@@ -58,6 +64,19 @@ raw
 多个显式范围可以乱序、重叠或相邻；Worker 会先排序并合并。结束行超过 EOF 时自动截到文件末尾；起始行已经超过 EOF、反向范围或非法行号仍返回 `file.invalidRange`。Batch 中单个 path 的 `notFound`、`notFile`、`invalidRange`、`outlineUnavailable` 等读取错误不会丢掉其他成功项，而是写入该项的 `error` 字段。
 
 outline 返回符号的起止行、层级、语言和 `parseStatus`。outline 中实际展示的精确 signature 行算作已观察源码，因此可以直接用于这些行的后续编辑；符号 body 或仅作为范围信息出现、但没有展示源码内容的行不进入 coverage。outline 不使用正文分页式 `nextSelector`；根据符号范围再次调用 `view=content` 即可读取实现。
+
+### 多模态读取（图片、PDF 与 Jupyter Notebook）
+
+`file_read` 在 Worker 侧原生处理图片、PDF 与 `.ipynb`，结果同时返回**不含 base64 的结构化元信息**（`files[].images[]`，包含 `mediaType`、`bytes`、`width`、`height` 及可选原始尺寸、`page`、`label`）与原生 MCP `ImageContent` 呈现块：
+
+- **图片（PNG / JPEG / GIF / WebP）**：严格通过文件头 magic bytes 识别，SVG 与其他 XML/文本格式保持源码读取。输入上限为单图 20 MiB、64M 像素；超过 1568px 长边或 1.5 MiB 输出上限时自动按方向规范化并缩放/重编码。单次 batch 最多返回 **6 张图**、图像总载荷不超过 **3 MiB**（超限时返回 `file.imageBatchLimitExceeded`，拆批读取即可）。
+- **PDF**：支持最大 50 MiB PDF。
+  - `selector` 对 PDF 按一基页码范围解析（如 `1-5`、`3,7`），未读完时返回 `nextSelector` 供继续翻页。
+  - 文本层页默认每次读取 5 页（文本上限 128 KiB）；若页面检测到显著内嵌图片，会在输出中提示可改用 `view=image` 查看视觉排版。
+  - 纯扫描页或显式 `view=image` 使用目标环境上的 `pdftoppm` 或 `mutool` 栅格化（默认 2 页、单次最多 3 页，单次渲染超时 15 秒，遵循 batch 图像预算）。
+  - `view=outline` 返回 PDF 书签目录（最多 200 条、12 层深度）；`view=metadata` 返回 `pageCount`、`title`、`hasTextLayer` 与 `hasEmbeddedImages`。
+- **Jupyter Notebook（`.ipynb`）**：支持最大 32 MiB；`view=auto` / `content` 按 cell 渲染为带代码围栏与截断输出的 Markdown（支持行级 `selector` 分页，渲染正文上限 256 KiB），并延迟解码当前可见范围内的 cell 图片输出；`view=outline` 返回 cell 纲要；`view=raw` 回退为原始未编号 JSON 文本。
+- **审计快照持久化与多端透传**：经宿主审计路径执行 `file_read` 返回的图片会在 outbound hook 之后按 BLAKE3 内容寻址保存到 Control `ArtifactImageStore`，供 WebUI / TUI / MCPApp 历史审计预览（详见 [Artifact 文档](artifacts.md#图片查看与审计快照)）；图片内容块也会透传至 Pi、ExplicitMcpShim 与 OpenCode。
 
 ## `file_glob`
 

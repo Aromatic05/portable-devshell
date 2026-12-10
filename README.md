@@ -28,10 +28,10 @@ AI Clients (MCP / Agent) · CLI · TUI · WebUI
 
 | 能力 | 能帮你解决什么问题 |
 | :--- | :--- |
-| **多机统一接入** | 一套界面和 MCP 入口同时管理本机、SSH 主机、容器和 NAT 后的笔记本/实验室机器（`reverse` 支持局域网无感直连升级与 Peer 路由）。 |
-| **自研持久终端与长任务** | 统一 Pipe / PTY 进程托管，不再依赖 tmux；超过 180 秒的命令自动转入后台持久跟踪，随时在 WebUI / TUI 人工接管。 |
-| **工作区文件与代码工具** | 结构化文件读取、搜索、有序补丁编辑、文件/目录级只读 Artifact 分享与跨机传输。 |
-| **Code Mode（QuickJS）** | 模型或 CLI 可用一段 JavaScript 组合多次工具调用，大幅减少多步任务的来回延迟与上下文消耗。 |
+| **多机统一接入与 Android 客户端** | 一套界面和 MCP 入口同时管理本机、SSH 主机、容器和 NAT 后的笔记本/实验室机器（`reverse` 支持多设备邀请、入口迁移、原生用户服务与局域网直连），并提供支持二维码配对、原生终端与本地 Arch Linux（Root 容器 / 无 Root PRoot）的 Android 客户端。 |
+| **自研持久终端与长任务** | 统一 Pipe / PTY 进程托管，不再依赖 tmux；超过 180 秒的命令自动转入后台持久跟踪，随时在 MD3 WebUI / TUI / Android 原生终端人工接管。 |
+| **多模态文件与代码工具** | 结构化源码读取、`file_read` 原生多模态读取（图片、PDF 含图文混合页与 `view=image`、Jupyter Notebook）、搜索、有序补丁编辑、审计图片快照及文件/目录级只读 Artifact 分享与跨机传输。 |
+| **Code Mode & 内置 `pi-web`** | 模型或 CLI 可用一段 JavaScript（QuickJS）组合多次工具调用，降低延迟与上下文消耗；Agent Extension 内置 Material Design 3 风格 `pi-web`（Pi 1.9.0）与本地 MCP Shim。 |
 | **可选 Browser & Computer Use** | 按需安装真实浏览器控制（含 Screencast）和跨平台桌面操作（Linux / macOS / Windows），均支持 WebUI 人机接管。 |
 | **分层安全与可观测性** | 独立的工具审批（Approval）、OAuth2、加密 Secret Vault、可选 OS 进程沙箱（Linux Landlock / macOS Seatbelt）以及 `devshell doctor` 自诊断。 |
 
@@ -110,5 +110,5 @@ devshell tui       # 打开全屏终端管理界面
 
 - **入门**：[安装与升级](docs/getting-started/installation.md) · [快速开始](docs/getting-started/quickstart.md) · [客户端接入](docs/getting-started/clients.md) · [Agent 接入](docs/getting-started/agent.md)
 - **核心工具**：[文件工具](docs/tools/file.md) · [终端与进程](docs/tools/process.md) · [Code Mode](docs/tools/code.md) · [Browser Use](docs/tools/browser.md) · [Computer Use](docs/tools/computer.md) · [Web Research](docs/tools/web.md) · [Agent Skills](docs/tools/skills.md)
-- **运维与排障**：[故障排查 (`devshell doctor`)](docs/operations/troubleshooting.md) · [安全与沙箱](docs/operations/security.md) · [OAuth 与公网隧道](docs/operations/oauth.md) · [Reverse Worker](docs/operations/reverse-connections.md)
+- **运维与排障**：[故障排查 (`devshell doctor`)](docs/operations/troubleshooting.md) · [安全与沙箱](docs/operations/security.md) · [OAuth 与公网隧道](docs/operations/oauth.md) · [Reverse Worker](docs/operations/reverse-connections.md) · [Android 客户端](docs/operations/android.md)
 - **全部索引与架构设计**：[docs/README.md](docs/README.md) · [贡献指南](CONTRIBUTING.md)

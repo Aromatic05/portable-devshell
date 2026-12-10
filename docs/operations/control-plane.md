@@ -81,7 +81,17 @@ devshell instance disable <instance>
 devshell instance delete <instance>
 devshell instance cleanup list
 devshell instance cleanup retry <instance>
+devshell instance env list
+devshell instance env show [--instance <name>] [--workspace <abs-path>]
+devshell instance env set <target>=<abs-workspace> [...] [--instance <name>] [--workspace <abs-path>] [--description <text>] [--target-description <target>=<text>]
+devshell instance env unset <target> [--instance <name>] [--workspace <abs-path>]
+devshell instance env delete [--instance <name>] [--workspace <abs-path>]
+devshell instance env validate [--instance <name>] [--workspace <abs-path>]
 ```
+
+`devshell instance env ...` 用于管理集中存储在 `~/.devshell/control/environments/<sha256>.toml` 的多设备工作区声明：将主工作区与关联目标 Instance 的绝对路径绑定后，MCP `environ_info` 会按入口 `[security].remote` ACL 自动加载并附着这些关联机器（支持正向与反向匹配，切换工作区时自动清理过期自动绑定并保留手动附加实例）。
+
+`devshell mobile` 用于在终端生成 Android 客户端配对二维码，自动按公网 / 局域网 / 本机回环选择入口地址，并在 `oauth2` 模式下签发一次性配对码（详见 [Android 客户端说明](android.md)）。
 
 CLI `instance call` 是绕过 MCP Host、直接通过 Control/Core 调 worker 的诊断入口：
 
@@ -180,11 +190,11 @@ devshell tui
 
 TUI 是同一 Control RPC 的交互式前端，适合：
 
-- instance 配置/状态（支持 `description`、`tags`、`security.remote` 与全局 `mcp.modelOutput` 配置编辑）；
+- instance 配置/状态（支持 `description`、`tags`、`security.remote` 与全局 `mcp.modelOutput` 配置编辑）以及 Reverse / 直连链路诊断；
 - tool approval；
 - OAuth approval；
-- audit/log（含 stateless scope 视图，并自动排除扩展内部 worker 调用）；
-- Workspace Goal 与 Artifact 状态；
+- audit/log（含 stateless scope 视图、多模态 `file_read` 审计图片预览，并自动排除扩展内部 worker 调用）；
+- Workspace Goal 与 Artifact 状态（支持显式 Reveal 已有分享链接与准确活跃计数）；
 - 长时间观察。
 
 它不会把页面状态直接写进 worker；实际操作仍通过 Control service。
@@ -206,7 +216,7 @@ Control 是物理 Listener owner，按 host:port 共享监听；MCP/Web/Artifact
 
 Web 支持 `none`、`token`、`oauth2`。公网部署同样应由部署者明确选择认证和反向代理边界；Control 不根据公网/内网自动替换你的安全策略。
 
-WebUI 提供与 TUI 对齐的实例/全局配置编辑（含 `description`、`tags`、`security.remote`、`mcp.modelOutput`）、stateless scope 审计查看，以及内置 **Terminal** 页面（基于 xterm.js + WebGL2、Nerd Font 与 TrueColor 渲染），支持在浏览器中查看和接管 **Shells**（持久终端）与 **Sessions**（运行中任务）。
+WebUI 采用 **Material Design 3** 设计语言（支持亮/暗色主题切换与移动端窄屏适配），提供与 TUI 对齐的实例/全局配置编辑（含 `description`、`tags`、`security.remote`、`mcp.modelOutput`）、stateless scope 审计查看与多模态图片快照预览、**Device** 与二维码配对（`MobilePairCard`）、**Connect a device** 多设备邀请与 Controller 地址迁移、连接诊断弹窗（分别展示浏览器链路与 Worker 链路状态及直连探测结果）、Artifact 分享链接显式 Reveal，以及内置 **Terminal** 页面（基于 xterm.js + WebGL2、Nerd Font 与 TrueColor 渲染，在 Android 客户端内嵌 WebUI 中可一键转入原生终端），支持在浏览器中查看和接管 **Shells**（持久终端）与 **Sessions**（运行中任务）。安装 Agent Extension 并使用 `pi` Provider 时，还会在 `/web/extensions/agent` 挂载内置的 MD3 风格 `pi-web` 应用。
 
 ## Debug / Secret / Skill
 

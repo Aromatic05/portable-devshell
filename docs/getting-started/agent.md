@@ -1,6 +1,6 @@
 # Agent 接入
 
-Agent Extension 独立于 Core Release 安装，负责 Provider 管理与模型交互适配。当前 Pi adapter 基于 Pi 1.7.0 的接口开发；Provider runtime 由客户端单独安装和更新，实际安装版本以 provider 状态为准。
+Agent Extension 独立于 Core Release 安装，负责 Provider 管理、嵌入式 Web 界面（`pi-web`）与模型交互适配。当前 Pi adapter 基于 Pi **1.9.0** 的接口开发；Provider runtime 由客户端单独安装和更新（`devshell agent provider update pi` 会同步更新受管的 Pi 安装），实际安装版本以 provider 状态为准。
 
 ## Pi 原生接入
 
@@ -57,7 +57,15 @@ code_eval
 
 轮询只需传 `{"task":1}`；adapter 默认复用上次返回的 cursor。显式 cursor 可用于特定位置读取。handle 不可跨 session 使用，也不能直接交给普通 MCP endpoint 或底层 Worker。关于任务退出、关闭与输入 token 的语义，见 [Process 与终端工具](../tools/process.md)。
 
-模型结果以精简文本呈现，保留必要的输出、错误及恢复信息；执行及 UI 所需结构化结果不因模型投影而丢失。
+模型结果以精简文本呈现，保留必要的输出、错误及恢复信息；执行及 UI 所需结构化结果不因模型投影而丢失。`file_read` 以及支持图片返回的扩展 MCP 工具所产生的原生 `image` 内容块会端到端透传给 Pi、通用 MCP Shim 与 OpenCode，无需额外的图片读取专用工具。
+
+## 内置 `pi-web` Web 界面
+
+当 Agent Extension 已安装、Control 启用了 `[web]` 且默认 Provider 为 `pi`（且已包含构建产物）时，Agent Extension 会在主 WebUI 的 `/web/extensions/agent` 路径自动拉起并挂载适配自 `pi-web` 的独立 Web 应用：
+
+- 界面已完整适配 **Material Design 3** 亮/暗色主题、surface / shape / FAB 与 sheet 交互层，与主 WebUI 风格一致；
+- 支持直接在浏览器中切换 DevShell 工作区、新建或接续 Pi 会话、配置模型与 Provider 认证、浏览文件与 Git Diff 以及管理 MCP；
+- `pi-web` 由 Agent Extension 托管生命周期并经主 WebUI 同源认证代理，不要求用户另行配置独立端口或认证机制。
 
 ## Freeform 与约束解码
 

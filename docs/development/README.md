@@ -29,5 +29,5 @@
 
 > 历史 Beta/RC 缺陷报告与旧版 Release Note 保留原始日期，不代表当前 `main` 的最新验收状态。
 
-- [1.2.0 Release Note](../releases/v1.2.0.md) · [1.1.0 Release Note](../releases/v1.1.0.md) · [1.0.0 Release Note](../releases/v1.0.0.md)
+- [1.3.0 Release Note](../releases/v1.3.0.md) · [1.2.0 Release Note](../releases/v1.2.0.md) · [1.1.0 Release Note](../releases/v1.1.0.md) · [1.0.0 Release Note](../releases/v1.0.0.md)
 - [RC 前收口状态](rc-preflight.md) · [RC 边界修复](rc-boundary-remediation.md) · [Beta 缺陷复现](beta-bug-findings.md)

@@ -34,7 +34,7 @@ cat workflow.js | devshell code -i demo-local -w /repo -
 
 ## MCP 模型入口：code_eval
 
-需要 Context 的模型工具路由提供 `code_eval`，stateless 不提供。先按 [MCP](../concepts/mcp.md) 所用模式完成环境初始化；explicit 模式在实际调用中附带对应 ctxId，自动会话模式不传。
+所有 MCP 路由均提供 `code_eval`：需要 Context 的路由先按 [MCP](../concepts/mcp.md) 所用模式完成环境初始化（explicit 模式附带 `ctxId`，自动会话模式不传）；`stateless` 路由无需初始化 Context，执行 `source` 时显式传入目标 Worker 上的绝对路径 `workspace`（仅查 `describe` 时可省略）。
 
 查询声明：
 

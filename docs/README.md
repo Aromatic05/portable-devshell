@@ -1,17 +1,17 @@
 # portable-devshell 文档中心
 
-面向 `1.2.x` 运行模型整理的使用指南与参考文档。已发布版本与二进制资产以 GitHub Release 为准。
+面向 `1.3.x` 运行模型整理的使用指南与参考文档。已发布版本与二进制资产以 GitHub Release 为准。
 
 ## 1. 快速上手
 
 - [安装与升级](getting-started/installation.md)：Release 一键安装、源码安装、版本升级与卸载。
 - [快速开始](getting-started/quickstart.md)：`devshell init` 预设、首次启动自检、打开 TUI 与验证 Worker。
 - [客户端接入](getting-started/clients.md)：Claude Code、Cursor、Codex、Gemini Web、ChatGPT 与 agy 的复制即用配置。
-- [Agent 接入](getting-started/agent.md)：Pi 原生工具投影、Code Mode 与通用 MCP Shim。
+- [Agent 接入](getting-started/agent.md)：Pi 1.9.0 原生工具投影、内置 MD3 `pi-web`、Code Mode 与通用 MCP Shim。
 
 ## 2. 核心工具与扩展
 
-- [文件工具](tools/file.md)：读取视图、搜索与有序补丁编辑（`file_read` / `file_edit` / `file_glob` / `file_grep`）。
+- [文件工具](tools/file.md)：文本/代码阅读、多模态读取（图片 / PDF / `.ipynb`）、搜索与有序补丁编辑（`file_read` / `file_edit` / `file_glob` / `file_grep`）。
 - [进程与终端工具](tools/process.md)：自研 Pipe / PTY 托管、持久终端、人机接管与 durable Wait。
 - [Code Mode](tools/code.md)：基于 QuickJS-NG 的 `devshell code` / `code_eval` 程序化组合调用。
 - [Browser Use](tools/browser.md)：真实 Chrome/Edge 与无头 Chromium 控制、Screencast 与 WebUI 人机接管。
@@ -29,7 +29,8 @@
 - [配置与运行目录](operations/configuration.md)：`config.toml`、`instances/*.toml`、运行目录与 Worker 目标。
 - [OAuth 与公网暴露](operations/oauth.md)：OAuth2（CIMD）、审批码与反向代理要求。
 - [公网隧道示例](operations/chatgpt-tunnels.md)：Cloudflare Tunnel / Nginx / FRP 配置示例。
-- [Reverse Worker](operations/reverse-connections.md)：反向注册、单端口 TLS 复用、局域网直连升级与重连。
+- [Reverse Worker](operations/reverse-connections.md)：多设备邀请、入口迁移、原生用户服务、单端口 TLS 复用、局域网直连升级与重连。
+- [Android 客户端](operations/android.md)：分架构 APK、二维码配对、原生终端接管、轻量 Android Worker 与本地 Arch Linux（Root 容器 / 无 Root PRoot）。
 - [Windows 平台说明](operations/windows.md)：Windows 客户端/Worker 能力及 WSL2 沙箱说明。
 
 ## 4. 核心概念

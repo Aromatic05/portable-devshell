@@ -13,6 +13,8 @@ Windows arm64
 
 主程序需要 Node.js 24.12.0 或更高版本（Extension Database capability 需要该版本的 SQLite enforcement API）。发布包已经包含 TypeScript 应用依赖；主安装器会预装当前主机对应的 worker，并安装 `devshell`；`pi` launcher 由另行安装的 Agent Extension 发布。使用发布包时不需要 pnpm 或 Rust。
 
+移动端客户端提供独立的分架构 Android APK（`portable-devshell-android-arm64.apk` / `portable-devshell-android-x64.apk`），含内嵌 Web、原生终端、轻量 Android Worker 与本地 Arch Linux 运行环境；安装与二维码配对见 [Android 客户端说明](../operations/android.md)。
+
 ## 从 GitHub Release 安装
 
 先下载并校验安装脚本：
@@ -112,7 +114,7 @@ devshell agent provider install opencode
 devshell agent provider default opencode
 ```
 
-Provider 显式更新使用 `devshell agent provider update <id>`。Pi 的 provider prefix 只负责首次引导；Pi 自己的 stable managed install 和后续更新仍独立于 Agent Extension/provider adapter 版本。若 `~/.local/bin/pi` 已经是非 portable-devshell 所有的命令，Agent Extension 不会覆盖它；旧版本由 portable-devshell 主程序创建的 Pi launcher 仍按兼容迁移处理。Core Release 不发布 `.dsprovider`；Provider runtime 仍在客户端按需安装。
+Provider 显式更新使用 `devshell agent provider update <id>`。对于 Pi，首次安装会在客户端引导创建受管安装，后续执行 `devshell agent provider update pi` 也会同步刷新该受管 Pi 安装；若 `~/.local/bin/pi` 已经是非 portable-devshell 所有的命令，Agent Extension 不会覆盖它；旧版本由 portable-devshell 主程序创建的 Pi launcher 仍按兼容迁移处理。Core Release 不发布 `.dsprovider`；Provider runtime 仍在客户端按需安装。
 
 Agent 的工作区选择、Code Mode 开关、Freeform 和通用 MCP Shim 使用方式见 [Agent 接入](agent.md)。
 

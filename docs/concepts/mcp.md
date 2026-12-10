@@ -97,7 +97,7 @@ MCP 按请求选择两个共享 event bus 的 handler：
 - `/<instance>/mcp` 与 `/<instance>/mcp/openai-session`：OpenAI 会话绑定，保留 MCP App 私有能力；裸 URL 仍使用原 OAuth resource。手动管理模式，成对暴露 `environ_info` 与 `environ_remote`。
 - `/<instance>/mcp/agy-session`：agy 对话绑定。只提供会话绑定，不承诺客户端自动唤醒或续跑。手动管理模式，成对暴露 `environ_info` 与 `environ_remote`。
 - `/<instance>/mcp/explicit`：Gemini Web / 通用客户端，显式传递 `ctxId`。手动管理模式，成对暴露 `environ_info` 与 `environ_remote`。
-- `/<instance>/mcp/stateless`：不绑定会话或工作目录，成对隐藏 `environ_info` 与 `environ_remote`，不提供 `code_eval` 与 MCP App。提供全部 8 个 Worker 基础工具：`bash_run`、`file_read`、`file_edit`、`file_glob`、`file_grep`、`task_input`、`task_inspect`、`task_manage`，支持受入口 `[security].remote` ACL 约束的可选 `instance` 跨机路由，且在 `bash_run` 中同样注入 `devshell` model shim（用于 `devshell instance list/status/logs`、`devshell skill`、`devshell artifact` 等非持久 Context 命令）。
+- `/<instance>/mcp/stateless`：不绑定会话或工作目录，成对隐藏 `environ_info` 与 `environ_remote`，不提供 MCP App。提供全部 8 个 Worker 基础工具（`bash_run`、`file_read`、`file_edit`、`file_glob`、`file_grep`、`task_input`、`task_inspect`、`task_manage`）以及无状态 `code_eval`（执行 `source` 时需显式传入绝对路径 `workspace`，查 `describe` 时可省略），支持受入口 `[security].remote` ACL 约束的可选 `instance` 跨机路由，且在 `bash_run` 中同样注入 `devshell` model shim（用于 `devshell instance list/status/logs`、`devshell skill`、`devshell artifact` 等非持久 Context 命令）。
 
 URL 选择 Context 模式，不按 request metadata 切换。OAuth audience 按完整 URL 校验。完整模型见 [Context](context.md)。
 
@@ -109,7 +109,7 @@ URL 选择 Context 模式，不按 request metadata 切换。OAuth audience 按�
 
 这些都是模型呈现层变化，不修改工具实际执行或 Audit 的原始结构。自编 MCP 客户端应按所用 endpoint 的当前输出契约处理结果，而不是假设所有工具都返回相同的 JSON envelope。
 
-`code_eval` 是 Control 的程序化工具入口，在非 stateless 的可用目录中按 Context 执行 JavaScript。`code_eval` 不在工具外层注入 `instance` 参数，跨 Instance 编排在脚本内通过 `devshell.instance(...)` 完成并受入口 `[security].remote` ACL 约束。使用 `describe` 获取对象声明；详见 [Code Mode](../tools/code.md)。
+`code_eval` 是 Control 的程序化工具入口：在有 Context 的路由中按当前 Context 执行 JavaScript，在 `stateless` 路由中也可无状态调用（执行 `source` 时需显式提供目标 Worker 上的绝对路径 `workspace`）。`code_eval` 不在工具外层注入 `instance` 参数，跨 Instance 编排在脚本内通过 `devshell.instance(...)` 完成并受入口 `[security].remote` ACL 约束。使用 `describe` 获取对象声明；详见 [Code Mode](../tools/code.md)。
 
 `stateless` 由 URL 选定，不需要新 TOML 字段。文件参数必须使用目标 Worker 上的绝对路径，`bash_run` 及 `task_manage` 的 create 操作必须显式提供绝对 `cwd`；当入口 Instance 的 `[security].remote` 允许跨 Instance 访问时，8 个工具均支持可选 `instance` 参数直接路由到受允许目标的 stateless 作用域（不创建 Context，也不附着默认 `homeDirectory`）。搜索 cursor 可以跨调用继续，不建立 Context 读取快照。Stateless Process Host 资源使用 Instance 下独立于 Workspace 的作用域，按 task/terminal ID 访问；list 仅列出该命名空间，等待超时后由调用者继续读取任务，不创建 Context Wait。`file_edit` 不要求先读，但不改变目标 Worker 的权限；`security.mode = "workspace"` 仍拒绝绝对文件访问和绝对 `cwd`。`bash_run` 返回的 `stdoutRecovery` / `stderrRecovery` 文本路径（对应 Worker 的 `stdoutPath` / `stderrPath`）可原样交给后续 `file_read`；调用者不需要原会话或 Context。
 
@@ -138,7 +138,7 @@ MCP endpoint 不再用 instance 配置中的 group/capability 去动态裁剪 `t
 | Domain            | MCP model-facing surface                                                                       |
 | ----------------- | ---------------------------------------------------------------------------------------------- |
 | Environment       | `environ_info`、`environ_remote`                                                               |
-| Code Mode         | `code_eval`（Context-bound JS 与对象自省；stateless 不提供）                                    |
+| Code Mode         | `code_eval`（JS 组合编排与对象自省；`stateless` 模式执行 `source` 时需传绝对 `workspace`）   |
 | Worker shell/file | `bash_run`、`file_read`、`file_edit`、`file_glob`、`file_grep` 等 Worker primitive             |
 | Artifact          | 不暴露独立 MCP 工具；图片与保留输出由 `file_read` 统一读取并联动 Control `ArtifactImageStore` |
 | Task / Terminal   | `task_input`、`task_inspect`、`task_manage`                           |

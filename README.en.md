@@ -28,10 +28,10 @@ AI Clients (MCP / Agent) · CLI · TUI · WebUI
 
 | Capability | What it enables |
 | :--- | :--- |
-| **Unified multi-host execution** | Control local machines, SSH servers, containers, and NAT-behind laptops/labs (`reverse` with LAN direct upgrade & peer routing) through one control plane. |
-| **Persistent PTY & durable waits** | Native Rust Process Host (no tmux dependency). Commands exceeding 180s transition smoothly to durable background tracking with human takeover in WebUI/TUI. |
-| **Workspace-aware file & artifact tools** | Structured file reads, search, ordered patch edits, and read-only file/directory artifact sharing across instances. |
-| **Code Mode (QuickJS-NG)** | Compose multi-step tool calls in a single JavaScript snippet via `devshell code` or MCP `code_eval`. |
+| **Unified multi-host & Android client** | Control local machines, SSH servers, containers, and NAT-behind devices (`reverse` with multi-device invites, endpoint migration, native OS user services & LAN direct upgrade), plus a Web-centered Android app with QR pairing (`devshell mobile`), native terminal handoff, and local Arch Linux (root container / rootless PRoot). |
+| **Persistent PTY & durable waits** | Native Rust Process Host (no tmux dependency). Commands exceeding 180s transition smoothly to durable background tracking with human takeover in the Material Design 3 WebUI, TUI, or Android native terminal. |
+| **Multimodal file & artifact tools** | Structured code reads, native multimodal `file_read` (images, PDFs including hybrid pages & `view=image`, Jupyter notebooks), search, ordered patch edits, audited image snapshots, and read-only file/directory artifact sharing across instances. |
+| **Code Mode & embedded `pi-web`** | Compose multi-step tool calls in JavaScript (QuickJS-NG) via `devshell code` or MCP `code_eval`; the Agent Extension also bundles an MD3-themed `pi-web` UI (Pi 1.9.0) and local MCP Shim. |
 | **Optional Browser & Computer Use** | Installable real Chrome/Chromium automation (with Screencast) and cross-platform desktop control (Linux / macOS / Windows) with WebUI human takeover. |
 | **Defense-in-depth & diagnostics** | Per-instance tool approvals, OAuth2 (CIMD), encrypted Secret Vault, opt-in OS process sandboxing (Linux Landlock / macOS Seatbelt), and `devshell doctor`. |
 
