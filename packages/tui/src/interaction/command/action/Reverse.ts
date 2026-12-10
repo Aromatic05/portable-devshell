@@ -18,7 +18,9 @@ import {
     type TuiReverseMigrationOverlay,
 } from "../../../state/Overlay.js";
 import type { TuiAppStore } from "../../../state/store/App.js";
+import { wrapTerminalText } from "../../../terminal/Public.js";
 import type { TuiFocusManager } from "../../focus/Manager.js";
+import type { TuiCommandDispatcherFocus } from "../navigation/Focus.js";
 
 const INVITE_FORM_FIELDS: readonly TuiReverseInviteFormField[] = [
     "label",
@@ -36,6 +38,7 @@ const DEFAULT_INVITE_TTL_SECONDS = "86400";
 
 export interface TuiCommandDispatcherReverseOptions {
     dispatch(intent: TuiUiIntent): Promise<boolean>;
+    focus?: Pick<TuiCommandDispatcherFocus, "mainContentColumns" | "mainViewportRows">;
     focusManager: TuiFocusManager;
     onCancelReverseMigration?(): Promise<{ cancelled: boolean }>;
     onCreateReverseInvite?(
@@ -621,7 +624,15 @@ export class TuiCommandDispatcherReverse {
     #scrollMigration(delta: number): boolean {
         const overlay = this.#topMigrationOverlay();
         if (overlay === undefined || overlay.form !== undefined) return false;
-        const nextOffset = Math.max(0, overlay.scrollOffset + delta);
+        const maxOffset = migrationContentMaxOffset(
+            overlay,
+            this.#options.focus?.mainContentColumns() ?? 84,
+            this.#options.focus?.mainViewportRows() ?? 20,
+        );
+        const nextOffset = Math.max(
+            0,
+            Math.min(maxOffset, overlay.scrollOffset + delta),
+        );
         if (nextOffset === overlay.scrollOffset) return true;
         this.#options.store.replaceTopOverlay({
             ...overlay,
@@ -633,6 +644,13 @@ export class TuiCommandDispatcherReverse {
     #openStartMigrationForm(): boolean {
         const overlay = this.#topMigrationOverlay();
         if (overlay === undefined || overlay.form !== undefined) return false;
+        if (overlay.loading && overlay.migration === undefined) {
+            this.#options.store.replaceTopOverlay({
+                ...overlay,
+                status: "Waiting for migration status to finish loading...",
+            });
+            return false;
+        }
         if (overlay.migration !== null && overlay.migration !== undefined) {
             this.#options.store.replaceTopOverlay({
                 ...overlay,
@@ -858,6 +876,46 @@ export function formatCreatedReverseInviteBody(
         "",
         "Press Esc or Enter to return to Reverse Invites.",
     ].join("\n");
+}
+
+function migrationContentMaxOffset(
+    overlay: TuiReverseMigrationOverlay,
+    contentColumns: number,
+    viewportRows: number,
+): number {
+    const innerWidth = Math.max(1, contentColumns - 4);
+    const reservedRows =
+        4 +
+        (overlay.error === undefined ? 0 : 1) +
+        (overlay.status === undefined ? 0 : 1);
+    const bodyRows = Math.max(1, viewportRows - reservedRows);
+    const migration = overlay.migration;
+    const bodyLines =
+        migration === undefined
+            ? ["Loading migration status..."]
+            : migration === null
+              ? [
+                    "No active migration.",
+                    "Press s to start moving registered Reverse workers to a new Control URL.",
+                ]
+              : [
+                    `Migration ID: ${migration.migrationId}`,
+                    `Controller URL: ${migration.controllerUrl}`,
+                    ...(migration.spkiSha256 === undefined
+                        ? []
+                        : [`SPKI SHA-256: ${migration.spkiSha256}`]),
+                    `Created: ${migration.createdAt}`,
+                    `Completed (${migration.completedInstances.length}${migration.targetInstances === undefined ? "" : `/${migration.targetInstances.length}`}): ${migration.completedInstances.length === 0 ? "none" : migration.completedInstances.join(", ")}`,
+                    `Pending (${migration.targetInstances === undefined ? "?" : migration.targetInstances.filter((name) => !migration.completedInstances.includes(name) && !(name in migration.failedInstances)).length}): ${migration.targetInstances === undefined ? "Unknown (legacy directive)" : migration.targetInstances.filter((name) => !migration.completedInstances.includes(name) && !(name in migration.failedInstances)).join(", ") || "none"}`,
+                    `Failed (${Object.keys(migration.failedInstances).length}): ${Object.keys(migration.failedInstances).length === 0 ? "none" : ""}`,
+                    ...Object.entries(migration.failedInstances).map(
+                        ([instance, reason]) => `  - ${instance}: ${reason}`,
+                    ),
+                ];
+    const wrapped = bodyLines.flatMap((line) =>
+        wrapTerminalText(line, innerWidth),
+    );
+    return Math.max(0, wrapped.length - bodyRows);
 }
 
 function clampIndex(index: number, length: number): number {

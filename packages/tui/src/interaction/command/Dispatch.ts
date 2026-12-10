@@ -185,6 +185,7 @@ export class TuiCommandDispatcher {
         });
         this.#reverse = new TuiCommandDispatcherReverse({
             dispatch: (intent) => this.dispatch(intent),
+            focus: this.#focus,
             focusManager: this.#focusManager,
             onCancelReverseMigration: options.onCancelReverseMigration,
             onCreateReverseInvite: options.onCreateReverseInvite,
