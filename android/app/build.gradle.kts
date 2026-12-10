@@ -84,6 +84,32 @@ android {
                 keyPassword = releaseKeyPassword
             }
         }
+
+        val debugKeystorePath = System.getenv("ANDROID_DEBUG_KEYSTORE_PATH")
+            ?: (project.findProperty("androidDebugKeystorePath") as String?)
+        val debugStorePassword = System.getenv("ANDROID_DEBUG_KEYSTORE_PASSWORD")
+            ?: (project.findProperty("androidDebugKeystorePassword") as String?)
+        val debugKeyAlias = System.getenv("ANDROID_DEBUG_KEY_ALIAS")
+            ?: (project.findProperty("androidDebugKeyAlias") as String?)
+        val debugKeyPassword = System.getenv("ANDROID_DEBUG_KEY_PASSWORD")
+            ?: (project.findProperty("androidDebugKeyPassword") as String?)
+        if (!debugKeystorePath.isNullOrBlank()) {
+            val debugKsFile = file(debugKeystorePath)
+            if (!debugKsFile.isFile) {
+                throw GradleException("ANDROID_DEBUG_KEYSTORE_PATH does not point to an existing file: $debugKeystorePath")
+            }
+            if (debugStorePassword.isNullOrBlank() || debugKeyAlias.isNullOrBlank() || debugKeyPassword.isNullOrBlank()) {
+                throw GradleException(
+                    "Debug keystore is configured, but ANDROID_DEBUG_KEYSTORE_PASSWORD, ANDROID_DEBUG_KEY_ALIAS, or ANDROID_DEBUG_KEY_PASSWORD is missing.",
+                )
+            }
+            getByName("debug") {
+                storeFile = debugKsFile
+                storePassword = debugStorePassword
+                keyAlias = debugKeyAlias
+                keyPassword = debugKeyPassword
+            }
+        }
     }
 
     buildTypes {
@@ -97,7 +123,9 @@ android {
             )
         }
         debug {
+            applicationIdSuffix = ".debug"
             isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 

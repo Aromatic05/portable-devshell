@@ -230,8 +230,29 @@ jobs:
                   pnpm build:android-container android-x64 --verify-elf --output-dir ./ci-artifacts
                   pnpm build:android-proot android-arm64 --verify-elf --output-dir ./ci-artifacts
                   pnpm build:android-proot android-x64 --verify-elf --output-dir ./ci-artifacts
+            - name: 配置 Debug 签名密钥库
+              env:
+                  ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+                  ANDROID_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+                  ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+                  ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
+              run: |
+                  set -euo pipefail
+                  if [ -n "${ANDROID_DEBUG_KEYSTORE_BASE64:-}" ] \
+                    && [ -n "${ANDROID_DEBUG_KEYSTORE_PASSWORD:-}" ] \
+                    && [ -n "${ANDROID_DEBUG_KEY_ALIAS:-}" ] \
+                    && [ -n "${ANDROID_DEBUG_KEY_PASSWORD:-}" ]; then
+                    printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/debug-keystore.jks"
+                    echo "ANDROID_DEBUG_KEYSTORE_PATH=$RUNNER_TEMP/debug-keystore.jks" >> "$GITHUB_ENV"
+                  else
+                    echo "ANDROID_DEBUG_KEYSTORE_* secrets not available; falling back to default ephemeral debug keystore."
+                  fi
             - name: 运行 Android 单元测试、Lint 并构建单架构 Debug APK
               timeout-minutes: 25
+              env:
+                  ANDROID_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEYSTORE_PASSWORD }}
+                  ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+                  ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
               run: |
                   ./android/gradlew -p android testArm64DebugUnitTest testX64DebugUnitTest lintArm64Debug lintX64Debug assembleDebug \
                     -PnativeAssetsDir="$PWD/ci-artifacts" --stacktrace
