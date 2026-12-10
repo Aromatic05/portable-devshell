@@ -14,6 +14,8 @@ getrandom = "0.4"
 globset = "0.4.18"
 ignore = "0.4.23"
 hpke = { version = "=0.14.0", default-features = false, features = ["alloc", "getrandom", "x25519", "aes"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+lopdf = { version = "0.48", default-features = false }
 ring = "0.17"
 lru = "0.16.3"
 prost = "0.14.4"
