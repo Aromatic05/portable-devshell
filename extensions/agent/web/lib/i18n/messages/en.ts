@@ -48,6 +48,8 @@ export const enMessages = {
   "settings.themeContrastLight": "High contrast light",
   "settings.themeContrastDark": "High contrast dark",
   "settings.themeZenburn": "Zenburn",
+  "settings.themeMd3Light": "Material 3 Light",
+  "settings.themeMd3Dark": "Material 3 Dark",
   "settings.themeSystem": "System",
   "settings.thinkingExpandedDefault": "Expand thinking blocks by default",
   "settings.chat": "Chat",

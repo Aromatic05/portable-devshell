@@ -318,6 +318,72 @@ html[data-theme="zenburn"],
   --warning: #dfaf8f;
 }
 
+/* Material Design 3 (Material You) tonal surface themes */
+[data-theme="md3-light"] {
+  color-scheme: light;
+  --bg: #f8f9fc;
+  --bg-panel: #f0f3f9;
+  --bg-hover: #e5ebf5;
+  --bg-selected: #d3e3fd;
+  --border: #c4c7d0;
+  --text: #1b1b1f;
+  --text-muted: #44474f;
+  --text-dim: #5a5e69;
+  --accent: #0b57d0;
+  --accent-hover: #0842a0;
+  --accent-contrast: #ffffff;
+  --user-bg: #e8f0fe;
+  --user-border: #c2d7fa;
+  --assistant-bg: #f8f9fc;
+  --tool-bg: #eef2f8;
+  --bg-subtle: rgba(11, 87, 208, 0.05);
+  --danger: #b3261e;
+  --warning: #8f4e00;
+  --success: #146c2e;
+}
+
+html[data-theme="md3-dark"],
+[data-theme="md3-dark"] {
+  color-scheme: dark;
+  --bg: #111318;
+  --bg-panel: #191c22;
+  --bg-hover: #232730;
+  --bg-selected: #004a77;
+  --border: #43474e;
+  --text: #e2e2e9;
+  --text-muted: #c4c6d0;
+  --text-dim: #a9adb8;
+  --accent: #a8c7fa;
+  --accent-hover: #c2d9ff;
+  --accent-contrast: #062e6f;
+  --user-bg: #1d283a;
+  --user-border: #314361;
+  --assistant-bg: #111318;
+  --tool-bg: #1b1f27;
+  --bg-subtle: rgba(168, 199, 250, 0.06);
+  --danger: #f2b8b5;
+  --warning: #f6c471;
+  --success: #81c995;
+}
+
+/* Material 3 expressive shape tokens (pill buttons/nav, softer surface containers) */
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-new-button,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-search-toggle,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .sidebar-tab-button {
+  border-radius: 999px;
+}
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .session-tree-main {
+  border-radius: 999px;
+}
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .composer-card,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .chat-composer-box {
+  border-radius: 24px;
+}
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .tool-call-card,
+:is([data-theme="md3-light"], [data-theme="md3-dark"]) .message-user {
+  border-radius: 18px;
+}
+
 /* WebKit reports dvh/innerHeight without the status-bar strip for installed
    home-screen apps even though the layout still starts at the screen's top.
    In standalone mode there is no browser toolbar to make vh unstable, and vh

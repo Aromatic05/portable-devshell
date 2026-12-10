@@ -48,6 +48,8 @@ export const koLocale: LocalePlugin = {
     "settings.themeContrastLight": "고대비 라이트",
     "settings.themeContrastDark": "고대비 다크",
     "settings.themeZenburn": "Zenburn",
+    "settings.themeMd3Light": "Material 3 라이트",
+    "settings.themeMd3Dark": "Material 3 다크",
     "settings.themeSystem": "시스템 설정",
     "settings.thinkingExpandedDefault": "사고 블록을 기본적으로 펼치기",
     "settings.chat": "채팅",

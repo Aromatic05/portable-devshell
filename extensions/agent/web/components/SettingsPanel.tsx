@@ -296,7 +296,7 @@ function GeneralSettings({ sessionId, onSessionReloaded, quoteSelectionEnabled, 
                 key={option.id}
                 className="settings-theme-option"
                 data-system={option.id === "auto" || undefined}
-                data-wide={option.id === "contrast-light" || option.id === "contrast-dark" || option.id === "zenburn" || undefined}
+                data-wide={option.id === "contrast-light" || option.id === "contrast-dark" || option.id === "zenburn" || option.id === "md3-light" || option.id === "md3-dark" || undefined}
               >
                 <input
                   type="radio"
