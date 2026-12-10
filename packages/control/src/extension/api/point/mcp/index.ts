@@ -182,6 +182,9 @@ function toolDefinition(
     };
 }
 
+const IMAGE_MEDIA_TYPE_PATTERN = /^image\/[a-z0-9.+-]+$/iu;
+const MAX_EXTENSION_IMAGE_BASE64_LENGTH = 14 * 1024 * 1024;
+
 function validateToolResult(value: unknown, toolName: string): McpToolResult {
     if (typeof value !== "object" || value === null || Array.isArray(value))
         throw new TypeError(
@@ -209,8 +212,9 @@ function validateToolResult(value: unknown, toolName: string): McpToolResult {
                         (entry.type === "image" &&
                             typeof entry.data === "string" &&
                             entry.data.length > 0 &&
+                            entry.data.length <= MAX_EXTENSION_IMAGE_BASE64_LENGTH &&
                             typeof entry.mediaType === "string" &&
-                            entry.mediaType.length > 0)
+                            IMAGE_MEDIA_TYPE_PATTERN.test(entry.mediaType))
                     ),
             ))
     )

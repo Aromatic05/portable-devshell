@@ -293,3 +293,104 @@ test("MCP Extension tools accept and forward native image content blocks", async
         unbind();
     }
 });
+
+test("MCP Extension tools reject non-image media types in image content blocks", async () => {
+    const service = new McpExtensionService({
+        listDeclarations() {
+            return [
+                {
+                    declaration: {
+                        description: "Bad image tool.",
+                        id: "computer_bad",
+                        inputSchema: { properties: {}, type: "object" },
+                        outputSchema: { type: "object" },
+                    },
+                    extensionId: "computer",
+                    id: "computer_bad",
+                },
+            ] as never;
+        },
+        onChange() {
+            return () => undefined;
+        },
+        async acquireRegistration() {
+            return {
+                extensionId: "computer",
+                lease: { release() {} },
+                registration: {
+                    binding: async () => ({
+                        content: [
+                            {
+                                data: "PHNjcmlwdD4=",
+                                mediaType: "text/html",
+                                type: "image",
+                            },
+                        ],
+                        structuredContent: {},
+                    }),
+                },
+            } as never;
+        },
+    } as never);
+    const executes = new Map<
+        string,
+        Parameters<ToolCallHooks["registerExecute"]>[1]
+    >();
+    const hooks = {
+        registerContributor: () => () => undefined,
+        registerExecute: (
+            name: string,
+            execute: Parameters<ToolCallHooks["registerExecute"]>[1],
+        ) => {
+            executes.set(name, execute);
+            return () => executes.delete(name);
+        },
+        registerReview: () => () => undefined,
+    } as ToolCallHooks;
+
+    const registry = createToolCallRegistry();
+    const unbind = registry.bind({
+        changes: { onChange: () => () => undefined },
+        instances: {
+            onAdding: () => () => undefined,
+            list: () => [
+                {
+                    config: { mcpEnabled: true, name: "local" },
+                    toolCallHooks: hooks,
+                    toolDefinitions: {
+                        register: () => ({
+                            replace: () => undefined,
+                            dispose: () => undefined,
+                        }),
+                        list: () => [],
+                    },
+                },
+            ],
+        },
+    });
+    const uninstall = service.install(registry);
+    try {
+        const execute = executes.get("computer_bad");
+        assert.ok(execute);
+        await assert.rejects(
+            async () =>
+                await execute(
+                    "call-bad-img",
+                    {},
+                    {
+                        context: {
+                            instance: "local" as InstanceName,
+                            source: "mcp",
+                        },
+                        kind: "call",
+                        payload: {},
+                        toolName: "computer_bad",
+                    },
+                ),
+            /valid text or image entries/u,
+        );
+    } finally {
+        uninstall();
+        unbind();
+    }
+});
