@@ -22,6 +22,9 @@ const nextConfig: NextConfig = {
   ...(basePath ? { basePath } : {}),
   output: "standalone",
   outputFileTracingRoot: configDir,
+  outputFileTracingIncludes: {
+    "/**": ["./node_modules/quickjs-wasi/quickjs.wasm"],
+  },
   experimental: {
     // proxy.ts matches /api/:path*, and Next buffers the request body whenever
     // a proxy is present, capped at 10 MB by default. The upload route accepts
