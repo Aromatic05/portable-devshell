@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import { createTestTempDirectory } from "../test/TestTempDirectory.mjs";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
-const CURRENT_DEVELOPMENT_VERSION = "1.3.0"; // version-state:current-development
+const CURRENT_DEVELOPMENT_VERSION = "1.3.1"; // version-state:current-development
 
 test("install-local prepares Worker payloads and rollback aliases before Control shutdown", async () => {
     const source = await readFile(resolve(repositoryRoot, "scripts", "install-local.mjs"), "utf8");
