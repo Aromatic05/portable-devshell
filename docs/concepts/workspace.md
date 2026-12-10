@@ -42,7 +42,7 @@ inlineToolCalls = false
 
 启用后才提供 Workspace 的展示与自动恢复能力。关闭时回收当前 Instance 的 App presence/capability、Wait recovery 和相关 Goal continuation/re-entry 资格；它不停止 Worker、不删除 Context、不关闭 MCP endpoint，也不移除 bash/file/task/terminal 等基本工具。TUI 的 Instance Config 页面可以修改该设置。
 
-`inlineToolCalls` 默认关闭，只影响普通工具调用的嵌入式结果 UI，**不影响 Fullscreen Workspace、必要的交互 UI 或 Audit**。如需在 Workspace 已启用的 Instance 上展示 Inline，可显式将其设为 `true`；目前仅 `bash_run`、`file_read`、`file_edit`、`artifact_viewImage` 会获得 Inline 资源。尤其 `progress_report`、`environ_info`、`task_input` 等不会创建额外 iframe。历史 ToolCall 的 UI 资源仍可读取。
+`inlineToolCalls` 默认关闭，只影响普通工具调用的嵌入式结果 UI，**不影响 Fullscreen Workspace、必要的交互 UI 或 Audit**。如需在 Workspace 已启用的 Instance 上展示 Inline，可显式将其设为 `true`；目前仅 `bash_run`、`file_read`、`file_edit`（以及历史兼容的 `artifact_viewImage`）会获得 Inline 资源。尤其 `progress_report`、`environ_info`、`task_input` 等不会创建额外 iframe。历史 ToolCall 的 UI 资源仍可读取。
 
 App-only 的读写请求必须持有当前 Context 的隐藏能力凭据。知道 `ctxId` 不是授权；审批状态属于 Core，MCP App 只调用经过验证的审批操作。
 

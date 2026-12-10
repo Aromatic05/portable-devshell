@@ -140,7 +140,7 @@ MCP endpoint 不再用 instance 配置中的 group/capability 去动态裁剪 `t
 | Environment       | `environ_info`、`environ_remote`                                                               |
 | Code Mode         | `code_eval`（Context-bound JS 与对象自省；stateless 不提供）                                    |
 | Worker shell/file | `bash_run`、`file_read`、`file_edit`、`file_glob`、`file_grep` 等 Worker primitive             |
-| Artifact          | Control `artifact_viewImage`；Worker 不暴露独立 Artifact 读取工具                              |
+| Artifact          | 不暴露独立 MCP 工具；图片与保留输出由 `file_read` 统一读取并联动 Control `ArtifactImageStore` |
 | Task / Terminal   | `task_input`、`task_inspect`、`task_manage`                           |
 | Goal              | `workspace_goal`（最终目标管理）                                                      |
 | Comment           | Comment `mcp.tools` 提供 `progress_report`（面向用户的进度报告）                        |
