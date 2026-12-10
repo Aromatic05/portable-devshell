@@ -20,27 +20,52 @@ export function registerAgentProviderModuleResolver(
     providerRoot: string,
     coreRoot?: string,
 ): void {
-    const requireFromProvider = createRequire(
-        join(providerRoot, "package.json"),
-    );
-    const requireFromHost =
-        coreRoot === undefined
+    const providerPackagePath = join(providerRoot, "package.json");
+    const providerParentUrl = pathToFileURL(providerPackagePath).href;
+    const requireFromProvider = createRequire(providerPackagePath);
+    const corePackagePath =
+        coreRoot === undefined ? undefined : join(coreRoot, "package.json");
+    const hostParentUrl =
+        corePackagePath === undefined
             ? undefined
-            : createRequire(join(coreRoot, "package.json"));
+            : pathToFileURL(corePackagePath).href;
+    const requireFromHost =
+        corePackagePath === undefined
+            ? undefined
+            : createRequire(corePackagePath);
     registerHooks({
         resolve(specifier, context, nextResolve) {
             try {
                 return nextResolve(specifier, context);
             } catch (error) {
                 if (!isBareSpecifier(specifier)) throw error;
-                const fallback = isDevshellInternal(specifier)
+                const internal = isDevshellInternal(specifier);
+                const fallbackParentUrl = internal
+                    ? hostParentUrl
+                    : providerParentUrl;
+                const fallbackRequire = internal
                     ? requireFromHost
                     : requireFromProvider;
-                if (fallback === undefined) throw error;
+                if (
+                    fallbackParentUrl !== undefined &&
+                    context.parentURL !== fallbackParentUrl
+                ) {
+                    try {
+                        return nextResolve(specifier, {
+                            ...context,
+                            parentURL: fallbackParentUrl,
+                        });
+                    } catch {
+                        // Fall through to CJS resolution when ESM resolution fails.
+                    }
+                }
+                if (fallbackRequire === undefined) throw error;
                 try {
                     return {
                         shortCircuit: true,
-                        url: pathToFileURL(fallback.resolve(specifier)).href,
+                        url: pathToFileURL(
+                            fallbackRequire.resolve(specifier),
+                        ).href,
                     };
                 } catch {
                     throw error;
