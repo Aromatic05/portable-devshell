@@ -394,3 +394,102 @@ test("MCP Extension tools reject non-image media types in image content blocks",
         unbind();
     }
 });
+
+test("MCP Extension tools reject multi-image results whose combined payload exceeds transport limit", async () => {
+    const fourMbBase64 = "A".repeat(4 * 1024 * 1024);
+    const service = new McpExtensionService({
+        listDeclarations() {
+            return [
+                {
+                    declaration: {
+                        description: "Oversized multi-image tool.",
+                        id: "computer_huge",
+                        inputSchema: { properties: {}, type: "object" },
+                        outputSchema: { type: "object" },
+                    },
+                    extensionId: "computer",
+                    id: "computer_huge",
+                },
+            ] as never;
+        },
+        onChange() {
+            return () => undefined;
+        },
+        async acquireRegistration() {
+            return {
+                extensionId: "computer",
+                lease: { release() {} },
+                registration: {
+                    binding: async () => ({
+                        content: [
+                            { data: fourMbBase64, mediaType: "image/png", type: "image" },
+                            { data: fourMbBase64, mediaType: "image/png", type: "image" },
+                        ],
+                        structuredContent: { count: 2 },
+                    }),
+                },
+            } as never;
+        },
+    } as never);
+    const executes = new Map<
+        string,
+        Parameters<ToolCallHooks["registerExecute"]>[1]
+    >();
+    const hooks = {
+        registerContributor: () => () => undefined,
+        registerExecute: (
+            name: string,
+            execute: Parameters<ToolCallHooks["registerExecute"]>[1],
+        ) => {
+            executes.set(name, execute);
+            return () => executes.delete(name);
+        },
+        registerReview: () => () => undefined,
+    } as ToolCallHooks;
+
+    const registry = createToolCallRegistry();
+    const unbind = registry.bind({
+        changes: { onChange: () => () => undefined },
+        instances: {
+            onAdding: () => () => undefined,
+            list: () => [
+                {
+                    config: { mcpEnabled: true, name: "local" },
+                    toolCallHooks: hooks,
+                    toolDefinitions: {
+                        register: () => ({
+                            replace: () => undefined,
+                            dispose: () => undefined,
+                        }),
+                        list: () => [],
+                    },
+                },
+            ],
+        },
+    });
+    const uninstall = service.install(registry);
+    try {
+        const execute = executes.get("computer_huge");
+        assert.ok(execute);
+        await assert.rejects(
+            async () =>
+                await execute(
+                    "call-huge-img",
+                    {},
+                    {
+                        context: {
+                            instance: "local" as InstanceName,
+                            source: "mcp",
+                        },
+                        kind: "call",
+                        payload: {},
+                        toolName: "computer_huge",
+                    },
+                ),
+            /transport payload limit/u,
+        );
+    } finally {
+        uninstall();
+        unbind();
+    }
+});

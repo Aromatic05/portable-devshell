@@ -183,7 +183,9 @@ function toolDefinition(
 }
 
 const IMAGE_MEDIA_TYPE_PATTERN = /^image\/[a-z0-9.+-]+$/iu;
-const MAX_EXTENSION_IMAGE_BASE64_LENGTH = 14 * 1024 * 1024;
+// Keep total extension tool results safely below the 8 MiB stream queue and 16 MiB wire envelope limits.
+const MAX_EXTENSION_RESULT_BYTES = 7 * 1024 * 1024;
+const MAX_EXTENSION_IMAGE_BASE64_LENGTH = MAX_EXTENSION_RESULT_BYTES;
 
 function validateToolResult(value: unknown, toolName: string): McpToolResult {
     if (typeof value !== "object" || value === null || Array.isArray(value))
@@ -223,6 +225,29 @@ function validateToolResult(value: unknown, toolName: string): McpToolResult {
                 toolName +
                 " result content must contain valid text or image entries.",
         );
+    let totalBytes = Buffer.byteLength(
+        JSON.stringify(result.structuredContent) ?? "",
+        "utf8",
+    );
+    if (result.content !== undefined) {
+        for (const entry of result.content) {
+            totalBytes +=
+                entry.type === "text"
+                    ? Buffer.byteLength(entry.text, "utf8")
+                    : Buffer.byteLength(entry.data, "utf8") +
+                      Buffer.byteLength(entry.mediaType, "utf8");
+            if (totalBytes > MAX_EXTENSION_RESULT_BYTES) {
+                throw new RangeError(
+                    `MCP tool ${toolName} result exceeds the ${MAX_EXTENSION_RESULT_BYTES}-byte transport payload limit.`,
+                );
+            }
+        }
+    }
+    if (totalBytes > MAX_EXTENSION_RESULT_BYTES) {
+        throw new RangeError(
+            `MCP tool ${toolName} result exceeds the ${MAX_EXTENSION_RESULT_BYTES}-byte transport payload limit.`,
+        );
+    }
     return Object.freeze({
         ...(result.content === undefined
             ? {}
