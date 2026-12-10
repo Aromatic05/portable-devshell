@@ -61,6 +61,78 @@ export interface ToolCallPresentation {
     isError?: boolean;
 }
 
+export interface ExtractedToolResultImage {
+    readonly data: string;
+    readonly mimeType: string;
+}
+
+export interface ExtractedToolResultPresentation {
+    readonly images: readonly ExtractedToolResultImage[];
+    readonly isError?: boolean;
+    readonly presented: boolean;
+    readonly structured: JsonValue;
+    readonly texts: readonly string[];
+}
+
+/**
+ * Unwrap an `mcpOutboundResult` envelope (`{ content, structuredContent, isError? }`)
+ * into its structured payload plus native text/image presentation blocks.
+ * Non-envelope tool results pass through unchanged with `presented: false`.
+ */
+export function extractToolResultPresentation(
+    value: JsonValue,
+): ExtractedToolResultPresentation {
+    if (
+        typeof value !== "object" ||
+        value === null ||
+        Array.isArray(value) ||
+        !("structuredContent" in value) ||
+        !Array.isArray(value.content)
+    ) {
+        return {
+            images: [],
+            presented: false,
+            structured: value,
+            texts: [],
+        };
+    }
+    const texts: string[] = [];
+    const images: ExtractedToolResultImage[] = [];
+    for (const entry of value.content) {
+        if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+            return {
+                images: [],
+                presented: false,
+                structured: value,
+                texts: [],
+            };
+        }
+        if (entry.type === "text" && typeof entry.text === "string") {
+            texts.push(entry.text);
+        } else if (
+            entry.type === "image" &&
+            typeof entry.data === "string" &&
+            typeof entry.mimeType === "string"
+        ) {
+            images.push({ data: entry.data, mimeType: entry.mimeType });
+        } else {
+            return {
+                images: [],
+                presented: false,
+                structured: value,
+                texts: [],
+            };
+        }
+    }
+    return {
+        images,
+        ...(typeof value.isError === "boolean" ? { isError: value.isError } : {}),
+        presented: true,
+        structured: value.structuredContent,
+        texts,
+    };
+}
+
 export interface ToolCallHookValue {
     context: ToolCallHookContext;
     kind: ToolCallHookKind;

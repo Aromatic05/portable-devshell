@@ -220,12 +220,12 @@ export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<
         {
             compact: {
                 description:
-                    "Read files or retained tool outputs. Default content prefixes 'N:' and establishes file_edit coverage; view=raw returns exact unnumbered text.",
+                    "Read text/code, images (PNG/JPEG/WebP/GIF), PDFs, .ipynb, or retained outputs. Default text prefixes 'N:' (file_edit coverage); view=raw omits numbers.",
                 properties: {
                     files: "",
                     path: "",
                     selector:
-                        "Lines: N, N-M, N+count, comma ranges; :raw disables context expansion.",
+                        "Text lines (N, N-M, N+count, comma; :raw) or PDF pages (1-5, 3,7).",
                     view: "",
                 },
             },
