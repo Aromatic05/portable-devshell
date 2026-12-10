@@ -1,5 +1,5 @@
 import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const extensionRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -14,22 +14,26 @@ const projectionModulePath = resolve(
     "provider/AgentToolProjection.js",
 );
 
-const VENDORED_SHARED_FILES = [
-    "execution/process/ModelOutput.js",
-    "execution/toolcall/SchemaCompaction.js",
+const VENDORED_SHARED_ENTRYPOINTS = [
     "execution/toolcall/AgentTaskHandles.js",
     "execution/toolcall/AgentProjection.js",
 ];
 
+const RELATIVE_IMPORT_PATTERN =
+    /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/gu;
 const BARE_IMPORT_PATTERN =
     /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["']([^."'/][^"']*)["']/gu;
 const INTERNAL_DEVSHELL_IMPORT_PATTERN =
     /\b(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](@portable-devshell\/[^"']+)["']/gu;
 
-async function main() {
-    for (const relativePath of VENDORED_SHARED_FILES) {
-        const sourcePath = join(sharedDistRoot, relativePath);
-        const destPath = join(targetProjectionRoot, relativePath);
+async function collectVendoredFiles(entrypoints) {
+    const visited = new Set();
+    const queue = [...entrypoints];
+    while (queue.length > 0) {
+        const relativePath = queue.shift();
+        if (visited.has(relativePath)) continue;
+        visited.add(relativePath);
+        const sourcePath = resolve(sharedDistRoot, relativePath);
         const sourceText = await readFile(sourcePath, "utf8");
         const bareImports = [...sourceText.matchAll(BARE_IMPORT_PATTERN)].map(
             (match) => match[1],
@@ -39,6 +43,27 @@ async function main() {
                 `Vendored shared projection module ${relativePath} must not have external imports: ${bareImports.join(", ")}`,
             );
         }
+        for (const match of sourceText.matchAll(RELATIVE_IMPORT_PATTERN)) {
+            const resolvedImport = resolve(dirname(sourcePath), match[1]);
+            const nextRelative = relative(sharedDistRoot, resolvedImport);
+            if (nextRelative.startsWith("..")) {
+                throw new Error(
+                    `Vendored shared projection module ${relativePath} imports outside shared dist: ${match[1]}`,
+                );
+            }
+            if (!visited.has(nextRelative)) queue.push(nextRelative);
+        }
+    }
+    return [...visited];
+}
+
+async function main() {
+    const vendoredFiles = await collectVendoredFiles(
+        VENDORED_SHARED_ENTRYPOINTS,
+    );
+    for (const relativePath of vendoredFiles) {
+        const sourcePath = join(sharedDistRoot, relativePath);
+        const destPath = join(targetProjectionRoot, relativePath);
         await mkdir(dirname(destPath), { recursive: true });
         await copyFile(sourcePath, destPath);
     }

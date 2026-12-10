@@ -60,6 +60,7 @@ export class OpenCodeAgentProcessFactory implements OpenCodeAgentRuntimeFactory 
             mkdir(options.localCwd, { recursive: true }),
             mkdir(options.stateDirectory, { recursive: true }),
         ]);
+        const hostModuleRoot = resolveAgentHostModuleRoot();
         const child = await options.processes.start({
             args: [
                 ...childExecArgv(this.#childModulePath),
@@ -71,8 +72,10 @@ export class OpenCodeAgentProcessFactory implements OpenCodeAgentRuntimeFactory 
             command: process.execPath,
             cwd: options.stateDirectory,
             environment: {
-                PORTABLE_DEVSHELL_AGENT_PROVIDER_MODULE_ROOT:
-                    options.moduleRoot,
+                [AGENT_PROVIDER_MODULE_ROOT_ENV]: options.moduleRoot,
+                ...(hostModuleRoot === undefined
+                    ? {}
+                    : { [AGENT_PROVIDER_HOST_MODULE_ROOT_ENV]: hostModuleRoot }),
             },
             messages: true,
         });
@@ -460,3 +463,8 @@ function resolveExecModule(specifier: string): string {
 function toError(error: unknown): Error {
     return error instanceof Error ? error : new Error(String(error));
 }
+import {
+    AGENT_PROVIDER_HOST_MODULE_ROOT_ENV,
+    AGENT_PROVIDER_MODULE_ROOT_ENV,
+    resolveAgentHostModuleRoot,
+} from "../AgentProviderModuleResolver.js";

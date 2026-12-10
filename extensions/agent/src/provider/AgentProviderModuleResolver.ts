@@ -1,6 +1,7 @@
+import { existsSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const AGENT_PROVIDER_MODULE_ROOT_ENV =
     "PORTABLE_DEVSHELL_AGENT_PROVIDER_MODULE_ROOT";
@@ -14,6 +15,42 @@ if (root !== undefined && root.length > 0) {
         root,
         hostRoot === undefined || hostRoot.length === 0 ? undefined : hostRoot,
     );
+}
+
+export function resolveAgentHostModuleRoot(): string | undefined {
+    const configured = process.env[AGENT_PROVIDER_HOST_MODULE_ROOT_ENV];
+    if (configured !== undefined && configured.length > 0) {
+        return configured;
+    }
+    const candidates: string[] = [];
+    if (process.argv[1] !== undefined && process.argv[1].length > 0) {
+        candidates.push(dirname(resolve(process.argv[1])));
+    }
+    try {
+        const extensionUrl = import.meta.resolve("@portable-devshell/extension");
+        if (extensionUrl.startsWith("file:")) {
+            candidates.push(dirname(fileURLToPath(extensionUrl)));
+        }
+    } catch {
+        // Ignore when the host extension package is not resolvable from this context.
+    }
+    for (const start of candidates) {
+        let current = start;
+        for (;;) {
+            if (
+                existsSync(join(current, "package.json")) &&
+                existsSync(
+                    join(current, "node_modules", "@portable-devshell", "shared"),
+                )
+            ) {
+                return current;
+            }
+            const parent = dirname(current);
+            if (parent === current) break;
+            current = parent;
+        }
+    }
+    return undefined;
 }
 
 export function registerAgentProviderModuleResolver(
