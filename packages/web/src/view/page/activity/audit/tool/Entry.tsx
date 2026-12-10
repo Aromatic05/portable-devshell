@@ -200,22 +200,26 @@ function ToolCallDetails({
         setImages({});
         setImageFailure(undefined);
         setImageLoading(true);
-        void Promise.all(
+        void Promise.allSettled(
             refs.map(async (ref) => [ref, await onLoadImage(ref)] as const),
-        ).then(
-            (loaded) => {
-                if (!active) return;
-                setImages(Object.fromEntries(loaded));
-                setImageLoading(false);
-            },
-            (error: unknown) => {
-                if (!active) return;
-                setImageFailure(
-                    errorMessage(error, "Image preview could not be loaded."),
-                );
-                setImageLoading(false);
-            },
-        );
+        ).then((settled) => {
+            if (!active) return;
+            const loaded: Array<readonly [string, ArtifactImageContent]> = [];
+            let firstFailure: string | undefined;
+            for (const entry of settled) {
+                if (entry.status === "fulfilled") {
+                    loaded.push(entry.value);
+                } else if (firstFailure === undefined) {
+                    firstFailure = errorMessage(
+                        entry.reason,
+                        "Image preview could not be loaded.",
+                    );
+                }
+            }
+            setImages(Object.fromEntries(loaded));
+            setImageFailure(firstFailure);
+            setImageLoading(false);
+        });
         return () => {
             active = false;
         };
