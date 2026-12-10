@@ -21,7 +21,14 @@ import {
     extractTarGzArchive,
     extractTarGzBuffer,
 } from "../../src/provider/pi/render/PiWebArchive.ts";
-import { createDeterministicTarGz } from "../../../../scripts/package-agent.mjs";
+const { createDeterministicTarGz } = (await import(
+    new URL("../../../../scripts/package-agent.mjs", import.meta.url).href,
+)) as {
+    createDeterministicTarGz(
+        sourceDir: string,
+        outputFile: string,
+    ): Promise<void>;
+};
 
 const TAR_BLOCK_SIZE = 512;
 

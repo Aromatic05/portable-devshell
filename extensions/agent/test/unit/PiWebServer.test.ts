@@ -30,7 +30,14 @@ import {
 } from "../../src/provider/pi/render/PiWebServer.ts";
 import { PI_SDK_ENTRYPOINT_ENV } from "../../src/provider/pi/runtime/Provider.ts";
 import { databaseFixture } from "../helpers/Database.ts";
-import { createDeterministicTarGz } from "../../../../scripts/package-agent.mjs";
+const { createDeterministicTarGz } = (await import(
+    new URL("../../../../scripts/package-agent.mjs", import.meta.url).href,
+)) as {
+    createDeterministicTarGz(
+        sourceDir: string,
+        outputFile: string,
+    ): Promise<void>;
+};
 
 const neverClosed = new Promise<void>(() => undefined);
 
