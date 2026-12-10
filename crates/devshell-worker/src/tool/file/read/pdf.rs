@@ -161,28 +161,52 @@ pub fn read_pdf_file(
     }
 
     if any_meaningful {
-        // Hybrid PDF: if some selected pages have no extractable text layer, try rasterizing
-        // those scanned pages alongside the extracted text pages.
+        // Determine which pages fit in the text budget first so we never rasterize
+        // or reserve BatchImageBudget for blank pages that get paginated away.
+        let empty_raster_map = std::collections::HashMap::new();
+        let preview_output = render_text_pages(
+            &extracted_pages,
+            page_count,
+            selected.next_selector.clone(),
+            &empty_raster_map,
+            &[],
+        );
+        let included_set: HashSet<u32> = preview_output
+            .pages
+            .as_deref()
+            .and_then(|spec| parse_page_selector(Some(spec), page_count, 1).ok())
+            .map(|parsed| parsed.pages.into_iter().collect())
+            .unwrap_or_default();
+        let visible_blank_pages: Vec<u32> = blank_pages
+            .into_iter()
+            .filter(|p| included_set.contains(p))
+            .collect();
+
+        if visible_blank_pages.is_empty() {
+            return Ok((preview_output, Vec::new()));
+        }
+
+        // Hybrid PDF: rasterize visible blank/scanned pages alongside the extracted text pages.
         let mut raster_map: std::collections::HashMap<u32, usize> =
             std::collections::HashMap::new();
         let mut attachments: Vec<FileReadImageAttachment> = Vec::new();
         let mut presented: Vec<PresentedImage> = Vec::new();
         let mut raster_omitted_pages: Vec<u32> = Vec::new();
 
-        if !blank_pages.is_empty()
-            && call
-                .policy
-                .check_capability(FilesystemCapability::ProcessExecute)
-                .is_ok()
+        if call
+            .policy
+            .check_capability(FilesystemCapability::ProcessExecute)
+            .is_ok()
         {
             if let Some(rasterizer) = detect_rasterizer() {
-                let to_raster = blank_pages
+                let to_raster = visible_blank_pages
                     .iter()
                     .copied()
                     .take(MAX_PDF_SCANNED_PAGES)
                     .collect::<Vec<_>>();
-                if blank_pages.len() > MAX_PDF_SCANNED_PAGES {
-                    raster_omitted_pages.extend_from_slice(&blank_pages[MAX_PDF_SCANNED_PAGES..]);
+                if visible_blank_pages.len() > MAX_PDF_SCANNED_PAGES {
+                    raster_omitted_pages
+                        .extend_from_slice(&visible_blank_pages[MAX_PDF_SCANNED_PAGES..]);
                 }
                 match rasterize_pdf_pages(call, &bytes, &to_raster, rasterizer, image_budget) {
                     Ok((imgs, pres)) => {
@@ -206,34 +230,14 @@ pub fn read_pdf_file(
         }
 
         let mut output = render_text_pages(
-            extracted_pages,
+            &extracted_pages,
             page_count,
             selected.next_selector,
             &raster_map,
             &raster_omitted_pages,
         );
         if !attachments.is_empty() {
-            // Keep only attachments for pages that actually survived text pagination.
-            let included_pages = output
-                .pages
-                .as_deref()
-                .and_then(|spec| parse_page_selector(Some(spec), page_count, 1).ok())
-                .map(|parsed| parsed.pages.into_iter().collect::<HashSet<_>>());
-            if let Some(included) = included_pages {
-                let mut filtered_att = Vec::new();
-                let mut filtered_pres = Vec::new();
-                for (att, pres) in attachments.into_iter().zip(presented.into_iter()) {
-                    if att.page.is_none_or(|p| included.contains(&p)) {
-                        filtered_att.push(att);
-                        filtered_pres.push(pres);
-                    }
-                }
-                attachments = filtered_att;
-                presented = filtered_pres;
-            }
-            if !attachments.is_empty() {
-                output.images = Some(attachments);
-            }
+            output.images = Some(attachments);
         }
         return Ok((output, presented));
     }
@@ -410,7 +414,7 @@ fn read_pdf_visual_pages(
 }
 
 fn render_text_pages(
-    pages: Vec<ExtractedPdfPage>,
+    pages: &[ExtractedPdfPage],
     page_count: u32,
     default_next: Option<String>,
     raster_map: &std::collections::HashMap<u32, usize>,
@@ -715,17 +719,20 @@ fn resources_have_significant_image(
         let subtype = stream_dict
             .get(b"Subtype")
             .ok()
+            .and_then(|o| resolve_object(doc, o))
             .and_then(|o| o.as_name().ok());
         match subtype {
             Some(b"Image") => {
                 let width = stream_dict
                     .get(b"Width")
                     .ok()
+                    .and_then(|o| resolve_object(doc, o))
                     .and_then(|o| o.as_i64().ok())
                     .unwrap_or(0);
                 let height = stream_dict
                     .get(b"Height")
                     .ok()
+                    .and_then(|o| resolve_object(doc, o))
                     .and_then(|o| o.as_i64().ok())
                     .unwrap_or(0);
                 if width >= MIN_SIGNIFICANT_IMAGE_DIM && height >= MIN_SIGNIFICANT_IMAGE_DIM {
@@ -754,6 +761,13 @@ fn extract_title(doc: &Document) -> Option<String> {
     let decoded = decode_pdf_string(doc, title_obj)?;
     let trimmed = decoded.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn resolve_object<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Object> {
+    match obj {
+        Object::Reference(id) => doc.get_object(*id).ok(),
+        other => Some(other),
+    }
 }
 
 fn resolve_dict<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Dictionary> {
@@ -1024,14 +1038,33 @@ fn rasterize_pdf_pages(
     fs::write(&input_path, pdf_bytes)
         .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
 
+    let saved_budget = *image_budget;
     let mut attachments = Vec::with_capacity(pages.len());
     let mut presented = Vec::with_capacity(pages.len());
 
     for &page_num in pages {
-        call.check_cancelled()?;
-        let out_png = rasterize_single_page(call, &input_path, temp.path(), page_num, rasterizer)?;
-        let processed = process_image_bytes(&out_png, Some(page_num), None)?;
-        image_budget.reserve(processed.presented.bytes)?;
+        if let Err(error) = call.check_cancelled() {
+            *image_budget = saved_budget;
+            return Err(error);
+        }
+        let out_png = match rasterize_single_page(call, &input_path, temp.path(), page_num, rasterizer) {
+            Ok(png) => png,
+            Err(error) => {
+                *image_budget = saved_budget;
+                return Err(error);
+            }
+        };
+        let processed = match process_image_bytes(&out_png, Some(page_num), None) {
+            Ok(processed) => processed,
+            Err(error) => {
+                *image_budget = saved_budget;
+                return Err(error);
+            }
+        };
+        if let Err(error) = image_budget.reserve(processed.presented.bytes) {
+            *image_budget = saved_budget;
+            return Err(error);
+        }
         attachments.push(processed.attachment);
         presented.push(processed.presented);
     }
@@ -1250,7 +1283,7 @@ mod tests {
             None,
         );
         let doc = load_pdf_document(&pdf).unwrap();
-        let pages = (1..=5)
+        let pages: Vec<_> = (1..=5)
             .map(|p| {
                 let text = extract_page_text(&doc, p).unwrap_or_default();
                 let has_text = has_meaningful_text(&text);
@@ -1263,7 +1296,7 @@ mod tests {
             })
             .collect();
         let output = render_text_pages(
-            pages,
+            &pages,
             6,
             Some("6-6".to_string()),
             &std::collections::HashMap::new(),

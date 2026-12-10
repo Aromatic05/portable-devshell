@@ -68,7 +68,7 @@ pub struct ProcessedImage {
     pub source_media_type: &'static str,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub struct BatchImageBudget {
     pub count: usize,
     pub total_bytes: usize,
