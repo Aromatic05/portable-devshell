@@ -354,7 +354,7 @@ fn file_read_extracts_pdf_metadata_outline_pages_and_handles_scanned_pdf() {
     assert_eq!(entry["view"], "content");
     assert_eq!(entry["pageCount"], 6);
     assert_eq!(entry["pages"], "1-5");
-    assert_eq!(entry["nextSelector"], "6-6");
+    assert_eq!(entry["nextSelector"], "6");
     assert!(entry["content"].as_str().unwrap().contains("Chapter One Introduction"));
 
     // 4. Explicit page selector "2,6"
@@ -665,6 +665,110 @@ fn file_read_supports_pdf_view_image_hybrid_pages_and_embedded_image_hints() {
     );
     assert_eq!(plain_err["type"], "reply", "{plain_err}");
     assert_eq!(plain_err["message"]["files"][0]["error"]["code"], "file.imageUnavailable");
+
+    env.json_command(&["stop", "--instance", instance]);
+}
+
+#[test]
+fn file_read_pdf_next_selector_walks_all_pages_and_bounds_large_canvas_raster() {
+    let env = TestEnv::new();
+    let instance = "file-read-pdf-paginate";
+    let seven_pages = make_pdf(
+        &[
+            "Page 1 Alpha",
+            "Page 2 Beta",
+            "Page 3 Gamma",
+            "Page 4 Delta",
+            "Page 5 Epsilon",
+            "Page 6 Zeta",
+            "Page 7 Eta",
+        ],
+        Some("Seven Page Doc"),
+        &[],
+    );
+    // Build a 1-page PDF with an enormous 10000x10000 pt (~139x139 inch) MediaBox.
+    let mut big_doc = Document::with_version("1.5");
+    let pages_id = big_doc.new_object_id();
+    let content_id = big_doc.add_object(Stream::new(dictionary! {}, Vec::new()));
+    let page_id = big_doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 10000.into(), 10000.into()],
+        "Contents" => content_id,
+    });
+    big_doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog_id = big_doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    big_doc.trailer.set("Root", catalog_id);
+    let mut huge_canvas_pdf = Vec::new();
+    big_doc.save_to(&mut huge_canvas_pdf).unwrap();
+
+    fs::write(env.workspace().join("seven.pdf"), &seven_pages).unwrap();
+    fs::write(env.workspace().join("blueprint.pdf"), &huge_canvas_pdf).unwrap();
+    start(&env, instance);
+
+    // 1. Walk all 7 pages via view=image using returned nextSelector without losing pages 5-7.
+    let mut selector: Option<String> = None;
+    let mut seen_pages: Vec<u64> = Vec::new();
+    let mut req_id = 1;
+    let mut raster_available = true;
+    loop {
+        let mut req = json!({ "path": "seven.pdf", "view": "image" });
+        if let Some(ref sel) = selector {
+            req["selector"] = json!(sel);
+        }
+        let resp = call(
+            &env,
+            instance,
+            &req_id.to_string(),
+            "ctx-paginate",
+            "file_read",
+            json!({ "files": [req] }),
+        );
+        req_id += 1;
+        assert_eq!(resp["type"], "reply", "{resp}");
+        if resp["message"]["type"] != "presented-tool-call-result" {
+            assert_eq!(resp["message"]["files"][0]["error"]["code"], "file.pdfRasterFailed");
+            raster_available = false;
+            break;
+        }
+        let entry = &resp["message"]["result"]["files"][0];
+        for img in entry["images"].as_array().unwrap() {
+            seen_pages.push(img["page"].as_u64().unwrap());
+        }
+        selector = entry["nextSelector"].as_str().map(ToOwned::to_owned);
+        if selector.is_none() || req_id > 10 {
+            break;
+        }
+    }
+    if raster_available {
+        assert_eq!(seen_pages, vec![1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    // 2. Oversized 10000x10000 pt canvas rasterizes bounded to <= 1568x1568 px.
+    let blueprint = call(
+        &env,
+        instance,
+        "20",
+        "ctx-paginate",
+        "file_read",
+        json!({ "files": [{ "path": "blueprint.pdf", "view": "image" }] }),
+    );
+    assert_eq!(blueprint["type"], "reply", "{blueprint}");
+    if blueprint["message"]["type"] == "presented-tool-call-result" {
+        let img = &blueprint["message"]["result"]["files"][0]["images"][0];
+        assert!(img["width"].as_u64().unwrap() <= 1568, "{img}");
+        assert!(img["height"].as_u64().unwrap() <= 1568, "{img}");
+    }
 
     env.json_command(&["stop", "--instance", instance]);
 }

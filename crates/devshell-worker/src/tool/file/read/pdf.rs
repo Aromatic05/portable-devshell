@@ -12,7 +12,10 @@ use crate::instance::sandbox::path::FilesystemCapability;
 use crate::tool::file::model::{
     FileReadImageAttachment, FileReadOutput, FileReadRequest, FileReadResolvedView, FileReadView,
 };
-use crate::tool::file::read::image::{BatchImageBudget, PresentedImage, process_image_bytes};
+use crate::tool::file::read::image::{
+    BatchImageBudget, MAX_IMAGE_EDGE_PX, MAX_IMAGE_INPUT_BYTES, PresentedImage,
+    process_image_bytes,
+};
 use crate::tool::{ToolCall, ToolError};
 
 pub const MAX_PDF_INPUT_BYTES: u64 = 50 * 1024 * 1024;
@@ -23,7 +26,6 @@ const MAX_PDF_TEXT_BYTES: usize = 128 * 1024;
 const MAX_PDF_OUTLINE_ENTRIES: usize = 200;
 const MAX_PDF_OUTLINE_DEPTH: usize = 12;
 const RASTER_TIMEOUT: Duration = Duration::from_secs(15);
-const RASTER_DPI: &str = "150";
 
 const MIN_SIGNIFICANT_IMAGE_DIM: i64 = 128;
 
@@ -250,8 +252,11 @@ pub fn read_pdf_file(
         .take(MAX_PDF_SCANNED_PAGES)
         .collect::<Vec<_>>();
     let next_after_raster = if selected.pages.len() > MAX_PDF_SCANNED_PAGES {
-        let remaining = &selected.pages[MAX_PDF_SCANNED_PAGES..];
-        Some(format_page_list(remaining))
+        combine_page_continuation(
+            &selected.pages[MAX_PDF_SCANNED_PAGES..],
+            selected.next_selector.as_deref(),
+            page_count,
+        )
     } else {
         selected.next_selector
     };
@@ -359,7 +364,11 @@ fn read_pdf_visual_pages(
         .take(MAX_PDF_SCANNED_PAGES)
         .collect::<Vec<_>>();
     let next_selector = if selected.pages.len() > MAX_PDF_SCANNED_PAGES {
-        Some(format_page_list(&selected.pages[MAX_PDF_SCANNED_PAGES..]))
+        combine_page_continuation(
+            &selected.pages[MAX_PDF_SCANNED_PAGES..],
+            selected.next_selector.as_deref(),
+            page_count,
+        )
     } else {
         selected.next_selector
     };
@@ -454,7 +463,8 @@ fn render_text_pages(
         if !content.is_empty() && content.len() + extra + section.len() > MAX_PDF_TEXT_BYTES {
             truncated = true;
             let remaining = pages[idx..].iter().map(|p| p.page_num).collect::<Vec<_>>();
-            next_selector = Some(format_page_list(&remaining));
+            next_selector =
+                combine_page_continuation(&remaining, next_selector.as_deref(), page_count);
             break;
         }
         if !content.is_empty() {
@@ -471,7 +481,8 @@ fn render_text_pages(
             truncated = true;
             if idx + 1 < pages.len() {
                 let remaining = pages[idx + 1..].iter().map(|p| p.page_num).collect::<Vec<_>>();
-                next_selector = Some(format_page_list(&remaining));
+                next_selector =
+                    combine_page_continuation(&remaining, next_selector.as_deref(), page_count);
             }
             break;
         }
@@ -868,16 +879,52 @@ struct ParsedPageSelector {
     next_selector: Option<String>,
 }
 
+fn continuation_from(next_page: u32, total_pages: u32) -> String {
+    if next_page >= total_pages {
+        total_pages.to_string()
+    } else {
+        format!("{next_page}-")
+    }
+}
+
+fn combine_page_continuation(
+    remaining: &[u32],
+    tail: Option<&str>,
+    total_pages: u32,
+) -> Option<String> {
+    if remaining.is_empty() {
+        return tail.map(ToOwned::to_owned);
+    }
+    if let Some(tail_str) = tail {
+        let trimmed = tail_str.trim();
+        let tail_start = trimmed
+            .strip_suffix('-')
+            .and_then(|s| s.parse::<u32>().ok())
+            .or_else(|| trimmed.parse::<u32>().ok());
+        let contiguous = remaining.windows(2).all(|w| w[1] == w[0] + 1);
+        if contiguous
+            && tail_start.is_some_and(|ts| {
+                (trimmed.ends_with('-') || ts == total_pages)
+                    && remaining.last().is_some_and(|&last| last + 1 == ts)
+            })
+        {
+            return Some(continuation_from(remaining[0], total_pages));
+        }
+        return Some(format!("{},{trimmed}", format_page_list(remaining)));
+    }
+    Some(format_page_list(remaining))
+}
+
 fn parse_page_selector(
     selector: Option<&str>,
     total_pages: u32,
     default_window: u32,
 ) -> Result<ParsedPageSelector, ToolError> {
+    let window = default_window.max(1);
     let Some(raw) = selector else {
-        let end = total_pages.min(default_window.max(1));
+        let end = total_pages.min(window);
         let pages = (1..=end).collect();
-        let next_selector = (end < total_pages)
-            .then(|| format!("{}-{}", end + 1, (end + default_window).min(total_pages)));
+        let next_selector = (end < total_pages).then(|| continuation_from(end + 1, total_pages));
         return Ok(ParsedPageSelector {
             pages,
             next_selector,
@@ -894,6 +941,7 @@ fn parse_page_selector(
 
     let mut page_set = BTreeSet::new();
     let mut parts_count = 0usize;
+    let mut next_selector: Option<String> = None;
     for part in trimmed.split(',') {
         parts_count += 1;
         if parts_count > 16 {
@@ -905,14 +953,28 @@ fn parse_page_selector(
         let part = part.trim();
         let (start, end) = if let Some((left, right)) = part.split_once('-') {
             let start = parse_page_number(left)?;
-            let end = parse_page_number(right)?;
-            if start > end {
-                return Err(ToolError::new(
-                    "file.invalidRange",
-                    "PDF page range start cannot exceed end",
-                ));
+            if right.trim().is_empty() {
+                if start > total_pages {
+                    return Err(ToolError::new(
+                        "file.invalidRange",
+                        format!("PDF page {start} is outside the document (1-{total_pages})"),
+                    ));
+                }
+                let end = start.saturating_add(window - 1).min(total_pages);
+                if end < total_pages {
+                    next_selector = Some(continuation_from(end + 1, total_pages));
+                }
+                (start, end)
+            } else {
+                let end = parse_page_number(right)?;
+                if start > end {
+                    return Err(ToolError::new(
+                        "file.invalidRange",
+                        "PDF page range start cannot exceed end",
+                    ));
+                }
+                (start, end.min(total_pages))
             }
-            (start, end.min(total_pages))
         } else if let Some((left, right)) = part.split_once('+') {
             let start = parse_page_number(left)?;
             let count = parse_page_number(right)?;
@@ -941,7 +1003,7 @@ fn parse_page_selector(
     let pages: Vec<u32> = page_set.into_iter().collect();
     Ok(ParsedPageSelector {
         pages,
-        next_selector: None,
+        next_selector,
     })
 }
 
@@ -1079,13 +1141,14 @@ fn rasterize_single_page(
     page_num: u32,
     rasterizer: Rasterizer,
 ) -> Result<Vec<u8>, ToolError> {
+    let max_edge = MAX_IMAGE_EDGE_PX.to_string();
     let mut cmd = match rasterizer {
         Rasterizer::Pdftoppm => {
             let prefix = out_dir.join(format!("page-{page_num}"));
             let mut c = Command::new("pdftoppm");
             c.arg("-png")
-                .arg("-r")
-                .arg(RASTER_DPI)
+                .arg("-scale-to")
+                .arg(&max_edge)
                 .arg("-f")
                 .arg(page_num.to_string())
                 .arg("-l")
@@ -1101,8 +1164,10 @@ fn rasterize_single_page(
             c.arg("draw")
                 .arg("-F")
                 .arg("png")
-                .arg("-r")
-                .arg(RASTER_DPI)
+                .arg("-w")
+                .arg(&max_edge)
+                .arg("-h")
+                .arg(&max_edge)
                 .arg("-o")
                 .arg(&out_file)
                 .arg(input_path)
@@ -1158,8 +1223,35 @@ fn rasterize_single_page(
     }
 
     let expected_png = out_dir.join(format!("page-{page_num}.png"));
-    fs::read(&expected_png)
-        .map_err(|error| ToolError::new("file.pdfRasterFailed", error.to_string()))
+    read_bounded_raster_png(&expected_png)
+}
+
+fn read_bounded_raster_png(path: &Path) -> Result<Vec<u8>, ToolError> {
+    let file = File::open(path)
+        .map_err(|error| ToolError::new("file.pdfRasterFailed", error.to_string()))?;
+    let meta_len = file
+        .metadata()
+        .map_err(|error| ToolError::new("file.pdfRasterFailed", error.to_string()))?
+        .len();
+    if meta_len > MAX_IMAGE_INPUT_BYTES {
+        return Err(ToolError::new(
+            "file.imageTooLarge",
+            format!(
+                "rasterized PDF page ({meta_len} bytes) exceeds the {MAX_IMAGE_INPUT_BYTES}-byte limit"
+            ),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(meta_len.min(MAX_IMAGE_INPUT_BYTES) as usize);
+    file.take(MAX_IMAGE_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| ToolError::new("file.pdfRasterFailed", error.to_string()))?;
+    if bytes.len() as u64 > MAX_IMAGE_INPUT_BYTES {
+        return Err(ToolError::new(
+            "file.imageTooLarge",
+            format!("rasterized PDF page exceeds the {MAX_IMAGE_INPUT_BYTES}-byte limit"),
+        ));
+    }
+    Ok(bytes)
 }
 
 fn read_bounded_bytes(file: &mut File, file_len: u64) -> Result<Vec<u8>, ToolError> {
@@ -1255,10 +1347,32 @@ mod tests {
     }
 
     #[test]
-    fn pdf_page_selector_parses_ranges_and_lists_without_context_expansion() {
-        let default = parse_page_selector(None, 12, 5).unwrap();
-        assert_eq!(default.pages, vec![1, 2, 3, 4, 5]);
-        assert_eq!(default.next_selector.as_deref(), Some("6-10"));
+    fn pdf_page_selector_parses_ranges_and_open_ended_continuations_to_eof() {
+        // Walk a 12-page PDF with default window 5 via nextSelector until EOF
+        let batch1 = parse_page_selector(None, 12, 5).unwrap();
+        assert_eq!(batch1.pages, vec![1, 2, 3, 4, 5]);
+        assert_eq!(batch1.next_selector.as_deref(), Some("6-"));
+
+        let batch2 = parse_page_selector(batch1.next_selector.as_deref(), 12, 5).unwrap();
+        assert_eq!(batch2.pages, vec![6, 7, 8, 9, 10]);
+        assert_eq!(batch2.next_selector.as_deref(), Some("11-"));
+
+        let batch3 = parse_page_selector(batch2.next_selector.as_deref(), 12, 5).unwrap();
+        assert_eq!(batch3.pages, vec![11, 12]);
+        assert_eq!(batch3.next_selector, None);
+
+        // Walk a 7-page PDF with default window 2 (view=image) via nextSelector until EOF
+        let mut cursor: Option<String> = None;
+        let mut seen = Vec::new();
+        loop {
+            let parsed = parse_page_selector(cursor.as_deref(), 7, 2).unwrap();
+            seen.extend(parsed.pages);
+            cursor = parsed.next_selector;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen, vec![1, 2, 3, 4, 5, 6, 7]);
 
         let explicit = parse_page_selector(Some("3,7-9"), 12, 5).unwrap();
         assert_eq!(explicit.pages, vec![3, 7, 8, 9]);
