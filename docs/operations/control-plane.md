@@ -87,6 +87,12 @@ devshell instance env set <target>=<abs-workspace> [...] [--instance <name>] [--
 devshell instance env unset <target> [--instance <name>] [--workspace <abs-path>]
 devshell instance env delete [--instance <name>] [--workspace <abs-path>]
 devshell instance env validate [--instance <name>] [--workspace <abs-path>]
+devshell instance invite list
+devshell instance invite create [--label <text>] [--max-uses <n>] [--ttl <seconds>]
+devshell instance invite revoke <inviteId>
+devshell instance migration status
+devshell instance migration start <controllerUrl> [--spki-sha256 <pin>]
+devshell instance migration cancel
 ```
 
 `devshell instance env ...` 用于管理集中存储在 `~/.devshell/control/environments/<sha256>.toml` 的多设备工作区声明：将主工作区与关联目标 Instance 的绝对路径绑定后，MCP `environ_info` 会按入口 `[security].remote` ACL 自动加载并附着这些关联机器（支持正向与反向匹配，切换工作区时自动清理过期自动绑定并保留手动附加实例）。
@@ -190,7 +196,7 @@ devshell tui
 
 TUI 是同一 Control RPC 的交互式前端，适合：
 
-- instance 配置/状态（支持 `description`、`tags`、`security.remote` 与全局 `mcp.modelOutput` 配置编辑）以及 Reverse / 直连链路诊断；
+- instance 配置/状态（支持 `description`、`tags`、`security.remote` 与全局 `mcp.modelOutput` 配置编辑）、Reverse 多设备邀请（`i`）与 Controller 地址迁移（`g`）以及 Reverse / 直连链路诊断；
 - tool approval；
 - OAuth approval；
 - audit/log（含 stateless scope 视图、多模态 `file_read` 审计图片预览，并自动排除扩展内部 worker 调用）；

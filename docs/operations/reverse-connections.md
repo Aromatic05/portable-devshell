@@ -82,7 +82,15 @@ generation    当前活动 Channel 的正整数（普通重连递增）
 
 ## Invite 首次接入
 
-在 Connect a device 中创建邀请并复制对应平台的接入命令：
+可在 Web 的 **Connect a device**、TUI（Instances 页按 `i` 打开 Reverse Invites）或 CLI 中创建、查看与撤销多设备邀请：
+
+```bash
+devshell instance invite list
+devshell instance invite create [--label <text>] [--max-uses <n>] [--ttl <seconds>]
+devshell instance invite revoke <inviteId>
+```
+
+复制对应平台的接入命令在目标机器执行：
 
 ```text
 devshell-worker enroll --controller <publicBaseUrl> --invite <inviteCode>
@@ -126,7 +134,15 @@ devshell-worker enroll --controller <publicBaseUrl> --device-code <code> \
 
 ## Control 入口地址迁移
 
-在 Web 的全局 Connections 页面打开 Control address migration，填写同一 Control 的新 URL（可选 SPKI SHA-256），确认后向本次迁移创建时已经注册的 Reverse Worker 发布迁移指令。设备凭据、Instance 名称、本地 runtime 和 workspace 保持不变；这不是跨 Control 主机的状态迁移。
+可在 Web 的全局 Connections 页面打开 **Control address migration**、在 TUI（Instances 页按 `g` 打开 Reverse Migration）或使用 CLI 管理同一 Control 的新 URL 迁移（可选 SPKI SHA-256）：
+
+```bash
+devshell instance migration status
+devshell instance migration start <controllerUrl> [--spki-sha256 <pin>]
+devshell instance migration cancel
+```
+
+确认后向本次迁移创建时已经注册的 Reverse Worker 发布迁移指令。设备凭据、Instance 名称、本地 runtime 和 workspace 保持不变；这不是跨 Control 主机的状态迁移。
 
 设备先验证新地址并等待候选 Channel Ready，再向旧入口确认迁移仍有效。新版 Worker 将新 URL 与成功回执原子写入同一配置，随后优先通过已持久化的新入口重试发送回执，必要时回退旧入口，Control 仅在收到成功回执后记录完成。验证或保存失败时保留原入口；普通重启不需要重新 enroll。未在线的目标设备重新连接旧入口时仍可取得持久迁移指令。管理页面显示确认完成、待确认及失败设备，后两者不是已迁移成功。取消迁移停止后续授权，不撤销已经授权并持久化的地址。
 
