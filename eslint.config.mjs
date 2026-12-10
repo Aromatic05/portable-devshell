@@ -296,6 +296,7 @@ export default [
             "node_modules/**",
             "target/**",
             ".codegraph/**",
+            ".github/modernize/**",
             ".testspace/**",
             ".testspace-*/**",
             "var/**",
