@@ -18,7 +18,10 @@ import {
     PI_BOOTSTRAP_VERSION,
     PiProviderInstaller,
 } from "../provider/pi/install/ProviderInstaller.js";
-import { PiWebServer } from "../provider/pi/render/PiWebServer.js";
+import {
+    PI_WEB_ARCHIVE_FILENAME,
+    PiWebServer,
+} from "../provider/pi/render/PiWebServer.js";
 import {
     PI_PROVIDER_ID,
     PI_PROVIDER_VERSION,
@@ -150,6 +153,7 @@ export class AgentExtensionRuntime {
                 this.#piWebRoot ?? PiWebServer.resolveDefaultWebRoot();
             const hasBuiltWeb =
                 existsSync(join(webRoot, ".next", "standalone", "server.js")) ||
+                existsSync(join(webRoot, PI_WEB_ARCHIVE_FILENAME)) ||
                 existsSync(join(webRoot, ".next", "BUILD_ID"));
             if (hasBuiltWeb) {
                 const server = await this.#ensurePiWebServer(webRoot);
@@ -211,6 +215,10 @@ export class AgentExtensionRuntime {
             return await PiWebServer.start({
                 adaptExtensionPath: PiWebServer.resolveDefaultAdaptExtensionPath(),
                 basePath: "/web/extensions/agent",
+                cacheDirectory: join(
+                    this.#context.paths.stateDirectory,
+                    "pi-web",
+                ),
                 ...(managedPi === undefined
                     ? {}
                     : {

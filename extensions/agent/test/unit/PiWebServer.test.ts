@@ -24,9 +24,13 @@ import {
     AGENT_PROVIDER_HOST_MODULE_ROOT_ENV,
     AGENT_PROVIDER_MODULE_ROOT_ENV,
 } from "../../src/provider/AgentProviderModuleResolver.ts";
-import { PiWebServer } from "../../src/provider/pi/render/PiWebServer.ts";
+import {
+    PI_WEB_ARCHIVE_FILENAME,
+    PiWebServer,
+} from "../../src/provider/pi/render/PiWebServer.ts";
 import { PI_SDK_ENTRYPOINT_ENV } from "../../src/provider/pi/runtime/Provider.ts";
 import { databaseFixture } from "../helpers/Database.ts";
+import { createDeterministicTarGz } from "../../../../scripts/package-agent.mjs";
 
 const neverClosed = new Promise<void>(() => undefined);
 
@@ -269,6 +273,119 @@ test("PiWebServer.start wires ExtensionProcessCapability, module resolver, env, 
     await server.stop();
     assert.equal(server.isAlive(), false);
     assert.deepEqual(mock.terminateSignals, ["SIGTERM"]);
+});
+
+test("PiWebServer.start extracts packaged pi-web-standalone.tar.gz into cacheDirectory and resolves SDK from extracted dir", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "devshell-pi-web-archive-start-"));
+    t.after(async () => {
+        await rm(root, { force: true, recursive: true });
+    });
+
+    const standaloneSource = join(root, "standalone-src");
+    await mkdir(
+        join(
+            standaloneSource,
+            "node_modules",
+            "@earendil-works",
+            "pi-coding-agent",
+            "dist",
+        ),
+        { recursive: true },
+    );
+    await writeFile(
+        join(standaloneSource, "server.js"),
+        "// packaged standalone server\n",
+        "utf8",
+    );
+    await writeFile(
+        join(
+            standaloneSource,
+            "node_modules",
+            "@earendil-works",
+            "pi-coding-agent",
+            "dist",
+            "index.js",
+        ),
+        "export {};\n",
+        "utf8",
+    );
+
+    const webRoot = join(root, "web");
+    await mkdir(webRoot, { recursive: true });
+    await writeFile(
+        join(webRoot, "package.json"),
+        JSON.stringify({ name: "pi-web" }),
+        "utf8",
+    );
+    await createDeterministicTarGz(
+        standaloneSource,
+        join(webRoot, PI_WEB_ARCHIVE_FILENAME),
+    );
+
+    const cacheDirectory = join(root, "state", "pi-web");
+    const starts: ExtensionProcessStartInput[] = [];
+    const mock = createMockProcess();
+    let httpServer: { close(): Promise<void>; requests: string[] } | undefined;
+    t.after(async () => {
+        await httpServer?.close();
+    });
+
+    const processes: ExtensionProcessCapability = {
+        async start(input) {
+            starts.push(input);
+            const port = Number(input.environment?.PORT);
+            httpServer = await startReadinessServer(
+                port,
+                "/web/extensions/agent/api/home",
+            );
+            return mock.process;
+        },
+    };
+
+    const previousSdkEnv = process.env[PI_SDK_ENTRYPOINT_ENV];
+    delete process.env[PI_SDK_ENTRYPOINT_ENV];
+    t.after(() => {
+        if (previousSdkEnv === undefined) delete process.env[PI_SDK_ENTRYPOINT_ENV];
+        else process.env[PI_SDK_ENTRYPOINT_ENV] = previousSdkEnv;
+    });
+
+    const server = await PiWebServer.start({
+        basePath: "/web/extensions/agent",
+        cacheDirectory,
+        processes,
+        webRoot,
+    });
+    t.after(async () => {
+        await server.stop();
+    });
+
+    assert.equal(starts.length, 1);
+    const startInput = starts[0]!;
+    assert.ok(
+        startInput.cwd?.startsWith(cacheDirectory),
+        `expected cwd (${startInput.cwd}) to be inside cacheDirectory (${cacheDirectory})`,
+    );
+    const extractedDir = startInput.cwd!;
+    const expectedResolverArg = `--import=${pathToFileURL(PiWebServer.resolveProviderModuleResolverPath()).href}`;
+    assert.deepEqual(startInput.args, [
+        expectedResolverArg,
+        join(extractedDir, "server.js"),
+    ]);
+    assert.equal(
+        startInput.environment?.[AGENT_PROVIDER_MODULE_ROOT_ENV],
+        extractedDir,
+    );
+    assert.equal(
+        startInput.environment?.[PI_SDK_ENTRYPOINT_ENV],
+        join(
+            extractedDir,
+            "node_modules",
+            "@earendil-works",
+            "pi-coding-agent",
+            "dist",
+            "index.js",
+        ),
+    );
 });
 
 test("PiWebServer.start detects early exit with stderr tail", async (t) => {
@@ -549,6 +666,65 @@ test("AgentRuntime.webUpstream handles single provider, configured default, and 
         await assert.rejects(
             () => runtime.webUpstream(),
             /No enabled Agent provider is available/u,
+        );
+    }
+
+    // 7. Packaged web/pi-web-standalone.tar.gz triggers PiWebServer extraction into stateDirectory/pi-web
+    {
+        const archivedWebRoot = join(root, "archived-web");
+        const standaloneSrc = join(root, "archived-web-src");
+        await mkdir(standaloneSrc, { recursive: true });
+        await writeFile(join(standaloneSrc, "server.js"), "// archived\n", "utf8");
+        await mkdir(archivedWebRoot, { recursive: true });
+        await writeFile(
+            join(archivedWebRoot, "package.json"),
+            JSON.stringify({ name: "pi-web" }),
+            "utf8",
+        );
+        await createDeterministicTarGz(
+            standaloneSrc,
+            join(archivedWebRoot, PI_WEB_ARCHIVE_FILENAME),
+        );
+
+        const startedInputs: ExtensionProcessStartInput[] = [];
+        const mock = createMockProcess();
+        let httpServer: { close(): Promise<void>; requests: string[] } | undefined;
+        t.after(async () => {
+            await httpServer?.close();
+        });
+        const processes: ExtensionProcessCapability = {
+            async start(input) {
+                startedInputs.push(input);
+                const port = Number(input.environment?.PORT);
+                httpServer = await startReadinessServer(
+                    port,
+                    "/web/extensions/agent/api/home",
+                );
+                return mock.process;
+            },
+        };
+        const runtime = new AgentExtensionRuntime(
+            createRuntimeContext(root, processes),
+            {
+                piWebRoot: archivedWebRoot,
+                providers: [
+                    makeWebProvider("pi", "http://127.0.0.1:41010/", []),
+                ],
+            },
+        );
+        t.after(async () => {
+            await runtime.dispose();
+        });
+
+        const upstream = await runtime.webUpstream();
+        assert.equal(startedInputs.length, 1);
+        assert.ok(
+            startedInputs[0]!.cwd?.startsWith(join(root, "state", "pi-web")),
+            `expected cwd inside state/pi-web, got ${startedInputs[0]!.cwd}`,
+        );
+        assert.equal(
+            upstream?.toString(),
+            `http://127.0.0.1:${startedInputs[0]!.environment!.PORT}/web/extensions/agent/`,
         );
     }
 });

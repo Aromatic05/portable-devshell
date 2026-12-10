@@ -16,11 +16,15 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { gzipSync } from "node:zlib";
 
 import { resolvePnpmCommand } from "./PnpmCommand.mjs";
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 export const PI_WEB_BASE_PATH = "/web/extensions/agent";
+export const PI_WEB_ARCHIVE_FILENAME = "pi-web-standalone.tar.gz";
+const TAR_BLOCK_SIZE = 512;
+const MAX_OCTAL_TAR_SIZE = 0o77777777777;
 const defaultPiWebDirectory = resolve(repoRoot, "extensions/agent/web");
 const NATIVE_BINARY_EXTENSION_PATTERN =
     /\.(?:node|dll|exe|dylib|so)(?:\.\d+)*$/iu;
@@ -91,6 +95,7 @@ export async function packageAgentArtifacts(options = {}) {
             extensionAsset,
         );
         await assertArchiveWithinPolicyLimits(
+            extensionDirectory,
             extensionAsset,
             manifest,
             policyModule.DEFAULT_EXTENSION_INSTALL_LIMITS,
@@ -151,18 +156,205 @@ export async function stagePiWebStandalone(
         );
     }
 
-    const targetWebDir = join(extensionDirectory, "web");
-    const targetStandaloneDir = join(targetWebDir, ".next", "standalone");
-    await rm(targetWebDir, { force: true, recursive: true });
-    await mkdir(join(targetWebDir, ".next"), { recursive: true });
-    await cp(sourcePackageJson, join(targetWebDir, "package.json"), {
-        dereference: true,
-    });
-    await cp(sourceStandaloneDir, targetStandaloneDir, {
-        dereference: true,
-        recursive: true,
-    });
-    await pruneStandaloneRuntimeTree(targetStandaloneDir);
+    const tempStagingRoot = await mkdtemp(
+        join(tmpdir(), "portable-devshell-piweb-"),
+    );
+    const stagedStandaloneDir = join(tempStagingRoot, "standalone");
+
+    try {
+        await cp(sourceStandaloneDir, stagedStandaloneDir, {
+            dereference: true,
+            recursive: true,
+        });
+        await pruneStandaloneRuntimeTree(stagedStandaloneDir);
+        await assertNoSymbolicLinks(stagedStandaloneDir);
+        await assertNoNativeBinaries(stagedStandaloneDir);
+        await assertRequiredPath(stagedStandaloneDir, "server.js", "file");
+        await assertRequiredPath(
+            stagedStandaloneDir,
+            ".next/static",
+            "directory",
+        );
+        await assertRequiredPath(
+            stagedStandaloneDir,
+            "node_modules/quickjs-wasi/quickjs.wasm",
+            "file",
+        );
+
+        const targetWebDir = join(extensionDirectory, "web");
+        await rm(targetWebDir, { force: true, recursive: true });
+        await mkdir(targetWebDir, { recursive: true });
+        await cp(sourcePackageJson, join(targetWebDir, "package.json"), {
+            dereference: true,
+        });
+        await createDeterministicTarGz(
+            stagedStandaloneDir,
+            join(targetWebDir, PI_WEB_ARCHIVE_FILENAME),
+        );
+    } finally {
+        await rm(tempStagingRoot, { force: true, recursive: true });
+    }
+}
+
+/**
+ * Create a deterministic POSIX ustar (+ PAX extended header for long/non-ASCII paths)
+ * .tar.gz archive from a directory tree using only Node built-ins.
+ */
+export async function createDeterministicTarGz(sourceDir, outputFile) {
+    const entries = [];
+    await walkDeterministic(sourceDir, "", entries);
+
+    const chunks = [];
+    for (const entry of entries) {
+        const tarPath =
+            entry.type === "directory"
+                ? `${entry.relativePath}/`
+                : entry.relativePath;
+        const content =
+            entry.type === "file" ? await readFile(entry.fullPath) : undefined;
+        const size = content === undefined ? 0 : content.length;
+        const mode =
+            entry.mode !== 0
+                ? entry.mode
+                : entry.type === "directory"
+                  ? 0o755
+                  : 0o644;
+
+        const paxRecords = [];
+        const needsPaxPath =
+            Buffer.byteLength(tarPath, "utf8") > 100 ||
+            /[^\x20-\x7e]/u.test(tarPath);
+        if (needsPaxPath) {
+            paxRecords.push(formatPaxRecord("path", tarPath));
+        }
+        if (size > MAX_OCTAL_TAR_SIZE) {
+            paxRecords.push(formatPaxRecord("size", String(size)));
+        }
+
+        if (paxRecords.length > 0) {
+            const paxPayload = Buffer.concat(paxRecords);
+            const paxName = `PaxHeader/${toAsciiFallback(basename(entry.relativePath), 88)}`;
+            chunks.push(
+                buildUstarHeader({
+                    mode: 0o644,
+                    name: paxName,
+                    size: paxPayload.length,
+                    typeflag: "x",
+                }),
+            );
+            chunks.push(paxPayload);
+            const paxPad = paddingBytes(paxPayload.length);
+            if (paxPad > 0) chunks.push(Buffer.alloc(paxPad));
+        }
+
+        const headerName = needsPaxPath
+            ? toAsciiFallback(tarPath, 100)
+            : tarPath;
+        chunks.push(
+            buildUstarHeader({
+                mode,
+                name: headerName,
+                size: size > MAX_OCTAL_TAR_SIZE ? 0 : size,
+                typeflag: entry.type === "directory" ? "5" : "0",
+            }),
+        );
+
+        if (content !== undefined && content.length > 0) {
+            chunks.push(content);
+            const pad = paddingBytes(content.length);
+            if (pad > 0) chunks.push(Buffer.alloc(pad));
+        }
+    }
+
+    // Standard POSIX tar end-of-archive marker: two 512-byte zero blocks.
+    chunks.push(Buffer.alloc(TAR_BLOCK_SIZE * 2));
+
+    const tarBuffer = Buffer.concat(chunks);
+    const compressed = gzipSync(tarBuffer, { level: 9 });
+    // Normalize gzip header mtime (0) and OS (255 = unknown) for deterministic bytes across platforms.
+    compressed.writeUInt32LE(0, 4);
+    compressed[9] = 0xff;
+    await writeFile(outputFile, compressed);
+}
+
+async function walkDeterministic(directory, prefix, output) {
+    const names = await readdir(directory);
+    names.sort((left, right) =>
+        Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8")),
+    );
+    for (const name of names) {
+        const fullPath = join(directory, name);
+        const relativePath = prefix.length === 0 ? name : `${prefix}/${name}`;
+        const metadata = await lstat(fullPath);
+        if (metadata.isSymbolicLink()) {
+            throw new Error(
+                `Cannot pack symbolic link into tar archive: ${relativePath}`,
+            );
+        }
+        if (metadata.isDirectory()) {
+            output.push({
+                fullPath,
+                mode: metadata.mode & 0o777,
+                relativePath,
+                type: "directory",
+            });
+            await walkDeterministic(fullPath, relativePath, output);
+        } else if (metadata.isFile()) {
+            output.push({
+                fullPath,
+                mode: metadata.mode & 0o777,
+                relativePath,
+                type: "file",
+            });
+        } else {
+            throw new Error(
+                `Cannot pack unsupported filesystem entry into tar archive: ${relativePath}`,
+            );
+        }
+    }
+}
+
+function buildUstarHeader({ mode, name, size, typeflag }) {
+    const header = Buffer.alloc(TAR_BLOCK_SIZE);
+    header.write(name, 0, Math.min(100, Buffer.byteLength(name, "utf8")), "utf8");
+    header.write(`${(mode & 0o7777).toString(8).padStart(7, "0")}\0`, 100, 8, "ascii");
+    header.write("0000000\0", 108, 8, "ascii");
+    header.write("0000000\0", 116, 8, "ascii");
+    header.write(`${size.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+    header.write("00000000000\0", 136, 12, "ascii");
+    header.fill(0x20, 148, 156);
+    header.write(typeflag, 156, 1, "ascii");
+    header.write("ustar\0", 257, 6, "ascii");
+    header.write("00", 263, 2, "ascii");
+
+    let checksum = 0;
+    for (let i = 0; i < TAR_BLOCK_SIZE; i += 1) {
+        checksum += header[i];
+    }
+    header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+    return header;
+}
+
+function formatPaxRecord(key, value) {
+    const payload = ` ${key}=${value}\n`;
+    const payloadBytes = Buffer.byteLength(payload, "utf8");
+    let totalLength = payloadBytes + String(payloadBytes).length;
+    while (totalLength !== payloadBytes + String(totalLength).length) {
+        totalLength = payloadBytes + String(totalLength).length;
+    }
+    return Buffer.from(`${totalLength}${payload}`, "utf8");
+}
+
+function toAsciiFallback(text, maxBytes) {
+    const sanitized = text.replace(/[^\x20-\x7e]/gu, "_");
+    return sanitized.length <= maxBytes
+        ? sanitized
+        : sanitized.slice(0, maxBytes);
+}
+
+function paddingBytes(length) {
+    const remainder = length % TAR_BLOCK_SIZE;
+    return remainder === 0 ? 0 : TAR_BLOCK_SIZE - remainder;
 }
 
 async function pruneStandaloneRuntimeTree(standaloneDir) {
@@ -230,7 +422,8 @@ async function removeNodeModulesDeploymentMetadata(directory) {
 /**
  * Keep provider adapter code in the Extension, but never package top-level
  * dependency trees. Provider runtime dependencies are installed on the client,
- * while the self-contained Next.js standalone server lives under web/.next/standalone.
+ * while the self-contained Next.js standalone server is packed into
+ * web/pi-web-standalone.tar.gz so the .dsext contains zero node_modules paths.
  */
 export async function shapeThinAgentExtensionTree(root) {
     const builtinManifest = JSON.parse(
@@ -335,10 +528,7 @@ export async function assertThinAgentExtensionTree(root, options = {}) {
     let hasWeb = false;
     await walk(root, async (_path, relativePath) => {
         const normalized = relativePath.replaceAll("\\", "/");
-        if (
-            normalized === "node_modules" ||
-            normalized.startsWith("node_modules/")
-        ) {
+        if (normalized.split("/").includes("node_modules")) {
             throw new Error(
                 `Agent Extension payload must not contain private node_modules: ${normalized}`,
             );
@@ -368,9 +558,7 @@ export async function assertThinAgentExtensionTree(root, options = {}) {
             const allowedWebPath =
                 normalized === "web" ||
                 normalized === "web/package.json" ||
-                normalized === "web/.next" ||
-                normalized === "web/.next/standalone" ||
-                normalized.startsWith("web/.next/standalone/");
+                normalized === `web/${PI_WEB_ARCHIVE_FILENAME}`;
             if (!allowedWebPath) {
                 throw new Error(
                     `Agent Extension payload contains unexpected web artifact: ${normalized}`,
@@ -387,15 +575,9 @@ export async function assertThinAgentExtensionTree(root, options = {}) {
 
     if (hasWeb) {
         await assertRequiredPath(root, "web/package.json", "file");
-        await assertRequiredPath(root, "web/.next/standalone/server.js", "file");
         await assertRequiredPath(
             root,
-            "web/.next/standalone/.next/static",
-            "directory",
-        );
-        await assertRequiredPath(
-            root,
-            "web/.next/standalone/node_modules/quickjs-wasi/quickjs.wasm",
+            `web/${PI_WEB_ARCHIVE_FILENAME}`,
             "file",
         );
     }
@@ -430,7 +612,21 @@ async function assertRequiredPath(root, relativePath, expectedType) {
     }
 }
 
-async function assertArchiveWithinPolicyLimits(archivePath, manifest, limits) {
+async function assertArchiveWithinPolicyLimits(
+    extensionDirectory,
+    archivePath,
+    manifest,
+    limits,
+) {
+    if (limits.maxFileBytes !== undefined) {
+        await walk(extensionDirectory, async (_path, relativePath, metadata) => {
+            if (metadata.isFile() && metadata.size > limits.maxFileBytes) {
+                throw new Error(
+                    `Agent Extension file ${relativePath} exceeds maxFileBytes (${metadata.size} > ${limits.maxFileBytes}).`,
+                );
+            }
+        });
+    }
     const compressedBytes = (await stat(archivePath)).size;
     if (compressedBytes > limits.maxCompressedBytes) {
         throw new Error(
