@@ -64,8 +64,8 @@ export class PiWebServer {
     static resolveDefaultWebRoot(): string {
         const here = dirname(fileURLToPath(import.meta.url));
         const candidates = [
-            resolve(here, "../../../../../web"),
             resolve(here, "../../../../web"),
+            resolve(here, "../../../../../web"),
         ];
         for (const candidate of candidates) {
             if (existsSync(join(candidate, "package.json"))) {
