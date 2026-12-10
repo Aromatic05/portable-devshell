@@ -1,21 +1,33 @@
-import { AgentHost, type AgentHostRecord } from "./host/AgentHost.js";
-import { AgentProviderRegistry } from "./provider/AgentProviderRegistry.js";
-import type { AgentProvider } from "./provider/AgentProvider.js";
-import { parseAgentWorkerTarget } from "./worker/AgentWorkerTarget.js";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
 import type {
     ExtensionContext,
     ExtensionJsonValue,
 } from "@portable-devshell/extension";
+import type { ExtensionProcessCapability } from "@portable-devshell/extension/process";
 
 import { readAgentId, readMessageInput, readStartInput } from "./AgentInput.js";
 import { openAgentToolSession } from "./AgentToolAdapter.js";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { AgentHost, type AgentHostRecord } from "./host/AgentHost.js";
+import type { AgentProvider } from "./provider/AgentProvider.js";
+import { AgentProviderRegistry } from "./provider/AgentProviderRegistry.js";
+import { AgentProviderRuntimePaths } from "./provider/AgentProviderRuntimePaths.js";
+import { parseAgentWorkerTarget } from "./worker/AgentWorkerTarget.js";
+import {
+    PI_BOOTSTRAP_VERSION,
+    PiProviderInstaller,
+} from "../provider/pi/install/ProviderInstaller.js";
 import { PiWebServer } from "../provider/pi/render/PiWebServer.js";
+import {
+    PI_PROVIDER_ID,
+    PI_PROVIDER_VERSION,
+} from "../provider/pi/runtime/Provider.js";
 
 export const AGENT_WEB_RELATIVE_PATH = "extensions/agent/";
 
 export interface AgentExtensionRuntimeOptions {
+    piWebRoot?: string;
     providers?: readonly AgentProvider[];
     registry?: AgentProviderRegistry;
     resolveProvider?: (requested?: string) => Promise<string>;
@@ -24,6 +36,8 @@ export interface AgentExtensionRuntimeOptions {
 export class AgentExtensionRuntime {
     readonly #context: ExtensionContext;
     readonly #host: AgentHost;
+    readonly #piWebRoot?: string;
+    readonly #processes: ExtensionProcessCapability;
     readonly #providers: AgentProviderRegistry;
     readonly #resolveProvider?: (requested?: string) => Promise<string>;
     #piWebServer?: PiWebServer;
@@ -39,6 +53,8 @@ export class AgentExtensionRuntime {
             throw new Error(
                 "Agent Extension requires the processes capability.",
             );
+        this.#processes = processes;
+        this.#piWebRoot = options.piWebRoot;
         this.#providers =
             options.registry ??
             new AgentProviderRegistry(options.providers ?? []);
@@ -128,9 +144,10 @@ export class AgentExtensionRuntime {
     }
 
     async webUpstream(): Promise<URL | undefined> {
-        const provider = await this.#selectProvider();
-        if (provider === "pi") {
-            const webRoot = PiWebServer.resolveDefaultWebRoot();
+        const provider = await this.#selectWebProvider();
+        if (provider === PI_PROVIDER_ID) {
+            const webRoot =
+                this.#piWebRoot ?? PiWebServer.resolveDefaultWebRoot();
             const hasBuiltWeb =
                 existsSync(join(webRoot, ".next", "standalone", "server.js")) ||
                 existsSync(join(webRoot, ".next", "BUILD_ID"));
@@ -143,6 +160,45 @@ export class AgentExtensionRuntime {
         return endpoint === undefined ? undefined : new URL(endpoint.upstream);
     }
 
+    async #selectWebProvider(): Promise<string> {
+        try {
+            return await this.#selectProvider();
+        } catch (error) {
+            const providers = this.#providers.list();
+            if (
+                providers.length > 1 &&
+                this.#providers.get(PI_PROVIDER_ID) !== undefined &&
+                error instanceof Error &&
+                /multiple\b.*provider/iu.test(error.message)
+            ) {
+                return PI_PROVIDER_ID;
+            }
+            throw error;
+        }
+    }
+
+    async #resolveManagedPiInstallation(): Promise<
+        { entrypoint: string; moduleRoot: string } | undefined
+    > {
+        const provider = this.#providers.get(PI_PROVIDER_ID);
+        const runtimePaths = new AgentProviderRuntimePaths({
+            provider: PI_PROVIDER_ID,
+            rootDirectory: this.#context.paths.stateDirectory,
+            version: provider?.version ?? PI_PROVIDER_VERSION,
+        });
+        try {
+            const installation = await new PiProviderInstaller({
+                version: PI_BOOTSTRAP_VERSION,
+            }).ensureInstalled(runtimePaths);
+            return {
+                entrypoint: installation.entrypoint,
+                moduleRoot: installation.moduleRoot,
+            };
+        } catch {
+            return undefined;
+        }
+    }
+
     async #ensurePiWebServer(webRoot: string): Promise<PiWebServer> {
         if (this.#piWebServer?.isAlive()) {
             return this.#piWebServer;
@@ -150,11 +206,21 @@ export class AgentExtensionRuntime {
         if (this.#piWebStarting !== undefined) {
             return await this.#piWebStarting;
         }
-        const starting = PiWebServer.start({
-            adaptExtensionPath: PiWebServer.resolveDefaultAdaptExtensionPath(),
-            basePath: "/web/extensions/agent",
-            webRoot,
-        });
+        const starting = (async () => {
+            const managedPi = await this.#resolveManagedPiInstallation();
+            return await PiWebServer.start({
+                adaptExtensionPath: PiWebServer.resolveDefaultAdaptExtensionPath(),
+                basePath: "/web/extensions/agent",
+                ...(managedPi === undefined
+                    ? {}
+                    : {
+                          piSdkEntrypoint: managedPi.entrypoint,
+                          providerModuleRoot: managedPi.moduleRoot,
+                      }),
+                processes: this.#processes,
+                webRoot,
+            });
+        })();
         this.#piWebStarting = starting;
         try {
             const server = await starting;
@@ -168,7 +234,12 @@ export class AgentExtensionRuntime {
     }
 
     async dispose(): Promise<void> {
-        const piWeb = this.#piWebServer;
+        const pendingPiWeb = this.#piWebStarting;
+        const piWeb =
+            this.#piWebServer ??
+            (pendingPiWeb === undefined
+                ? undefined
+                : await pendingPiWeb.catch(() => undefined));
         this.#piWebServer = undefined;
         if (piWeb !== undefined) {
             await piWeb.stop().catch(() => undefined);
