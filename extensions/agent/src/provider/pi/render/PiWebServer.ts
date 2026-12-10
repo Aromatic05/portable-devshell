@@ -15,6 +15,12 @@ import {
     resolveAgentHostModuleRoot,
 } from "../../AgentProviderModuleResolver.js";
 import { PI_SDK_ENTRYPOINT_ENV } from "../runtime/Provider.js";
+import {
+    ensureExtractedPiWebStandalone,
+    PI_WEB_ARCHIVE_FILENAME,
+} from "./PiWebArchive.js";
+
+export { PI_WEB_ARCHIVE_FILENAME };
 
 const DEFAULT_BASE_PATH = "/web/extensions/agent";
 const STARTUP_TIMEOUT_MS = 45_000;
@@ -24,6 +30,7 @@ const STDERR_TAIL_LIMIT = 4096;
 export interface PiWebServerOptions {
     adaptExtensionPath?: string;
     basePath?: string;
+    cacheDirectory?: string;
     hostModuleRoot?: string;
     piSdkEntrypoint?: string;
     processes: ExtensionProcessCapability;
@@ -99,9 +106,27 @@ export class PiWebServer {
     static async start(options: PiWebServerOptions): Promise<PiWebServer> {
         const basePath = normalizeBasePath(options.basePath ?? DEFAULT_BASE_PATH);
         const webRoot = options.webRoot ?? PiWebServer.resolveDefaultWebRoot();
-        const standaloneDir = join(webRoot, ".next", "standalone");
-        const standaloneServer = join(standaloneDir, "server.js");
+        const defaultStandaloneDir = join(webRoot, ".next", "standalone");
+        const defaultStandaloneServer = join(defaultStandaloneDir, "server.js");
+        const archivePath = join(webRoot, PI_WEB_ARCHIVE_FILENAME);
         const nextBin = join(webRoot, "node_modules", "next", "dist", "bin", "next");
+
+        let standaloneDir = defaultStandaloneDir;
+        let standaloneServer = defaultStandaloneServer;
+        let useStandalone = false;
+        if (existsSync(defaultStandaloneServer)) {
+            useStandalone = true;
+        } else if (existsSync(archivePath)) {
+            const cacheRoot =
+                options.cacheDirectory ??
+                join(webRoot, ".next", "standalone-cache");
+            standaloneDir = await ensureExtractedPiWebStandalone({
+                archivePath,
+                cacheRoot,
+            });
+            standaloneServer = join(standaloneDir, "server.js");
+            useStandalone = true;
+        }
 
         const port = await allocateLoopbackPort();
         const hostModuleRoot =
@@ -115,6 +140,7 @@ export class PiWebServer {
             options.piSdkEntrypoint,
             providerModuleRoot,
             webRoot,
+            standaloneDir,
         );
         const devshellHome = process.env.PORTABLE_DEVSHELL_HOME?.trim();
         const devshellCliBin =
@@ -153,7 +179,7 @@ export class PiWebServer {
         let command: string;
         let args: string[];
         let cwd: string;
-        if (existsSync(standaloneServer)) {
+        if (useStandalone) {
             command = process.execPath;
             args = [...resolverArgs, standaloneServer];
             cwd = standaloneDir;
@@ -280,6 +306,7 @@ function resolvePiSdkEntrypoint(
     explicit: string | undefined,
     providerModuleRoot: string,
     webRoot: string,
+    standaloneDir: string,
 ): string | undefined {
     if (explicit && explicit.trim().length > 0) return explicit.trim();
     const configured = process.env[PI_SDK_ENTRYPOINT_ENV]?.trim();
@@ -302,9 +329,7 @@ function resolvePiSdkEntrypoint(
             "index.js",
         ),
         join(
-            webRoot,
-            ".next",
-            "standalone",
+            standaloneDir,
             "node_modules",
             "@earendil-works",
             "pi-coding-agent",

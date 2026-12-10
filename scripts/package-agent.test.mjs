@@ -3,6 +3,7 @@ import {
     lstat,
     mkdir,
     mkdtemp,
+    readdir,
     readFile,
     rm,
     symlink,
@@ -16,10 +17,16 @@ import {
     assertNoNativeBinaries,
     assertNoSymbolicLinks,
     assertThinAgentExtensionTree,
+    createDeterministicTarGz,
+    PI_WEB_ARCHIVE_FILENAME,
     sanitizeDeployTree,
     shapeThinAgentExtensionTree,
     stagePiWebStandalone,
 } from "./package-agent.mjs";
+import {
+    ensureExtractedPiWebStandalone,
+    extractTarGzArchive,
+} from "../extensions/agent/src/provider/pi/render/PiWebArchive.ts";
 
 const repoRoot = new URL("../", import.meta.url);
 
@@ -98,7 +105,7 @@ test("thin Agent Extension shaping keeps provider adapter code and removes deplo
             id: "agent",
             name: "portable-devshell Agent",
             schemaVersion: 1,
-            version: "0.2.0",
+            version: "0.2.1",
         }),
         "utf8",
     );
@@ -174,7 +181,7 @@ test("Agent Extension package.json and devshell-extension.json share the same ve
     assert.equal(pkg.version, manifest.version);
 });
 
-test("stagePiWebStandalone bundles web standalone runtime, dereferences links, and prunes native optional deps", async (t) => {
+test("stagePiWebStandalone packs verified standalone runtime into tar.gz with ZERO node_modules in staged tree and round-trips cleanly", async (t) => {
     const root = await mkdtemp(join(tmpdir(), "devshell-agent-piweb-"));
     t.after(async () => await rm(root, { force: true, recursive: true }));
 
@@ -285,32 +292,107 @@ test("stagePiWebStandalone bundles web standalone runtime, dereferences links, a
 
     await assertNoSymbolicLinks(targetExt);
     await assertThinAgentExtensionTree(targetExt, { requirePiWeb: true });
-    await assert.rejects(
-        () => lstat(join(targetExt, "web", "node_modules")),
-        /ENOENT/u,
+
+    // Regression check matching packages/control/src/extension/install/index.ts:
+    // ZERO path segments named "node_modules" anywhere in the staged extension tree.
+    const stagedPaths = await listRelativePaths(targetExt);
+    assert.deepEqual(
+        stagedPaths.filter((p) => p.split("/").includes("node_modules")),
+        [],
     );
-    await assert.rejects(
-        () => lstat(join(targetExt, "web", ".next", "standalone", "node_modules", "sharp")),
-        /ENOENT/u,
+    assert.deepEqual(
+        stagedPaths.filter((p) => p.startsWith("web/")).sort(),
+        ["web/package.json", `web/${PI_WEB_ARCHIVE_FILENAME}`],
     );
-    await assert.rejects(
-        () => lstat(join(targetExt, "web", ".next", "standalone", "node_modules", "@img")),
-        /ENOENT/u,
-    );
-    await assert.rejects(
-        () => lstat(join(targetExt, "web", ".next", "standalone", "node_modules", "@next")),
-        /ENOENT/u,
+
+    // Round-trip unpack via PiWebArchive and confirm pruned optional native deps & dereferenced links.
+    const cacheRoot = join(root, "cache");
+    const extractedDir = await ensureExtractedPiWebStandalone({
+        archivePath: join(targetExt, "web", PI_WEB_ARCHIVE_FILENAME),
+        cacheRoot,
+    });
+    assert.equal(
+        await readFile(join(extractedDir, "server.js"), "utf8"),
+        "console.log('ok');\n",
     );
     assert.equal(
-        await readFile(
-            join(targetExt, "web", ".next", "standalone", "linked.txt"),
-            "utf8",
-        ),
+        await readFile(join(extractedDir, "linked.txt"), "utf8"),
         "hello\n",
+    );
+    assert.deepEqual(
+        await readFile(
+            join(extractedDir, "node_modules", "quickjs-wasi", "quickjs.wasm"),
+        ),
+        Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
+    );
+    await assert.rejects(
+        () => lstat(join(extractedDir, "node_modules", "sharp")),
+        /ENOENT/u,
+    );
+    await assert.rejects(
+        () => lstat(join(extractedDir, "node_modules", "@img")),
+        /ENOENT/u,
+    );
+    await assert.rejects(
+        () => lstat(join(extractedDir, "node_modules", "@next")),
+        /ENOENT/u,
     );
 });
 
-test("thin Agent Extension guard validates required web files and rejects unexpected web trees or native binaries", async (t) => {
+test("stagePiWebStandalone rejects missing required standalone files and native binaries inside standalone", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "devshell-agent-stage-guard-"));
+    t.after(async () => await rm(root, { force: true, recursive: true }));
+
+    const sourceWeb = join(root, "source-web");
+    const standalone = join(sourceWeb, ".next", "standalone");
+    const targetExt = join(root, "ext");
+
+    await mkdir(join(standalone, ".next", "static"), { recursive: true });
+    await mkdir(join(standalone, "node_modules", "quickjs-wasi"), {
+        recursive: true,
+    });
+    await writeFile(join(sourceWeb, "package.json"), "{}\n", "utf8");
+    await writeFile(join(standalone, "server.js"), "export {};\n", "utf8");
+
+    await assert.rejects(
+        () => stagePiWebStandalone(targetExt, sourceWeb),
+        /missing required file: node_modules\/quickjs-wasi\/quickjs\.wasm/u,
+    );
+
+    await writeFile(
+        join(standalone, "node_modules", "quickjs-wasi", "quickjs.wasm"),
+        Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
+    );
+
+    // Native .node file inside standalone is forbidden before archiving.
+    const addonPath = join(standalone, "node_modules", "native.node");
+    await writeFile(addonPath, "stub", "utf8");
+    await assert.rejects(
+        () => stagePiWebStandalone(targetExt, sourceWeb),
+        /platform-specific native binary/u,
+    );
+    await rm(addonPath, { force: true });
+
+    // ELF binary without a native extension is also rejected before archiving.
+    const elfPath = join(standalone, "node_modules", "helper-bin");
+    await writeFile(elfPath, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]));
+    await assert.rejects(
+        () => stagePiWebStandalone(targetExt, sourceWeb),
+        /platform-specific ELF binary/u,
+    );
+    await rm(elfPath, { force: true });
+
+    // Plain text starting with "MZ" must not be misclassified as a PE binary.
+    await writeFile(
+        join(standalone, "mz-text.txt"),
+        "MZ is just text here\n",
+        "utf8",
+    );
+    await stagePiWebStandalone(targetExt, sourceWeb);
+    await assertThinAgentExtensionTree(targetExt, { requirePiWeb: true });
+});
+
+test("thin Agent Extension guard forbids node_modules anywhere and restricts web/ to package.json + archive", async (t) => {
     const root = await mkdtemp(join(tmpdir(), "devshell-agent-web-guard-"));
     t.after(async () => await rm(root, { force: true, recursive: true }));
 
@@ -319,85 +401,85 @@ test("thin Agent Extension guard validates required web files and rejects unexpe
         /missing vendored Pi Web standalone bundle/u,
     );
 
-    await mkdir(
-        join(root, "web", ".next", "standalone", ".next", "static"),
-        { recursive: true },
-    );
-    await mkdir(
-        join(root, "web", ".next", "standalone", "node_modules", "quickjs-wasi"),
-        { recursive: true },
-    );
+    await mkdir(join(root, "web"), { recursive: true });
     await writeFile(join(root, "web", "package.json"), "{}\n", "utf8");
-    await writeFile(
-        join(root, "web", ".next", "standalone", "server.js"),
-        "export {};\n",
-        "utf8",
-    );
-
     await assert.rejects(
         () => assertThinAgentExtensionTree(root, { requirePiWeb: true }),
-        /missing required file: web\/\.next\/standalone\/node_modules\/quickjs-wasi\/quickjs\.wasm/u,
+        /missing required file: web\/pi-web-standalone\.tar\.gz/u,
     );
 
-    await writeFile(
-        join(
-            root,
-            "web",
-            ".next",
-            "standalone",
-            "node_modules",
-            "quickjs-wasi",
-            "quickjs.wasm",
-        ),
-        Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]),
+    const dummySrc = join(root, "dummy-src");
+    await mkdir(dummySrc, { recursive: true });
+    await writeFile(join(dummySrc, "server.js"), "export {};\n", "utf8");
+    await createDeterministicTarGz(
+        dummySrc,
+        join(root, "web", PI_WEB_ARCHIVE_FILENAME),
     );
     await assertThinAgentExtensionTree(root, { requirePiWeb: true });
 
+    // Nested node_modules anywhere in extension tree is strictly forbidden.
+    await mkdir(join(root, "dist", "nested", "node_modules", "foo"), {
+        recursive: true,
+    });
+    await assert.rejects(
+        () => assertThinAgentExtensionTree(root, { requirePiWeb: true }),
+        /must not contain private node_modules: dist\/nested\/node_modules/u,
+    );
+    await rm(join(root, "dist"), { force: true, recursive: true });
+
+    // Unpacked web/.next/standalone/node_modules is forbidden.
+    await mkdir(join(root, "web", ".next", "standalone", "node_modules"), {
+        recursive: true,
+    });
+    await assert.rejects(
+        () => assertThinAgentExtensionTree(root, { requirePiWeb: true }),
+        /unexpected web artifact: web\/\.next|must not contain private node_modules/u,
+    );
+    await rm(join(root, "web", ".next"), { force: true, recursive: true });
+
+    // Unexpected extra file in web/ is forbidden.
+    await writeFile(join(root, "web", "extra.txt"), "nope\n", "utf8");
+    await assert.rejects(
+        () => assertThinAgentExtensionTree(root, { requirePiWeb: true }),
+        /unexpected web artifact: web\/extra\.txt/u,
+    );
+    await rm(join(root, "web", "extra.txt"), { force: true });
+
     // Plain text starting with "MZ" must not be misclassified as a PE binary.
+    await mkdir(join(root, "dist"), { recursive: true });
     await writeFile(
-        join(root, "web", ".next", "standalone", "mz-text.txt"),
+        join(root, "dist", "mz-text.txt"),
         "MZ is just text here\n",
         "utf8",
     );
     await assertNoNativeBinaries(root);
 
-    // Unexpected web/node_modules outside standalone is forbidden.
-    await mkdir(join(root, "web", "node_modules", "foo"), { recursive: true });
-    await assert.rejects(
-        () => assertThinAgentExtensionTree(root, { requirePiWeb: true }),
-        /unexpected web artifact: web\/node_modules/u,
+    // Round-trip verify tar.gz created by createDeterministicTarGz
+    const roundTripOut = join(root, "roundtrip");
+    await extractTarGzArchive(
+        join(root, "web", PI_WEB_ARCHIVE_FILENAME),
+        roundTripOut,
     );
-    await rm(join(root, "web", "node_modules"), { force: true, recursive: true });
-
-    // Native .node file inside standalone is forbidden.
-    const addonPath = join(
-        root,
-        "web",
-        ".next",
-        "standalone",
-        "node_modules",
-        "native.node",
+    assert.equal(
+        await readFile(join(roundTripOut, "server.js"), "utf8"),
+        "export {};\n",
     );
-    await writeFile(addonPath, "stub", "utf8");
-    await assert.rejects(
-        () => assertThinAgentExtensionTree(root, { requirePiWeb: true }),
-        /platform-specific native binary/u,
-    );
-    await rm(addonPath, { force: true });
-
-    // ELF binary without a native extension is also rejected.
-    const elfPath = join(
-        root,
-        "web",
-        ".next",
-        "standalone",
-        "node_modules",
-        "helper-bin",
-    );
-    await writeFile(elfPath, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01]));
-    await assert.rejects(
-        () => assertNoNativeBinaries(root),
-        /platform-specific ELF binary/u,
-    );
-    await rm(elfPath, { force: true });
 });
+
+async function listRelativePaths(root) {
+    const results = [];
+    const descend = async (dir, prefix) => {
+        const names = await readdir(dir);
+        for (const name of names) {
+            const full = join(dir, name);
+            const rel = prefix.length === 0 ? name : `${prefix}/${name}`;
+            results.push(rel);
+            const metadata = await lstat(full);
+            if (metadata.isDirectory() && !metadata.isSymbolicLink()) {
+                await descend(full, rel);
+            }
+        }
+    };
+    await descend(root, "");
+    return results;
+}
