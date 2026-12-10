@@ -1,0 +1,24 @@
+navigation = [
+    { text = "首页", link = "index.html" },
+    { text = "文档中心", link = "docs/README.md" },
+    { text = "快速开始", link = "docs/getting-started/quickstart.md" },
+    { text = "客户端接入", link = "docs/getting-started/clients.md" },
+    { text = "核心工具", link = "docs/tools/process.md" },
+    { text = "安全与沙箱", link = "docs/operations/security.md" },
+    { text = "故障排查", link = "docs/operations/troubleshooting.md" },
+]
+
+[site]
+title = "portable-devshell 文档"
+description = "把本机、SSH 服务器、容器与反向连接设备统一为安全、可审批、可接管的 AI 与开发者执行环境。"
+language = "zh-CN"
+page_size = 10
+
+[author]
+name = "portable-devshell"
+
+[build]
+strict_links = true
+
+[license]
+enabled = false

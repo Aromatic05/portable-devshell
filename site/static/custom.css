@@ -1,0 +1,23 @@
+/* portable-devshell Docs refinements layered over Formlight Folio's default theme */
+
+.article-body img {
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--shape-sm);
+    box-shadow: var(--elev-1);
+    background: var(--md-surface-lowest);
+}
+
+.article-body a:has(> img) {
+    display: inline-block;
+    text-decoration: none;
+    border-radius: var(--shape-sm);
+}
+
+.article-body table {
+    font-size: 0.94rem;
+}
+
+.article-body td code,
+.article-body th code {
+    white-space: nowrap;
+}

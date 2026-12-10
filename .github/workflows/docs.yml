@@ -1,0 +1,122 @@
+name: Deploy Docs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'README.md'
+      - 'README.en.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/**'
+      - 'site/**'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'README.md'
+      - 'README.en.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/**'
+      - 'site/**'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+    inputs:
+      folio_version:
+        description: Formlight Folio release version without v (leave empty for workflow default)
+        required: false
+        type: string
+
+env:
+  FOLIO_DEFAULT_VERSION: '1.0.1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Configure Pages
+        id: pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/configure-pages@v5
+
+      - name: Download Formlight Folio
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FOLIO_VERSION: ${{ inputs.folio_version || env.FOLIO_DEFAULT_VERSION }}
+        run: |
+          if [[ ! "$FOLIO_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::Use a release version in major.minor.patch format, without the v prefix."
+            exit 1
+          fi
+          archive="formlight-folio-$FOLIO_VERSION-linux-x64.tar.gz"
+          tool="$RUNNER_TEMP/formlight-folio"
+          mkdir -p "$tool/package"
+          gh release download "v$FOLIO_VERSION" --repo Rukkhadevata123/formlight-folio \
+            --pattern "$archive" --pattern "$archive.sha256" --dir "$tool"
+          cd "$tool"
+          sha256sum --check "$archive.sha256"
+          tar -xzf "$archive" --strip-components=1 -C package
+          test "$(./package/folio --version)" = "Formlight Folio $FOLIO_VERSION"
+
+      - name: Build and check the documentation site
+        shell: bash
+        env:
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          site="$RUNNER_TEMP/docs-site"
+          python3 site/prepare.py "$site"
+          fallback="https://${GITHUB_REPOSITORY_OWNER,,}.github.io/${GITHUB_REPOSITORY#*/}/"
+          base="${PAGES_BASE_URL:-$fallback}"
+          base="${base%/}/"
+          "$RUNNER_TEMP/formlight-folio/package/folio" build --site "$site" --url "$base" --strict-links
+
+          cd "$site/public"
+          test -s index.html
+          test -s favicon.svg
+          test -s custom.css
+          test -s categories.html
+          test -s tags.html
+          grep -Fq "rel=\"canonical\" href=\"${base}docs/getting-started/quickstart.html\"" docs/getting-started/quickstart.html
+          path=$(python3 -c 'import sys; from urllib.parse import urlsplit; print(urlsplit(sys.argv[1]).path)' "$base")
+          grep -Fq "href=\"${path}index.html\"" 404.html
+          grep -Fq "<link>${base}</link>" feed.xml
+          grep -Fq "<loc>${base}docs/getting-started/quickstart.html</loc>" sitemap.xml
+          jq -e 'any(.documents[]; .title == "快速开始")' search-index.json
+
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/docs-site/public
+
+  deploy:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
