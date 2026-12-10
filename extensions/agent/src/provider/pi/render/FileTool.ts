@@ -110,7 +110,9 @@ export function renderFileReadComponent(
         !options.expanded &&
         !sections.some(
             (section) =>
-                section.metadata !== undefined || section.error !== undefined,
+                section.metadata !== undefined ||
+                section.error !== undefined ||
+                section.images.length > 0,
         )
     ) {
         return clearComponent(context.lastComponent);
@@ -132,19 +134,28 @@ export function renderFileReadComponent(
             rendered.push(renderMetadataRow(section.path, section.metadata));
             continue;
         }
+        if (section.images.length > 0 && (!options.expanded || section.content.length === 0)) {
+            rendered.push(...renderImageRows(section.path, section.images));
+            if (!options.expanded) continue;
+        }
         if (!options.expanded) continue;
         if (sections.length > 1 && section.path !== undefined) {
             rendered.push(
                 `${style(theme, "toolTitle", "read", true)} ${style(theme, "accent", section.path)}`,
             );
         }
-        rendered.push(
-            ...highlightNumberedContent(
-                section.content,
-                section.language,
-                theme,
-            ),
-        );
+        if (section.content.length > 0) {
+            rendered.push(
+                ...highlightNumberedContent(
+                    section.content,
+                    section.language,
+                    theme,
+                ),
+            );
+            if (section.images.length > 0) {
+                rendered.push(...renderImageRows(section.path, section.images));
+            }
+        }
         rendered.push(...renderReadWarnings(section, theme));
     }
     return setText(
@@ -164,7 +175,9 @@ export function renderFileRead(
         !expanded &&
         !sections.some(
             (section) =>
-                section.metadata !== undefined || section.error !== undefined,
+                section.metadata !== undefined ||
+                section.error !== undefined ||
+                section.images.length > 0,
         )
     )
         return [];
@@ -179,10 +192,19 @@ export function renderFileRead(
             lines.push(renderMetadataRow(section.path, section.metadata));
             continue;
         }
+        if (section.images.length > 0 && (!expanded || section.content.length === 0)) {
+            lines.push(...renderImageRows(section.path, section.images));
+            if (!expanded) continue;
+        }
         if (!expanded) continue;
         if (sections.length > 1 && section.path !== undefined)
             lines.push(`read ${section.path}`);
-        lines.push(...section.content.split("\n"));
+        if (section.content.length > 0) {
+            lines.push(...section.content.split("\n"));
+            if (section.images.length > 0) {
+                lines.push(...renderImageRows(section.path, section.images));
+            }
+        }
         if (section.nextSelector !== undefined)
             lines.push(`[More available: selector ${section.nextSelector}]`);
         else if (section.truncated) lines.push("[Truncated]");
@@ -291,6 +313,7 @@ function formatReadRequest(
 interface FileReadSection {
     content: string;
     error?: Record<string, unknown>;
+    images: Record<string, unknown>[];
     language?: string;
     metadata?: Record<string, unknown>;
     nextSelector?: string;
@@ -315,6 +338,14 @@ function fileReadSections(
             .map((entry) => ({
                 content: stringField(entry, "content") ?? "",
                 error: asRecord(entry.error),
+                images: Array.isArray(entry.images)
+                    ? entry.images
+                          .map(asRecord)
+                          .filter(
+                              (img): img is Record<string, unknown> =>
+                                  img !== undefined,
+                          )
+                    : [],
                 language: stringField(entry, "language"),
                 metadata: asRecord(entry.metadata),
                 nextSelector: stringField(entry, "nextSelector"),
@@ -328,6 +359,14 @@ function fileReadSections(
         {
             content: stringField(record, "content") ?? "",
             error: asRecord(record.error),
+            images: Array.isArray(record.images)
+                ? record.images
+                      .map(asRecord)
+                      .filter(
+                          (img): img is Record<string, unknown> =>
+                              img !== undefined,
+                      )
+                : [],
             language: stringField(record, "language"),
             metadata: asRecord(record.metadata),
             nextSelector: stringField(record, "nextSelector"),
@@ -339,6 +378,33 @@ function fileReadSections(
             truncated: record.truncated === true,
         },
     ];
+}
+
+function renderImageRows(
+    path: string | undefined,
+    images: readonly Record<string, unknown>[],
+): string[] {
+    const displayPath = path ?? "?";
+    return images.map((image) => {
+        const mediaType = stringField(image, "mediaType") ?? "image";
+        const width = numberField(image, "width");
+        const height = numberField(image, "height");
+        const bytes = numberField(image, "bytes");
+        const page = numberField(image, "page");
+        const label = stringField(image, "label");
+        return [
+            displayPath,
+            page !== undefined ? `page ${page}` : label,
+            mediaType,
+            width !== undefined && height !== undefined
+                ? `${width}x${height}`
+                : undefined,
+            bytes === undefined ? undefined : formatBytes(bytes),
+            image.resized === true ? "resized" : undefined,
+        ]
+            .filter((item): item is string => item !== undefined)
+            .join(" · ");
+    });
 }
 
 function renderReadErrorRow(
@@ -360,9 +426,18 @@ function renderMetadataRow(
     const target = stringField(metadata, "targetType");
     const size = numberField(metadata, "sizeBytes");
     const mode = numberField(metadata, "mode");
+    const mediaType = stringField(metadata, "mediaType");
+    const width = numberField(metadata, "width");
+    const height = numberField(metadata, "height");
+    const pageCount = numberField(metadata, "pageCount");
     return [
         displayPath,
         type === "symlink" && target !== undefined ? `symlink→${target}` : type,
+        mediaType,
+        width !== undefined && height !== undefined
+            ? `${width}x${height}`
+            : undefined,
+        pageCount === undefined ? undefined : `${pageCount} pages`,
         size === undefined ? undefined : formatBytes(size),
         mode === undefined ? undefined : `0${mode.toString(8).slice(-3)}`,
     ]

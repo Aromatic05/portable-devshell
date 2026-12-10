@@ -3,6 +3,10 @@ import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
+import {
+    extractToolResultPresentation,
+    type JsonValue,
+} from "@portable-devshell/shared";
 import type {
     ExtensionManagedProcess,
     ExtensionProcessCapability,
@@ -310,30 +314,55 @@ class OpenCodeManagedProcess {
                 input.instance.trim().length > 0
                     ? input.instance.trim()
                     : undefined;
-            const result = await this.#options.tools.callTool(
+            const rawResult = await this.#options.tools.callTool(
                 message.toolName,
                 input,
                 message.operationId,
                 this.#controller.signal,
             );
+            const extracted = extractToolResultPresentation(
+                rawResult as JsonValue,
+            );
+            const projected = projectAgentModelToolResult(
+                message.toolName,
+                extracted.structured as ExtensionJsonValue,
+                taskHandles === undefined
+                    ? undefined
+                    : {
+                          defaultInstance:
+                              this.#options.tools.target.instance,
+                          ...(callInstance === undefined
+                              ? {}
+                              : { instance: callInstance }),
+                          taskHandles,
+                          updateCursor,
+                      },
+            );
+            const structuredJson =
+                extracted.texts.length === 0
+                    ? undefined
+                    : JSON.stringify(extracted.structured);
+            const extraTexts = extracted.texts.filter(
+                (entry) =>
+                    entry.length > 0 &&
+                    entry !== projected &&
+                    entry !== structuredJson,
+            );
+            const text = [projected, ...extraTexts]
+                .filter(Boolean)
+                .join("\n");
             await this.#send({
                 callId: message.callId,
+                ...(extracted.images.length === 0
+                    ? {}
+                    : {
+                          images: extracted.images.map((image) => ({
+                              data: image.data,
+                              mimeType: image.mimeType,
+                          })),
+                      }),
                 ok: true,
-                result: projectAgentModelToolResult(
-                    message.toolName,
-                    result,
-                    taskHandles === undefined
-                        ? undefined
-                        : {
-                              defaultInstance:
-                                  this.#options.tools.target.instance,
-                              ...(callInstance === undefined
-                                  ? {}
-                                  : { instance: callInstance }),
-                              taskHandles,
-                              updateCursor,
-                          },
-                ),
+                result: text,
                 type: "tool.result",
             });
         } catch (error) {

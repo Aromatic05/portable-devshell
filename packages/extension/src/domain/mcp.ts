@@ -38,8 +38,16 @@ export interface McpToolTextContent {
     readonly type: "text";
 }
 
+export interface McpToolImageContent {
+    readonly data: string;
+    readonly mediaType: string;
+    readonly type: "image";
+}
+
+export type McpToolContent = McpToolTextContent | McpToolImageContent;
+
 export interface McpToolResult {
-    readonly content?: readonly McpToolTextContent[];
+    readonly content?: readonly McpToolContent[];
     readonly isError?: boolean;
     readonly structuredContent: ExtensionJsonValue;
 }

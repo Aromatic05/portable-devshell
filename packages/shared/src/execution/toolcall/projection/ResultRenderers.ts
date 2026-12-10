@@ -388,6 +388,7 @@ function renderFileReadModelToolResult(
         semanticBudget,
         Math.min(80, semanticBudget),
     );
+    let imageOrdinal = 0;
     return files
         .map((file, index) => {
             const path =
@@ -408,24 +409,82 @@ function renderFileReadModelToolResult(
             const header = compactFields([
                 `file=${path}`,
                 `view=${view}`,
+                field("mediaType", file.mediaType),
                 field("language", file.language),
                 field("parseStatus", file.parseStatus),
+                field("pages", file.pages),
+                field("pageCount", file.pageCount),
+                field("hasTextLayer", file.hasTextLayer),
             ]);
             if (view === "metadata" && isRecord(file.metadata)) {
                 return `${header}\nmetadata=${renderCompactRecord(file.metadata)}`;
             }
+            const imageLines: string[] = [];
+            if (Array.isArray(file.images)) {
+                for (const entry of file.images) {
+                    if (!isRecord(entry)) continue;
+                    imageOrdinal += 1;
+                    const width =
+                        typeof entry.width === "number" ? entry.width : undefined;
+                    const height =
+                        typeof entry.height === "number"
+                            ? entry.height
+                            : undefined;
+                    const origW =
+                        typeof entry.originalWidth === "number"
+                            ? entry.originalWidth
+                            : undefined;
+                    const origH =
+                        typeof entry.originalHeight === "number"
+                            ? entry.originalHeight
+                            : undefined;
+                    const origBytes =
+                        typeof entry.originalBytes === "number"
+                            ? entry.originalBytes
+                            : undefined;
+                    const resizedNote =
+                        entry.resized === true
+                            ? `(resized${
+                                  origW !== undefined && origH !== undefined
+                                      ? ` from ${origW}x${origH}`
+                                      : ""
+                              }${
+                                  origBytes !== undefined
+                                      ? `, ${origBytes}B`
+                                      : ""
+                              })`
+                            : undefined;
+                    imageLines.push(
+                        compactFields([
+                            `image#${imageOrdinal}`,
+                            field("page", entry.page),
+                            field("label", entry.label),
+                            field("mediaType", entry.mediaType),
+                            width !== undefined && height !== undefined
+                                ? `size=${width}x${height}`
+                                : undefined,
+                            field("bytes", entry.bytes),
+                            resizedNote,
+                        ]),
+                    );
+                }
+            }
             const content =
                 typeof file.content === "string" ? file.content : "";
-            const preview = previewText(content, budgets[index] ?? semanticBudget);
+            const preview =
+                content.length > 0
+                    ? previewText(content, budgets[index] ?? semanticBudget)
+                    : undefined;
             const continuation =
                 typeof file.nextSelector === "string"
                     ? `nextSelector=${file.nextSelector}; continue with file_read on ${path}`
-                    : preview.clipped
+                    : preview?.clipped === true
                       ? `projectionClipped=true; re-read ${path} with a narrower selector (e.g. selector="1-120")`
                       : undefined;
             return [
                 header,
-                preview.text,
+                preview?.text,
+                ...imageLines,
                 file.truncated === true ? "workerTruncated=true" : undefined,
                 continuation,
             ]

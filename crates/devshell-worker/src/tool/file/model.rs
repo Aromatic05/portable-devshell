@@ -7,6 +7,8 @@ pub enum FileReadView {
     #[default]
     Auto,
     Content,
+    /// Visual page rendering for PDFs (returns rendered page images alongside any extracted text layer) or direct image reading.
+    Image,
     Metadata,
     Outline,
     /// Exact unnumbered text lines without `N:` prefixes (ideal for JSON/JSONL or programmatic parsing).
@@ -17,6 +19,7 @@ pub enum FileReadView {
 #[serde(rename_all = "camelCase")]
 pub enum FileReadResolvedView {
     Content,
+    Image,
     Metadata,
     Outline,
     Raw,
@@ -45,6 +48,47 @@ pub struct FileReadMetadata {
     pub mode: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_type: Option<FileEntryType>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_text_layer: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_embedded_images: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell_count: Option<u32>,
+}
+
+#[derive(Clone, Debug, JsonSchema, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileReadImageAttachment {
+    pub media_type: String,
+    pub bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub original_height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resized: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blake3: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, JsonSchema, PartialEq, Eq, Serialize)]
@@ -89,6 +133,16 @@ pub struct FileReadOutput {
     pub language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parse_status: Option<FileParseStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<FileReadImageAttachment>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_text_layer: Option<bool>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -109,6 +163,16 @@ pub struct FileReadBatchEntry {
     pub language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parse_status: Option<FileParseStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<FileReadImageAttachment>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pages: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub has_text_layer: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<FileReadBatchError>,
 }
@@ -135,6 +199,11 @@ impl FileReadBatchEntry {
             next_selector: output.next_selector,
             language: output.language,
             parse_status: output.parse_status,
+            media_type: output.media_type,
+            images: output.images,
+            page_count: output.page_count,
+            pages: output.pages,
+            has_text_layer: output.has_text_layer,
             error: None,
         }
     }
@@ -149,6 +218,11 @@ impl FileReadBatchEntry {
             next_selector: None,
             language: None,
             parse_status: None,
+            media_type: None,
+            images: None,
+            page_count: None,
+            pages: None,
+            has_text_layer: None,
             error: Some(FileReadBatchError {
                 code: error.code,
                 message: error.message,

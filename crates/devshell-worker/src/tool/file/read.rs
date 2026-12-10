@@ -1,7 +1,11 @@
+pub mod image;
+pub mod notebook;
+pub mod pdf;
 pub mod structure;
 mod view;
 
 use std::{fs, sync::Arc};
+use image::{BatchImageBudget, PresentedImage};
 use view::{ParsedSelector, parse_selector, remaining_selector};
 
 use crate::capability::artifact::result_path::{ToolResultPath, parse_tool_result_path};
@@ -46,7 +50,7 @@ impl ToolHandler for FileReadTool {
     fn catalog_entry(&self) -> ToolCatalogEntry {
         crate::tool::contract::catalog_entry_with_meta::<FileReadBatchInput, FileReadBatchOutput>(
             &self.name,
-            "Read file content, raw unnumbered text (view=raw), structural outline, metadata, or retained tool output. Default content views prefix lines with 'N:' and establish file_edit coverage; use view=raw for exact unnumbered text (e.g. JSON/JSONL parsing), and selectors/nextSelector to paginate large files.".to_string(),
+            "Read text/code files, images (PNG/JPEG/WebP/GIF), PDFs, Jupyter notebooks (.ipynb), structural outlines, metadata, or retained tool outputs. Default text views prefix lines with 'N:' and establish file_edit coverage; use view=raw for exact unnumbered text, view=metadata for file/image/PDF metadata without payloads, view=image to render PDF pages visually alongside any text layer, and selectors/nextSelector to paginate large files or PDF pages.".to_string(),
             [ToolCapability::Read],
             serde_json::json!({
                 "devshell": { "mcp": {
@@ -57,7 +61,7 @@ impl ToolHandler for FileReadTool {
                         "readOnlyHint": true
                     },
                     "inputHints": {
-                        "selector": "Lines: N, N-M, N+count, or comma ranges; add :raw for exact ranges."
+                        "selector": "Text lines (N, N-M, N+count, comma ranges; :raw for exact ranges) or PDF pages (1-5, 3,7)."
                     },
                     "title": "Read file"
                 }}
@@ -84,12 +88,18 @@ impl FileReadTool {
             ));
         }
         let mut files = Vec::with_capacity(input.files.len());
+        let mut presented_images: Vec<PresentedImage> = Vec::new();
+        let mut image_budget = BatchImageBudget::default();
         let mut serialized_bytes = br#"{"files":[]}"#.len();
         for input in input.files {
             call.check_cancelled()?;
             let path = batch_display_path(&input.path);
-            let entry = match self.read_one(call, &input) {
-                Ok(output) => FileReadBatchEntry::from_output(path, output),
+            let mut item_images = Vec::new();
+            let entry = match self.read_one(call, &input, &mut image_budget) {
+                Ok((output, images)) => {
+                    item_images = images;
+                    FileReadBatchEntry::from_output(path, output)
+                }
                 Err(error) if is_batch_item_error(&error) => {
                     FileReadBatchEntry::from_error(path, error)
                 }
@@ -106,29 +116,52 @@ impl FileReadTool {
                 ));
             }
             serialized_bytes = serialized_bytes.saturating_add(entry_bytes);
+            presented_images.extend(item_images);
             files.push(entry);
         }
-        crate::tool::contract::serialize(FileReadBatchOutput { files })
+        let batch_value = crate::tool::contract::serialize(FileReadBatchOutput { files })?;
+        if presented_images.is_empty() {
+            Ok(batch_value)
+        } else {
+            let content = presented_images
+                .into_iter()
+                .map(|img| {
+                    serde_json::json!({
+                        "type": "image",
+                        "data": img.data_base64,
+                        "mediaType": img.media_type,
+                    })
+                })
+                .collect::<Vec<_>>();
+            Ok(serde_json::json!({
+                "type": "presented-tool-call-result",
+                "result": batch_value,
+                "presentation": {
+                    "content": content,
+                },
+            }))
+        }
     }
 
     fn read_one(
         &self,
         call: &ToolCall,
         input: &FileReadRequest,
-    ) -> Result<FileReadOutput, ToolError> {
+        image_budget: &mut BatchImageBudget,
+    ) -> Result<(FileReadOutput, Vec<PresentedImage>), ToolError> {
         if let Some(result_path) = parse_tool_result_path(&input.path)? {
-            return self.read_tool_result(call, input, result_path);
+            return self.read_tool_result(call, input, result_path, image_budget);
         }
         if matches!(input.view, FileReadView::Outline | FileReadView::Metadata)
             && input.selector.is_some()
         {
             return Err(ToolError::new(
                 "tool.invalidArguments",
-                "selector is only valid with view=content, view=raw, or view=auto",
+                "selector is only valid with view=content, view=raw, view=image, or view=auto",
             ));
         }
         if input.view == FileReadView::Metadata {
-            return self.read_metadata(call, &input.path);
+            return Ok((self.read_metadata(call, &input.path)?, Vec::new()));
         }
         let ordinal = if call.stateless {
             0
@@ -136,13 +169,43 @@ impl FileReadTool {
             self.state.next_snapshot_ordinal()
         };
         let (_, resolved) = resolve_existing(call, &input.path, false)?;
-        if !resolved
+        let file_meta = resolved
             .metadata()
-            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?
-            .is_file()
-        {
+            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+        if !file_meta.is_file() {
             return Err(ToolError::new("file.notFile", "path is not a file"));
         }
+
+        let mut sniff_file = resolved
+            .open_file()
+            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+        let header = image::sniff_file_header(&mut sniff_file)?;
+        if image::detect_raster_image_magic(&header).is_some() {
+            return self.read_image_file(call, input, &mut sniff_file, file_meta.len(), image_budget);
+        }
+        if pdf::is_pdf_magic(&header) {
+            return pdf::read_pdf_file(call, input, &mut sniff_file, file_meta.len(), image_budget);
+        }
+        if notebook::is_ipynb_path(&resolved.canonical) {
+            if let Some(nb) = notebook::try_read_ipynb_file(
+                call,
+                input,
+                &mut sniff_file,
+                file_meta.len(),
+                image_budget,
+            )? {
+                return Ok(nb);
+            }
+        }
+        drop(sniff_file);
+
+        if input.view == FileReadView::Image {
+            return Err(ToolError::new(
+                "file.imageUnavailable",
+                "view=image is only supported for images, PDFs, and Jupyter notebooks",
+            ));
+        }
+
         let metadata = TextMetadata::inspect_file(
             resolved
                 .open_file()
@@ -155,8 +218,8 @@ impl FileReadTool {
             FileReadView::Outline => {
                 self.read_outline(call, &resolved, &resolved.canonical, &metadata, ordinal)?
             }
-            FileReadView::Metadata => {
-                unreachable!("metadata view is handled before text resolution")
+            FileReadView::Metadata | FileReadView::Image => {
+                unreachable!("metadata and image views are handled before text resolution")
             }
             FileReadView::Content | FileReadView::Auto | FileReadView::Raw => self.read_content(
                 call,
@@ -167,7 +230,56 @@ impl FileReadTool {
                 ordinal,
             )?,
         };
-        Ok(output)
+        Ok((output, Vec::new()))
+    }
+
+    fn read_image_file(
+        &self,
+        call: &ToolCall,
+        input: &FileReadRequest,
+        file: &mut fs::File,
+        file_len: u64,
+        image_budget: &mut BatchImageBudget,
+    ) -> Result<(FileReadOutput, Vec<PresentedImage>), ToolError> {
+        call.check_cancelled()?;
+        if input.view == FileReadView::Raw {
+            return Err(ToolError::new(
+                "file.notText",
+                "view=raw is only supported for text files",
+            ));
+        }
+        if input.view == FileReadView::Outline {
+            return Err(ToolError::new(
+                "file.outlineUnavailable",
+                "outline view is not available for image files",
+            ));
+        }
+        if input.selector.is_some() {
+            return Err(ToolError::new(
+                "tool.invalidArguments",
+                "selector is not supported for image files",
+            ));
+        }
+        let processed = image::read_and_process_image_file(file, file_len, None, None)?;
+        call.check_cancelled()?;
+        image_budget.reserve(processed.presented.bytes)?;
+        Ok((
+            FileReadOutput {
+                view: FileReadResolvedView::Image,
+                content: None,
+                metadata: None,
+                truncated: None,
+                next_selector: None,
+                language: None,
+                parse_status: None,
+                media_type: Some(processed.source_media_type.to_string()),
+                images: Some(vec![processed.attachment]),
+                page_count: None,
+                pages: None,
+                has_text_layer: None,
+            },
+            vec![processed.presented],
+        ))
     }
 
     fn read_tool_result(
@@ -175,11 +287,12 @@ impl FileReadTool {
         call: &ToolCall,
         input: &FileReadRequest,
         result_path: ToolResultPath,
-    ) -> Result<FileReadOutput, ToolError> {
+        image_budget: &mut BatchImageBudget,
+    ) -> Result<(FileReadOutput, Vec<PresentedImage>), ToolError> {
         if matches!(input.view, FileReadView::Outline | FileReadView::Metadata) {
             return Err(ToolError::new(
                 "tool.invalidArguments",
-                "tool result paths support only view=auto, view=content, or view=raw",
+                "tool result paths support only view=auto, view=content, view=raw, or view=image",
             ));
         }
         let raw_view = input.view == FileReadView::Raw;
@@ -197,6 +310,32 @@ impl FileReadTool {
                     "tool result path is unavailable",
                 ));
             }
+            let mut sniff_file = fs::File::open(&lease.data_path)
+                .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+            let header = image::sniff_file_header(&mut sniff_file)?;
+            if image::detect_raster_image_magic(&header).is_some() {
+                let len = sniff_file
+                    .metadata()
+                    .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?
+                    .len();
+                return self.read_image_file(call, input, &mut sniff_file, len, image_budget);
+            }
+            if pdf::is_pdf_magic(&header) {
+                let len = sniff_file
+                    .metadata()
+                    .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?
+                    .len();
+                return pdf::read_pdf_file(call, input, &mut sniff_file, len, image_budget);
+            }
+            drop(sniff_file);
+
+            if input.view == FileReadView::Image {
+                return Err(ToolError::new(
+                    "file.imageUnavailable",
+                    "view=image is only supported for images and PDFs",
+                ));
+            }
+
             let metadata = TextMetadata::inspect_file(
                 fs::File::open(&lease.data_path)
                     .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
@@ -238,19 +377,27 @@ impl FileReadTool {
                     selector.next_selector.as_deref(),
                 );
             }
-            Ok(FileReadOutput {
-                view: if raw_view {
-                    FileReadResolvedView::Raw
-                } else {
-                    FileReadResolvedView::Content
+            Ok((
+                FileReadOutput {
+                    view: if raw_view {
+                        FileReadResolvedView::Raw
+                    } else {
+                        FileReadResolvedView::Content
+                    },
+                    content: Some(content),
+                    metadata: None,
+                    truncated: None,
+                    next_selector: selector.next_selector,
+                    language: None,
+                    parse_status: None,
+                    media_type: None,
+                    images: None,
+                    page_count: None,
+                    pages: None,
+                    has_text_layer: None,
                 },
-                content: Some(content),
-                metadata: None,
-                truncated: None,
-                next_selector: selector.next_selector,
-                language: None,
-                parse_status: None,
-            })
+                Vec::new(),
+            ))
         })();
         let _ = self.artifacts.release_lease(&lease.lease_id);
         read
@@ -307,6 +454,11 @@ impl FileReadTool {
             language: Some(outline.language),
             parse_status: (outline.parse_status == FileParseStatus::Partial)
                 .then_some(FileParseStatus::Partial),
+            media_type: None,
+            images: None,
+            page_count: None,
+            pages: None,
+            has_text_layer: None,
         })
     }
 
@@ -425,6 +577,11 @@ impl FileReadTool {
             next_selector: selector.next_selector,
             language: None,
             parse_status: None,
+            media_type: None,
+            images: None,
+            page_count: None,
+            pages: None,
+            has_text_layer: None,
         })
     }
 
@@ -438,6 +595,14 @@ impl FileReadTool {
                 modified_at_ms: None,
                 mode: None,
                 target_type: None,
+                media_type: None,
+                width: None,
+                height: None,
+                page_count: None,
+                title: None,
+                has_text_layer: None,
+                has_embedded_images: None,
+                cell_count: None,
             },
             ResolvedEntry::Existing { target, metadata } => {
                 let entry_type = metadata_type(&metadata);
@@ -454,6 +619,43 @@ impl FileReadTool {
                 let mode = Some(metadata.mode());
                 #[cfg(not(unix))]
                 let mode = None;
+                let mut media_type = None;
+                let mut width = None;
+                let mut height = None;
+                let mut page_count = None;
+                let mut title = None;
+                let mut has_text_layer = None;
+                let mut has_embedded_images = None;
+                let mut cell_count = None;
+                if entry_type == FileEntryType::File && metadata.len() > 0 {
+                    if let Ok(mut file) = target.open_file() {
+                        if let Ok(header) = image::sniff_file_header(&mut file) {
+                            if let Some(format) = image::detect_raster_image_magic(&header) {
+                                media_type = Some(format.media_type().to_string());
+                                if let Ok(Some(probe)) = image::probe_image_file(&mut file) {
+                                    width = Some(probe.width);
+                                    height = Some(probe.height);
+                                }
+                            } else if pdf::is_pdf_magic(&header) {
+                                media_type = Some("application/pdf".to_string());
+                                if let Ok(Some(probe)) = pdf::probe_pdf_file(&mut file, metadata.len())
+                                {
+                                    page_count = Some(probe.page_count);
+                                    title = probe.title;
+                                    has_text_layer = Some(probe.has_text_layer);
+                                    has_embedded_images = Some(probe.has_embedded_images);
+                                }
+                            } else if notebook::is_ipynb_path(target.path()) {
+                                if let Some(cells) =
+                                    notebook::probe_ipynb_file(&mut file, metadata.len())
+                                {
+                                    media_type = Some("application/x-ipynb+json".to_string());
+                                    cell_count = Some(cells);
+                                }
+                            }
+                        }
+                    }
+                }
                 FileReadMetadata {
                     exists: true,
                     entry_type: Some(entry_type),
@@ -461,6 +663,14 @@ impl FileReadTool {
                     modified_at_ms: metadata.modified_at_millis(),
                     mode,
                     target_type,
+                    media_type,
+                    width,
+                    height,
+                    page_count,
+                    title,
+                    has_text_layer,
+                    has_embedded_images,
+                    cell_count,
                 }
             }
         };
@@ -472,6 +682,11 @@ impl FileReadTool {
             next_selector: None,
             language: None,
             parse_status: None,
+            media_type: None,
+            images: None,
+            page_count: None,
+            pages: None,
+            has_text_layer: None,
         })
     }
 
@@ -523,6 +738,13 @@ fn is_batch_item_error(error: &ToolError) -> bool {
             | "file.outlineUnavailable"
             | "file.revisionMismatch"
             | "file.lineTooLarge"
+            | "file.imageTooLarge"
+            | "file.imageDecodeFailed"
+            | "file.imageBatchLimitExceeded"
+            | "file.imageUnavailable"
+            | "file.pdfTooLarge"
+            | "file.pdfParseFailed"
+            | "file.pdfRasterFailed"
             | "tool.invalidArguments"
     )
 }
@@ -551,6 +773,7 @@ fn resolve_view(
         FileReadView::Content => FileReadView::Content,
         FileReadView::Metadata => FileReadView::Metadata,
         FileReadView::Outline => FileReadView::Outline,
+        FileReadView::Image => FileReadView::Image,
         FileReadView::Raw => FileReadView::Raw,
         FileReadView::Auto => {
             if metadata.total_lines <= AUTO_CONTENT_MAX_LINES

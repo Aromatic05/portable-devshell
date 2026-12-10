@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -10,6 +10,7 @@ import type {
     MessageStream,
     WorkerArtifactApi,
 } from "@portable-devshell/shared";
+import { ArtifactImageStore } from "../../../../src/artifact/Image.ts";
 import { ArtifactService } from "../../../../src/artifact/Service.ts";
 import { ArtifactRecordStore } from "../../../../src/artifact/RecordStore.ts";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
@@ -861,6 +862,72 @@ test("artifact image view rejects unsupported and oversized payloads before retu
     );
     assert.deepEqual(unsupported.closedPayloads, ["payload-1"]);
     assert.deepEqual(oversized.closedPayloads, ["payload-1"]);
+});
+
+test("artifact image persist stores deduplicated images readable via readImage", async (t) => {
+    const storageDir = await createTestTempDirectory("artifact-image-persist");
+    t.after(() => rm(storageDir, { force: true, recursive: true }));
+    const service = new ArtifactService({
+        resolveEndpoint: resolver({}),
+        shareUrl: (token) => `https://example.test/artifacts/share/${token}`,
+        storageDir,
+    });
+    await service.initialize();
+    const png = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        0x00, 0x00, 0x00, 0x0d,
+    ]);
+    const stored = await service.persistImage(png, "image/png");
+    assert.match(stored.imageRef, /^[0-9a-f]{64}\.png$/u);
+    assert.equal(stored.mediaType, "image/png");
+    const loaded = await service.readImage(stored.imageRef);
+    assert.equal(loaded.content, png.toString("base64"));
+    assert.equal(loaded.blake3, stored.blake3);
+
+    await assert.rejects(
+        () => service.persistImage(Buffer.from("not-an-image"), "image/png"),
+        (error: unknown) =>
+            (error as { code?: string }).code === "artifact.imageUnsupported",
+    );
+    await assert.rejects(
+        () => service.persistImage(png, "image/jpeg"),
+        (error: unknown) =>
+            (error as { code?: string }).code === "artifact.imageUnsupported",
+    );
+});
+
+test("ArtifactImageStore.prune evicts expired images and oldest entries exceeding maxBytes", async (t) => {
+    const storageDir = await createTestTempDirectory("artifact-image-prune");
+    t.after(() => rm(storageDir, { force: true, recursive: true }));
+    const firstBytes = Buffer.concat([png, Buffer.from("aaaa-first-image-payload")]);
+    const secondBytes = Buffer.concat([png, Buffer.from("bbbb-second-image-payload")]);
+    const thirdBytes = Buffer.concat([png, Buffer.from("cccc-third-image-payload")]);
+    const store = new ArtifactImageStore(storageDir, {
+        maxBytes: secondBytes.length + thirdBytes.length,
+        retentionMs: 60_000,
+    });
+    await store.initialize();
+
+    const first = await store.persist(firstBytes, "image/png");
+    const second = await store.persist(secondBytes, "image/png");
+    const third = await store.persist(thirdBytes, "image/png");
+
+    const nowMs = Date.now();
+    const fileFor = (ref: string) => join(storageDir, "images", ref.slice(0, 2), ref);
+    await utimes(fileFor(first.imageRef), new Date(nowMs - 10_000), new Date(nowMs - 10_000));
+    await utimes(fileFor(second.imageRef), new Date(nowMs - 5_000), new Date(nowMs - 5_000));
+    await utimes(fileFor(third.imageRef), new Date(nowMs - 1_000), new Date(nowMs - 1_000));
+
+    await store.prune(nowMs);
+    await assert.rejects(store.read(first.imageRef));
+    assert.equal((await store.read(second.imageRef)).blake3, second.blake3);
+    assert.equal((await store.read(third.imageRef)).blake3, third.blake3);
+
+    // Expire second by retentionMs
+    await utimes(fileFor(second.imageRef), new Date(nowMs - 120_000), new Date(nowMs - 120_000));
+    await store.prune(nowMs);
+    await assert.rejects(store.read(second.imageRef));
+    assert.equal((await store.read(third.imageRef)).blake3, third.blake3);
 });
 
 test("queued transfer resumes after restart while active transfer becomes interrupted", async (t) => {

@@ -17,6 +17,7 @@ import type { WorkerToolInvoker } from "../worker/Invoker.js";
 import type { WorkerToolCallScheduler } from "./Scheduler.js";
 import { WorkerInstanceToolAudit } from "./record/Audit.js";
 import { ToolCallExecutionTarget } from "./ExecutionTarget.js";
+import type { ToolCallPresentationImagePersister } from "../Api.js";
 import type { ToolCallTarget } from "@portable-devshell/shared";
 import { WorkerInstanceToolLog } from "./record/Log.js";
 
@@ -63,6 +64,12 @@ export class WorkerInstanceTool {
 
     target(): ToolCallTarget {
         return this.#target;
+    }
+
+    setPresentationImagePersister(
+        persister?: ToolCallPresentationImagePersister,
+    ): void {
+        this.#target.setPresentationImagePersister(persister);
     }
 
     async invokeInternal(

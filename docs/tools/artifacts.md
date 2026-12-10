@@ -2,23 +2,19 @@
 
 ## MCP 工具面
 
-Artifact 在 MCP 上只保留图片查看 primitive：
+Artifact 域不再单独向 MCP 工具目录暴露独立工具（旧的 `artifact_viewImage` 已从 MCP catalog 下线）：
 
-```text
-artifact_viewImage
-```
-
-`artifact_viewImage` 由 control 提供，并合并到实例 MCP endpoint 的固定工具 catalog。分享和跨实例传输属于 Artifact Extension command，不再作为 MCP tool 暴露。`bash_run` 会为超过 recovery 阈值或已经被 Worker 截断的 stdout/stderr 使用内部 ArtifactStore 保留可恢复输出（仍受 Artifact 存储上限约束），并返回 `/.devshell/tool-results/<id>/<stdout|stderr>` 形式的只读路径；模型通过普通 `file_read` 按需读取，不存在独立的 Artifact 文本读取工具。对于包含索引、Markdown 与原件的多文件结果，Extension 可通过 `artifacts.commitDirectory` 在目标 Worker 上原子提交不可变只读真实目录 Artifact（`<artifacts_dir>/bundles/<artifact-id>/`）；该受管目录在 `security.mode = "workspace"` 与 OS 沙箱下均显式只读放行，模型可直接使用 `file_read` / `file_glob` / `file_grep` / `artifact_viewImage` 与只读 shell 工具访问，且可直接参与 `devshell artifact share` / `transfer`。
+- **图片、PDF、`.ipynb` 与保留输出读取**：统一通过 Worker 的 `file_read` 完成。`bash_run` 为超过 recovery 阈值或被 Worker 截断的 stdout/stderr 使用内部 ArtifactStore 保留可恢复输出（仍受 Artifact 存储上限约束），并返回 `/.devshell/tool-results/<id>/<stdout|stderr>` 形式的只读路径；模型直接用 `file_read` 按需读取文本或二进制图片/PDF。
+- **原 `handle` 迁移方式**：原先通过 `artifact_viewImage({ handle })` 读取保留结果图片的调用，统一改为 `file_read({ files: [{ path: "/.devshell/tool-results/<handle>/<stream>" }] })`；跨实例传输与外链分享则继续使用 `devshell artifact share` / `transfer` 命令。
+- **只读目录 Artifact**：对于包含索引、Markdown 与原件的多文件结果，Extension 可通过 `artifacts.commitDirectory` 在目标 Worker 上原子提交不可变只读真实目录 Artifact（`<artifacts_dir>/bundles/<artifact-id>/`）；该受管目录在 `security.mode = "workspace"` 与 OS 沙箱下均显式只读放行，模型可直接使用 `file_read` / `file_glob` / `file_grep` 与只读 shell 工具访问，且可直接参与 `devshell artifact share` / `transfer`。
 
 本地用户通过 `devshell artifact ...` 使用 Artifact native Extension command。模型要调用同一 domain，必须先由当前 instance 的 `[extensions].model` 允许 `artifact`，然后在 `bash_run` 中通过 Context-bound `devshell artifact ...` 调用；不存在从 model command 到 builtin CLI 的 fallback。
 
-## 图片查看
+## 图片查看与审计快照
 
-`artifact_viewImage` 必须且只能接受 `path` 或 `handle` 之一，来源 instance 默认是当前 MCP endpoint 对应的 instance。它通过 Worker 的 `artifact` port 读取来源：RPC `artifact.payload.open` 建立 payload lease，Stream `payload.read` 传二进制数据及 close metadata，RPC `artifact.payload.close` 释放 lease。本地、SSH、容器和反向连接共用此路径。
+工作区图片、PDF 栅格页、`.ipynb` 输出图及 `/.devshell/tool-results/<handle>/<stream>` 均由 `file_read` 统一读取，支持 PNG、JPEG、GIF 和 WebP（严格按 magic bytes 识别，SVG 保持文本源码读取；内置像素、体积、缩放与单批 6 图 / 3 MiB 护栏）。成功结果同时返回不含 base64 的结构化元信息（`files[].images[]`）与原生 MCP `ImageContent`。
 
-支持 PNG、JPEG、GIF 和 WebP；格式依据文件魔数判断，不信任扩展名。SVG、目录、空文件、未知格式以及超过 10 MiB 的图片会被拒绝。成功结果包含原生 MCP `ImageContent` 和不含图片字节的结构化元数据；payload lease 无论成功或失败都必须关闭。
-
-Control 同时把已验证的图片按 BLAKE3 内容寻址保存到 `~/.devshell/control/artifacts/images/<hash-prefix>/<hash>.<ext>`。结构化结果只记录 `imageRef`、`blake3`、大小、媒体类型、名称和原始 source；Audit SQLite 不保存 base64 图片正文。Web/TUI 在查看历史 ToolCall 时通过内部 `@control / artifact / readImage` RPC（消息携带 `imageRef`）按需读取该快照，因此原始文件删除或来源 instance 离线后仍可查看已经审计过的图片。
+当通过宿主审计路径（`recording: "host"`）执行 `file_read` 且返回图片块时，Control 会校验真实魔数并把图片按 BLAKE3 内容寻址保存到 `~/.devshell/control/artifacts/images/<hash-prefix>/<hash>.<ext>`（内置默认 256 MiB / 30 天 TTL + LRU 自动清理），将 `blake3` 与 `imageRef` 回写至 `files[].images[]`，Audit SQLite 只保存拆包后的结构化元数据而不存 base64 正文。WebUI / TUI / MCPApp 查看历史 ToolCall 时通过内部 `@control / artifact / readImage` RPC（携带 `imageRef`）按需读取该快照，原始文件删除或来源 instance 离线后仍可预览；已归档的历史 `artifact_viewImage` 审计记录继续保留只读预览兼容。
 
 ## 内容、引用与租约
 

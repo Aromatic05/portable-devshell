@@ -1,5 +1,6 @@
 import {
     createToolTransport,
+    extractToolResultPresentation,
     type Endpoint,
     type JsonValue,
     type ToolDefinition,
@@ -60,7 +61,7 @@ const FALLBACK_WORKER_OBJECTS: readonly CodeObjectDescriptor[] = [
                                     path: { type: "string" },
                                     selector: { type: "string" },
                                     view: {
-                                        enum: ["auto", "content", "metadata", "outline", "raw"],
+                                        enum: ["auto", "content", "image", "metadata", "outline", "raw"],
                                         type: "string",
                                     },
                                 },
@@ -201,7 +202,7 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
         const toolName = entry?.toolNames.get(method) ?? `${objectId}_${method}`;
         const effectiveCtxId = context.toolCtxId ?? context.ctxId;
         const transport = createToolTransport(this.#endpoint, context.instance);
-        const output = await transport.callStreaming(toolName, input, context.workspace, {
+        const rawOutput = await transport.callStreaming(toolName, input, context.workspace, {
             ...(context.autoRemote === true ? { autoRemote: true } : {}),
             ...(effectiveCtxId === undefined ? {} : { ctxId: effectiveCtxId }),
             operationId: context.parentCallId,
@@ -210,6 +211,7 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
                 ? { source: "mcp" as const }
                 : {}),
         });
+        const output = extractToolResultPresentation(rawOutput).structured;
         const descriptor = entry?.descriptor.methods.find((item) => item.name === method);
         throwIfWorkerToolError(objectId, method, descriptor, output);
         return output;

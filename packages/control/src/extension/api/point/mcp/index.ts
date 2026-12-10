@@ -182,6 +182,11 @@ function toolDefinition(
     };
 }
 
+const IMAGE_MEDIA_TYPE_PATTERN = /^image\/[a-z0-9.+-]+$/iu;
+// Keep total extension tool results safely below the 8 MiB stream queue and 16 MiB wire envelope limits.
+const MAX_EXTENSION_RESULT_BYTES = 7 * 1024 * 1024;
+const MAX_EXTENSION_IMAGE_BASE64_LENGTH = MAX_EXTENSION_RESULT_BYTES;
+
 function validateToolResult(value: unknown, toolName: string): McpToolResult {
     if (typeof value !== "object" || value === null || Array.isArray(value))
         throw new TypeError(
@@ -203,25 +208,62 @@ function validateToolResult(value: unknown, toolName: string): McpToolResult {
                 (entry) =>
                     typeof entry !== "object" ||
                     entry === null ||
-                    entry.type !== "text" ||
-                    typeof entry.text !== "string",
+                    !(
+                        (entry.type === "text" &&
+                            typeof entry.text === "string") ||
+                        (entry.type === "image" &&
+                            typeof entry.data === "string" &&
+                            entry.data.length > 0 &&
+                            entry.data.length <= MAX_EXTENSION_IMAGE_BASE64_LENGTH &&
+                            typeof entry.mediaType === "string" &&
+                            IMAGE_MEDIA_TYPE_PATTERN.test(entry.mediaType))
+                    ),
             ))
     )
         throw new TypeError(
             "MCP tool " +
                 toolName +
-                " result content must contain text entries.",
+                " result content must contain valid text or image entries.",
         );
+    let totalBytes = Buffer.byteLength(
+        JSON.stringify(result.structuredContent) ?? "",
+        "utf8",
+    );
+    if (result.content !== undefined) {
+        for (const entry of result.content) {
+            totalBytes +=
+                entry.type === "text"
+                    ? Buffer.byteLength(entry.text, "utf8")
+                    : Buffer.byteLength(entry.data, "utf8") +
+                      Buffer.byteLength(entry.mediaType, "utf8");
+            if (totalBytes > MAX_EXTENSION_RESULT_BYTES) {
+                throw new RangeError(
+                    `MCP tool ${toolName} result exceeds the ${MAX_EXTENSION_RESULT_BYTES}-byte transport payload limit.`,
+                );
+            }
+        }
+    }
+    if (totalBytes > MAX_EXTENSION_RESULT_BYTES) {
+        throw new RangeError(
+            `MCP tool ${toolName} result exceeds the ${MAX_EXTENSION_RESULT_BYTES}-byte transport payload limit.`,
+        );
+    }
     return Object.freeze({
         ...(result.content === undefined
             ? {}
             : {
                   content: Object.freeze(
                       result.content.map((entry) =>
-                          Object.freeze({
-                              text: entry.text,
-                              type: "text" as const,
-                          }),
+                          entry.type === "text"
+                              ? Object.freeze({
+                                    text: entry.text,
+                                    type: "text" as const,
+                                })
+                              : Object.freeze({
+                                    data: entry.data,
+                                    mediaType: entry.mediaType,
+                                    type: "image" as const,
+                                }),
                       ),
                   ),
               }),
@@ -239,10 +281,18 @@ function toolPresentation(
         ...(result.content === undefined
             ? {}
             : {
-                  content: result.content.map((entry) => ({
-                      text: entry.text,
-                      type: "text" as const,
-                  })),
+                  content: result.content.map((entry) =>
+                      entry.type === "text"
+                          ? {
+                                text: entry.text,
+                                type: "text" as const,
+                            }
+                          : {
+                                data: entry.data,
+                                mediaType: entry.mediaType,
+                                type: "image" as const,
+                            },
+                  ),
               }),
         ...(result.isError === undefined ? {} : { isError: result.isError }),
     };

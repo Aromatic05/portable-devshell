@@ -253,6 +253,12 @@ export class InstanceState {
         };
     }
 
+    setPresentationImagePersister(
+        persister?: import("../../toolcall/Api.js").ToolCallPresentationImagePersister,
+    ): void {
+        this.tools.setPresentationImagePersister(persister);
+    }
+
     async refreshTools(): Promise<void> {
         if (this.#retiring)
             throw new Error(

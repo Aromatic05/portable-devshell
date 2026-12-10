@@ -6,7 +6,6 @@ import {
 } from "@portable-devshell/shared";
 
 import type { ArtifactRuntime } from "./artifact/Api.js";
-import { installArtifactTools } from "./artifact/tool/index.js";
 import type { CodePort } from "./code/Api.js";
 import { installCodeTools } from "./code/Public.js";
 import type { ContextEnvironmentRetiredEvent, ContextRuntime } from "./context/Api.js";
@@ -161,12 +160,6 @@ export class ControlState {
                           },
                       }),
             }),
-            installArtifactTools(
-                this.artifact.service,
-                options.instances,
-                options.instanceChanges,
-                options.toolRegistry,
-            ),
             ...(options.code === undefined
                 ? []
                 : [
@@ -187,6 +180,15 @@ export class ControlState {
         const attachExecution = (instance: ReturnType<InstanceRegistry["get"]>): (() => void) => {
             instance?.setExecutionConfigResolver(async (selection) =>
                 await resolveExecutionDrivers(this.extensions, selection));
+            if (this.artifact.service.persistImage !== undefined) {
+                const persistImage = this.artifact.service.persistImage.bind(
+                    this.artifact.service,
+                );
+                instance?.setPresentationImagePersister(async (bytes, mediaType) => {
+                    const stored = await persistImage(bytes, mediaType);
+                    return { blake3: stored.blake3, imageRef: stored.imageRef };
+                });
+            }
             return () => undefined;
         };
         for (const instance of options.instances.list()) attachExecution(instance);

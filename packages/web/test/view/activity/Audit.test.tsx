@@ -762,6 +762,73 @@ describe("Audit", () => {
         expect(image).toHaveAttribute("src", `data:image/png;base64,${png}`);
     });
 
+    it("renders persisted file_read image previews from Audit files[].images[].imageRef", async () => {
+        const png =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+        const blake3 = "b".repeat(64);
+        const readArtifactImage = vi.fn(async (imageRef: string) => ({
+            blake3,
+            bytes: 68,
+            content: png,
+            encoding: "base64" as const,
+            imageRef,
+            mediaType: "image/png" as const,
+        }));
+
+        renderAudit({
+            configureDomains: (domains) => {
+                domains.artifactTransport.readImage = readArtifactImage;
+            },
+            route: alphaContextRoute,
+            toolCalls: {
+                alpha: [
+                    {
+                        callId: "call-file-read-image",
+                        completedAt: "2026-07-31T09:20:01Z",
+                        ctxId: "ctx-alpha",
+                        input: { files: [{ path: "./chart.png" }] },
+                        inputSummary: "./chart.png",
+                        instance: asInstanceName("alpha"),
+                        output: {
+                            files: [
+                                {
+                                    images: [
+                                        {
+                                            blake3,
+                                            bytes: 68,
+                                            height: 1,
+                                            imageRef: `${blake3}.png`,
+                                            mediaType: "image/png",
+                                            width: 1,
+                                        },
+                                    ],
+                                    mediaType: "image/png",
+                                    path: "./chart.png",
+                                    view: "image",
+                                },
+                            ],
+                        },
+                        source: "mcp",
+                        startedAt: "2026-07-31T09:20:00Z",
+                        status: "completed",
+                        toolName: "file_read",
+                        workspace: "/projects/alpha",
+                    },
+                ],
+            },
+        });
+
+        fireEvent.click(
+            screen
+                .getByText("file_read", { selector: "strong" })
+                .closest("summary")!,
+        );
+
+        const image = await screen.findByRole("img", { name: "./chart.png" });
+        expect(readArtifactImage).toHaveBeenCalledWith(`${blake3}.png`);
+        expect(image).toHaveAttribute("src", `data:image/png;base64,${png}`);
+    });
+
     it("keeps batch Context management separate from Audit scope", async () => {
         const disableContexts = vi.fn(async () => true);
         const contexts = baseContexts().map((context) => ({

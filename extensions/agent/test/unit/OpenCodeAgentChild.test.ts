@@ -224,6 +224,244 @@ test("OpenCode provider child accepts a new prompt after the previous ACP turn b
     }
 });
 
+test("OpenCode provider child MCP bridge forwards native image blocks from tool.result", async () => {
+    const root = await mkdtemp(
+        join(tmpdir(), "devshell-opencode-child-image-"),
+    );
+    const localCwd = join(root, "cwd");
+    const sampleBase64 = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]).toString("base64");
+    const mcpResultPath = join(root, "mcp-result.json");
+    const command = await writeFakeImageCallingAcpAgent(
+        root,
+        localCwd,
+        mcpResultPath,
+    );
+    const childPath = fileURLToPath(
+        new URL(
+            "../../src/provider/opencode/OpenCodeAgentChild.ts",
+            import.meta.url,
+        ),
+    );
+    const workspaceLoader = new URL(
+        "../RegisterWorkspacePackages.mjs",
+        import.meta.url,
+    ).href;
+    const child = fork(childPath, ["10000"], {
+        cwd: process.cwd(),
+        env: {
+            ...process.env,
+            TSX_TSCONFIG_PATH: process.env.TSX_TSCONFIG_PATH,
+        },
+        execArgv: ["--import", "tsx", "--import", workspaceLoader],
+        stdio: ["ignore", "ignore", "pipe", "ipc"],
+    });
+    let stderr = "";
+    child.stderr?.on("data", (chunk) => {
+        stderr += String(chunk);
+    });
+
+    try {
+        child.send({
+            command,
+            id: "init-img",
+            localCwd,
+            modelTools: [
+                {
+                    description: "Read files",
+                    inputSchema: {
+                        properties: {
+                            files: {
+                                items: {
+                                    properties: { path: { type: "string" } },
+                                    required: ["path"],
+                                    type: "object",
+                                },
+                                type: "array",
+                            },
+                        },
+                        required: ["files"],
+                        type: "object",
+                    },
+                    name: "file_read",
+                },
+            ],
+            stateDirectory: join(root, "state"),
+            type: "init",
+        });
+        const ready = await nextMessage(
+            child,
+            (message) =>
+                message.type === "ready" && message.id === "init-img",
+        );
+        assert.deepEqual(
+            ready,
+            { id: "init-img", ok: true, type: "ready" },
+            stderr,
+        );
+
+        const promptResultPromise = nextMessage(
+            child,
+            (message) =>
+                message.type === "result" && message.id === "prompt-img",
+        );
+        const toolCallPromise = nextMessage(
+            child,
+            (message) => message.type === "tool.call",
+        );
+        child.send({
+            command: "prompt",
+            id: "prompt-img",
+            message: "inspect diagram.png",
+            type: "command",
+        });
+        await promptResultPromise;
+        const toolCall = await toolCallPromise;
+        assert.equal(toolCall.type, "tool.call");
+        assert.equal(toolCall.toolName, "file_read");
+        child.send({
+            callId: toolCall.callId,
+            images: [{ data: sampleBase64, mimeType: "image/png" }],
+            ok: true,
+            result: "file=diagram.png view=image mediaType=image/png",
+            type: "tool.result",
+        });
+
+        child.send({ command: "wait", id: "wait-img", type: "command" });
+        await nextMessage(
+            child,
+            (message) =>
+                message.type === "result" && message.id === "wait-img",
+        );
+
+        const mcpResponse = JSON.parse(
+            await readFile(mcpResultPath, "utf8"),
+        ) as {
+            result?: {
+                content?: Array<Record<string, unknown>>;
+            };
+        };
+        assert.deepEqual(mcpResponse.result?.content, [
+            {
+                text: "file=diagram.png view=image mediaType=image/png",
+                type: "text",
+            },
+            {
+                data: sampleBase64,
+                mimeType: "image/png",
+                type: "image",
+            },
+        ]);
+
+        child.send({ command: "stop", id: "stop-img", type: "command" });
+        await nextMessage(
+            child,
+            (message) =>
+                message.type === "result" && message.id === "stop-img",
+        );
+        child.disconnect();
+        await waitForExit(child);
+    } finally {
+        if (child.exitCode === null && child.signalCode === null)
+            child.kill("SIGKILL");
+        await rm(root, { force: true, recursive: true });
+    }
+});
+
+async function writeFakeImageCallingAcpAgent(
+    root: string,
+    localCwd: string,
+    mcpResultPath: string,
+): Promise<string> {
+    const command = join(root, "fake-opencode-img-acp.mjs");
+    const sdk = import.meta.resolve("@agentclientprotocol/sdk");
+    const body = `
+const { writeFile } = await import("node:fs/promises");
+const { Readable, Writable } = await import("node:stream");
+const acp = await import(${JSON.stringify(sdk)});
+
+let mcpUrl = "";
+const stream = acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin));
+acp.agent({ name: "fake-opencode-img" })
+    .onRequest(acp.methods.agent.initialize, ({ params }) => ({
+        agentCapabilities: { loadSession: false },
+        authMethods: [],
+        protocolVersion: params.protocolVersion,
+    }))
+    .onRequest(acp.methods.agent.session.new, ({ params }) => {
+        mcpUrl = params.mcpServers?.[0]?.url ?? "";
+        return { sessionId: "fake-img-session" };
+    })
+    .onRequest(acp.methods.agent.session.prompt, async () => {
+        const post = async (payload) => {
+            const res = await fetch(mcpUrl, {
+                method: "POST",
+                headers: {
+                    "content-type": "application/json",
+                    "accept": "application/json, text/event-stream",
+                    "mcp-protocol-version": "2025-03-26",
+                },
+                body: JSON.stringify(payload),
+            });
+            const raw = await res.text();
+            if (!res.ok) {
+                process.stderr.write("MCP HTTP " + res.status + ": " + raw + "\\n");
+                return { httpStatus: res.status, raw };
+            }
+            if (raw.trim().length === 0) return {};
+            if (raw.includes("data:")) {
+                const line = raw.split("\\n").filter((l) => l.startsWith("data:")).at(-1);
+                return JSON.parse(line.slice(5).trim());
+            }
+            return JSON.parse(raw);
+        };
+        const initRes = await post({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+                protocolVersion: "2025-03-26",
+                capabilities: {},
+                clientInfo: { name: "fake-opencode", version: "0.0.1" },
+            },
+        });
+        if (initRes.error) process.stderr.write("MCP init error: " + JSON.stringify(initRes) + "\\n");
+        await post({
+            jsonrpc: "2.0",
+            method: "notifications/initialized",
+            params: {},
+        });
+        const callRes = await post({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/call",
+            params: {
+                name: "file_read",
+                arguments: { files: [{ path: "diagram.png" }] },
+            },
+        });
+        if (callRes.error) process.stderr.write("MCP call error: " + JSON.stringify(callRes) + "\\n");
+        await writeFile(${JSON.stringify(mcpResultPath)}, JSON.stringify(callRes), "utf8");
+        return { stopReason: "end_turn" };
+    })
+    .onNotification(acp.methods.agent.session.cancel, () => {})
+    .connect(stream);
+`;
+    if (process.platform === "win32") {
+        await mkdir(localCwd, { recursive: true });
+        await writeFile(
+            join(localCwd, "acp"),
+            `(async () => { ${body} })().catch((e) => { process.stderr.write(String(e) + "\\n"); process.exitCode = 1; });\n`,
+            "utf8",
+        );
+        return process.execPath;
+    }
+    await writeFile(command, `#!/usr/bin/env node\n${body}`, "utf8");
+    await chmod(command, 0o755);
+    return command;
+}
+
 async function writeFakeAcpAgent(
     root: string,
     localCwd: string,

@@ -86,7 +86,13 @@ export { createToolCallRuntime, presentToolCallResult } from "./execution/toolca
 export { createToolCallTargetTransport, serveToolCallTargetDispatch } from "./execution/toolcall/TargetTransport.js";
 export { createToolIngressHost, createToolIngressRouteModule, createToolRouteModule } from "./execution/toolcall/Route.js";
 export { createToolCallProvenanceRuntime } from "./execution/toolcall/Provenance.js";
-export { attachToolCallErrorPayload, readToolCallErrorPayload } from "./execution/toolcall/Type.js";
+export {
+    attachToolCallErrorPayload,
+    extractToolResultPresentation,
+    readToolCallErrorPayload,
+    type ExtractedToolResultImage,
+    type ExtractedToolResultPresentation,
+} from "./execution/toolcall/Type.js";
 export { snapshotJson } from "./types/JsonSnapshot.js";
 export { createRemoteError, errorMessage, RemoteError, type RemoteErrorBody, toRemoteError, toRemoteErrorBody, TRANSPORT_PROTOCOL_VERSION_UNSUPPORTED_CODE, TRANSPORT_RPC_RESULT_UNCERTAIN_CODE } from "./transport/Error.js";
 export { Endpoint } from "./transport/endpoint/Endpoint.js";

@@ -13,6 +13,7 @@ import type { AgentModelToolDefinition } from "../../builtin/provider/AgentToolS
 import type {
     OpenCodeChildMessage,
     OpenCodeParentMessage,
+    OpenCodeToolImageBlock,
 } from "./OpenCodeProcessProtocol.js";
 
 const ownerHeartbeatTimeoutMs = Number.parseInt(process.argv[2] ?? "10000", 10);
@@ -107,6 +108,11 @@ async function onMessage(message: OpenCodeParentMessage): Promise<void> {
     }
 }
 
+interface OpenCodeToolCallOutcome {
+    readonly images?: readonly OpenCodeToolImageBlock[];
+    readonly text: string;
+}
+
 class OpenCodeRuntime {
     readonly #connection: acp.ClientSideConnection;
     readonly #mcp: McpToolBridge;
@@ -114,7 +120,7 @@ class OpenCodeRuntime {
     readonly #sessionId: string;
     readonly #toolCalls = new Map<
         string,
-        { reject(error: Error): void; resolve(result: string): void }
+        { reject(error: Error): void; resolve(result: OpenCodeToolCallOutcome): void }
     >();
     #activeTurn?: Promise<void>;
     #stopped = false;
@@ -264,13 +270,18 @@ class OpenCodeRuntime {
         );
     }
 
-    async callTool(toolName: string, input: unknown): Promise<string> {
+    async callTool(
+        toolName: string,
+        input: unknown,
+    ): Promise<OpenCodeToolCallOutcome> {
         if (this.#stopped)
             throw new Error("OpenCode Agent is already stopped.");
         const callId = randomUUID();
-        const response = new Promise<string>((resolve, reject) => {
-            this.#toolCalls.set(callId, { resolve, reject });
-        });
+        const response = new Promise<OpenCodeToolCallOutcome>(
+            (resolve, reject) => {
+                this.#toolCalls.set(callId, { resolve, reject });
+            },
+        );
         send({
             callId,
             input: input as never,
@@ -286,11 +297,18 @@ class OpenCodeRuntime {
     ): void {
         const pending = this.#toolCalls.get(message.callId);
         if (pending === undefined) return;
-        if (message.ok) pending.resolve(message.result ?? "");
-        else
+        if (message.ok) {
+            pending.resolve({
+                ...(message.images === undefined
+                    ? {}
+                    : { images: message.images }),
+                text: message.result ?? "",
+            });
+        } else {
             pending.reject(
                 new Error(message.error ?? "DevShell tool call failed."),
             );
+        }
     }
 }
 
@@ -336,7 +354,16 @@ class McpToolBridge {
                         tool.name,
                         input,
                     );
-                    return { content: [{ text: result, type: "text" }] };
+                    return {
+                        content: [
+                            { text: result.text, type: "text" as const },
+                            ...(result.images ?? []).map((image) => ({
+                                data: image.data,
+                                mimeType: image.mimeType,
+                                type: "image" as const,
+                            })),
+                        ],
+                    };
                 },
             );
         }

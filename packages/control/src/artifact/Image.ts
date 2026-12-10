@@ -17,7 +17,16 @@ import {
     requireArtifactEndpoint,
     sourceDescriptor,
 } from "./Source.js";
-import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
+import {
+    chmod,
+    mkdir,
+    readdir,
+    readFile,
+    stat,
+    unlink,
+    utimes,
+    writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { artifactBlake3 } from "./host/Hash.js";
 
@@ -57,6 +66,33 @@ export class ArtifactImageService {
 
     async read(imageRef: string): Promise<ArtifactImageContent> {
         return await this.#store.read(imageRef);
+    }
+
+    async persist(
+        bytes: Buffer,
+        mediaType?: ArtifactImageMediaType,
+    ): Promise<ArtifactImageContent> {
+        if (bytes.length <= 0) {
+            throw unsupported("Artifact image source is empty.");
+        }
+        if (bytes.length > MAX_ARTIFACT_IMAGE_BYTES) {
+            throw createRemoteError({
+                code: artifactErrorCodes.imageTooLarge,
+                details: {
+                    bytes: bytes.length,
+                    maxBytes: MAX_ARTIFACT_IMAGE_BYTES,
+                },
+                message: `Artifact image exceeds the ${MAX_ARTIFACT_IMAGE_BYTES}-byte limit.`,
+                retryable: false,
+            });
+        }
+        const detected = detectArtifactImageMediaType(bytes.subarray(0, 16));
+        if (mediaType !== undefined && mediaType !== detected) {
+            throw unsupported(
+                `Artifact image media type ${mediaType} does not match detected format ${detected}.`,
+            );
+        }
+        return await this.#store.persist(bytes, detected);
     }
 
     async view(
@@ -279,17 +315,34 @@ function invalidPayload(message: string) {
 }
 
 const IMAGE_REF_PATTERN = /^([0-9a-f]{64})\.(png|jpg|gif|webp)$/u;
+const DEFAULT_ARTIFACT_IMAGE_MAX_BYTES = 256 * 1024 * 1024;
+const DEFAULT_ARTIFACT_IMAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const ARTIFACT_IMAGE_PRUNE_INTERVAL = 32;
 
 export class ArtifactImageStore {
     readonly #root: string;
+    readonly #maxBytes: number;
+    readonly #retentionMs: number;
+    #writesSincePrune = 0;
+    #pruning?: Promise<void>;
 
-    constructor(storageDir: string) {
+    constructor(
+        storageDir: string,
+        options?: {
+            maxBytes?: number;
+            retentionMs?: number;
+        },
+    ) {
         this.#root = join(storageDir, "images");
+        this.#maxBytes = options?.maxBytes ?? DEFAULT_ARTIFACT_IMAGE_MAX_BYTES;
+        this.#retentionMs =
+            options?.retentionMs ?? DEFAULT_ARTIFACT_IMAGE_RETENTION_MS;
     }
 
     async initialize(): Promise<void> {
         await mkdir(this.#root, { mode: 0o700, recursive: true });
         await chmod(this.#root, 0o700);
+        await this.prune().catch(() => undefined);
     }
 
     async persist(
@@ -306,9 +359,80 @@ export class ArtifactImageStore {
             await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
         } catch (error) {
             if (!isNodeError(error, "EEXIST")) throw error;
+            const now = new Date();
+            await utimes(path, now, now).catch(() => undefined);
         }
         await chmod(path, 0o600);
+        this.#writesSincePrune += 1;
+        if (this.#writesSincePrune >= ARTIFACT_IMAGE_PRUNE_INTERVAL) {
+            this.#writesSincePrune = 0;
+            void this.prune().catch(() => undefined);
+        }
         return result(blake3, imageRef, mediaType, bytes);
+    }
+
+    async prune(nowMs = Date.now()): Promise<void> {
+        if (this.#pruning !== undefined) {
+            await this.#pruning;
+            return;
+        }
+        this.#pruning = this.#prune(nowMs).finally(() => {
+            this.#pruning = undefined;
+        });
+        await this.#pruning;
+    }
+
+    async #prune(nowMs: number): Promise<void> {
+        let prefixes: string[];
+        try {
+            prefixes = await readdir(this.#root);
+        } catch (error) {
+            if (isNodeError(error, "ENOENT")) return;
+            throw error;
+        }
+        const entries: Array<{ path: string; bytes: number; mtimeMs: number }> =
+            [];
+        const cutoffMs = nowMs - this.#retentionMs;
+        let totalBytes = 0;
+
+        for (const prefix of prefixes) {
+            const dir = join(this.#root, prefix);
+            let files: string[];
+            try {
+                files = await readdir(dir);
+            } catch {
+                continue;
+            }
+            for (const name of files) {
+                if (!IMAGE_REF_PATTERN.test(name)) continue;
+                const filePath = join(dir, name);
+                let info;
+                try {
+                    info = await stat(filePath);
+                } catch {
+                    continue;
+                }
+                if (!info.isFile()) continue;
+                if (info.mtimeMs < cutoffMs) {
+                    await unlink(filePath).catch(() => undefined);
+                    continue;
+                }
+                totalBytes += info.size;
+                entries.push({
+                    bytes: info.size,
+                    mtimeMs: info.mtimeMs,
+                    path: filePath,
+                });
+            }
+        }
+
+        if (totalBytes <= this.#maxBytes) return;
+        entries.sort((left, right) => left.mtimeMs - right.mtimeMs);
+        for (const entry of entries) {
+            if (totalBytes <= this.#maxBytes) break;
+            await unlink(entry.path).catch(() => undefined);
+            totalBytes -= entry.bytes;
+        }
     }
 
     async read(imageRef: string): Promise<ArtifactImageContent> {

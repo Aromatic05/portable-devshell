@@ -100,7 +100,9 @@ function ActivityCard({ item, reads, session }: {
         });
     };
     const isShell = item.name === "bash_run";
-    const isImage = item.name === "artifact_viewImage";
+    const isImage =
+        item.name === "artifact_viewImage" ||
+        (item.name === "file_read" && hasFileReadImageRef(item.output));
     const loadImage = () => {
         if (!session || imageLoading || image) return;
         imageController.current?.abort();
@@ -274,4 +276,18 @@ export function WorkspaceDashboard({ snapshot, renderItem, session, fresh = true
             </>}
         </section>
     </div>;
+}
+
+function hasFileReadImageRef(output: unknown): boolean {
+    const root = record(output);
+    const files = Array.isArray(root?.files) ? root.files : [];
+    for (const file of files) {
+        const entry = record(file);
+        const images = Array.isArray(entry?.images) ? entry.images : [];
+        for (const image of images) {
+            const ref = record(image)?.imageRef;
+            if (typeof ref === "string" && ref.length > 0) return true;
+        }
+    }
+    return false;
 }
