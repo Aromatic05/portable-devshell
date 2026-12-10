@@ -1795,7 +1795,6 @@ export function AppShell() {
         onOpenFile={handleOpenFile}
         onFileEntryMoved={handleFileEntryMoved}
         onFileEntryDeleted={handleFileEntryDeleted}
-        onOpenTerminal={handleOpenTerminal}
         explorerRefreshKey={explorerRefreshKey}
         onExplorerRefresh={handleExplorerRefresh}
         onAtMention={handleAtMention}

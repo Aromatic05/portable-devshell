@@ -11,6 +11,7 @@ import { normalizeToolCalls } from "./normalize";
 import { withoutMessageSignatures } from "./message-signatures";
 import { getThinkingPreview, getTurnAnchors, type TurnAnchorMessage } from "./message-display";
 import { projectIdentityKey } from "./project-identity";
+import { withBasePath } from "./devshell/base-path-shim";
 import { sessionPathKey } from "./session-path";
 import { skillExpansionToCommand } from "./slash-display";
 import { sessionReferencesAsMentions } from "./session-reference-block";
@@ -983,7 +984,7 @@ function deferToolResultBase64Images(
       const source: SourceImageContent["source"] = {
         type: "url",
         media_type: image.mime,
-        url: `/api/sessions/${encodeURIComponent(sessionId)}/entries/${encodeURIComponent(entryId)}/tool-result-image?blockIndex=${blockIndex}`,
+        url: withBasePath(`/api/sessions/${encodeURIComponent(sessionId)}/entries/${encodeURIComponent(entryId)}/tool-result-image?blockIndex=${blockIndex}`),
       };
       return [{ type: "image", source } satisfies SourceImageContent];
     }

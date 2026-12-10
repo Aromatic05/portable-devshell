@@ -65,9 +65,18 @@ function getRequestOrigin(request: Request): string | null {
   return host ? canonicalOrigin(`${requestUrl.protocol}//${host}`) : null;
 }
 
+function stripBasePath(pathname: string): string {
+  const bp = (process.env.PI_WEB_BASE_PATH ?? process.env.NEXT_PUBLIC_BASE_PATH ?? "").trim().replace(/\/+$/, "");
+  if (bp && bp !== "/" && pathname.startsWith(`${bp}/`)) {
+    return pathname.slice(bp.length);
+  }
+  return pathname;
+}
+
 function isPdfFileReadUrl(url: URL): boolean {
-  if (!url.pathname.startsWith("/api/files/") || url.searchParams.get("type") !== "read") return false;
-  const lastSegment = url.pathname.slice(url.pathname.lastIndexOf("/") + 1);
+  const pathname = stripBasePath(url.pathname);
+  if (!pathname.startsWith("/api/files/") || url.searchParams.get("type") !== "read") return false;
+  const lastSegment = pathname.slice(pathname.lastIndexOf("/") + 1);
   try {
     return decodeURIComponent(lastSegment).toLowerCase().endsWith(".pdf");
   } catch {
@@ -97,7 +106,8 @@ function isUserInitiatedDocumentNavigation(request: Request): boolean {
 
   try {
     const url = new URL(request.url);
-    return /^\/api\/sessions\/[^/]+\/export$/.test(url.pathname) || isPdfFileReadUrl(url);
+    const pathname = stripBasePath(url.pathname);
+    return /^\/api\/sessions\/[^/]+\/export$/.test(pathname) || isPdfFileReadUrl(url);
   } catch {
     return false;
   }

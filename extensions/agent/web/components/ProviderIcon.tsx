@@ -46,6 +46,8 @@ const PROVIDER_ICONS: Record<string, { symbol: string; color: boolean }> = {
   grok: { symbol: "grok", color: false },
 };
 
+import { withBasePath } from "@/lib/devshell/base-path-shim";
+
 export function ProviderIcon({ id, size }: { id: string; size: number }) {
   const icon = PROVIDER_ICONS[id];
   if (icon) {
@@ -58,7 +60,7 @@ export function ProviderIcon({ id, size }: { id: string; size: number }) {
         fill={icon.color ? undefined : "currentColor"}
         style={{ color: "var(--text-muted)", flexShrink: 0 }}
       >
-        <use href={`/provider-icons.svg#${icon.symbol}`} />
+        <use href={withBasePath(`/provider-icons.svg#${icon.symbol}`)} />
       </svg>
     );
   }

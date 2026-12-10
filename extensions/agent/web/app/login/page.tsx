@@ -5,6 +5,7 @@ import { useState, type FormEvent } from "react";
 import { EyeIcon, EyeOffIcon } from "@/components/PasswordIcons";
 import { I18nProvider, useI18n } from "@/hooks/useI18n";
 import { safeLoginDestination } from "@/lib/login-destination";
+import { withBasePath } from "@/lib/devshell/base-path-shim";
 
 function safeDestination(): string {
   const destination = new URLSearchParams(window.location.search).get("next");
@@ -53,7 +54,7 @@ function LoginForm() {
     <main className="web-login-page">
       <div className="web-login-shell">
         <header className="web-login-brand">
-          <Image src="/icons/icon-192.png" width={52} height={52} alt="" priority />
+          <Image src={withBasePath("/icons/icon-192.png")} width={52} height={52} alt="" priority />
           <div>
             <h1>Pi Web</h1>
             <p>{t("auth.prompt")}</p>

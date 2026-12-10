@@ -39,7 +39,9 @@ type CatppuccinIconName =
   | "yaml"
   | "go";
 
-const CATPPUCCIN_ICONS_ROOT = "/icons/catppuccin";
+import { withBasePath } from "@/lib/devshell/base-path-shim";
+
+const CATPPUCCIN_ICONS_ROOT = withBasePath("/icons/catppuccin");
 
 function CatppuccinIcon({ name, size = 14 }: IconProps & { name: CatppuccinIconName }) {
   const style = {

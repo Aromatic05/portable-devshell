@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { encodeFilePathForApi } from "@/lib/file-paths";
+import { withBasePath } from "@/lib/devshell/base-path-shim";
 import { FILE_WATCH_HEARTBEAT_MS, fileVersion, fileVersionChanged } from "@/lib/file-version";
 import { pageId, trackEventSource } from "@/lib/page-debug";
 
@@ -21,7 +22,7 @@ export function getFileApiUrl(
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined) searchParams.set(key, String(value));
   }
-  return `/api/files/${encoded}?${searchParams.toString()}`;
+  return withBasePath(`/api/files/${encoded}?${searchParams.toString()}`);
 }
 
 /**

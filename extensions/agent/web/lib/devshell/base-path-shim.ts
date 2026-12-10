@@ -1,6 +1,12 @@
-const rawBasePath = (process.env.NEXT_PUBLIC_BASE_PATH ?? "").trim();
+const rawBasePath = (process.env.NEXT_PUBLIC_BASE_PATH ?? process.env.PI_WEB_BASE_PATH ?? "").trim();
 export const PI_WEB_BASE_PATH =
   rawBasePath && rawBasePath !== "/" ? rawBasePath.replace(/\/+$/, "") : "";
+
+export function withBasePath(path: string): string {
+  if (!PI_WEB_BASE_PATH || !path.startsWith("/")) return path;
+  if (path === PI_WEB_BASE_PATH || path.startsWith(`${PI_WEB_BASE_PATH}/`)) return path;
+  return `${PI_WEB_BASE_PATH}${path}`;
+}
 
 /**
  * Synchronous pre-hydration script that prefixes root-relative `/api/...`,
@@ -18,7 +24,7 @@ export function buildBasePathShimScript(basePath = PI_WEB_BASE_PATH): string {
   function rewrite(u){
     if(typeof u!=="string")return u;
     if(u===bp||u.indexOf(bp+"/")===0)return u;
-    if(u.indexOf("/api/")===0||u==="/api"||u==="/sw.js"||u==="/manifest.webmanifest"||u.indexOf("/icons/")===0){
+    if(u.indexOf("/api/")===0||u==="/api"||u==="/sw.js"||u==="/manifest.webmanifest"||u.indexOf("/icons/")===0||u==="/provider-icons.svg"||u.indexOf("/provider-icons.svg#")===0){
       return bp+u;
     }
     return u;
@@ -62,5 +68,13 @@ export function buildBasePathShimScript(basePath = PI_WEB_BASE_PATH): string {
   window.open=function(url,target,features){
     return origOpen(typeof url==="string"?rewrite(url):url,target,features);
   };
+  if(typeof window.XMLHttpRequest==="function"){
+    var origXhrOpen=window.XMLHttpRequest.prototype.open;
+    window.XMLHttpRequest.prototype.open=function(method,url){
+      var args=Array.prototype.slice.call(arguments);
+      if(typeof url==="string")args[1]=rewrite(url);
+      return origXhrOpen.apply(this,args);
+    };
+  }
 })();`;
 }

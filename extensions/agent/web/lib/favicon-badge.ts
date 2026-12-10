@@ -13,7 +13,9 @@ export interface FaviconBadge {
   count: number;
 }
 
-export const FAVICON_BASE_ICON_URL = "/icons/icon-192.png";
+import { withBasePath } from "./devshell/base-path-shim";
+
+export const FAVICON_BASE_ICON_URL = withBasePath("/icons/icon-192.png");
 export const FAVICON_BADGE_MAX_COUNT = 99;
 
 export const FAVICON_BADGE_COLORS = {

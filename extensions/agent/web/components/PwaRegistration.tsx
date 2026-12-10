@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect } from "react";
+import { PI_WEB_BASE_PATH } from "@/lib/devshell/base-path-shim";
 
 export function PwaRegistration() {
   useEffect(() => {
-    if (process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) {
+    if (PI_WEB_BASE_PATH || process.env.NODE_ENV !== "production" || !("serviceWorker" in navigator)) {
       return;
     }
 

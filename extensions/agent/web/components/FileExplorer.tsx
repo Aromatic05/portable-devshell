@@ -12,6 +12,7 @@ import {
   joinFilePath,
   normalizeFilePathSlashes,
 } from "@/lib/file-paths";
+import { withBasePath } from "@/lib/devshell/base-path-shim";
 import type { GitFileStatus, GitFileStatusKind, GitStatusResponse } from "@/lib/git-types";
 import type { FileIndexEntry } from "@/lib/file-fuzzy";
 import {
@@ -1453,7 +1454,7 @@ export const FileExplorer = forwardRef<FileExplorerHandle, Props>(function FileE
         icon: <DownloadIcon />,
         onSelect: () => {
           const link = document.createElement("a");
-          link.href = `/api/files/${encodeFilePathForApi(node.fullPath)}?type=download`;
+          link.href = withBasePath(`/api/files/${encodeFilePathForApi(node.fullPath)}?type=download`);
           link.download = node.name;
           link.click();
         },
