@@ -410,12 +410,28 @@ function isCorrectableToolError(code: string): boolean {
     return code === "tool.invalidArguments" ||
         code === "rpc.invalidParams" ||
         code === "control.invalidTarget" ||
+        code === "control.codeEvalInvalid" ||
         code === "mcp.contextInvalid" ||
         code === "mcp.contextExpired" ||
         code === "mcp.contextWorkspaceRequired" ||
         code.startsWith("file.invalid") ||
         code === "file.unreadRange" ||
+        code === "file.snapshotRequired" ||
         code === "file.patchAmbiguous" ||
+        code === "file.patchNotFound" ||
+        code === "file.patchOverlap" ||
+        code === "file.emptyOperation" ||
+        code === "file.tooManyOperations" ||
+        code === "file.literalDiffBody" ||
+        code === "file.notFound" ||
+        code === "file.alreadyExists" ||
+        code === "file.isDirectory" ||
+        code === "file.notDirectory" ||
+        code === "file.notText" ||
+        code === "file.outlineUnavailable" ||
+        code === "file.imageUnavailable" ||
+        code === "file.imageBatchLimitExceeded" ||
+        code === "file.outputTooLarge" ||
         code === "bash.invalidCwd" ||
         code === "bash.invalidCommand" ||
         code === "process.notFound" ||
@@ -423,7 +439,8 @@ function isCorrectableToolError(code: string): boolean {
         code === "process.notPipe" ||
         code === "process.stdinClosed" ||
         code === "process.exited" ||
-        code === "process.controlOwned";
+        code === "process.controlOwned" ||
+        code === "process.staleCursor";
 }
 
 function readToolCallRecovery(payload: JsonValue | undefined): Record<string, JsonValue> {
