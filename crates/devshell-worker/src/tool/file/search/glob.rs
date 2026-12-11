@@ -121,8 +121,10 @@ impl ToolHandler for FileGlobTool {
         let mut entries = Vec::with_capacity(PAGE_SIZE);
         let mut serialized_bytes =
             br#"{"entries":[],"nextCursor":"00000000-0000-0000-0000-000000000000"}"#.len();
+        let mut pending_from_new_source = false;
         while entries.len() < PAGE_SIZE {
             call.check_cancelled()?;
+            let pending_before = continuation.discovery.pending_len();
             let Some(entry) = next_matching(&call, &mut continuation)? else {
                 break;
             };
@@ -132,6 +134,7 @@ impl ToolHandler for FileGlobTool {
                 .len()
                 + usize::from(!entries.is_empty());
             if !entries.is_empty() && serialized_bytes.saturating_add(item_bytes) > PAGE_BYTES {
+                pending_from_new_source = continuation.discovery.pending_len() < pending_before;
                 continuation.pending = Some(entry);
                 break;
             }
@@ -140,10 +143,15 @@ impl ToolHandler for FileGlobTool {
         }
 
         if entries.len() == PAGE_SIZE && continuation.pending.is_none() {
+            let pending_before = continuation.discovery.pending_len();
             continuation.pending = next_matching(&call, &mut continuation)?;
+            pending_from_new_source = continuation.pending.is_some()
+                && continuation.discovery.pending_len() < pending_before;
         }
         let unreached_patterns = if continuation.pending.is_some() {
-            let unreached = continuation.discovery.unreached_specs();
+            let unreached = continuation
+                .discovery
+                .unreached_specs(pending_from_new_source);
             (!unreached.is_empty()).then_some(unreached)
         } else {
             None

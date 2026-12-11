@@ -549,10 +549,24 @@ function renderFileGlobModelToolResult(
         ? value.entries.filter(isRecord)
         : undefined;
     if (entries === undefined) return renderToolResult(value);
+    const unreachedPatterns = Array.isArray(value.unreachedPatterns)
+        ? value.unreachedPatterns.filter(
+              (entry): entry is string =>
+                  typeof entry === "string" && entry.length > 0,
+          )
+        : [];
     if (entries.length === 0) {
-        return typeof value.nextCursor === "string"
-            ? `No entries in this page.\nnextCursor=${value.nextCursor}; continue with file_glob cursor only`
-            : "No entries.";
+        if (typeof value.nextCursor !== "string") return "No entries.";
+        const emptyLines = ["No entries in this page."];
+        if (unreachedPatterns.length > 0) {
+            emptyLines.push(
+                `unreachedPatterns=${JSON.stringify(unreachedPatterns)} (not scanned yet; continue with cursor or query separately)`,
+            );
+        }
+        emptyLines.push(
+            `nextCursor=${value.nextCursor}; continue with file_glob cursor only`,
+        );
+        return emptyLines.join("\n");
     }
     const rendered = entries
         .map((entry) => {
@@ -568,12 +582,6 @@ function renderFileGlobModelToolResult(
             "projectionClipped=true; rerun file_glob with narrower patterns if omitted paths are required",
         );
     }
-    const unreachedPatterns = Array.isArray(value.unreachedPatterns)
-        ? value.unreachedPatterns.filter(
-              (entry): entry is string =>
-                  typeof entry === "string" && entry.length > 0,
-          )
-        : [];
     if (unreachedPatterns.length > 0) {
         lines.push(
             `unreachedPatterns=${JSON.stringify(unreachedPatterns)} (not scanned yet; continue with cursor or query separately)`,

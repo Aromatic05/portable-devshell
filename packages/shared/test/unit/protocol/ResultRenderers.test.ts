@@ -91,6 +91,17 @@ test("file_glob projection surfaces unreachedPatterns when pagination stops befo
         /unreachedPatterns=\["\/repo\/docs\/\*"\] \(not scanned yet; continue with cursor or query separately\)/u,
     );
     assert.match(rendered, /nextCursor=cursor-1/u);
+
+    const emptyPage = projectAgentModelToolResult("file_glob", {
+        entries: [],
+        nextCursor: "cursor-2",
+        unreachedPatterns: ["/repo/docs/*"],
+    });
+    assert.match(
+        emptyPage,
+        /unreachedPatterns=\["\/repo\/docs\/\*"\] \(not scanned yet; continue with cursor or query separately\)/u,
+    );
+    assert.match(emptyPage, /nextCursor=cursor-2/u);
 });
 
 test("file_grep, bash_run, and code_eval projections use water-filling budgets to avoid needless clipping", () => {
