@@ -12,7 +12,7 @@ use globset::{Glob, GlobMatcher};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::instance::sandbox::path::{
-    ResolvedDirectory, ResolvedMetadata, ResolvedPath, normalize_requested_path,
+    PathNamespace, ResolvedDirectory, ResolvedMetadata, ResolvedPath, normalize_requested_path,
 };
 use crate::tool::file::{authorize, requested_path, resolve_existing};
 use crate::tool::{ToolCall, ToolError};
@@ -186,7 +186,7 @@ fn prepare_exact(
         return Ok(DiscoverySource::Single(None));
     }
     Ok(DiscoverySource::Walk(WalkState::new(
-        Some(call.workspace.as_path()),
+        call,
         resolved,
         requested.raw,
         None,
@@ -247,7 +247,7 @@ fn prepare_glob(
             .compile_matcher(),
     );
     Ok(DiscoverySource::Walk(WalkState::new(
-        Some(call.workspace.as_path()),
+        call,
         root,
         root_requested.raw,
         Some(matcher),
@@ -259,7 +259,7 @@ fn prepare_glob(
 
 impl WalkState {
     fn new(
-        workspace_boundary: Option<&Path>,
+        call: &ToolCall,
         root: ResolvedPath,
         display_root: String,
         matcher: Option<Arc<GlobMatcher>>,
@@ -271,7 +271,7 @@ impl WalkState {
             .open_directory()
             .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
         let initial_ignores = if gitignore {
-            load_ancestor_ignore_rules(&root.canonical, workspace_boundary)?
+            load_ancestor_ignore_rules(call, &root.canonical, &directory)?
         } else {
             Vec::new()
         };
@@ -419,57 +419,64 @@ fn parse_gitignore_file(file: File, source: &Path) -> Result<Arc<Gitignore>, Too
 }
 
 fn load_ancestor_ignore_rules(
+    call: &ToolCall,
     root_canonical: &Path,
-    workspace_boundary: Option<&Path>,
+    root_directory: &ResolvedDirectory,
 ) -> Result<Vec<ScopedGitignore>, ToolError> {
-    // Walk upward from root's parent to find enclosing git repo root (or workspace root if not in a git repo).
+    let is_git_root = |directory: &ResolvedDirectory| {
+        directory.metadata(Path::new(".git"), false).is_ok_and(|metadata| {
+            metadata.is_dir() || metadata.is_file()
+        })
+    };
+    // The walk loads the search root's own ignore files separately.
+    if is_git_root(root_directory) {
+        return Ok(Vec::new());
+    }
+    let workspace = if !call.stateless && authorize(call, PathNamespace::Workspace, false).is_ok() {
+        let (_, resolved) = resolve_existing(call, "./", false)?;
+        root_canonical.starts_with(&resolved.canonical).then_some(resolved)
+    } else {
+        None
+    };
+    let workspace_directory = workspace.as_ref().map(ResolvedPath::open_directory).transpose()
+        .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+    let allow_absolute = authorize(call, PathNamespace::Absolute, false).is_ok();
     let mut ancestors = Vec::new();
     let mut found_git_root = false;
-    let mut current = root_canonical.parent();
-    while let Some(dir) = current {
-        ancestors.push(dir.to_path_buf());
-        if dir.join(".git").exists() {
-            found_git_root = true;
+    for path in root_canonical.ancestors().skip(1) {
+        call.check_cancelled()?;
+        let relative = workspace.as_ref().and_then(|root| path.strip_prefix(&root.canonical).ok());
+        let directory = match (workspace_directory.as_ref(), relative) {
+            (Some(directory), Some(relative)) => directory.open_directory(relative),
+            _ if allow_absolute => ResolvedDirectory::open_authorized_absolute(path),
+            _ => break,
+        };
+        let Ok(directory) = directory else { continue };
+        found_git_root = is_git_root(&directory);
+        ancestors.push((path, directory, relative.is_some()));
+        if found_git_root {
             break;
         }
-        current = dir.parent();
     }
 
     if !found_git_root {
-        // Without a .git marker, only inherit rules within the workspace boundary to avoid
-        // accidentally picking up unrelated ignore files from / or parent home directories.
-        let Some(boundary) = workspace_boundary else {
-            return Ok(Vec::new());
-        };
-        let canonical_boundary = std::fs::canonicalize(boundary).unwrap_or_else(|_| boundary.to_path_buf());
-        if !root_canonical.starts_with(&canonical_boundary) {
-            return Ok(Vec::new());
-        }
-        ancestors.retain(|dir| dir.starts_with(&canonical_boundary));
+        // Do not apply unrelated ignore files outside a workspace or repository.
+        ancestors.retain(|(_, _, inside_workspace)| *inside_workspace);
     }
 
     // Apply outermost rules first so closer .gitignore files (and their negations) take precedence.
-    ancestors.reverse();
     let mut ignore_stack = Vec::new();
-    for ancestor in ancestors {
+    for (ancestor, directory, _) in ancestors.into_iter().rev() {
         let Ok(prefix) = root_canonical.strip_prefix(&ancestor) else {
             continue;
         };
         for file_name in [".gitignore", ".ignore"] {
-            let ignore_path = ancestor.join(file_name);
-            let file = match File::open(&ignore_path) {
-                Ok(file) => file,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
-                    ) =>
-                {
-                    continue;
-                }
-                Err(_) => continue,
-            };
-            let matcher = parse_gitignore_file(file, Path::new(file_name))?;
+            let file_name = Path::new(file_name);
+            if !directory.metadata(file_name, false).is_ok_and(|metadata| metadata.is_file()) {
+                continue;
+            }
+            let Ok(file) = directory.open_file(file_name) else { continue };
+            let matcher = parse_gitignore_file(file, file_name)?;
             ignore_stack.push(ScopedGitignore {
                 matcher,
                 prefix: prefix.to_path_buf(),
@@ -518,7 +525,25 @@ fn has_glob(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::instance::sandbox::{SecurityMode, build_security_policy};
+    use crate::tool::{ToolCancellation, ToolProgressEmitter};
     use tempfile::tempdir;
+
+    fn search_call(workspace: &Path, mode: SecurityMode) -> ToolCall {
+        ToolCall {
+            workspace: workspace.to_path_buf(),
+            stateless: false,
+            params: serde_json::Value::Null,
+            ctx_id: "search-tests".to_string(),
+            operation_id: "search-tests".to_string(),
+            wait_handoff: false,
+            task_creation_id: None,
+            source: None,
+            policy: build_security_policy(mode),
+            cancellation: ToolCancellation::default(),
+            progress: ToolProgressEmitter::new(|_| {}),
+        }
+    }
 
     #[test]
     fn ancestor_gitignore_applies_to_subdirectory_searches() {
@@ -534,13 +559,12 @@ mod tests {
         .unwrap();
         std::fs::write(repo.join("packages/shared/.gitignore"), "!important.log\n").unwrap();
 
-        let subroot = std::fs::canonicalize(repo.join("packages/shared")).unwrap();
-        let mut stack = load_ancestor_ignore_rules(&subroot, None).unwrap();
-        let sub_file = File::open(subroot.join(".gitignore")).unwrap();
-        stack.push(ScopedGitignore {
-            matcher: parse_gitignore_file(sub_file, Path::new(".gitignore")).unwrap(),
-            prefix: PathBuf::new(),
-        });
+        let call = search_call(repo, SecurityMode::Workspace);
+        let (_, root) = resolve_existing(&call, "./packages/shared", false).unwrap();
+        let directory = root.open_directory().unwrap();
+        let stack = load_ancestor_ignore_rules(&call, &root.canonical, &directory).unwrap();
+        let frame = build_frame(&directory, PathBuf::new(), stack, true).unwrap();
+        let stack = frame.ignore_stack;
 
         // Unanchored rule from repo root ignores dist/ inside subdirectory.
         assert!(is_ignored(&stack, Path::new("dist"), true));
@@ -555,5 +579,22 @@ mod tests {
         assert!(!is_ignored(&stack, Path::new("important.log"), false));
         // Normal source files are not ignored.
         assert!(!is_ignored(&stack, Path::new("src/index.ts"), false));
+    }
+
+    #[test]
+    fn workspace_search_uses_only_the_workspace_ignore_scope() {
+        let repo = tempdir().unwrap();
+        let workspace = repo.path().join("workspace");
+        std::fs::create_dir(repo.path().join(".git")).unwrap();
+        std::fs::create_dir_all(workspace.join("src")).unwrap();
+        std::fs::write(repo.path().join(".gitignore"), "*.txt\n").unwrap();
+        std::fs::write(workspace.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(workspace.join("src/notes.txt"), "notes").unwrap();
+        std::fs::write(workspace.join("src/debug.log"), "logs").unwrap();
+
+        let call = search_call(&workspace, SecurityMode::Workspace);
+        let mut discovery = DiscoveryCursor::new(&call, &["./src/*".into()], true, true).unwrap();
+        assert_eq!(discovery.next(&call).unwrap().unwrap().display, "./src/notes.txt");
+        assert!(discovery.next(&call).unwrap().is_none());
     }
 }
