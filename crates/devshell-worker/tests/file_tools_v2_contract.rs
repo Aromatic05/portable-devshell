@@ -1896,6 +1896,32 @@ fn file_glob_respects_gitignore_and_can_explicitly_include_ignored_files() {
     env.json_command(&["stop", "--instance", instance]);
 }
 
+#[test]
+fn file_search_stops_at_a_nested_git_worktree_root() {
+    let env = TestEnv::new();
+    let instance = "file-search-nested-git-root";
+    let workspace = env.workspace();
+    fs::create_dir(workspace.join(".git")).unwrap();
+    fs::create_dir(workspace.join("nested")).unwrap();
+    fs::write(workspace.join(".gitignore"), "*.txt\n").unwrap();
+    fs::write(workspace.join("nested/.git"), "gitdir: ../.git/worktrees/nested\n").unwrap();
+    fs::write(workspace.join("nested/.gitignore"), "local.txt\n").unwrap();
+    fs::write(workspace.join("nested/local.txt"), "needle\n").unwrap();
+    fs::write(workspace.join("nested/keep.txt"), "needle\n").unwrap();
+    start(&env, instance);
+
+    let glob = call(&env, instance, "1", "ctx-a", "file_glob",
+        json!({ "patterns": ["./nested/*.txt"], "type": "file" }));
+    assert_eq!(glob["message"]["entries"], json!([{ "path": "./nested/keep.txt", "type": "file" }]), "{glob}");
+
+    let grep = call(&env, instance, "2", "ctx-a", "file_grep",
+        json!({ "paths": ["./nested/*.txt"], "pattern": "needle", "syntax": "literal" }));
+    let files = grep["message"]["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1, "{grep}");
+    assert_eq!(files[0]["path"], "./nested/keep.txt");
+    env.json_command(&["stop", "--instance", instance]);
+}
+
 #[cfg(unix)]
 #[test]
 fn file_read_metadata_reports_missing_entries_and_dangling_symlinks_in_one_batch() {

@@ -116,6 +116,13 @@ pub struct ResolvedDirectory {
 }
 
 impl ResolvedDirectory {
+    pub(crate) fn open_authorized_absolute(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            path: path.to_path_buf(),
+            capability: Some(Arc::new(CapabilityDir::open_ambient_dir(path, ambient_authority())?)),
+        })
+    }
+
     pub fn metadata(&self, relative: &Path, follow_symlinks: bool) -> io::Result<ResolvedMetadata> {
         if let Some(directory) = &self.capability {
             let metadata = if relative.as_os_str().is_empty() {
