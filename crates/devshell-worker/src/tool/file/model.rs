@@ -161,7 +161,7 @@ pub struct FileReadBatchEntry {
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_selector: Option<String>,
-    /// Exact ranges of the raw read before byte pagination, including any following window.
+    /// Exact line ranges as a `:raw` selector before byte pagination, including any following window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_window_selector: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

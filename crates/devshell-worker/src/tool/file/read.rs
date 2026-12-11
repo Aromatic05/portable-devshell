@@ -343,7 +343,7 @@ impl FileReadTool {
                 &call.cancellation,
             )?;
             let mut selector = parse_selector(input.selector.as_deref(), metadata.total_lines)?;
-            let raw_window_selector = selector.raw_window(raw_view);
+            let raw_window_selector = selector.raw_window();
             let selected = TextMetadata::read_selected_file(
                 fs::File::open(&lease.data_path)
                     .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
@@ -493,7 +493,7 @@ impl FileReadTool {
         } else {
             parse_selector(input.selector.as_deref(), metadata.total_lines)?
         };
-        let raw_window_selector = selector.raw_window(raw_view);
+        let raw_window_selector = selector.raw_window();
         let selected = TextMetadata::read_selected_file(
             resolved
                 .open_file()

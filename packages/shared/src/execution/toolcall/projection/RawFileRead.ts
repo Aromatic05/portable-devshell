@@ -1,6 +1,6 @@
 import type { JsonValue } from "../../../types/Json.js";
 
-/** Clip at a real line boundary and resume the original raw window, not its next page. */
+/** Clip at a line boundary and resume the original window using an exact `:raw` selector. */
 export function clipRawFileRead(
     content: string,
     window: JsonValue | undefined,

@@ -58,8 +58,9 @@ test("file_read projection head-clips numbered lines with an exact nextSelector 
             files: [
                 {
                     content: lines,
-                    nextSelector: "81",
+                    nextSelector: "81:raw",
                     path: "/repo/big.ts",
+                    rawWindowSelector: "1-80:raw;next=81:raw",
                     truncated: true,
                     view: "content",
                 },
@@ -70,7 +71,7 @@ test("file_read projection head-clips numbered lines with an exact nextSelector 
     assert.match(rendered, /1: const line_1 =/u);
     assert.doesNotMatch(rendered, /80: const line_80 =/u);
     assert.doesNotMatch(rendered, /semantic preview clipped/u);
-    const match = /projectionClipped=true; nextSelector=(\d+); continue with file_read on \/repo\/big\.ts/u.exec(
+    const match = /projectionClipped=true; nextSelector=(\d+)-80:raw;next=81:raw; continue with file_read on \/repo\/big\.ts/u.exec(
         rendered,
     );
     assert.ok(match, `expected exact nextSelector in:\n${rendered}`);
