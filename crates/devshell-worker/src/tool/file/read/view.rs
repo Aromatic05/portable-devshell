@@ -7,6 +7,15 @@ pub(super) struct ParsedSelector {
     pub(super) next_selector: Option<String>,
 }
 
+impl ParsedSelector {
+    pub(super) fn raw_window(&self, raw_view: bool) -> Option<String> {
+        if !raw_view {
+            return None;
+        }
+        remaining_selector(&self.ranges, 1, self.next_selector.as_deref())
+    }
+}
+
 pub(super) fn remaining_selector(
     ranges: &[(usize, usize)],
     next_line: usize,

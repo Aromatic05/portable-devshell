@@ -1,5 +1,6 @@
 import type { JsonValue } from "../../../types/Json.js";
 import { compactProcessModelOutput } from "../../process/ModelOutput.js";
+import { clipRawFileRead } from "./RawFileRead.js";
 import {
     compactFields,
     field,
@@ -473,19 +474,28 @@ function renderFileReadModelToolResult(
             }
             const content =
                 typeof file.content === "string" ? file.content : "";
-            const preview =
-                content.length > 0
-                    ? previewFileReadContent(
-                          content,
-                          budgets[index] ?? semanticBudget,
-                      )
-                    : undefined;
+            const budget = budgets[index] ?? semanticBudget;
+            const raw = file.view === "raw";
+            const rawClip = raw && content.length > budget
+                ? clipRawFileRead(content, file.rawWindowSelector, budget, (line) => line.length)
+                : undefined;
+            const numbered = !raw && content.length > 0
+                ? previewFileReadContent(content, budget)
+                : undefined;
+            const preview = rawClip ?? numbered ?? (content.length > 0
+                ? previewText(content, budget)
+                : undefined);
+            const projectedSelector = rawClip?.nextSelector ?? numbered?.nextLine?.toString();
+            const clipped = rawClip !== undefined || (preview !== undefined && "clipped" in preview && preview.clipped);
+            const resumeWith = `continue with file_read on ${path}${raw ? " and view=raw" : ""}`;
             const continuation =
-                preview?.clipped === true && preview.nextLine !== undefined
-                    ? `projectionClipped=true; nextSelector=${preview.nextLine}; continue with file_read on ${path}`
+                projectedSelector !== undefined
+                    ? `projectionClipped=true; nextSelector=${projectedSelector}; ${resumeWith}`
+                    : raw && clipped
+                      ? `projectionClipped=true; use a narrower raw selector or a larger output budget for ${path}`
                     : typeof file.nextSelector === "string"
-                      ? `nextSelector=${file.nextSelector}; continue with file_read on ${path}`
-                      : preview?.clipped === true
+                      ? `nextSelector=${file.nextSelector}; ${resumeWith}`
+                      : clipped
                         ? `projectionClipped=true; re-read ${path} with a narrower selector (e.g. selector="1-120")`
                         : undefined;
             return [

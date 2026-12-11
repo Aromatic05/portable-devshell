@@ -270,6 +270,7 @@ impl FileReadTool {
                 metadata: None,
                 truncated: None,
                 next_selector: None,
+                raw_window_selector: None,
                 language: None,
                 parse_status: None,
                 media_type: Some(processed.source_media_type.to_string()),
@@ -342,6 +343,7 @@ impl FileReadTool {
                 &call.cancellation,
             )?;
             let mut selector = parse_selector(input.selector.as_deref(), metadata.total_lines)?;
+            let raw_window_selector = selector.raw_window(raw_view);
             let selected = TextMetadata::read_selected_file(
                 fs::File::open(&lease.data_path)
                     .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
@@ -388,6 +390,7 @@ impl FileReadTool {
                     metadata: None,
                     truncated: None,
                     next_selector: selector.next_selector,
+                    raw_window_selector,
                     language: None,
                     parse_status: None,
                     media_type: None,
@@ -451,6 +454,7 @@ impl FileReadTool {
             metadata: None,
             truncated: outline.truncated.then_some(true),
             next_selector: None,
+            raw_window_selector: None,
             language: Some(outline.language),
             parse_status: (outline.parse_status == FileParseStatus::Partial)
                 .then_some(FileParseStatus::Partial),
@@ -489,6 +493,7 @@ impl FileReadTool {
         } else {
             parse_selector(input.selector.as_deref(), metadata.total_lines)?
         };
+        let raw_window_selector = selector.raw_window(raw_view);
         let selected = TextMetadata::read_selected_file(
             resolved
                 .open_file()
@@ -575,6 +580,7 @@ impl FileReadTool {
             metadata: None,
             truncated: None,
             next_selector: selector.next_selector,
+            raw_window_selector,
             language: None,
             parse_status: None,
             media_type: None,
@@ -680,6 +686,7 @@ impl FileReadTool {
             metadata: Some(metadata),
             truncated: None,
             next_selector: None,
+            raw_window_selector: None,
             language: None,
             parse_status: None,
             media_type: None,
