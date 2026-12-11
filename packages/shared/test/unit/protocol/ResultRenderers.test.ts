@@ -46,3 +46,36 @@ test("file_read projection uses water-filling so a large file alongside small fi
     assert.ok(rendered.includes(large), "expected large file not to be clipped");
     assert.doesNotMatch(rendered, /projectionClipped=true/u);
 });
+
+test("file_read projection head-clips numbered lines with an exact nextSelector instead of dropping the middle", () => {
+    const lines = Array.from(
+        { length: 80 },
+        (_, i) => `${i + 1}: const line_${i + 1} = "${"x".repeat(40)}";`,
+    ).join("\n");
+    const rendered = projectAgentModelToolResult(
+        "file_read",
+        {
+            files: [
+                {
+                    content: lines,
+                    nextSelector: "81",
+                    path: "/repo/big.ts",
+                    truncated: true,
+                    view: "content",
+                },
+            ],
+        },
+        { maxCharacters: 1200 },
+    );
+    assert.match(rendered, /1: const line_1 =/u);
+    assert.doesNotMatch(rendered, /80: const line_80 =/u);
+    assert.doesNotMatch(rendered, /semantic preview clipped/u);
+    const match = /projectionClipped=true; nextSelector=(\d+); continue with file_read on \/repo\/big\.ts/u.exec(
+        rendered,
+    );
+    assert.ok(match, `expected exact nextSelector in:\n${rendered}`);
+    const nextLine = Number.parseInt(match[1]!, 10);
+    assert.ok(nextLine > 1 && nextLine < 80, `unexpected nextLine=${nextLine}`);
+    assert.ok(rendered.includes(`${nextLine - 1}: const line_${nextLine - 1} =`));
+    assert.ok(!rendered.includes(`${nextLine}: const line_${nextLine} =`));
+});
