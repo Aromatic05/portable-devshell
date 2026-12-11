@@ -1,7 +1,9 @@
 pub mod glob;
 pub mod grep;
 use std::collections::{HashSet, VecDeque};
+use std::borrow::Cow;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,7 +53,14 @@ struct WalkFrame {
     relative_directory: PathBuf,
     names: Arc<Vec<OsString>>,
     index: usize,
-    ignore_stack: Vec<Arc<Gitignore>>,
+    ignore_stack: Vec<ScopedGitignore>,
+}
+
+#[derive(Clone)]
+struct ScopedGitignore {
+    matcher: Arc<Gitignore>,
+    /// Path from the ignore file's directory to the search root (empty for in-root ignore files).
+    prefix: PathBuf,
 }
 
 impl DiscoveryCursor {
@@ -156,6 +165,7 @@ fn prepare_exact(
         return Ok(DiscoverySource::Single(None));
     }
     Ok(DiscoverySource::Walk(WalkState::new(
+        Some(call.workspace.as_path()),
         resolved,
         requested.raw,
         None,
@@ -216,6 +226,7 @@ fn prepare_glob(
             .compile_matcher(),
     );
     Ok(DiscoverySource::Walk(WalkState::new(
+        Some(call.workspace.as_path()),
         root,
         root_requested.raw,
         Some(matcher),
@@ -227,6 +238,7 @@ fn prepare_glob(
 
 impl WalkState {
     fn new(
+        workspace_boundary: Option<&Path>,
         root: ResolvedPath,
         display_root: String,
         matcher: Option<Arc<GlobMatcher>>,
@@ -237,7 +249,12 @@ impl WalkState {
         let directory = root
             .open_directory()
             .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
-        let frame = build_frame(&directory, PathBuf::new(), Vec::new(), gitignore)?;
+        let initial_ignores = if gitignore {
+            load_ancestor_ignore_rules(&root.canonical, workspace_boundary)?
+        } else {
+            Vec::new()
+        };
+        let frame = build_frame(&directory, PathBuf::new(), initial_ignores, gitignore)?;
         Ok(Self {
             root,
             display_root,
@@ -326,7 +343,7 @@ impl WalkState {
 fn build_frame(
     directory: &ResolvedDirectory,
     relative_directory: PathBuf,
-    mut ignore_stack: Vec<Arc<Gitignore>>,
+    mut ignore_stack: Vec<ScopedGitignore>,
     gitignore: bool,
 ) -> Result<WalkFrame, ToolError> {
     if gitignore {
@@ -348,7 +365,7 @@ fn build_frame(
 fn load_ignore_rules(
     directory: &ResolvedDirectory,
     relative_directory: &Path,
-    ignore_stack: &mut Vec<Arc<Gitignore>>,
+    ignore_stack: &mut Vec<ScopedGitignore>,
 ) -> Result<(), ToolError> {
     for file_name in [".gitignore", ".ignore"] {
         let file = match directory.open_file(Path::new(file_name)) {
@@ -357,26 +374,101 @@ fn load_ignore_rules(
             Err(error) => return Err(ToolError::new("file.readFailed", error.to_string())),
         };
         let source = relative_directory.join(file_name);
-        let mut builder = GitignoreBuilder::new(PathBuf::new());
-        for line in BufReader::new(file).lines() {
-            builder
-                .add_line(
-                    Some(source.clone()),
-                    &line.map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
-                )
-                .map_err(|error| ToolError::new("file.invalidPattern", error.to_string()))?;
-        }
-        ignore_stack.push(Arc::new(builder.build().map_err(|error| {
-            ToolError::new("file.invalidPattern", error.to_string())
-        })?));
+        ignore_stack.push(ScopedGitignore {
+            matcher: parse_gitignore_file(file, &source)?,
+            prefix: PathBuf::new(),
+        });
     }
     Ok(())
 }
 
-fn is_ignored(matchers: &[Arc<Gitignore>], path: &Path, is_dir: bool) -> bool {
+fn parse_gitignore_file(file: File, source: &Path) -> Result<Arc<Gitignore>, ToolError> {
+    let mut builder = GitignoreBuilder::new(PathBuf::new());
+    for line in BufReader::new(file).lines() {
+        builder
+            .add_line(
+                Some(source.to_path_buf()),
+                &line.map_err(|error| ToolError::new("file.readFailed", error.to_string()))?,
+            )
+            .map_err(|error| ToolError::new("file.invalidPattern", error.to_string()))?;
+    }
+    Ok(Arc::new(builder.build().map_err(|error| {
+        ToolError::new("file.invalidPattern", error.to_string())
+    })?))
+}
+
+fn load_ancestor_ignore_rules(
+    root_canonical: &Path,
+    workspace_boundary: Option<&Path>,
+) -> Result<Vec<ScopedGitignore>, ToolError> {
+    // Walk upward from root's parent to find enclosing git repo root (or workspace root if not in a git repo).
+    let mut ancestors = Vec::new();
+    let mut found_git_root = false;
+    let mut current = root_canonical.parent();
+    while let Some(dir) = current {
+        ancestors.push(dir.to_path_buf());
+        if dir.join(".git").exists() {
+            found_git_root = true;
+            break;
+        }
+        current = dir.parent();
+    }
+
+    if !found_git_root {
+        // Without a .git marker, only inherit rules within the workspace boundary to avoid
+        // accidentally picking up unrelated ignore files from / or parent home directories.
+        let Some(boundary) = workspace_boundary else {
+            return Ok(Vec::new());
+        };
+        let canonical_boundary = std::fs::canonicalize(boundary).unwrap_or_else(|_| boundary.to_path_buf());
+        if !root_canonical.starts_with(&canonical_boundary) {
+            return Ok(Vec::new());
+        }
+        ancestors.retain(|dir| dir.starts_with(&canonical_boundary));
+    }
+
+    // Apply outermost rules first so closer .gitignore files (and their negations) take precedence.
+    ancestors.reverse();
+    let mut ignore_stack = Vec::new();
+    for ancestor in ancestors {
+        let Ok(prefix) = root_canonical.strip_prefix(&ancestor) else {
+            continue;
+        };
+        for file_name in [".gitignore", ".ignore"] {
+            let ignore_path = ancestor.join(file_name);
+            let file = match File::open(&ignore_path) {
+                Ok(file) => file,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    continue;
+                }
+                Err(_) => continue,
+            };
+            let matcher = parse_gitignore_file(file, Path::new(file_name))?;
+            ignore_stack.push(ScopedGitignore {
+                matcher,
+                prefix: prefix.to_path_buf(),
+            });
+        }
+    }
+    Ok(ignore_stack)
+}
+
+fn is_ignored(matchers: &[ScopedGitignore], path: &Path, is_dir: bool) -> bool {
     let mut ignored = false;
-    for matcher in matchers {
-        let matched = matcher.matched_path_or_any_parents(path, is_dir);
+    for entry in matchers {
+        let candidate: Cow<'_, Path> = if entry.prefix.as_os_str().is_empty() {
+            Cow::Borrowed(path)
+        } else {
+            Cow::Owned(entry.prefix.join(path))
+        };
+        let matched = entry
+            .matcher
+            .matched_path_or_any_parents(candidate.as_ref(), is_dir);
         if matched.is_ignore() {
             ignored = true;
         } else if matched.is_whitelist() {
@@ -400,4 +492,47 @@ fn kind(metadata: &ResolvedMetadata) -> &'static str {
 
 fn has_glob(value: &str) -> bool {
     value.contains(['*', '?', '['])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn ancestor_gitignore_applies_to_subdirectory_searches() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path();
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("packages/shared/dist")).unwrap();
+        std::fs::create_dir_all(repo.join("packages/shared/src")).unwrap();
+        std::fs::write(
+            repo.join(".gitignore"),
+            "dist/\n/root-only/\n/packages/shared/generated/\n*.log\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("packages/shared/.gitignore"), "!important.log\n").unwrap();
+
+        let subroot = std::fs::canonicalize(repo.join("packages/shared")).unwrap();
+        let mut stack = load_ancestor_ignore_rules(&subroot, None).unwrap();
+        let sub_file = File::open(subroot.join(".gitignore")).unwrap();
+        stack.push(ScopedGitignore {
+            matcher: parse_gitignore_file(sub_file, Path::new(".gitignore")).unwrap(),
+            prefix: PathBuf::new(),
+        });
+
+        // Unanchored rule from repo root ignores dist/ inside subdirectory.
+        assert!(is_ignored(&stack, Path::new("dist"), true));
+        assert!(is_ignored(&stack, Path::new("dist/index.js"), false));
+        // Anchored rule /root-only/ does NOT ignore packages/shared/root-only/.
+        assert!(!is_ignored(&stack, Path::new("root-only"), true));
+        // Anchored rule /packages/shared/generated/ DOES ignore generated/ inside packages/shared.
+        assert!(is_ignored(&stack, Path::new("generated"), true));
+        assert!(is_ignored(&stack, Path::new("generated/out.ts"), false));
+        // Negation in closer .gitignore overrides repo-root *.log.
+        assert!(is_ignored(&stack, Path::new("debug.log"), false));
+        assert!(!is_ignored(&stack, Path::new("important.log"), false));
+        // Normal source files are not ignored.
+        assert!(!is_ignored(&stack, Path::new("src/index.ts"), false));
+    }
 }
