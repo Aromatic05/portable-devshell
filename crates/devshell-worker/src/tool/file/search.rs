@@ -111,10 +111,14 @@ impl DiscoveryCursor {
         })
     }
 
-    pub fn unreached_specs(&self) -> Vec<String> {
+    pub fn pending_len(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub fn unreached_specs(&self, include_front: bool) -> Vec<String> {
         self.pending
             .iter()
-            .skip(1)
+            .skip(usize::from(!include_front))
             .map(|entry| entry.spec.clone())
             .collect()
     }
