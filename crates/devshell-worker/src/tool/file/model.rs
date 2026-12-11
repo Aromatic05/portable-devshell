@@ -357,6 +357,9 @@ pub struct FileGlobOutput {
     pub next_cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreached_patterns: Option<Vec<String>>,
+    /// Unreached patterns not listed due to the response budget.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omitted_unreached_patterns: Option<usize>,
 }
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

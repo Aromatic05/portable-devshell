@@ -115,12 +115,11 @@ impl DiscoveryCursor {
         self.pending.len()
     }
 
-    pub fn unreached_specs(&self, include_front: bool) -> Vec<String> {
+    pub fn unreached_specs(&self, include_front: bool) -> impl ExactSizeIterator<Item = &str> {
         self.pending
             .iter()
             .skip(usize::from(!include_front))
-            .map(|entry| entry.spec.clone())
-            .collect()
+            .map(|entry| entry.spec.as_str())
     }
 
     pub fn next(&mut self, call: &ToolCall) -> Result<Option<DiscoveredEntry>, ToolError> {
