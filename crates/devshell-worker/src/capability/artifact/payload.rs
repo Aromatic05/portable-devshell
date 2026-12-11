@@ -578,8 +578,8 @@ impl ArtifactPayloadStore {
             .map_err(|error| ToolError::new("artifact.storageFailed", error.error.to_string()))?;
         Ok(ArtifactPayloadDescriptor {
             payload_type: ArtifactPayloadType::File,
+            media_type: infer_artifact_media_type(&name).to_string(),
             name,
-            media_type: "application/octet-stream".to_string(),
             payload_bytes,
             payload_blake3,
             logical_bytes: None,
@@ -832,6 +832,34 @@ impl ArtifactPayloadStore {
 
     fn metadata_path(&self, payload_id: &str) -> PathBuf {
         self.root.join(format!("{payload_id}.json"))
+    }
+}
+
+fn infer_artifact_media_type(file_name: &str) -> &'static str {
+    let ext = Path::new(file_name)
+        .extension()
+        .and_then(|value| value.to_str())
+        .map(|value| value.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("svg") => "image/svg+xml",
+        Some("pdf") => "application/pdf",
+        Some("json") => "application/json",
+        Some("md") => "text/markdown; charset=utf-8",
+        Some("txt" | "log") => "text/plain; charset=utf-8",
+        Some("csv") => "text/csv; charset=utf-8",
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("mp4") => "video/mp4",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("zip") => "application/zip",
+        Some("tar") => "application/x-tar",
+        Some("gz") => "application/gzip",
+        Some("zst") => "application/zstd",
+        _ => "application/octet-stream",
     }
 }
 

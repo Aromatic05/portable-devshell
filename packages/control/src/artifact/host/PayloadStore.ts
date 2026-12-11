@@ -14,6 +14,7 @@ import {
 import {
     basename,
     dirname,
+    extname,
     isAbsolute,
     join,
     relative,
@@ -120,7 +121,7 @@ export class ArtifactHostPayloadStore {
                     temporaryPath,
                 );
                 descriptor = {
-                    mediaType: "application/octet-stream",
+                    mediaType: inferArtifactMediaType(sourcePath),
                     name: requireName(sourcePath),
                     payloadBlake3: blake3,
                     payloadBytes: bytes,
@@ -369,6 +370,52 @@ export class ArtifactHostPayloadStore {
 
     #metadataPath(payloadId: string): string {
         return join(this.#root, `${payloadId}.json`);
+    }
+}
+
+function inferArtifactMediaType(filePath: string): string {
+    switch (extname(filePath).toLowerCase()) {
+        case ".png":
+            return "image/png";
+        case ".jpg":
+        case ".jpeg":
+            return "image/jpeg";
+        case ".webp":
+            return "image/webp";
+        case ".gif":
+            return "image/gif";
+        case ".svg":
+            return "image/svg+xml";
+        case ".pdf":
+            return "application/pdf";
+        case ".json":
+            return "application/json";
+        case ".md":
+            return "text/markdown; charset=utf-8";
+        case ".txt":
+        case ".log":
+            return "text/plain; charset=utf-8";
+        case ".csv":
+            return "text/csv; charset=utf-8";
+        case ".html":
+        case ".htm":
+            return "text/html; charset=utf-8";
+        case ".mp4":
+            return "video/mp4";
+        case ".mp3":
+            return "audio/mpeg";
+        case ".wav":
+            return "audio/wav";
+        case ".zip":
+            return "application/zip";
+        case ".tar":
+            return "application/x-tar";
+        case ".gz":
+            return "application/gzip";
+        case ".zst":
+            return "application/zstd";
+        default:
+            return "application/octet-stream";
     }
 }
 
