@@ -270,40 +270,55 @@ function projectTaskManage(value: RecordValue, budget: number, content: CallTool
 function projectFileRead(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
     if (!Array.isArray(value.files)) return value;
     const files = value.files.filter(isRecord);
-    let perFile = Math.max(16, Math.floor((budget - 512) / Math.max(1, files.length)));
+    const demands = files.map((file) =>
+        typeof file.content === "string" ? Buffer.byteLength(file.content, "utf8") : 0,
+    );
+    const shellBytes = resultBytes(
+        { ...value, files: files.map((file) => (typeof file.content === "string" ? { ...file, content: "" } : file)) },
+        content,
+    );
+    let capacity = Math.max(16 * Math.max(1, files.length), budget - shellBytes - 256);
     for (let attempt = 0; attempt < 12; attempt++) {
-        const rendered = files.map((file) => {
+        const budgets = allocateByteBudgets(demands, capacity);
+        const rendered = files.map((file, index) => {
             if (typeof file.content !== "string") return file;
+            const fileBudget = budgets[index] ?? 0;
             if (
                 file.view === "outline" ||
                 file.view === "image" ||
                 file.view === "metadata" ||
+                file.view === "raw" ||
                 file.mediaType === "application/pdf"
             ) {
-                const preview = shorten(file.content, perFile, "head");
+                const preview = shorten(file.content, fileBudget, "head");
                 return preview === file.content ? file : {
                     ...file,
                     content: preview,
                     truncated: true,
                 };
             }
-            const read = shortenNumberedLines(file.content, perFile, /^\d+:/u);
+            const read = shortenNumberedLines(file.content, fileBudget, /^\d+:/u);
             // Numbered lines are indivisible: an empty preview would offer
             // the same selector forever. Let the existing soft-budget fallback
             // retain this file when even its first line cannot fit.
             if (!read.omitted || read.text.length === 0) return file;
+            const nextSelector = read.nextLine === undefined
+                ? (typeof file.nextSelector === "string" ? file.nextSelector : undefined)
+                : continuationSelector(file.content, read.nextLine, file.nextSelector);
             return {
                 ...file,
                 content: read.text,
                 truncated: true,
-                nextSelector: read.nextLine === undefined
-                    ? file.nextSelector ?? "1"
-                    : continuationSelector(file.content, read.nextLine, file.nextSelector),
+                ...(nextSelector === undefined ? {} : { nextSelector }),
             };
         });
         const projected = { ...value, files: rendered };
-        if (resultBytes(projected, content) <= budget) return projected;
-        perFile = Math.max(0, Math.floor(perFile * 0.65));
+        const currentBytes = resultBytes(projected, content);
+        if (currentBytes <= budget) return projected;
+        capacity = Math.max(
+            0,
+            Math.min(Math.floor(capacity * 0.85), capacity - (currentBytes - budget) - 64),
+        );
     }
     // Prefer the original evidence over an empty page that cannot advance.
     return value;
@@ -312,22 +327,35 @@ function projectFileRead(value: RecordValue, budget: number, content: CallToolRe
 function projectFileGrep(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
     if (!Array.isArray(value.files)) return value;
     const files = value.files.filter(isRecord);
-    let perFile = Math.max(16, Math.floor((budget - 512) / Math.max(1, files.length)));
+    const demands = files.map((file) =>
+        typeof file.content === "string" ? Buffer.byteLength(file.content, "utf8") : 0,
+    );
+    const shellBytes = resultBytes(
+        { ...value, files: files.map((file) => (typeof file.content === "string" ? { ...file, content: "" } : file)) },
+        content,
+    );
+    let capacity = Math.max(16 * Math.max(1, files.length), budget - shellBytes - 256);
     for (let attempt = 0; attempt < 12; attempt++) {
-        const rendered = files.map((file) => {
+        const budgets = allocateByteBudgets(demands, capacity);
+        const rendered = files.map((file, index) => {
             if (typeof file.content !== "string") return file;
-            const read = shortenNumberedLines(file.content, perFile, /^[ *]\d+:/u);
+            const read = shortenNumberedLines(file.content, budgets[index] ?? 0, /^[ *]\d+:/u);
             if (!read.omitted) return file;
+            const nextLine = read.nextLine ?? (typeof file.nextLine === "number" ? file.nextLine : undefined);
             return {
                 ...file,
                 content: read.text,
                 truncated: true,
-                nextLine: read.nextLine ?? 1,
+                ...(nextLine === undefined ? {} : { nextLine }),
             };
         });
         const projected = { ...value, files: rendered };
-        if (resultBytes(projected, content) <= budget) return projected;
-        perFile = Math.max(0, Math.floor(perFile * 0.65));
+        const currentBytes = resultBytes(projected, content);
+        if (currentBytes <= budget) return projected;
+        capacity = Math.max(
+            0,
+            Math.min(Math.floor(capacity * 0.85), capacity - (currentBytes - budget) - 64),
+        );
     }
     return { ...value, files: files.map((file) => ({
         ...file,
@@ -399,8 +427,11 @@ function projectCodeEval(value: RecordValue, budget: number, content: CallToolRe
         content,
     );
     let capacity = Math.max(0, budget - shellBytes - 192);
+    const valueBytes = hasValue ? Buffer.byteLength(serializedValue, "utf8") : 0;
     for (let attempt = 0; attempt < 8; attempt++) {
-        const logCapacity = hasValue ? Math.floor(capacity * 0.35) : capacity;
+        const logCapacity = hasValue
+            ? Math.max(Math.floor(capacity * 0.35), Math.max(0, capacity - valueBytes))
+            : capacity;
         let usedLogBytes = 0;
         let logsTruncated = baseMeta.truncatedLogs === true;
         const keptLogs: JsonValue[] = [];
@@ -538,6 +569,52 @@ function shorten(text: string, maxBytes: number, mode: "head" | "middle"): strin
     const right = mode === "middle" ? maxBytes - mark - left : 0;
     return utf8Edge(data, left, false) + marker +
         (right === 0 ? "" : utf8Edge(data, right, true));
+}
+
+function allocateByteBudgets(demands: readonly number[], totalBudget: number): number[] {
+    const allocations = new Array<number>(demands.length).fill(0);
+    let remainingBudget = Math.max(0, Math.floor(totalBudget));
+    let remaining: number[] = [];
+    for (let index = 0; index < demands.length; index++) {
+        if ((demands[index] ?? 0) > 0) remaining.push(index);
+    }
+    while (remaining.length > 0 && remainingBudget > 0) {
+        const share = Math.floor(remainingBudget / remaining.length);
+        if (share === 0) {
+            for (let index = 0; index < remaining.length && remainingBudget > 0; index++) {
+                const target = remaining[index]!;
+                allocations[target] = (allocations[target] ?? 0) + 1;
+                remainingBudget -= 1;
+            }
+            break;
+        }
+        let satisfiedAny = false;
+        const nextRemaining: number[] = [];
+        for (const index of remaining) {
+            const need = (demands[index] ?? 0) - (allocations[index] ?? 0);
+            if (need <= share) {
+                allocations[index] = demands[index] ?? 0;
+                remainingBudget -= need;
+                satisfiedAny = true;
+            } else {
+                nextRemaining.push(index);
+            }
+        }
+        if (!satisfiedAny) {
+            for (const index of remaining) {
+                allocations[index] = (allocations[index] ?? 0) + share;
+            }
+            remainingBudget -= share * remaining.length;
+            for (let index = 0; index < remaining.length && remainingBudget > 0; index++) {
+                const target = remaining[index]!;
+                allocations[target] = (allocations[target] ?? 0) + 1;
+                remainingBudget -= 1;
+            }
+            break;
+        }
+        remaining = nextRemaining;
+    }
+    return allocations;
 }
 
 function utf8Edge(data: Buffer, bytes: number, tail: boolean): string {
