@@ -92,3 +92,42 @@ test("file_glob projection surfaces unreachedPatterns when pagination stops befo
     );
     assert.match(rendered, /nextCursor=cursor-1/u);
 });
+
+test("file_grep, bash_run, and code_eval projections use water-filling budgets to avoid needless clipping", () => {
+    const bigMatches = "1: match\n".repeat(200);
+    const grepRendered = projectAgentModelToolResult(
+        "file_grep",
+        {
+            files: [
+                { content: "1: hit", path: "/repo/a.ts" },
+                { content: "1: hit", path: "/repo/b.ts" },
+                { content: "1: hit", path: "/repo/c.ts" },
+                { content: bigMatches, path: "/repo/d.ts" },
+            ],
+        },
+        { maxCharacters: 4000 },
+    );
+    assert.ok(grepRendered.includes(bigMatches));
+    assert.doesNotMatch(grepRendered, /projectionClipped=true/u);
+
+    const longStdout = "O".repeat(2200);
+    const bashRendered = projectAgentModelToolResult(
+        "bash_run",
+        { exitCode: 0, stderr: "Compiling...", stdout: longStdout },
+        { maxCharacters: 4000 },
+    );
+    assert.ok(bashRendered.includes(longStdout));
+    assert.doesNotMatch(bashRendered, /semantic preview clipped/u);
+
+    const longLogs = Array.from({ length: 40 }, (_, i) => ({
+        level: "log",
+        text: `step ${i}: ${"x".repeat(40)}`,
+    }));
+    const evalRendered = projectAgentModelToolResult(
+        "code_eval",
+        { hasValue: true, logs: longLogs, mode: "eval", value: true },
+        { maxCharacters: 4000 },
+    );
+    assert.doesNotMatch(evalRendered, /logsProjectionClipped=true/u);
+    assert.match(evalRendered, /step 39:/u);
+});

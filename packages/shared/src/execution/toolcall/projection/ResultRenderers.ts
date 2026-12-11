@@ -175,12 +175,14 @@ function renderBashModelToolResult(
 ): string {
     const stdout = typeof value.stdout === "string" ? value.stdout : "";
     const stderr = typeof value.stderr === "string" ? value.stderr : "";
-    const streams = [stdout.length > 0, stderr.length > 0].filter(Boolean).length;
-    const streamBudget = Math.floor(
-        semanticBudget / Math.max(streams, 1),
-    );
-    const stdoutPreview = previewText(stdout, streamBudget);
-    const stderrPreview = previewText(stderr, streamBudget);
+    const [stdoutBudget = semanticBudget, stderrBudget = semanticBudget] =
+        allocateWaterFillingBudgets(
+            [stdout.length, stderr.length],
+            semanticBudget,
+            Math.min(80, semanticBudget),
+        );
+    const stdoutPreview = previewText(stdout, stdoutBudget);
+    const stderrPreview = previewText(stderr, stderrBudget);
     const projected = compactProcessModelOutput({
         ...value,
         stdout: stdoutPreview.text,
@@ -598,14 +600,20 @@ function renderFileGrepModelToolResult(
             ? `No matches in this page.\nnextCursor=${value.nextCursor}; continue with file_grep cursor only`
             : "No matches.";
     }
-    const contentBudget = Math.max(
+    const contentBudgets = allocateWaterFillingBudgets(
+        files.map((file) =>
+            typeof file.content === "string" ? file.content.length : 0,
+        ),
+        semanticBudget,
         Math.min(80, semanticBudget),
-        Math.floor(semanticBudget / files.length),
     );
-    const sections = files.map((file) => {
+    const sections = files.map((file, index) => {
         const path = typeof file.path === "string" ? file.path : "<unknown>";
         const content = typeof file.content === "string" ? file.content : "";
-        const preview = previewText(content, contentBudget);
+        const preview = previewText(
+            content,
+            contentBudgets[index] ?? semanticBudget,
+        );
         const continuation =
             typeof file.nextLine === "number"
                 ? `nextLine=${file.nextLine}; continue file_grep against exact path ${path}`
@@ -719,16 +727,15 @@ function renderCodeEvalModelToolResult(
               ? value.value
               : JSON.stringify(value.value);
 
-        const logBudget = hasValue
-            ? Math.floor(semanticBudget * 0.35)
-            : semanticBudget;
         const logText = logLines.join("\n");
+        const [logBudget = semanticBudget, valueBudget = semanticBudget] =
+            allocateWaterFillingBudgets(
+                [logText.length, rawValue.length],
+                semanticBudget,
+                Math.min(512, semanticBudget),
+            );
         const clippedLogs =
             logLines.length > 0 ? previewText(logText, logBudget) : undefined;
-        const valueBudget = Math.max(
-            Math.min(512, semanticBudget),
-            semanticBudget - (clippedLogs?.text.length ?? 0),
-        );
         const clippedValue = hasValue
             ? previewText(rawValue, valueBudget)
             : undefined;
