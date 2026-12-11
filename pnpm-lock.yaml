@@ -73,6 +73,9 @@ importers:
       '@portable-devshell/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@types/tar-stream':
+        specifier: ^3.1.4
+        version: 3.1.4
       diff:
         specifier: 9.0.0
         version: 9.0.0
@@ -82,6 +85,9 @@ importers:
       pi-gui-extension:
         specifier: 0.4.1
         version: 0.4.1(@earendil-works/pi-coding-agent@1.9.0(@modelcontextprotocol/sdk@1.30.0(zod@4.6.2))(@smithy/signature-v4@5.7.3)(google-auth-library@10.9.1)(ws@8.21.3)(zod@4.6.2))
+      tar-stream:
+        specifier: 3.2.0
+        version: 3.2.0
       typebox:
         specifier: 1.3.30
         version: 1.3.30

@@ -7,6 +7,9 @@
     "version": "0.2.1",
     "entry": "dist/builtin/index.js",
     "capabilities": ["worker.delegate", "processes", "database"],
+    "hostDependencies": {
+        "tar-stream": "3.2.0"
+    },
     "extensions": {
         "cli.native-commands": [
             {
