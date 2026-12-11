@@ -9,6 +9,7 @@ import {
     projectErrorForTaskHandles,
     registerTaskHandleDisplay,
     renderCompactRecord,
+    renderModelToolAdvice,
     renderProcessModelToolResult,
     renderStringWarnings,
     renderToolResult,
@@ -39,7 +40,6 @@ const TOOL_RESULT_RENDERERS = new Map<string, AgentModelToolResultProjector>([
     ["file_edit", renderFileEditModelToolResult],
     ["file_glob", renderFileGlobModelToolResult],
     ["file_grep", renderFileGrepModelToolResult],
-    ["file_read", renderFileReadModelToolResult],
     ["task_input", renderBashModelToolResult],
     ["task_inspect", renderTaskInspectModelToolResult],
     ["task_manage", renderTaskManageModelToolResult],
@@ -52,16 +52,15 @@ export function projectAgentModelToolResult(
 ): string {
     const { maxCharacters, semanticBudget } = resolveResultBudget(options);
     const projectionName = stripDevshellPrefix(toolName);
-    const rendered = renderAgentModelToolResult(
-        projectionName,
-        value,
-        semanticBudget,
-        options,
-    );
+    const advice = renderModelToolAdvice(projectionName, value);
+    const rendered = projectionName === "file_read" && isRecord(value) && !isRecord(value.error)
+        ? renderFileReadModelToolResult(value, semanticBudget, maxCharacters - advice.length)
+        : renderAgentModelToolResult(projectionName, value, semanticBudget, options);
     return frameModelToolResult(
         projectionName,
         value,
         rendered,
+        advice,
         maxCharacters,
         options,
     );
@@ -374,23 +373,45 @@ function renderTaskManageModelToolResult(
 
 function renderFileReadModelToolResult(
     value: Record<string, JsonValue>,
-    semanticBudget = MAX_SEMANTIC_CONTENT_CHARACTERS,
+    semanticBudget: number,
+    maxCharacters: number,
 ): string {
     const files = Array.isArray(value.files)
         ? value.files.filter(isRecord)
         : undefined;
     if (files === undefined) return renderToolResult(value);
     if (files.length === 0) return "No files returned.";
+    if (maxCharacters <= 0) return "";
     const contentLengths = files.map((file) => {
         if (isRecord(file.error)) return 0;
         if (file.view === "metadata" && isRecord(file.metadata)) return 0;
         return typeof file.content === "string" ? file.content.length : 0;
     });
-    const budgets = allocateWaterFillingBudgets(
-        contentLengths,
-        semanticBudget,
-        Math.min(80, semanticBudget),
-    );
+    let budget = Math.min(semanticBudget, maxCharacters);
+    for (;;) {
+        const sections = renderFileReadSections(files, allocateWaterFillingBudgets(contentLengths, budget, 0));
+        const rendered = sections.join("\n\n");
+        if (rendered.length <= maxCharacters) return rendered;
+
+        // Recompute the line clips with the actual framing cost. A generic
+        // head/tail cut would invalidate the continuation of a partly visible file.
+        if (budget === 0) {
+            const notice = "[file_read omitted files; read fewer files or increase the output budget]";
+            let kept = "";
+            for (const section of sections) {
+                if (kept.length + section.length + 2 + notice.length > maxCharacters) break;
+                kept += `${section}\n\n`;
+            }
+            return kept + notice.slice(0, maxCharacters);
+        }
+        budget = Math.max(0, Math.min(Math.floor(budget * 0.85), budget - (rendered.length - maxCharacters)));
+    }
+}
+
+function renderFileReadSections(
+    files: readonly Record<string, JsonValue>[],
+    budgets: readonly number[],
+): string[] {
     let imageOrdinal = 0;
     return files
         .map((file, index) => {
@@ -474,81 +495,34 @@ function renderFileReadModelToolResult(
             }
             const content =
                 typeof file.content === "string" ? file.content : "";
-            const budget = budgets[index] ?? semanticBudget;
+            const budget = budgets[index] ?? 0;
             const raw = file.view === "raw";
-            const rawClip = raw && content.length > budget
+            const lineBased = raw || (view === "content" && file.mediaType !== "application/pdf");
+            const clip = lineBased && content.length > budget
                 ? clipRawFileRead(content, file.rawWindowSelector, budget, (line) => line.length)
                 : undefined;
-            const numbered = !raw && content.length > 0
-                ? previewFileReadContent(content, budget)
-                : undefined;
-            const preview = rawClip ?? numbered ?? (content.length > 0
-                ? previewText(content, budget)
-                : undefined);
-            const projectedSelector = rawClip?.nextSelector ?? numbered?.nextLine?.toString();
-            const clipped = rawClip !== undefined || (preview !== undefined && "clipped" in preview && preview.clipped);
+            const preview = clip === undefined && content.length > 0 ? previewText(content, budget) : undefined;
             const resumeWith = `continue with file_read on ${path}${raw ? " and view=raw" : ""}`;
             const continuation =
-                projectedSelector !== undefined
-                    ? `projectionClipped=true; nextSelector=${projectedSelector}; ${resumeWith}`
-                    : raw && clipped
-                      ? `projectionClipped=true; use a narrower raw selector or a larger output budget for ${path}`
+                clip !== undefined
+                    ? `projectionClipped=true; nextSelector=${clip.nextSelector}; ${resumeWith}`
+                    : lineBased && preview?.clipped === true
+                      ? `projectionClipped=true; use a narrower selector or a larger output budget for ${path}`
                     : typeof file.nextSelector === "string"
                       ? `nextSelector=${file.nextSelector}; ${resumeWith}`
-                      : clipped
+                      : preview?.clipped === true
                         ? `projectionClipped=true; re-read ${path} with a narrower selector (e.g. selector="1-120")`
                         : undefined;
             return [
                 header,
-                preview?.text,
+                clip?.text ?? preview?.text,
                 ...imageLines,
                 file.truncated === true ? "workerTruncated=true" : undefined,
                 continuation,
             ]
-                .filter(
-                    (line): line is string =>
-                        typeof line === "string" && line.length > 0,
-                )
+                .filter((line): line is string => typeof line === "string")
                 .join("\n");
-        })
-        .join("\n\n");
-}
-
-function previewFileReadContent(
-    value: string,
-    maxCharacters: number,
-): { clipped: boolean; nextLine?: number; text: string } {
-    if (value.length <= maxCharacters) return { clipped: false, text: value };
-    const lines = value.split("\n");
-    const firstMatch = /^(\d+):/u.exec(lines[0] ?? "");
-    if (firstMatch === null) return previewText(value, maxCharacters);
-
-    const retained: string[] = [];
-    let used = 0;
-    let lastLineNumber: number | undefined;
-    const markerReserve = 80;
-    const limit = Math.max(maxCharacters - markerReserve, 0);
-
-    for (const line of lines) {
-        const added = retained.length === 0 ? line.length : line.length + 1;
-        if (used + added > limit) break;
-        retained.push(line);
-        used += added;
-        const match = /^(\d+):/u.exec(line);
-        if (match !== null) {
-            lastLineNumber = Number.parseInt(match[1]!, 10);
-        }
-    }
-
-    if (retained.length === 0 || lastLineNumber === undefined) {
-        return previewText(value, maxCharacters);
-    }
-    const nextLine = lastLineNumber + 1;
-    return {
-        clipped: true,
-        nextLine,
-        text: `${retained.join("\n")}\n... [truncated at line ${lastLineNumber}; ${value.length} characters total]`,
-    };
+        });
 }
 
 function renderFileGlobModelToolResult(
@@ -735,11 +709,15 @@ function renderCodeEvalModelToolResult(
               : JSON.stringify(value.value);
 
         const logText = logLines.join("\n");
+        const logsClipped = "logsProjectionClipped=true";
+        const valueClipped = "valueProjectionClipped=true";
+        // Leave room for framing and both clipping markers before sharing the budget.
+        const framing = [header, "logs:", logsClipped, "---", valueClipped].join("\n").length + 2;
         const [logBudget = semanticBudget, valueBudget = semanticBudget] =
             allocateWaterFillingBudgets(
                 [logText.length, rawValue.length],
-                semanticBudget,
-                Math.min(512, semanticBudget),
+                Math.max(0, semanticBudget - framing),
+                0,
             );
         const clippedLogs =
             logLines.length > 0 ? previewText(logText, logBudget) : undefined;
@@ -749,17 +727,13 @@ function renderCodeEvalModelToolResult(
 
         const sections: string[] = [];
         if (header.length > 0) sections.push(header);
-        const hasLogs = clippedLogs !== undefined && clippedLogs.text.length > 0;
-        if (hasLogs) {
-            sections.push(`logs:\n${clippedLogs.text}`);
-            if (clippedLogs.clipped) sections.push("logsProjectionClipped=true");
-        }
-        if (clippedValue !== undefined) {
+        const hasLogs = clippedLogs !== undefined && clippedLogs.text.length <= logBudget;
+        if (hasLogs) sections.push(`logs:\n${clippedLogs.text}`);
+        if (clippedLogs?.clipped === true) sections.push(logsClipped);
+        if (clippedValue !== undefined && clippedValue.text.length <= valueBudget) {
             sections.push(hasLogs ? `---\n${clippedValue.text}` : clippedValue.text);
-            if (clippedValue.clipped) {
-                sections.push("valueProjectionClipped=true");
-            }
         }
+        if (clippedValue?.clipped === true) sections.push(valueClipped);
         return sections.length === 0 ? "(no output)" : sections.join("\n");
     }
 

@@ -1106,7 +1106,8 @@ fn persistent_terminal_rejects_stale_cursor_after_shell_respawn() {
             "{rejected}"
         );
         assert_eq!(
-            rejected["error"]["message"], "task cursor belongs to a previous shell instance",
+            rejected["error"]["message"],
+            "task cursor belongs to a previous shell instance; omit cursor to read from the current shell instance",
             "{rejected}"
         );
     }
