@@ -161,6 +161,7 @@ fn run_shim() -> Result<i32, String> {
 
 fn run_open_session(socket_file: &Path, session_id: &str) -> Result<i32, String> {
     let mut sequence = 0_u64;
+    let mut wrote_stderr = false;
     loop {
         sequence += 1;
         let read = send_request(
@@ -182,6 +183,9 @@ fn run_open_session(socket_file: &Path, session_id: &str) -> Result<i32, String>
                         .map_err(|error| format!("failed to write stdout: {error}"))?;
                 }
                 "stderr" => {
+                    if !event.data.is_empty() {
+                        wrote_stderr = true;
+                    }
                     let mut output = stderr().lock();
                     output
                         .write_all(event.data.as_bytes())
@@ -192,7 +196,9 @@ fn run_open_session(socket_file: &Path, session_id: &str) -> Result<i32, String>
             }
         }
         if let Some(terminal) = read.terminal {
-            if let Some(error) = terminal.error.filter(|value| !value.is_empty()) {
+            if !wrote_stderr
+                && let Some(error) = terminal.error.filter(|value| !value.is_empty())
+            {
                 let mut output = stderr().lock();
                 writeln!(output, "{error}")
                     .map_err(|write_error| format!("failed to write stderr: {write_error}"))?;

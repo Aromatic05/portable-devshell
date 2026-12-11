@@ -46,3 +46,100 @@ test("file_read projection uses water-filling so a large file alongside small fi
     assert.ok(rendered.includes(large), "expected large file not to be clipped");
     assert.doesNotMatch(rendered, /projectionClipped=true/u);
 });
+
+test("file_read projection head-clips numbered lines with an exact nextSelector instead of dropping the middle", () => {
+    const lines = Array.from(
+        { length: 80 },
+        (_, i) => `${i + 1}: const line_${i + 1} = "${"x".repeat(40)}";`,
+    ).join("\n");
+    const rendered = projectAgentModelToolResult(
+        "file_read",
+        {
+            files: [
+                {
+                    content: lines,
+                    nextSelector: "81:raw",
+                    path: "/repo/big.ts",
+                    rawWindowSelector: "1-80:raw;next=81:raw",
+                    truncated: true,
+                    view: "content",
+                },
+            ],
+        },
+        { maxCharacters: 1200 },
+    );
+    assert.match(rendered, /1: const line_1 =/u);
+    assert.doesNotMatch(rendered, /80: const line_80 =/u);
+    assert.doesNotMatch(rendered, /semantic preview clipped/u);
+    const match = /projectionClipped=true; nextSelector=(\d+)-80:raw;next=81:raw; continue with file_read on \/repo\/big\.ts/u.exec(
+        rendered,
+    );
+    assert.ok(match, `expected exact nextSelector in:\n${rendered}`);
+    const nextLine = Number.parseInt(match[1]!, 10);
+    assert.ok(nextLine > 1 && nextLine < 80, `unexpected nextLine=${nextLine}`);
+    assert.ok(rendered.includes(`${nextLine - 1}: const line_${nextLine - 1} =`));
+    assert.ok(!rendered.includes(`${nextLine}: const line_${nextLine} =`));
+});
+
+test("file_glob projection surfaces unreachedPatterns when pagination stops before later patterns", () => {
+    const rendered = projectAgentModelToolResult("file_glob", {
+        entries: [{ path: "/repo/packages/a.ts", type: "file" }],
+        nextCursor: "cursor-1",
+        unreachedPatterns: ["/repo/docs/*"],
+    });
+    assert.match(
+        rendered,
+        /unreachedPatterns=\["\/repo\/docs\/\*"\] \(not scanned yet; continue with cursor or query separately\)/u,
+    );
+    assert.match(rendered, /nextCursor=cursor-1/u);
+
+    const emptyPage = projectAgentModelToolResult("file_glob", {
+        entries: [],
+        nextCursor: "cursor-2",
+        unreachedPatterns: ["/repo/docs/*"],
+    });
+    assert.match(
+        emptyPage,
+        /unreachedPatterns=\["\/repo\/docs\/\*"\] \(not scanned yet; continue with cursor or query separately\)/u,
+    );
+    assert.match(emptyPage, /nextCursor=cursor-2/u);
+});
+
+test("file_grep, bash_run, and code_eval projections use water-filling budgets to avoid needless clipping", () => {
+    const bigMatches = "1: match\n".repeat(200);
+    const grepRendered = projectAgentModelToolResult(
+        "file_grep",
+        {
+            files: [
+                { content: "1: hit", path: "/repo/a.ts" },
+                { content: "1: hit", path: "/repo/b.ts" },
+                { content: "1: hit", path: "/repo/c.ts" },
+                { content: bigMatches, path: "/repo/d.ts" },
+            ],
+        },
+        { maxCharacters: 4000 },
+    );
+    assert.ok(grepRendered.includes(bigMatches));
+    assert.doesNotMatch(grepRendered, /projectionClipped=true/u);
+
+    const longStdout = "O".repeat(2200);
+    const bashRendered = projectAgentModelToolResult(
+        "bash_run",
+        { exitCode: 0, stderr: "Compiling...", stdout: longStdout },
+        { maxCharacters: 4000 },
+    );
+    assert.ok(bashRendered.includes(longStdout));
+    assert.doesNotMatch(bashRendered, /semantic preview clipped/u);
+
+    const longLogs = Array.from({ length: 40 }, (_, i) => ({
+        level: "log",
+        text: `step ${i}: ${"x".repeat(40)}`,
+    }));
+    const evalRendered = projectAgentModelToolResult(
+        "code_eval",
+        { hasValue: true, logs: longLogs, mode: "eval", value: true },
+        { maxCharacters: 4000 },
+    );
+    assert.doesNotMatch(evalRendered, /logsProjectionClipped=true/u);
+    assert.match(evalRendered, /step 39:/u);
+});

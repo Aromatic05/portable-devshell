@@ -201,7 +201,15 @@ impl ToolHandler for TerminalTool {
                 }
                 let client = connect(&self.instance)?;
                 let (descriptor, _lease) = require(&client, &call, &params.task)?;
-                let raw_snapshot = rpc(&client, "process.v1.inspect", json!({"id": params.task}))?;
+                let raw_snapshot =
+                    rpc(&client, "process.v1.inspect", json!({"id": params.task})).map_err(
+                        |mut failure| {
+                            if failure.code == "process.notTerminal" {
+                                failure.message = "process has no PTY; use task_input without input to read non-PTY command output".into();
+                            }
+                            failure
+                        },
+                    )?;
                 let snapshot: InspectSnapshot = serde_json::from_value(raw_snapshot)
                     .map_err(|failure| error(failure.to_string()))?;
                 let output = TaskInspectOutput {

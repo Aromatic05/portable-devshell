@@ -364,7 +364,7 @@ impl ManagedProcess {
         {
             return Err(RpcError::new(
                 "process.staleCursor",
-                "task cursor belongs to a previous shell instance",
+                "task cursor belongs to a previous shell instance; omit cursor to read from the current shell instance",
             ));
         }
         Ok(())

@@ -32,6 +32,12 @@ export async function executeArtifactModelCommand(
 ): Promise<CliCommandResult> {
     invocation.signal.throwIfAborted();
     const [command, ...rest] = args;
+    if (
+        command !== undefined &&
+        (rest.includes("--help") || rest.includes("-h"))
+    ) {
+        return { kind: "text", text: ARTIFACT_MODEL_USAGE };
+    }
     switch (command) {
         case "share":
             return json(await share(artifacts, rest, invocation));

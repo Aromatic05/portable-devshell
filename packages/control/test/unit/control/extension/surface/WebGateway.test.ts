@@ -12,6 +12,7 @@ import { HttpHost } from "@portable-devshell/mcp/testing";
 import { WebSocket, WebSocketServer } from "ws";
 
 import { ExtensionPathLayout } from "../../../../../src/extension/state/Layout.ts";
+import { ControlHttpServer } from "../../../../../src/server/http/index.ts";
 import { ControlWebSessionService } from "../../../../../src/server/web/auth/Session.ts";
 import { ExtensionWebGateway } from "../../../../../src/server/web/extension/application/Gateway.ts";
 import { createTestTempDirectory } from "../../../../../../../test/TestTempDirectory.ts";
@@ -536,6 +537,81 @@ async function echoMessage(socket: WebSocket, value: string): Promise<string> {
         socket.send(value);
     });
 }
+
+test("Extension Web proxy follows a mounted upstream's trailing-slash redirect once", async (t) => {
+    const mountPath = "/web/extensions/agent";
+    const upstreamServer = new ControlHttpServer();
+    t.after(() => upstreamServer.close());
+    const upstream = upstreamServer.acquire({
+        listenHost: "127.0.0.1",
+        listenPort: 0,
+    });
+    upstream.registerRawPrefix(mountPath, (request, response) => {
+        const { pathname, search } = new URL(request.url!, "http://localhost");
+        if (pathname === `${mountPath}/`) {
+            response.writeHead(308, { Location: `${mountPath}${search}` });
+            response.end();
+            return;
+        }
+        response.end(`${pathname}${search}`);
+    });
+    await upstream.start();
+    const upstreamAddress = upstream.address;
+    assert.ok(upstreamAddress && typeof upstreamAddress !== "string");
+    const upstreamUrl = new URL(
+        `http://127.0.0.1:${upstreamAddress.port}${mountPath}/`,
+    );
+
+    const server = new ControlHttpServer();
+    t.after(() => server.close());
+    const http = server.acquire({ listenHost: "127.0.0.1", listenPort: 0 });
+    const sessions = new ControlWebSessionService({ basePath: "/web" });
+    t.after(sessions.install(http));
+    const application = {
+        declaration: { id: "agent", title: "Agent" },
+        extensionId: "agent",
+        generation: "g1",
+        id: "agent",
+        pointId: "web.applications",
+    };
+    const gateway = new ExtensionWebGateway({
+        basePath: "/web/extensions",
+        extensions: {
+            listDeclarations: () => [application],
+            acquireRegistration: async () => ({
+                extensionId: application.extensionId,
+                lease: { generation: "g1", release() {} } as never,
+                registration: {
+                    ...application,
+                    binding: {
+                        source: { kind: "endpoint", resolve: () => upstreamUrl },
+                    },
+                },
+            }),
+            generationDirectory: () => {
+                throw new Error("Expected a proxy application");
+            },
+        },
+        loginPath: "/web/",
+    });
+    t.after(gateway.install(http, sessions));
+    await http.start();
+    const address = http.address;
+    assert.ok(address && typeof address !== "string");
+    const origin = `http://127.0.0.1:${address.port}`;
+    const session = await fetch(`${origin}/web/session`, { method: "POST" });
+    assert.equal(session.status, 200);
+    const cookie = sessionCookie(session.headers.get("set-cookie"));
+    const options = { headers: { cookie }, redirect: "manual" } as const;
+
+    const redirect = await fetch(`${origin}${mountPath}/?view=one`, options);
+    assert.equal(redirect.status, 308);
+    const location = redirect.headers.get("location");
+    assert.equal(location, `${mountPath}?view=one`);
+    const canonical = await fetch(`${origin}${location}`, options);
+    assert.equal(canonical.status, 200);
+    assert.equal(await canonical.text(), `${mountPath}?view=one`);
+});
 
 test("Extension static Web contribution serves only files contained by the immutable generation", async (t) => {
     const root = await createTestTempDirectory("extension-web-static");

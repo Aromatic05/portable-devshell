@@ -230,7 +230,7 @@ fn collect_with_reader<R: Read + Send + 'static>(
     {
         return Err(ToolError::new(
             "process.staleCursor",
-            "task cursor belongs to a previous shell instance",
+            "task cursor belongs to a previous shell instance; omit cursor to read from the current shell instance",
         ));
     }
     let (mut stdout, stdout_bytes) = collect_stream(

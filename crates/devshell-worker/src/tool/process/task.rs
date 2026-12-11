@@ -202,7 +202,7 @@ impl ToolHandler for TaskInputTool {
         {
             return Err(ToolError::new(
                 "process.staleCursor",
-                "task cursor belongs to a previous shell instance",
+                "task cursor belongs to a previous shell instance; omit cursor to read from the current shell instance",
             ));
         }
         let started = Instant::now();
@@ -310,6 +310,8 @@ fn format_input_error(mut failure: ToolError, descriptor: &Value) -> ToolError {
         .unwrap_or_else(|| descriptor["tty"].as_bool().unwrap_or(false));
     if failure.code == "process.stdinClosed" && !is_pty {
         failure.message = "stdin is closed for non-PTY tasks; use task_manage(command=\"close\", task=...) to stop a running task, or rerun bash_run with pty=true for interactive input".into();
+    } else if failure.code == "process.controlOwned" {
+        failure.message = "terminal input is controlled by another participant; wait for human control to end before sending input, or read the screen with task_inspect".into();
     }
     failure
 }

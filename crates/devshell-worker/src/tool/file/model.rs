@@ -130,6 +130,8 @@ pub struct FileReadOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_selector: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_window_selector: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parse_status: Option<FileParseStatus>,
@@ -159,6 +161,9 @@ pub struct FileReadBatchEntry {
     pub truncated: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_selector: Option<String>,
+    /// Exact line ranges as a `:raw` selector before byte pagination, including any following window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_window_selector: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -197,6 +202,7 @@ impl FileReadBatchEntry {
             metadata: output.metadata,
             truncated: output.truncated,
             next_selector: output.next_selector,
+            raw_window_selector: output.raw_window_selector,
             language: output.language,
             parse_status: output.parse_status,
             media_type: output.media_type,
@@ -216,6 +222,7 @@ impl FileReadBatchEntry {
             metadata: None,
             truncated: None,
             next_selector: None,
+            raw_window_selector: None,
             language: None,
             parse_status: None,
             media_type: None,
@@ -348,6 +355,11 @@ pub struct FileGlobOutput {
     pub entries: Vec<FileGlobEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreached_patterns: Option<Vec<String>>,
+    /// Unreached patterns not listed due to the response budget.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omitted_unreached_patterns: Option<usize>,
 }
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

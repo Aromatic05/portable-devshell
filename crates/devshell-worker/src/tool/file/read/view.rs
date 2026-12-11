@@ -7,6 +7,12 @@ pub(super) struct ParsedSelector {
     pub(super) next_selector: Option<String>,
 }
 
+impl ParsedSelector {
+    pub(super) fn raw_window(&self) -> Option<String> {
+        remaining_selector(&self.ranges, 1, self.next_selector.as_deref())
+    }
+}
+
 pub(super) fn remaining_selector(
     ranges: &[(usize, usize)],
     next_line: usize,
@@ -49,7 +55,7 @@ pub(super) fn parse_selector(
         return Ok(ParsedSelector {
             ranges: if end == 0 { Vec::new() } else { vec![(1, end)] },
             truncated: total > end,
-            next_selector: (total > end).then(|| (end + 1).to_string()),
+            next_selector: (total > end).then(|| format!("{}:raw", end + 1)),
         });
     };
     let selector = selector.trim();
@@ -92,7 +98,7 @@ pub(super) fn parse_selector(
     }
 
     let mut requested = Vec::new();
-    let mut open_window = None;
+    let mut open_window = false;
     for part in range_text.split(',') {
         if requested.len() >= MAX_RANGES {
             return Err(ToolError::new(
@@ -132,7 +138,7 @@ pub(super) fn parse_selector(
                     "open-ended selectors such as `50` cannot be combined with other ranges",
                 ));
             }
-            open_window = Some((start, end));
+            open_window = true;
         }
         requested.push((start, end));
     }
@@ -166,19 +172,16 @@ pub(super) fn parse_selector(
         }
     }
 
-    if continuation.is_some() && open_window.is_some() {
+    if continuation.is_some() && open_window {
         return Err(ToolError::new(
             "file.invalidRange",
             "selector continuation cannot contain another open window",
         ));
     }
-    let open_next = match open_window {
-        Some((_, end)) if end < total => {
-            let suffix = if raw_mode { ":raw" } else { "" };
-            Some(format!("{}{suffix}", end + 1))
-        }
-        _ => None,
-    };
+    // Continue after the context lines already returned by the first window.
+    let open_next = expanded.last().and_then(|&(_, end)| {
+        (open_window && end < total).then(|| format!("{}:raw", end + 1))
+    });
     let next_selector = continuation.or(open_next);
     Ok(ParsedSelector {
         ranges: expanded,
@@ -216,15 +219,15 @@ mod tests {
     fn byte_pagination_preserves_the_current_window_before_the_next_window() {
         let selector = parse_selector(Some("1"), 10_000).unwrap();
         assert_eq!(selector.ranges, vec![(1, 203)]);
-        assert_eq!(selector.next_selector.as_deref(), Some("201"));
+        assert_eq!(selector.next_selector.as_deref(), Some("204:raw"));
 
         let next =
             remaining_selector(&selector.ranges, 50, selector.next_selector.as_deref()).unwrap();
-        assert_eq!(next, "50-203:raw;next=201");
+        assert_eq!(next, "50-203:raw;next=204:raw");
 
         let continued = parse_selector(Some(&next), 10_000).unwrap();
         assert_eq!(continued.ranges, vec![(50, 203)]);
-        assert_eq!(continued.next_selector.as_deref(), Some("201"));
+        assert_eq!(continued.next_selector.as_deref(), Some("204:raw"));
         assert!(continued.truncated);
     }
 

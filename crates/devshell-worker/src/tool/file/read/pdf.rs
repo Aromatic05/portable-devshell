@@ -108,6 +108,7 @@ pub fn read_pdf_file(
                 metadata: None,
                 truncated: None,
                 next_selector: None,
+                raw_window_selector: None,
                 language: None,
                 parse_status: None,
                 media_type: Some("application/pdf".to_string()),
@@ -276,6 +277,7 @@ pub fn read_pdf_file(
                             metadata: None,
                             truncated: next_after_raster.is_some().then_some(true),
                             next_selector: next_after_raster,
+                            raw_window_selector: None,
                             language: None,
                             parse_status: None,
                             media_type: Some("application/pdf".to_string()),
@@ -310,6 +312,7 @@ pub fn read_pdf_file(
             metadata: None,
             truncated: None,
             next_selector: None,
+            raw_window_selector: None,
             language: None,
             parse_status: None,
             media_type: Some("application/pdf".to_string()),
@@ -410,6 +413,7 @@ fn read_pdf_visual_pages(
             metadata: None,
             truncated: next_selector.is_some().then_some(true),
             next_selector,
+            raw_window_selector: None,
             language: None,
             parse_status: None,
             media_type: Some("application/pdf".to_string()),
@@ -500,6 +504,7 @@ fn render_text_pages(
         metadata: None,
         truncated: truncated.then_some(true),
         next_selector,
+        raw_window_selector: None,
         language: None,
         parse_status: None,
         media_type: Some("application/pdf".to_string()),
@@ -557,6 +562,7 @@ fn read_pdf_outline(doc: &Document, page_count: u32) -> FileReadOutput {
         metadata: None,
         truncated: truncated.then_some(true),
         next_selector: None,
+        raw_window_selector: None,
         language: None,
         parse_status: None,
         media_type: Some("application/pdf".to_string()),
@@ -798,6 +804,8 @@ fn decode_pdf_string(doc: &Document, obj: &Object) -> Option<String> {
         Object::String(bytes, _) => bytes.as_slice(),
         _ => return None,
     };
+    // lopdf has already decoded the PDF hex syntax. Any angle brackets left
+    // in the string bytes are title text, not a second layer of PDF syntax.
     if bytes.starts_with(&[0xfe, 0xff]) && bytes.len() >= 2 {
         let utf16: Vec<u16> = bytes[2..]
             .chunks_exact(2)
@@ -812,7 +820,14 @@ fn decode_pdf_string(doc: &Document, obj: &Object) -> Option<String> {
             .collect();
         return Some(String::from_utf16_lossy(&utf16));
     }
-    Some(String::from_utf8_lossy(bytes).into_owned())
+    let utf8_candidate = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    if let Ok(utf8) = std::str::from_utf8(utf8_candidate) {
+        return Some(utf8.to_string());
+    }
+    if let Some(decoded) = encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes) {
+        return Some(decoded.into_owned());
+    }
+    Some(encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned())
 }
 
 fn load_pdf_document(bytes: &[u8]) -> Result<Document, ToolError> {
@@ -1344,6 +1359,45 @@ mod tests {
         assert_eq!(probe.page_count, 2);
         assert_eq!(probe.title.as_deref(), Some("Design Spec"));
         assert!(probe.has_text_layer);
+    }
+
+    #[test]
+    fn decode_pdf_string_handles_gbk_and_utf16_title_bytes() {
+        let doc = Document::with_version("1.5");
+        let title = "Microsoft PowerPoint - 1-计算机网络和因特网.pptx";
+        let (gbk, _, had_errors) = encoding_rs::GBK.encode(title);
+        assert!(!had_errors);
+        let hex_gbk = Object::String(gbk.into_owned(), lopdf::StringFormat::Hexadecimal);
+        assert_eq!(decode_pdf_string(&doc, &hex_gbk).as_deref(), Some(title));
+
+        let utf16_be = Object::String(
+            vec![0xfe, 0xff, 0x00, b'H', 0x00, b'i'],
+            lopdf::StringFormat::Hexadecimal,
+        );
+        assert_eq!(decode_pdf_string(&doc, &utf16_be).as_deref(), Some("Hi"));
+    }
+
+    #[test]
+    fn pdf_info_and_outline_distinguish_literal_titles_from_hex_syntax() {
+        let mut doc = load_pdf_document(&build_sample_pdf(&["Page"], Some("<4142>"))).unwrap();
+        let hex_bookmark = doc.add_object(dictionary! {
+            "Title" => Object::String(b"AB".to_vec(), lopdf::StringFormat::Hexadecimal),
+        });
+        let literal_bookmark = doc.add_object(dictionary! {
+            "Title" => Object::string_literal("<FEFF0041>"),
+            "Next" => hex_bookmark,
+        });
+        let outlines = doc.add_object(dictionary! { "First" => literal_bookmark });
+        doc.catalog_mut().unwrap().set("Outlines", outlines);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let parsed = load_pdf_document(&bytes).unwrap();
+        assert_eq!(inspect_document(&parsed).title.as_deref(), Some("<4142>"));
+        assert_eq!(
+            read_pdf_outline(&parsed, 1).content.as_deref(),
+            Some("pages=1 title=\"<4142>\"\n- <FEFF0041>\n- AB")
+        );
     }
 
     #[test]

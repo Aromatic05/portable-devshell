@@ -36,12 +36,9 @@ export function resolveResultBudget(
     return { maxCharacters, semanticBudget };
 }
 
-export function frameModelToolResult(
+export function renderModelToolAdvice(
     projectionName: string,
     value: JsonValue,
-    rendered: string,
-    maxCharacters: number,
-    options: AgentModelToolResultProjectionOptions = {},
 ): string {
     const comments =
         isRecord(value) &&
@@ -52,10 +49,23 @@ export function frameModelToolResult(
                       typeof entry === "string" && entry.length > 0,
               )
             : [];
+    return comments.length === 0 ? "" : `comment:\n${comments.join("\n")}\n`;
+}
+
+export function frameModelToolResult(
+    projectionName: string,
+    value: JsonValue,
+    rendered: string,
+    advice: string,
+    maxCharacters: number,
+    options: AgentModelToolResultProjectionOptions,
+): string {
     // Preserve instructions before clipping routine output, but reserve the
     // task recovery metadata even when instructions exhaust the result budget.
-    const advice =
-        comments.length === 0 ? "" : `comment:\n${comments.join("\n")}\n`;
+    // Once a glob page has a cursor, its paths cannot be recovered by advancing it.
+    if (projectionName === "file_glob" && isRecord(value) && typeof value.nextCursor === "string") {
+        return `${advice}${rendered}`;
+    }
     const task =
         rendered.length + advice.length > maxCharacters
             ? retainedProcessRecovery(projectionName, value, options)
