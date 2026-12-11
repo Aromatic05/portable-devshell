@@ -100,7 +100,10 @@ impl ToolHandler for FileGrepTool {
                         "readOnlyHint": true
                     },
                     "inputHints": {
+                        "caseSensitive": "Case-sensitive matching (defaults to true).",
                         "cursor": "Continuation cursor; when set, omit query fields.",
+                        "gitignore": "Respect .gitignore/.ignore rules (defaults to true).",
+                        "hidden": "Include hidden files (defaults to true).",
                         "pattern": "Required without cursor.",
                         "startLine": "Single exact file only.",
                         "syntax": "Defaults to regex."

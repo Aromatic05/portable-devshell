@@ -50,6 +50,8 @@ impl ToolHandler for FileGlobTool {
                     },
                     "inputHints": {
                         "cursor": "Continuation cursor; when set, omit query fields.",
+                        "gitignore": "Respect .gitignore/.ignore rules (defaults to true).",
+                        "hidden": "Include hidden entries (defaults to true).",
                         "patterns": "Exact paths or globs; required without cursor."
                     },
                     "title": "Glob files"
