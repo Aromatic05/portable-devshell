@@ -798,6 +798,8 @@ fn decode_pdf_string(doc: &Document, obj: &Object) -> Option<String> {
         Object::String(bytes, _) => bytes.as_slice(),
         _ => return None,
     };
+    let unhexed = decode_wrapped_hex_bytes(bytes);
+    let bytes = unhexed.as_deref().unwrap_or(bytes);
     if bytes.starts_with(&[0xfe, 0xff]) && bytes.len() >= 2 {
         let utf16: Vec<u16> = bytes[2..]
             .chunks_exact(2)
@@ -812,7 +814,33 @@ fn decode_pdf_string(doc: &Document, obj: &Object) -> Option<String> {
             .collect();
         return Some(String::from_utf16_lossy(&utf16));
     }
-    Some(String::from_utf8_lossy(bytes).into_owned())
+    let utf8_candidate = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    if let Ok(utf8) = std::str::from_utf8(utf8_candidate) {
+        return Some(utf8.to_string());
+    }
+    if let Some(decoded) = encoding_rs::GB18030.decode_without_bom_handling_and_without_replacement(bytes) {
+        return Some(decoded.into_owned());
+    }
+    Some(encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned())
+}
+
+fn decode_wrapped_hex_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    let inner = bytes.strip_prefix(b"<")?.strip_suffix(b">")?;
+    let hex_digits: Vec<u8> = inner
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if hex_digits.is_empty() || !hex_digits.len().is_multiple_of(2) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex_digits.len() / 2);
+    for pair in hex_digits.chunks_exact(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
 }
 
 fn load_pdf_document(bytes: &[u8]) -> Result<Document, ToolError> {
@@ -1344,6 +1372,24 @@ mod tests {
         assert_eq!(probe.page_count, 2);
         assert_eq!(probe.title.as_deref(), Some("Design Spec"));
         assert!(probe.has_text_layer);
+    }
+
+    #[test]
+    fn decode_pdf_string_handles_hex_wrapped_gbk_and_utf16_titles() {
+        let doc = Document::with_version("1.5");
+        let hex_gbk = Object::string_literal(
+            "<4D6963726F736F667420506F776572506F696E74202D20312DBCC6CBE3BBFACDF8C2E7BACDD2F2CCD8CDF82E70707478>",
+        );
+        assert_eq!(
+            decode_pdf_string(&doc, &hex_gbk).as_deref(),
+            Some("Microsoft PowerPoint - 1-计算机网络和因特网.pptx")
+        );
+
+        let utf16_be = Object::String(
+            vec![0xfe, 0xff, 0x00, b'H', 0x00, b'i'],
+            lopdf::StringFormat::Hexadecimal,
+        );
+        assert_eq!(decode_pdf_string(&doc, &utf16_be).as_deref(), Some("Hi"));
     }
 
     #[test]
