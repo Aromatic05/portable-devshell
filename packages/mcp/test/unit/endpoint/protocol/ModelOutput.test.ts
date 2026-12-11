@@ -569,3 +569,84 @@ test("code_eval eval and describe outputs are bounded within the 4000-token defa
         /narrower describe target/u,
     );
 });
+
+test("file_read raw view truncation never fabricates a bogus nextSelector of '1'", () => {
+    const original = {
+        files: [{
+            path: "/repo/raw.txt",
+            view: "raw",
+            content: "plain line without numbers\n".repeat(1_200),
+            truncated: false,
+        }],
+    };
+    const projected = projectMcpModelOutput("file_read", original);
+    const files = data(projected).files as Array<Record<string, JsonValue>>;
+    assert.equal(size(projected) <= 6_000 * 3, true);
+    assert.equal(files[0]?.truncated, true);
+    assert.equal(files[0]?.nextSelector, undefined);
+});
+
+test("file_read and file_grep use water-filling budgets so small files do not starve large ones", () => {
+    const smallReads = Array.from({ length: 15 }, (_, index) => ({
+        path: `/repo/small-${index}.ts`,
+        view: "content",
+        content: `1:export const s${index} = ${index};\n`,
+        truncated: false,
+    }));
+    const largeRead = {
+        path: "/repo/large.ts",
+        view: "content",
+        content: Array.from({ length: 600 }, (_, i) => `${i + 1}:${"a".repeat(60)}`).join("\n"),
+        truncated: false,
+    };
+    const readProjected = projectMcpModelOutput("file_read", { files: [...smallReads, largeRead] });
+    const readFiles = data(readProjected).files as Array<Record<string, JsonValue>>;
+    assert.equal(size(readProjected) <= 6_000 * 3, true);
+    // Flat division would cap large.ts at ~1.1 KB; water-filling gives it >12 KB.
+    assert.equal(Buffer.byteLength(String(readFiles[15]?.content ?? ""), "utf8") > 12_000, true);
+
+    const smallGreps = Array.from({ length: 15 }, (_, index) => ({
+        path: `/repo/g-${index}.ts`,
+        content: `*1:hit_${index}`,
+        truncated: false,
+    }));
+    const largeGrep = {
+        path: "/repo/big.ts",
+        content: Array.from({ length: 400 }, (_, i) => `*${i + 1}:${"b".repeat(50)}`).join("\n"),
+        truncated: false,
+    };
+    const grepProjected = projectMcpModelOutput("file_grep", { files: [...smallGreps, largeGrep] });
+    const grepFiles = data(grepProjected).files as Array<Record<string, JsonValue>>;
+    assert.equal(size(grepProjected) <= 4_000 * 3, true);
+    // Flat division would cap big.ts at ~700 bytes; water-filling gives it >8 KB.
+    assert.equal(Buffer.byteLength(String(grepFiles[15]?.content ?? ""), "utf8") > 8_000, true);
+});
+
+test("code_eval lets logs absorb unused value budget when return value is tiny", () => {
+    const original = {
+        mode: "eval",
+        hasValue: true,
+        logs: Array.from({ length: 30 }, (_, i) => ({
+            level: "log",
+            text: `log-${i}: ${"X".repeat(250)}`,
+            timestampMs: i,
+        })),
+        meta: {
+            callId: "code_tiny_value",
+            durationMs: 10,
+            toolCalls: 1,
+            truncatedLogs: false,
+            truncatedValue: false,
+        },
+        value: { ok: true },
+    };
+    const projected = projectMcpModelOutput("code_eval", original);
+    const output = data(projected);
+    const meta = output.meta as Record<string, JsonValue>;
+    const keptLogs = output.logs as Array<Record<string, JsonValue>>;
+    assert.equal(size(projected) <= 4_000 * 3, true);
+    assert.equal(meta.truncatedLogs, false);
+    assert.equal(meta.truncatedValue, false);
+    assert.equal(keptLogs.length, 30);
+    assert.deepEqual(output.value, { ok: true });
+});
