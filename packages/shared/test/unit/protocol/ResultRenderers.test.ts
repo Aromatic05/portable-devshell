@@ -79,3 +79,16 @@ test("file_read projection head-clips numbered lines with an exact nextSelector 
     assert.ok(rendered.includes(`${nextLine - 1}: const line_${nextLine - 1} =`));
     assert.ok(!rendered.includes(`${nextLine}: const line_${nextLine} =`));
 });
+
+test("file_glob projection surfaces unreachedPatterns when pagination stops before later patterns", () => {
+    const rendered = projectAgentModelToolResult("file_glob", {
+        entries: [{ path: "/repo/packages/a.ts", type: "file" }],
+        nextCursor: "cursor-1",
+        unreachedPatterns: ["/repo/docs/*"],
+    });
+    assert.match(
+        rendered,
+        /unreachedPatterns=\["\/repo\/docs\/\*"\] \(not scanned yet; continue with cursor or query separately\)/u,
+    );
+    assert.match(rendered, /nextCursor=cursor-1/u);
+});
