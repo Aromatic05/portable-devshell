@@ -11,6 +11,7 @@ const PAGE_SIZE: usize = 200;
 // A model-facing page must not force MCP to discard entries after the
 // continuation cursor has advanced past them.
 const PAGE_BYTES: usize = 5 * 1024;
+const PATTERN_HINT_BYTES: usize = 1024;
 
 #[derive(Clone)]
 pub(crate) struct GlobContinuation {
@@ -121,6 +122,11 @@ impl ToolHandler for FileGlobTool {
         let mut entries = Vec::with_capacity(PAGE_SIZE);
         let mut serialized_bytes =
             br#"{"entries":[],"nextCursor":"00000000-0000-0000-0000-000000000000"}"#.len();
+        let entry_budget = PAGE_BYTES - if continuation.discovery.pending_len() > 1 {
+            PATTERN_HINT_BYTES
+        } else {
+            0
+        };
         let mut pending_from_new_source = false;
         while entries.len() < PAGE_SIZE {
             call.check_cancelled()?;
@@ -133,7 +139,7 @@ impl ToolHandler for FileGlobTool {
                 .map_err(|error| ToolError::new("tool.internalError", error.to_string()))?
                 .len()
                 + usize::from(!entries.is_empty());
-            if !entries.is_empty() && serialized_bytes.saturating_add(item_bytes) > PAGE_BYTES {
+            if !entries.is_empty() && serialized_bytes.saturating_add(item_bytes) > entry_budget {
                 pending_from_new_source = continuation.discovery.pending_len() < pending_before;
                 continuation.pending = Some(entry);
                 break;
@@ -148,13 +154,13 @@ impl ToolHandler for FileGlobTool {
             pending_from_new_source = continuation.pending.is_some()
                 && continuation.discovery.pending_len() < pending_before;
         }
-        let unreached_patterns = if continuation.pending.is_some() {
-            let unreached = continuation
-                .discovery
-                .unreached_specs(pending_from_new_source);
-            (!unreached.is_empty()).then_some(unreached)
+        let (unreached_patterns, omitted_unreached_patterns) = if continuation.pending.is_some() {
+            page_pattern_hints(
+                continuation.discovery.unreached_specs(pending_from_new_source),
+                PAGE_BYTES.saturating_sub(serialized_bytes).min(PATTERN_HINT_BYTES),
+            )?
         } else {
-            None
+            (None, None)
         };
         let next_cursor = continuation.pending.is_some().then(|| {
             self.state.glob_cursors.lock().unwrap().issue(
@@ -167,8 +173,36 @@ impl ToolHandler for FileGlobTool {
             entries,
             next_cursor,
             unreached_patterns,
+            omitted_unreached_patterns,
         })
     }
+}
+
+fn page_pattern_hints<'a>(
+    specs: impl ExactSizeIterator<Item = &'a str>,
+    budget: usize,
+) -> Result<(Option<Vec<String>>, Option<usize>), ToolError> {
+    let count = specs.len();
+    let count_bytes = br#","omittedUnreachedPatterns":"#.len() + count.to_string().len();
+    if count == 0 || budget < count_bytes {
+        return Ok((None, None));
+    }
+
+    let mut used = count_bytes + br#","unreachedPatterns":[]"#.len();
+    let mut kept = Vec::new();
+    for pattern in specs {
+        let bytes = serde_json::to_vec(pattern)
+            .map_err(|error| ToolError::new("tool.internalError", error.to_string()))?
+            .len()
+            + usize::from(!kept.is_empty());
+        if used + bytes > budget {
+            break;
+        }
+        used += bytes;
+        kept.push(pattern.to_string());
+    }
+    let omitted = count - kept.len();
+    Ok(((!kept.is_empty()).then_some(kept), (omitted > 0).then_some(omitted)))
 }
 
 fn next_matching(

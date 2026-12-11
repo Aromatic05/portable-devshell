@@ -159,9 +159,12 @@ export function projectMcpModelOutput(
     if (resultBytes(result, content) > budget) {
         // A completed ToolCall must not become an error during presentation.
         // When preserving the schema needs more bytes, use the original result.
-        if (!processOutput) return original;
-        result = completeProjection;
-        content = native ? original.content : [];
+        if (processOutput) {
+            result = completeProjection;
+            content = native ? original.content : [];
+        } else if (!(toolName === "file_glob" && isRecord(result) && typeof result.nextCursor === "string")) {
+            return original;
+        }
     }
     if (!native) return result;
     return new McpNativeToolResult({
@@ -376,9 +379,22 @@ function projectFileGrep(value: RecordValue, budget: number, content: CallToolRe
 
 function projectFileGlob(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
     if (!Array.isArray(value.entries)) return value;
-    // Cursor-consuming pages advance past all returned entries; never drop
-    // entries silently when a nextCursor is present.
-    if (typeof value.nextCursor === "string") return value;
+    if (typeof value.nextCursor === "string") {
+        // The cursor has consumed every entry in this page. Only hints are optional.
+        if (!Array.isArray(value.unreachedPatterns) || value.unreachedPatterns.length === 0)
+            return value;
+        const projected = { ...value };
+        const patterns = [...value.unreachedPatterns];
+        const previouslyOmitted = typeof value.omittedUnreachedPatterns === "number"
+            ? value.omittedUnreachedPatterns : 0;
+        do {
+            patterns.pop();
+            projected.omittedUnreachedPatterns = previouslyOmitted + value.unreachedPatterns.length - patterns.length;
+            if (patterns.length > 0) projected.unreachedPatterns = patterns;
+            else delete projected.unreachedPatterns;
+        } while (patterns.length > 0 && resultBytes(projected, content) > budget);
+        return projected;
+    }
     const originalCount = value.entries.length;
     const entries = [...value.entries];
     const project = (): RecordValue => {
