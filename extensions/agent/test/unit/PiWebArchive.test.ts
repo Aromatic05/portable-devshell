@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
+import { createWriteStream } from "node:fs";
 import {
     chmod,
     mkdir,
@@ -12,14 +14,15 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { gzipSync } from "node:zlib";
+import { Worker } from "node:worker_threads";
+import { createGzip, gzipSync } from "node:zlib";
 
 import {
     ensureExtractedPiWebStandalone,
     extractTarGzArchive,
-    extractTarGzBuffer,
 } from "../../src/provider/pi/render/PiWebArchive.ts";
 const { createDeterministicTarGz } = (await import(
     new URL("../../../../scripts/package-agent.mjs", import.meta.url).href,
@@ -237,7 +240,7 @@ test("createDeterministicTarGz and extractTarGzArchive round-trip long >120-char
     }
 });
 
-test("extractTarGzBuffer supports GNU LongLink ('L') extended path headers", async (t) => {
+test("extractTarGzArchive supports GNU LongLink ('L') extended path headers", async (t) => {
     const root = await mkdtemp(join(tmpdir(), "devshell-piweb-gnulong-"));
     t.after(async () => {
         await rm(root, { force: true, recursive: true });
@@ -261,14 +264,16 @@ test("extractTarGzBuffer supports GNU LongLink ('L') extended path headers", asy
     ]);
 
     const dest = join(root, "out");
-    await extractTarGzBuffer(archiveBytes, dest);
+    const archive = join(root, "gnu.tar.gz");
+    await writeFile(archive, archiveBytes);
+    await extractTarGzArchive(archive, dest);
     assert.equal(
         await readFile(join(dest, ...longRelPath.split("/")), "utf8"),
         "export const gnu = true;\n",
     );
 });
 
-test("extractTarGzBuffer rejects symlinks, hardlinks, device nodes, FIFOs, traversal, and malformed headers", async (t) => {
+test("extractTarGzArchive rejects symlinks, hardlinks, device nodes, FIFOs, traversal, and malformed headers", async (t) => {
     const root = await mkdtemp(join(tmpdir(), "devshell-piweb-security-"));
     t.after(async () => {
         await rm(root, { force: true, recursive: true });
@@ -363,7 +368,7 @@ test("extractTarGzBuffer rejects symlinks, hardlinks, device nodes, FIFOs, trave
                 },
             ]),
             label: "bad header checksum",
-            pattern: /Invalid tar header checksum/u,
+            pattern: /Invalid tar header/u,
         },
         {
             archive: buildTarGz([
@@ -388,8 +393,10 @@ test("extractTarGzBuffer rejects symlinks, hardlinks, device nodes, FIFOs, trave
 
     for (const [index, testCase] of rejectedCases.entries()) {
         const dest = join(root, `case-${index}`);
+        const archivePath = join(root, `case-${index}.tar.gz`);
+        await writeFile(archivePath, testCase.archive);
         await assert.rejects(
-            () => extractTarGzBuffer(testCase.archive, dest),
+            () => extractTarGzArchive(archivePath, dest),
             testCase.pattern,
             `expected rejection for ${testCase.label}`,
         );
@@ -461,6 +468,74 @@ test("ensureExtractedPiWebStandalone caches by SHA-256, handles concurrent calls
     );
     const remainingEntries = await readdir(cacheRoot);
     assert.deepEqual(remainingEntries, [v2Hash.slice(0, 24)]);
+});
+
+test("Pi Web cold cache extracts an archive larger than the sandbox external memory limit", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "devshell-piweb-memory-"));
+    t.after(() => rm(root, { force: true, recursive: true }));
+
+    const limit = 128 * 1024 * 1024;
+    const assetSize = limit + 1024 * 1024;
+    const archivePath = join(root, "pi-web.tar.gz");
+    const server = Buffer.from("export {};\n");
+    function* tarChunks(): Generator<Buffer> {
+        yield buildRawTarHeader({ name: "server.js", size: server.length, typeflag: "0" });
+        yield padTarPayload(server);
+        yield buildRawTarHeader({ name: "asset.bin", size: assetSize, typeflag: "0" });
+        const chunk = Buffer.alloc(64 * 1024, 0x61);
+        for (let offset = 0; offset < assetSize; offset += chunk.length) {
+            yield chunk;
+        }
+        yield Buffer.alloc(TAR_BLOCK_SIZE * 2);
+    }
+    await pipeline(tarChunks(), createGzip(), createWriteStream(archivePath));
+
+    const worker = new Worker(`
+        const { parentPort, workerData } = require("node:worker_threads");
+        const { getHeapStatistics } = require("node:v8");
+        const { moduleUrl, ...options } = workerData;
+        async function run() {
+            const { ensureExtractedPiWebStandalone } = await import(moduleUrl);
+            let peak = 0;
+            const sample = () => { peak = Math.max(peak, getHeapStatistics().external_memory); };
+            const timer = setInterval(sample, 5);
+            try {
+                const directory = await ensureExtractedPiWebStandalone(options);
+                sample();
+                parentPort.postMessage({ directory, peak });
+            } finally {
+                clearInterval(timer);
+            }
+        }
+        void run();
+    `, {
+        eval: true,
+        workerData: {
+            archivePath,
+            cacheRoot: join(root, "cold-cache"),
+            moduleUrl: new URL("../../src/provider/pi/render/PiWebArchive.ts", import.meta.url).href,
+        },
+    });
+    t.after(async () => { await worker.terminate(); });
+    const [{ directory, peak }] = await once(worker, "message") as [{ directory: string; peak: number }];
+    assert.equal(await readFile(join(directory, "server.js"), "utf8"), server.toString());
+    assert.equal((await stat(join(directory, "asset.bin"))).size, assetSize);
+    assert.ok(peak < limit, `Worker external memory: ${(peak / 1024 ** 2).toFixed(1)} MiB (limit 128 MiB)`);
+});
+
+test("a truncated Pi Web gzip stream is not published to the cache", async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "devshell-piweb-truncated-"));
+    t.after(() => rm(root, { force: true, recursive: true }));
+
+    const archive = buildTarGz([
+        { name: "server.js", typeflag: "0", data: Buffer.from("export {};\n") },
+    ]);
+    const archivePath = join(root, "truncated.tar.gz");
+    await writeFile(archivePath, archive.subarray(0, -8));
+
+    const cacheRoot = join(root, "cache");
+    await assert.rejects(() => ensureExtractedPiWebStandalone({ archivePath, cacheRoot }));
+    assert.deepEqual(await readdir(cacheRoot), []);
 });
 
 test("ensureExtractedPiWebStandalone rejects archives missing server.js and cleans staging", async (t) => {
