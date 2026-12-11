@@ -473,14 +473,19 @@ function renderFileReadModelToolResult(
                 typeof file.content === "string" ? file.content : "";
             const preview =
                 content.length > 0
-                    ? previewText(content, budgets[index] ?? semanticBudget)
+                    ? previewFileReadContent(
+                          content,
+                          budgets[index] ?? semanticBudget,
+                      )
                     : undefined;
             const continuation =
-                typeof file.nextSelector === "string"
-                    ? `nextSelector=${file.nextSelector}; continue with file_read on ${path}`
-                    : preview?.clipped === true
-                      ? `projectionClipped=true; re-read ${path} with a narrower selector (e.g. selector="1-120")`
-                      : undefined;
+                preview?.clipped === true && preview.nextLine !== undefined
+                    ? `projectionClipped=true; nextSelector=${preview.nextLine}; continue with file_read on ${path}`
+                    : typeof file.nextSelector === "string"
+                      ? `nextSelector=${file.nextSelector}; continue with file_read on ${path}`
+                      : preview?.clipped === true
+                        ? `projectionClipped=true; re-read ${path} with a narrower selector (e.g. selector="1-120")`
+                        : undefined;
             return [
                 header,
                 preview?.text,
@@ -495,6 +500,43 @@ function renderFileReadModelToolResult(
                 .join("\n");
         })
         .join("\n\n");
+}
+
+function previewFileReadContent(
+    value: string,
+    maxCharacters: number,
+): { clipped: boolean; nextLine?: number; text: string } {
+    if (value.length <= maxCharacters) return { clipped: false, text: value };
+    const lines = value.split("\n");
+    const firstMatch = /^(\d+):/u.exec(lines[0] ?? "");
+    if (firstMatch === null) return previewText(value, maxCharacters);
+
+    const retained: string[] = [];
+    let used = 0;
+    let lastLineNumber: number | undefined;
+    const markerReserve = 80;
+    const limit = Math.max(maxCharacters - markerReserve, 0);
+
+    for (const line of lines) {
+        const added = retained.length === 0 ? line.length : line.length + 1;
+        if (used + added > limit) break;
+        retained.push(line);
+        used += added;
+        const match = /^(\d+):/u.exec(line);
+        if (match !== null) {
+            lastLineNumber = Number.parseInt(match[1]!, 10);
+        }
+    }
+
+    if (retained.length === 0 || lastLineNumber === undefined) {
+        return previewText(value, maxCharacters);
+    }
+    const nextLine = lastLineNumber + 1;
+    return {
+        clipped: true,
+        nextLine,
+        text: `${retained.join("\n")}\n... [truncated at line ${lastLineNumber}; ${value.length} characters total]`,
+    };
 }
 
 function renderFileGlobModelToolResult(
