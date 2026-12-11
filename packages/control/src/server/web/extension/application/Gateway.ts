@@ -317,11 +317,10 @@ function parseExtensionSuffix(
         return undefined;
     }
     if (!/^[a-z][a-z0-9-]*$/u.test(applicationId)) return undefined;
-    const pathname = match[2] ?? "/";
     return {
         applicationId,
         mountPath: `${basePath}/${applicationId}`,
-        suffix: `${pathname}${parsed.search}`,
+        suffix: `${match[2] ?? ""}${parsed.search}`,
     };
 }
 
@@ -579,11 +578,10 @@ function copyResponseHeaders(
 function resolveUpstreamUrl(base: URL, suffix: string): URL {
     const parsed = new URL(suffix, "http://localhost");
     const result = new URL(base.toString());
-    const prefix =
-        result.pathname === "/" ? "" : result.pathname.replace(/\/+$/u, "");
-    result.pathname =
-        `${prefix}${parsed.pathname.startsWith("/") ? parsed.pathname : `/${parsed.pathname}`}` ||
-        "/";
+    const prefix = result.pathname.replace(/\/+$/u, "");
+    // URL gives an empty or query-only suffix a pathname of "/".
+    const pathname = suffix.startsWith("/") ? parsed.pathname : "";
+    result.pathname = `${prefix}${pathname}` || "/";
     result.search = parsed.search;
     result.hash = "";
     return result;
