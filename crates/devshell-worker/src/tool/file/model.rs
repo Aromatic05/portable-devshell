@@ -348,6 +348,8 @@ pub struct FileGlobOutput {
     pub entries: Vec<FileGlobEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreached_patterns: Option<Vec<String>>,
 }
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

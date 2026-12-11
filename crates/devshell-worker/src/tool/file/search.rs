@@ -26,8 +26,14 @@ pub struct DiscoveredEntry {
 
 #[derive(Clone)]
 pub struct DiscoveryCursor {
-    pending: VecDeque<DiscoverySource>,
+    pending: VecDeque<QueuedDiscoverySource>,
     seen: HashSet<String>,
+}
+
+#[derive(Clone)]
+struct QueuedDiscoverySource {
+    spec: String,
+    source: DiscoverySource,
 }
 
 #[derive(Clone)]
@@ -94,7 +100,10 @@ impl DiscoveryCursor {
             let spec = spec.replace('\\', "/");
             let spec = normalize_requested_path(spec.as_str())?;
             requested_path(call, &spec)?;
-            pending.push_back(prepare_source(call, &spec, hidden, gitignore, max_depth)?);
+            pending.push_back(QueuedDiscoverySource {
+                source: prepare_source(call, &spec, hidden, gitignore, max_depth)?,
+                spec,
+            });
         }
         Ok(Self {
             pending,
@@ -102,13 +111,21 @@ impl DiscoveryCursor {
         })
     }
 
+    pub fn unreached_specs(&self) -> Vec<String> {
+        self.pending
+            .iter()
+            .skip(1)
+            .map(|entry| entry.spec.clone())
+            .collect()
+    }
+
     pub fn next(&mut self, call: &ToolCall) -> Result<Option<DiscoveredEntry>, ToolError> {
         loop {
             call.check_cancelled()?;
-            let Some(source) = self.pending.front_mut() else {
+            let Some(queued) = self.pending.front_mut() else {
                 return Ok(None);
             };
-            let next = match source {
+            let next = match &mut queued.source {
                 DiscoverySource::Single(entry) => entry.take(),
                 DiscoverySource::Walk(walk) => walk.next(call)?,
             };

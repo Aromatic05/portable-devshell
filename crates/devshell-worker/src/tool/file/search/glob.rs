@@ -142,6 +142,12 @@ impl ToolHandler for FileGlobTool {
         if entries.len() == PAGE_SIZE && continuation.pending.is_none() {
             continuation.pending = next_matching(&call, &mut continuation)?;
         }
+        let unreached_patterns = if continuation.pending.is_some() {
+            let unreached = continuation.discovery.unreached_specs();
+            (!unreached.is_empty()).then_some(unreached)
+        } else {
+            None
+        };
         let next_cursor = continuation.pending.is_some().then(|| {
             self.state.glob_cursors.lock().unwrap().issue(
                 &call,
@@ -152,6 +158,7 @@ impl ToolHandler for FileGlobTool {
         crate::tool::contract::serialize(FileGlobOutput {
             entries,
             next_cursor,
+            unreached_patterns,
         })
     }
 }
