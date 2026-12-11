@@ -3,6 +3,7 @@ export {
     prepareAgentModelToolInput,
 } from "./projection/InputPreparation.js";
 export { projectAgentModelToolResult } from "./projection/ResultRenderers.js";
+export { clipRawFileRead } from "./projection/RawFileRead.js";
 export {
     modelToolsUseTaskHandles,
     projectAgentModelTools,

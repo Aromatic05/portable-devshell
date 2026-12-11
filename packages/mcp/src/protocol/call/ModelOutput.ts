@@ -1,5 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import {
+    clipRawFileRead,
     compactProcessModelOutput,
     summarizeFileEditOperations,
     type JsonValue,
@@ -283,11 +284,19 @@ function projectFileRead(value: RecordValue, budget: number, content: CallToolRe
         const rendered = files.map((file, index) => {
             if (typeof file.content !== "string") return file;
             const fileBudget = budgets[index] ?? 0;
+            if (file.view === "raw") {
+                if ((demands[index] ?? 0) <= fileBudget) return file;
+                const clip = clipRawFileRead(file.content, file.rawWindowSelector, fileBudget,
+                    (line) => Buffer.byteLength(line, "utf8"));
+                // An indivisible first line is retained rather than emitting a self-continuation.
+                return clip === undefined ? file : {
+                    ...file, content: clip.text, nextSelector: clip.nextSelector, truncated: true,
+                };
+            }
             if (
                 file.view === "outline" ||
                 file.view === "image" ||
                 file.view === "metadata" ||
-                file.view === "raw" ||
                 file.mediaType === "application/pdf"
             ) {
                 const preview = shorten(file.content, fileBudget, "head");

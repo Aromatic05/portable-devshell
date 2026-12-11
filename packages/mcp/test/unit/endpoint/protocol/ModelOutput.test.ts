@@ -570,20 +570,23 @@ test("code_eval eval and describe outputs are bounded within the 4000-token defa
     );
 });
 
-test("file_read raw view truncation never fabricates a bogus nextSelector of '1'", () => {
+test("file_read raw clipping keeps disjoint ranges and the following open window", () => {
+    const line = "x".repeat(100);
     const original = {
         files: [{
             path: "/repo/raw.txt",
             view: "raw",
-            content: "plain line without numbers\n".repeat(1_200),
-            truncated: false,
+            content: [line, line, ...Array.from({ length: 200 }, () => line)].join("\n"),
+            rawWindowSelector: "1-2,300-499:raw;next=500:raw",
+            nextSelector: "500:raw",
         }],
     };
-    const projected = projectMcpModelOutput("file_read", original);
+    const projected = projectMcpModelOutput("file_read", original, { defaultTokens: 250 });
     const files = data(projected).files as Array<Record<string, JsonValue>>;
-    assert.equal(size(projected) <= 6_000 * 3, true);
+    assert.ok(size(projected) <= 750);
     assert.equal(files[0]?.truncated, true);
-    assert.equal(files[0]?.nextSelector, undefined);
+    assert.equal(files[0]?.content, [line, line, line].join("\n"));
+    assert.equal(files[0]?.nextSelector, "301-499:raw;next=500:raw");
 });
 
 test("file_read and file_grep use water-filling budgets so small files do not starve large ones", () => {

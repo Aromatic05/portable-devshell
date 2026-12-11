@@ -169,6 +169,7 @@ export { createToolCallIngressTransport, createToolCallIngressTransportRoute } f
 
 export { openToolSessionTransport, type OwnedToolSession, type ToolSessionBinding, type ToolSessionOpenInput } from "./execution/toolcall/SessionTransport.js";
 export {
+    clipRawFileRead,
     hasExplicitAgentTaskCursor,
     isAgentCodeModeEnabled,
     isAgentRemoteEnabled,
