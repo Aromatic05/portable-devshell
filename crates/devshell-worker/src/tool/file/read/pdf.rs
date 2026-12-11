@@ -804,8 +804,8 @@ fn decode_pdf_string(doc: &Document, obj: &Object) -> Option<String> {
         Object::String(bytes, _) => bytes.as_slice(),
         _ => return None,
     };
-    let unhexed = decode_wrapped_hex_bytes(bytes);
-    let bytes = unhexed.as_deref().unwrap_or(bytes);
+    // lopdf has already decoded the PDF hex syntax. Any angle brackets left
+    // in the string bytes are title text, not a second layer of PDF syntax.
     if bytes.starts_with(&[0xfe, 0xff]) && bytes.len() >= 2 {
         let utf16: Vec<u16> = bytes[2..]
             .chunks_exact(2)
@@ -828,25 +828,6 @@ fn decode_pdf_string(doc: &Document, obj: &Object) -> Option<String> {
         return Some(decoded.into_owned());
     }
     Some(encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes).0.into_owned())
-}
-
-fn decode_wrapped_hex_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
-    let inner = bytes.strip_prefix(b"<")?.strip_suffix(b">")?;
-    let hex_digits: Vec<u8> = inner
-        .iter()
-        .copied()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if hex_digits.is_empty() || !hex_digits.len().is_multiple_of(2) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(hex_digits.len() / 2);
-    for pair in hex_digits.chunks_exact(2) {
-        let hi = (pair[0] as char).to_digit(16)?;
-        let lo = (pair[1] as char).to_digit(16)?;
-        out.push(((hi << 4) | lo) as u8);
-    }
-    Some(out)
 }
 
 fn load_pdf_document(bytes: &[u8]) -> Result<Document, ToolError> {
@@ -1381,21 +1362,42 @@ mod tests {
     }
 
     #[test]
-    fn decode_pdf_string_handles_hex_wrapped_gbk_and_utf16_titles() {
+    fn decode_pdf_string_handles_gbk_and_utf16_title_bytes() {
         let doc = Document::with_version("1.5");
-        let hex_gbk = Object::string_literal(
-            "<4D6963726F736F667420506F776572506F696E74202D20312DBCC6CBE3BBFACDF8C2E7BACDD2F2CCD8CDF82E70707478>",
-        );
-        assert_eq!(
-            decode_pdf_string(&doc, &hex_gbk).as_deref(),
-            Some("Microsoft PowerPoint - 1-计算机网络和因特网.pptx")
-        );
+        let title = "Microsoft PowerPoint - 1-计算机网络和因特网.pptx";
+        let (gbk, _, had_errors) = encoding_rs::GBK.encode(title);
+        assert!(!had_errors);
+        let hex_gbk = Object::String(gbk.into_owned(), lopdf::StringFormat::Hexadecimal);
+        assert_eq!(decode_pdf_string(&doc, &hex_gbk).as_deref(), Some(title));
 
         let utf16_be = Object::String(
             vec![0xfe, 0xff, 0x00, b'H', 0x00, b'i'],
             lopdf::StringFormat::Hexadecimal,
         );
         assert_eq!(decode_pdf_string(&doc, &utf16_be).as_deref(), Some("Hi"));
+    }
+
+    #[test]
+    fn pdf_info_and_outline_distinguish_literal_titles_from_hex_syntax() {
+        let mut doc = load_pdf_document(&build_sample_pdf(&["Page"], Some("<4142>"))).unwrap();
+        let hex_bookmark = doc.add_object(dictionary! {
+            "Title" => Object::String(b"AB".to_vec(), lopdf::StringFormat::Hexadecimal),
+        });
+        let literal_bookmark = doc.add_object(dictionary! {
+            "Title" => Object::string_literal("<FEFF0041>"),
+            "Next" => hex_bookmark,
+        });
+        let outlines = doc.add_object(dictionary! { "First" => literal_bookmark });
+        doc.catalog_mut().unwrap().set("Outlines", outlines);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let parsed = load_pdf_document(&bytes).unwrap();
+        assert_eq!(inspect_document(&parsed).title.as_deref(), Some("<4142>"));
+        assert_eq!(
+            read_pdf_outline(&parsed, 1).content.as_deref(),
+            Some("pages=1 title=\"<4142>\"\n- <FEFF0041>\n- AB")
+        );
     }
 
     #[test]
