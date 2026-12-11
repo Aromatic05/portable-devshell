@@ -678,11 +678,19 @@ test("stateless tools/list preserves bash lifecycle guidance without advertising
 test("caller-correctable process tool errors map to JSON-RPC InvalidParams", async () => {
     for (const code of [
         "rpc.invalidParams",
+        "control.codeEvalInvalid",
+        "file.notFound",
+        "file.patchNotFound",
+        "file.patchOverlap",
+        "file.emptyOperation",
+        "file.notText",
+        "file.outputTooLarge",
         "process.notFound",
         "process.notTerminal",
         "process.stdinClosed",
         "process.exited",
         "process.controlOwned",
+        "process.staleCursor",
     ]) {
         const harness = createWorkerHarness({
             callHandler: async () => {
