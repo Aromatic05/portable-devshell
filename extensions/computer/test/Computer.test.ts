@@ -554,6 +554,14 @@ describe("Computer extension code.objects and CLI run JS sandbox", () => {
         });
         await assert.rejects(
             routeHandler(
+                { payload: { instance: "niri-box", op: "type", text: "viewer paste" } },
+                { peer: "web", signal },
+            ),
+            { code: "computer.agent_focus" },
+        );
+        assert.equal(helper.received.some((request) => request.op === "type"), false);
+        await assert.rejects(
+            routeHandler(
                 {
                     payload: {
                         args: { button: "left", type: "down", x: 10, y: 10 },

@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join, posix } from "node:path";
-import { ExtensionError, type ExtensionContext, type ExtensionJsonValue } from "@portable-devshell/extension";
+import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
 import { ComputerSession } from "./Session.js";
 import { ComputerStore, type ComputerControlMode } from "./Store.js";
 
@@ -373,19 +373,7 @@ export class ComputerRuntime {
         }
         const execute = async (): Promise<ExtensionJsonValue> => {
             const session = await this.session(instance);
-            if (session.controlMode === "agent") {
-                throw new ExtensionError({
-                    code: "computer.agent_focus",
-                    details: {
-                        controlMode: session.controlMode,
-                        currentRevision: session.revision,
-                    },
-                    message:
-                        "Desktop control is in Agent Focus mode. Switch to Shared or Human Takeover before sending viewer input.",
-                    retryable: true,
-                });
-            }
-            session.assertWritesSettled();
+            session.assertWriteAllowed({ actor: "human" });
             const log = record.type !== "move";
             try {
                 const result = await session.request("input", record, {
