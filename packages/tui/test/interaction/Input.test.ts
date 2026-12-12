@@ -81,4 +81,29 @@ import { TuiInputFramer } from "../../src/testing.ts";
             { type: "app.requestQuit" },
         ]);
     });
+
+    test("key dispatcher maps left/right arrows to cursor movement in search, toolForm, and reverseMigrationForm", () => {
+        const dispatcher = new TuiKeyDispatcher();
+        const left = { input: "", key: { leftArrow: true } };
+        const right = { input: "", key: { rightArrow: true } };
+
+        assert.deepEqual(dispatcher.dispatch("search", left), [
+            { direction: "left", type: "search.cursorMove" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("search", right), [
+            { direction: "right", type: "search.cursorMove" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("toolForm", left), [
+            { direction: "left", type: "toolForm.cursorMove" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("toolForm", right), [
+            { direction: "right", type: "toolForm.cursorMove" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("reverseMigrationForm", left), [
+            { direction: "left", type: "reverseMigration.form.cursorMove" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("reverseMigrationForm", right), [
+            { direction: "right", type: "reverseMigration.form.cursorMove" },
+        ]);
+    });
 }

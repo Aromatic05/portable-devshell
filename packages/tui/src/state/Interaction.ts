@@ -57,9 +57,11 @@ export type TuiUiIntent =
     | { type: "search.submit" }
     | { text: string; type: "search.append" }
     | { type: "search.backspace" }
+    | { direction: "left" | "right"; type: "search.cursorMove" }
     | { instance: string; toolName: string; type: "toolForm.open" }
     | { text: string; type: "toolForm.append" }
     | { type: "toolForm.backspace" }
+    | { direction: "left" | "right"; type: "toolForm.cursorMove" }
     | { type: "toolForm.submit" }
     | { type: "toolForm.cancel" }
     | {
@@ -197,6 +199,7 @@ export type TuiUiIntent =
       }
     | { text: string; type: "reverseMigration.form.append" }
     | { type: "reverseMigration.form.backspace" }
+    | { direction: "left" | "right"; type: "reverseMigration.form.cursorMove" }
     | { type: "reverseMigration.form.submit" }
     | { type: "reverseMigration.form.cancel" };
 

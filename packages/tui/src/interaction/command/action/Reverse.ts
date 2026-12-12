@@ -116,6 +116,8 @@ export class TuiCommandDispatcherReverse {
                 return this.#appendMigrationForm(intent.text);
             case "reverseMigration.form.backspace":
                 return this.#backspaceMigrationForm();
+            case "reverseMigration.form.cursorMove":
+                return this.#moveMigrationFormCursor(intent.direction);
             case "reverseMigration.form.submit":
                 return await this.#submitMigrationForm();
             case "reverseMigration.form.cancel":
@@ -681,11 +683,13 @@ export class TuiCommandDispatcherReverse {
         const nextIndex =
             (current + offset + MIGRATION_FORM_FIELDS.length) %
             MIGRATION_FORM_FIELDS.length;
+        const nextField = MIGRATION_FORM_FIELDS[nextIndex]!;
         this.#options.store.replaceTopOverlay({
             ...overlay,
             form: {
                 ...form,
-                focusedField: MIGRATION_FORM_FIELDS[nextIndex]!,
+                cursor: form[nextField].length,
+                focusedField: nextField,
             },
         });
         return true;
@@ -698,12 +702,18 @@ export class TuiCommandDispatcherReverse {
         const cleaned = text.replace(/[\r\n]+/gu, "");
         if (cleaned.length === 0) return true;
         const field = form.focusedField;
+        const current = form[field];
+        const cursor = Math.max(
+            0,
+            Math.min(form.cursor ?? current.length, current.length),
+        );
         this.#options.store.replaceTopOverlay({
             ...overlay,
             form: {
                 ...form,
+                cursor: cursor + cleaned.length,
                 error: undefined,
-                [field]: `${form[field]}${cleaned}`,
+                [field]: `${current.slice(0, cursor)}${cleaned}${current.slice(cursor)}`,
             },
         });
         return true;
@@ -715,13 +725,41 @@ export class TuiCommandDispatcherReverse {
         if (overlay === undefined || form === undefined) return false;
         const field = form.focusedField;
         const current = form[field];
-        if (current.length === 0) return true;
+        const cursor = Math.max(
+            0,
+            Math.min(form.cursor ?? current.length, current.length),
+        );
+        if (cursor === 0) return true;
         this.#options.store.replaceTopOverlay({
             ...overlay,
             form: {
                 ...form,
+                cursor: cursor - 1,
                 error: undefined,
-                [field]: current.slice(0, -1),
+                [field]: `${current.slice(0, cursor - 1)}${current.slice(cursor)}`,
+            },
+        });
+        return true;
+    }
+
+    #moveMigrationFormCursor(direction: "left" | "right"): boolean {
+        const overlay = this.#topMigrationOverlay();
+        const form = overlay?.form;
+        if (overlay === undefined || form === undefined) return false;
+        const current = form[form.focusedField];
+        const cursor = Math.max(
+            0,
+            Math.min(form.cursor ?? current.length, current.length),
+        );
+        const nextCursor =
+            direction === "left"
+                ? Math.max(0, cursor - 1)
+                : Math.min(current.length, cursor + 1);
+        this.#options.store.replaceTopOverlay({
+            ...overlay,
+            form: {
+                ...form,
+                cursor: nextCursor,
             },
         });
         return true;
