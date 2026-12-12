@@ -95,7 +95,9 @@ export async function executeTerminalCommand(
                     "terminal attach requires an interactive TTY",
                 );
             }
-            const transport = terminalClient(command.instance);
+            const instance =
+                command.instance ?? (await resolveDefaultTerminalInstance(context));
+            const transport = terminalClient(instance);
             const sessions = (await transport.list()).filter(
                 (session) => session.state === "running",
             );
@@ -108,8 +110,8 @@ export async function executeTerminalCommand(
             }
             context.stderr.write(
                 isPipe
-                    ? `[attaching ${formatTargetLabel(target)} on ${command.instance} (pipe · read-only) · workspace: ${target.workspace ?? "(unknown)"} · Ctrl+] d: detach]\n`
-                    : `[attaching ${formatTargetLabel(target)} on ${command.instance} (${command.takeover ? "control" : "observe"}) · workspace: ${target.workspace ?? "(unknown)"} · Ctrl+] t: toggle control · Ctrl+] d: detach]\n`,
+                    ? `[attaching ${formatTargetLabel(target)} on ${instance} (pipe · read-only) · workspace: ${target.workspace ?? "(unknown)"} · Ctrl+] d: detach]\n`
+                    : `[attaching ${formatTargetLabel(target)} on ${instance} (${command.takeover ? "control" : "observe"}) · workspace: ${target.workspace ?? "(unknown)"} · Ctrl+] t: toggle control · Ctrl+] d: detach]\n`,
             );
             await attachControlTerminal({
                 initialTakeover: command.takeover,
@@ -292,6 +294,26 @@ function formatTargetLabel(session: TerminalSessionDescriptor): string {
     return session.name !== undefined && session.name.length > 0
         ? `${session.name} (${session.terminalId})`
         : session.terminalId;
+}
+
+async function resolveDefaultTerminalInstance(
+    context: CliDispatchContext,
+): Promise<string> {
+    const listed = await context.clients.instance.listInstances();
+    const candidates = listed.filter((entry) => entry.enabled);
+    const ready = candidates.filter((entry) => entry.snapshot.ready);
+    const pool = ready.length > 0 ? ready : candidates;
+    if (pool.length === 1) {
+        return pool[0]!.name;
+    }
+    if (pool.length === 0) {
+        throw CliRenderError.usage(
+            "No enabled instances found. Specify an instance name or run `devshell init` first.",
+        );
+    }
+    throw CliRenderError.usage(
+        `Multiple instances are available (${pool.map((entry) => entry.name).join(", ")}). Specify one: devshell terminal attach <instance> [target].`,
+    );
 }
 
 export type { TerminalTransport };

@@ -276,6 +276,12 @@ export class TuiKeyDispatcher {
         if (press.key.backspace || press.key.delete) {
             return [{ type: "reverseMigration.form.backspace" }];
         }
+        if (press.key.leftArrow) {
+            return [{ direction: "left", type: "reverseMigration.form.cursorMove" }];
+        }
+        if (press.key.rightArrow) {
+            return [{ direction: "right", type: "reverseMigration.form.cursorMove" }];
+        }
         if (press.key.return) {
             return [{ type: "reverseMigration.form.submit" }];
         }
@@ -290,13 +296,10 @@ export class TuiKeyDispatcher {
     #forConfirm(press: TuiKeyPress): TuiUiIntent[] {
         const scroll = overlayScroll(press);
         if (scroll !== undefined) return [scroll];
-        if (press.key.tab && press.key.shift) {
+        if ((press.key.tab && press.key.shift) || press.key.leftArrow) {
             return [{ direction: "previous", type: "focus.move" }];
         }
-        if (press.key.tab || press.key.leftArrow) {
-            return [{ direction: "previous", type: "focus.move" }];
-        }
-        if (press.key.rightArrow) {
+        if (press.key.tab || press.key.rightArrow) {
             return [{ direction: "next", type: "focus.move" }];
         }
         if (press.key.return) {
@@ -308,13 +311,10 @@ export class TuiKeyDispatcher {
     #forApprovalDetail(press: TuiKeyPress): TuiUiIntent[] {
         const scroll = overlayScroll(press);
         if (scroll !== undefined) return [scroll];
-        if (press.key.tab && press.key.shift) {
+        if ((press.key.tab && press.key.shift) || press.key.upArrow) {
             return [{ direction: "previous", type: "focus.move" }];
         }
-        if (press.key.tab || press.key.upArrow) {
-            return [{ direction: "previous", type: "focus.move" }];
-        }
-        if (press.key.downArrow) {
+        if (press.key.tab || press.key.downArrow) {
             return [{ direction: "next", type: "focus.move" }];
         }
         if (press.key.return) {
@@ -324,8 +324,14 @@ export class TuiKeyDispatcher {
     }
 
     #forSearch(press: TuiKeyPress): TuiUiIntent[] {
-        if (press.key.backspace) {
+        if (press.key.backspace || press.key.delete) {
             return [{ type: "search.backspace" }];
+        }
+        if (press.key.leftArrow) {
+            return [{ direction: "left", type: "search.cursorMove" }];
+        }
+        if (press.key.rightArrow) {
+            return [{ direction: "right", type: "search.cursorMove" }];
         }
         if (press.key.return) {
             return [{ type: "search.submit" }];
@@ -366,8 +372,14 @@ export class TuiKeyDispatcher {
     }
 
     #forToolForm(press: TuiKeyPress): TuiUiIntent[] {
-        if (press.key.backspace) {
+        if (press.key.backspace || press.key.delete) {
             return [{ type: "toolForm.backspace" }];
+        }
+        if (press.key.leftArrow) {
+            return [{ direction: "left", type: "toolForm.cursorMove" }];
+        }
+        if (press.key.rightArrow) {
+            return [{ direction: "right", type: "toolForm.cursorMove" }];
         }
         if (press.key.return) {
             return [{ type: "toolForm.submit" }];

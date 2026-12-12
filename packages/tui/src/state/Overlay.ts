@@ -47,6 +47,7 @@ export type TuiReverseMigrationFormField = "controllerUrl" | "spkiSha256";
 
 export interface TuiReverseMigrationFormState {
     readonly controllerUrl: string;
+    readonly cursor?: number;
     readonly error?: string;
     readonly focusedField: TuiReverseMigrationFormField;
     readonly spkiSha256: string;
@@ -118,11 +119,13 @@ export interface TuiTextDetailOverlay {
 }
 
 export interface TuiSearchOverlay {
+    readonly cursor?: number;
     readonly kind: "search";
     readonly page: string;
 }
 
 export interface TuiToolFormOverlay {
+    readonly cursor?: number;
     readonly input: string;
     readonly instance: string;
     readonly kind: "tool-form";

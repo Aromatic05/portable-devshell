@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { TuiKeyDispatcher } from "../../src/interaction/Input.ts";
 import { TuiInputFramer } from "../../src/testing.ts";
 
 {
@@ -53,6 +54,57 @@ import { TuiInputFramer } from "../../src/testing.ts";
         assert.deepEqual(router.push(bytes.subarray(2)), [
             { data: "中", type: "data" },
             { data: "文", type: "data" },
+        ]);
+    });
+
+    test("key dispatcher moves forward on Tab in confirm/approval overlays and guards Ctrl+D inside overlays", () => {
+        const dispatcher = new TuiKeyDispatcher();
+        const tab = { input: "\t", key: { tab: true } };
+        const shiftTab = { input: "", key: { shift: true, tab: true } };
+        const ctrlD = { input: "d", key: { ctrl: true } };
+
+        assert.deepEqual(dispatcher.dispatch("confirm", tab), [
+            { direction: "next", type: "focus.move" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("confirm", shiftTab), [
+            { direction: "previous", type: "focus.move" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("approvalDetail", tab), [
+            { direction: "next", type: "focus.move" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("approvalDetail", shiftTab), [
+            { direction: "previous", type: "focus.move" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("form", ctrlD), [
+            { type: "editor.discard" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("mainBoxes", ctrlD), [
+            { type: "app.requestQuit" },
+        ]);
+    });
+
+    test("key dispatcher maps left/right arrows to cursor movement in search, toolForm, and reverseMigrationForm", () => {
+        const dispatcher = new TuiKeyDispatcher();
+        const left = { input: "", key: { leftArrow: true } };
+        const right = { input: "", key: { rightArrow: true } };
+
+        assert.deepEqual(dispatcher.dispatch("search", left), [
+            { direction: "left", type: "search.cursorMove" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("search", right), [
+            { direction: "right", type: "search.cursorMove" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("toolForm", left), [
+            { direction: "left", type: "toolForm.cursorMove" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("toolForm", right), [
+            { direction: "right", type: "toolForm.cursorMove" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("reverseMigrationForm", left), [
+            { direction: "left", type: "reverseMigration.form.cursorMove" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("reverseMigrationForm", right), [
+            { direction: "right", type: "reverseMigration.form.cursorMove" },
         ]);
     });
 }

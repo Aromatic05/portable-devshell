@@ -19,7 +19,7 @@ import {
     renderClientSnippet,
     type ClientSnippet,
 } from "./init/ClientSnippet.js";
-import type { InitPreset } from "./init/Parse.js";
+import type { InitClientKind, InitPreset } from "./init/Parse.js";
 import type { CliParsedCommand } from "./Parse.js";
 import { readCommandLine } from "./Input.js";
 
@@ -161,9 +161,19 @@ export async function executeInit(
         config.mcp.enabled && localInstance.mcp.enabled && config.mcp.publicBaseUrl !== undefined
             ? joinEndpoint(config.mcp.publicBaseUrl, localInstance.mcp.path)
             : undefined;
+    const localFallback =
+        endpoint === undefined && config.mcp.enabled && localInstance.mcp.enabled
+            ? joinEndpoint(
+                  localMcpBaseUrl(config.mcp.listenHost, config.mcp.listenPort),
+                  localInstance.mcp.path,
+              )
+            : undefined;
+    const snippetEndpoint = endpoint ?? localFallback;
     const clientSnippet =
-        command.client !== undefined && endpoint !== undefined
-            ? buildClientSnippet(command.client, endpoint, localInstance.name)
+        command.client !== undefined && snippetEndpoint !== undefined
+            ? buildClientSnippet(command.client, snippetEndpoint, localInstance.name, {
+                  localFallback: endpoint === undefined,
+              })
             : undefined;
 
     let doctor: DoctorSummary | undefined;
@@ -217,7 +227,12 @@ export async function executeInit(
         isInteractive(context) &&
         (await hasAccessCommand(context));
     if (shouldOfferRemoteAccess)
-        await offerRemoteAccess(context, localInstance.mcp.path);
+        await offerRemoteAccess(
+            context,
+            localInstance.mcp.path,
+            localInstance.name,
+            command.client,
+        );
     return true;
 }
 
@@ -228,6 +243,17 @@ async function readConfig(context: CliDispatchContext): Promise<ConfigView> {
 
 function joinEndpoint(baseUrl: string, path: string): string {
     return `${baseUrl.replace(/\/+$/u, "")}${path}`;
+}
+
+function localMcpBaseUrl(listenHost: string, listenPort: number): string {
+    const trimmed = listenHost.trim();
+    const host =
+        trimmed.length === 0 || trimmed === "0.0.0.0" || trimmed === "::" || trimmed === "[::]"
+            ? "127.0.0.1"
+            : trimmed.includes(":") && !trimmed.startsWith("[")
+              ? `[${trimmed}]`
+              : trimmed;
+    return `http://${host}:${listenPort}`;
 }
 
 function renderInitResult(result: CliInitResult): string {
@@ -250,6 +276,9 @@ function renderInitResult(result: CliInitResult): string {
         }
     } else if (result.mcpEnabled) {
         lines.push("", "MCP", "  enabled (public URL not configured)");
+        if (result.clientSnippet !== undefined) {
+            lines.push("", ...renderClientSnippet(result.clientSnippet));
+        }
     } else {
         lines.push("", "MCP", "  disabled (existing configuration preserved)");
     }
@@ -315,12 +344,21 @@ async function resolveInitSandbox(
 }
 
 function renderMcpEndpoints(endpoint: string): string[] {
-    return ["MCP endpoints", `  OpenAI: ${endpoint}`,
-        `  Explicit (Gemini Web): ${endpoint}/explicit`, `  agy: ${endpoint}/agy-session`,
-        `  Stateless: ${endpoint}/stateless`];
+    return [
+        "MCP endpoints",
+        `  Stateless: ${endpoint}/stateless  (recommended: Gemini Web / general MCP)`,
+        `  Explicit: ${endpoint}/explicit  (stateful Context / Wait / Goal)`,
+        `  OpenAI: ${endpoint}`,
+        `  agy: ${endpoint}/agy-session`,
+    ];
 }
 
-async function offerRemoteAccess(context: CliDispatchContext, endpointPath: string): Promise<void> {
+async function offerRemoteAccess(
+    context: CliDispatchContext,
+    endpointPath: string,
+    instanceName: string,
+    client?: InitClientKind,
+): Promise<void> {
     async function readLine(prompt: string): Promise<string> {
         context.stdout.write(prompt);
         return (await readCommandLine(context.stdin)).trim();
@@ -350,7 +388,20 @@ async function offerRemoteAccess(context: CliDispatchContext, endpointPath: stri
                 continue;
             }
             await context.clients.config.update({ mcp: { publicBaseUrl: base } });
-            context.stdout.write(`MCP public base URL configured: ${base}\n${renderMcpEndpoints(joinEndpoint(base, endpointPath)).join("\n")}\n`);
+            const configuredEndpoint = joinEndpoint(base, endpointPath);
+            const outputLines = [
+                `MCP public base URL configured: ${base}`,
+                ...renderMcpEndpoints(configuredEndpoint),
+            ];
+            if (client !== undefined) {
+                outputLines.push(
+                    "",
+                    ...renderClientSnippet(
+                        buildClientSnippet(client, configuredEndpoint, instanceName),
+                    ),
+                );
+            }
+            context.stdout.write(`${outputLines.join("\n")}\n`);
             return;
         }
     }
@@ -358,6 +409,27 @@ async function offerRemoteAccess(context: CliDispatchContext, endpointPath: stri
         await runAccessCommand(context, ["cloudflare"]);
     if (answer === "3" || answer === "ssh")
         await runAccessCommand(context, ["ssh"]);
+    if (
+        client !== undefined &&
+        (answer === "2" || answer === "cloudflare" || answer === "3" || answer === "ssh")
+    ) {
+        try {
+            const updated = await readConfig(context);
+            if (updated.mcp.publicBaseUrl !== undefined) {
+                const configuredEndpoint = joinEndpoint(
+                    updated.mcp.publicBaseUrl,
+                    endpointPath,
+                );
+                context.stdout.write(
+                    `\n${renderClientSnippet(
+                        buildClientSnippet(client, configuredEndpoint, instanceName),
+                    ).join("\n")}\n`,
+                );
+            }
+        } catch {
+            // Best-effort follow-up snippet after external access command.
+        }
+    }
 }
 
 async function runAccessCommand(

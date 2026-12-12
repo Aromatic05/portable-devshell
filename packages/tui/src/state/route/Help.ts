@@ -29,7 +29,7 @@ export function buildContextualHelpLines(state: TuiAppState): string[] {
         ],
         config: [
             "Enter edits the focused field.",
-            "Ctrl+S saves; Ctrl+D discards local edits.",
+            "Ctrl+S saves; Esc discards local edits.",
         ],
         connections: [
             "Enter opens the focused connection or action.",
