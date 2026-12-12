@@ -74,6 +74,14 @@ export interface InstanceSnapshot {
     status: ProcessStatus;
 }
 
+// An offline reverse binding can be replaced on Control without claiming the remote daemon stopped.
+export function canRebuildWorker(snapshot: InstanceSnapshot): boolean {
+    if (snapshot.reverse?.managementMode !== "selfManaged") return snapshot.daemonState === "stopped";
+    return !snapshot.ready && snapshot.connectionState === "disconnected" &&
+        snapshot.reverse.availability === "offline" &&
+        (snapshot.daemonState === "unknown" || snapshot.daemonState === "stopped");
+}
+
 export interface InstanceWorkerInfo {
     capabilities: {
         cancel: boolean;
