@@ -11,8 +11,11 @@ export function options(select: HTMLSelectElement, values: { value: string; labe
 }
 
 export class Management {
+    private pendingConfirm?: (confirmed: boolean) => void;
+
     constructor(private api: RemoteBrowser, private selection: () => Target, private refresh: (preferredProfile?: string) => Promise<void>, private detach: () => void) {
         this.bind("settings", async () => {
+            this.resolveConfirm(false);
             get<HTMLDialogElement>("management").showModal();
             this.section("credentials-section");
             await this.load();
@@ -20,7 +23,13 @@ export class Management {
         for (const button of document.querySelectorAll<HTMLButtonElement>("[data-section]")) {
             button.addEventListener("click", () => this.section(button.dataset.section!));
         }
-        this.bind("settings-close", async () => get<HTMLDialogElement>("management").close());
+        this.bind("settings-close", async () => {
+            this.resolveConfirm(false);
+            get<HTMLDialogElement>("management").close();
+        });
+        get<HTMLDialogElement>("management").addEventListener("close", () => this.resolveConfirm(false));
+        get<HTMLButtonElement>("management-confirm-ok").addEventListener("click", () => this.resolveConfirm(true));
+        get<HTMLButtonElement>("management-confirm-cancel").addEventListener("click", () => this.resolveConfirm(false));
         this.bind("runtime-use", async () => {
             const generation = get<HTMLSelectElement>("bundles").value;
             if (!generation) throw new Error("Import a runtime directory first.");
@@ -51,7 +60,7 @@ export class Management {
         });
         this.bind("delete-profile", async () => {
             const target = this.selection();
-            if (!confirm("Delete DevShell profile " + target.profile + ", its managed data and credentials? External browser data is kept.")) return;
+            if (!(await this.confirmInline("Delete DevShell profile " + target.profile + ", its managed data and credentials? External browser data is kept.", "Delete"))) return;
             this.detach(); await this.api.request("profile-delete", target);
             await this.refresh(); await this.load();
         });
@@ -60,18 +69,38 @@ export class Management {
             const file = input.files?.[0];
             if (!file) throw new Error("Choose a dotenv file.");
             if (file.size > 65536) throw new Error("Credential file exceeds 64 KiB.");
-            if (!confirm("Replace this profile's credentials?")) return;
+            if (!(await this.confirmInline("Replace this profile's stored credentials?", "Replace"))) return;
             await this.api.request("credentials-import", this.selection(), await file.text());
             input.value = ""; await this.load();
         });
         this.bind("credential-clear", async () => {
-            if (!confirm("Clear this profile's stored credentials?")) return;
+            if (!(await this.confirmInline("Clear this profile's stored credentials?", "Clear"))) return;
             await this.api.request("credentials-clear", this.selection());
             await this.load();
         });
         this.bind("files-refresh", () => this.files());
         this.bind("actions", () => this.activity("actions"));
         this.bind("requests", () => this.activity("requests"));
+    }
+
+    private confirmInline(text: string, actionLabel: string): Promise<boolean> {
+        this.resolveConfirm(false);
+        const bar = get("management-confirm");
+        get("management-confirm-text").textContent = text;
+        get<HTMLButtonElement>("management-confirm-ok").textContent = actionLabel;
+        bar.hidden = false;
+        get<HTMLButtonElement>("management-confirm-cancel").focus();
+        return new Promise<boolean>((resolve) => {
+            this.pendingConfirm = resolve;
+        });
+    }
+
+    private resolveConfirm(confirmed: boolean): void {
+        const bar = get("management-confirm");
+        bar.hidden = true;
+        const resolver = this.pendingConfirm;
+        this.pendingConfirm = undefined;
+        resolver?.(confirmed);
     }
 
     private section(id: string) {
