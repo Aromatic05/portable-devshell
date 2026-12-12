@@ -1,0 +1,52 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fireEvent } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+const request = vi.hoisted(() => vi.fn(async (op: string) => ({
+    runtimes: [{ instance: "local-pc", installed: true }],
+    profiles: ["other"],
+    "profile-source": { kind: "managed" },
+    state: { active: 0, tabs: [] },
+})[op]));
+vi.mock("../../../../extensions/browser/web/RemoteBrowser.js", () => ({
+    RemoteBrowser: class {
+        request = request;
+        onLinkChange() {}
+        stop() {}
+        watch() { return new Promise(() => {}); }
+    },
+}));
+
+beforeEach(async () => {
+    vi.resetModules();
+    vi.useFakeTimers();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    document.body.innerHTML = readFileSync(resolve(import.meta.dirname, "../../../../extensions/browser/web/index.html"), "utf8");
+    await import("../../../../extensions/browser/web/index.js");
+    await vi.advanceTimersByTimeAsync(0);
+    document.getElementById("open")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.body.dataset.connection).toBe("connected");
+    request.mockClear();
+});
+
+afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+});
+
+it("requires a fresh close confirmation after switching profiles", async () => {
+    const close = document.getElementById("close")!;
+    close.click();
+    await vi.advanceTimersByTimeAsync(0);
+    fireEvent.change(document.getElementById("profile")!, { target: { value: "other" } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).not.toHaveClass("confirming");
+    close.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request.mock.calls.filter(([op]) => op === "command")).toEqual([]);
+    close.click();
+    expect(request).toHaveBeenCalledWith("command", { instance: "local-pc", profile: "other" }, ["close"]);
+});
