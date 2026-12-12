@@ -77,7 +77,15 @@ function renderChrome() {
     close.setAttribute("aria-label", selectedSource.kind === "extension" ? "Disconnect browser" : "Close browser");
     instance.disabled = profile.disabled = opening;
 }
-const controller = new BrowserInput(screen, get<HTMLTextAreaElement>("keyboard"), input);
+const controller = new BrowserInput(
+    screen,
+    get<HTMLTextAreaElement>("keyboard"),
+    input,
+    () => {
+        url.focus();
+        url.select();
+    },
+);
 const frameView = new FrameView(screen, (width, height) => {
     controller.dimensions(width, height);
     get("frame-size").textContent = width + " × " + height;
@@ -144,7 +152,7 @@ async function open() {
         renderChrome();
         await state();
         if (target !== selected) return;
-        message("Connected — click the page to interact.");
+        message("Connected — click the page to interact (Shift+Esc releases focus, Ctrl+L focuses URL).");
         void api.watch(selected, frame => {
             if (target === selected) frameView.push(frame);
         }).then(() => {
