@@ -6,6 +6,7 @@ import type {
 
 import type { WebStore } from "../../state/Store.js";
 import { copyToClipboard } from "../../app/Clipboard.js";
+import { detectClientPlatform, type ClientPlatform } from "../../app/Platform.js";
 
 const TTL_OPTIONS = [
     { label: "2 hours", seconds: 2 * 60 * 60 },
@@ -26,12 +27,13 @@ export function ConnectDevicePanel({
     const [label, setLabel] = useState("");
     const [maxUses, setMaxUses] = useState(1);
     const [ttlSeconds, setTtlSeconds] = useState(24 * 60 * 60);
-    const [platform, setPlatform] = useState<"linux" | "macos" | "windows">("macos");
+    const [platform, setPlatform] = useState<ClientPlatform>(() => detectClientPlatform());
     const [creating, setCreating] = useState(false);
     const [created, setCreated] = useState<ReverseInviteCreateResult>();
     const [invites, setInvites] = useState<ReverseInviteRecord[]>([]);
     const [error, setError] = useState<string>();
     const [copiedKey, setCopiedKey] = useState<string>();
+    const [confirmClose, setConfirmClose] = useState(false);
     const refreshInvites = useCallback(async () => {
         try {
             const result = await store.domains.reverse.listInvites();
@@ -56,6 +58,7 @@ export function ConnectDevicePanel({
             });
             setCreated(result);
             setCopiedKey(undefined);
+            setConfirmClose(false);
             await refreshInvites();
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
@@ -76,18 +79,42 @@ export function ConnectDevicePanel({
 
     function copyText(key: string, value: string): void {
         void copyToClipboard(value).then((ok) => {
-            if (ok) setCopiedKey(key);
+            if (ok) {
+                setCopiedKey(key);
+                setConfirmClose(false);
+            }
         });
+    }
+
+    function requestClose(): void {
+        if (created !== undefined && copiedKey === undefined) {
+            setConfirmClose(true);
+            return;
+        }
+        onClose();
     }
 
     return (
         <section aria-label="Connect a device" className="card">
             <div className="instances-heading">
                 <h3>Connect a device</h3>
-                <button onClick={onClose} type="button">
+                <button onClick={requestClose} type="button">
                     Close
                 </button>
             </div>
+            {confirmClose ? (
+                <div className="notice" role="alert">
+                    <span>
+                        You haven&apos;t copied this one-time invite yet. Its secret cannot be viewed again after closing.
+                    </span>{" "}
+                    <button onClick={onClose} type="button">
+                        Close anyway
+                    </button>{" "}
+                    <button onClick={() => setConfirmClose(false)} type="button">
+                        Keep open
+                    </button>
+                </div>
+            ) : null}
             <p className="hint">
                 Generate a time-limited invite to connect one or more remote devices. Each
                 device receives its own independent instance and device token.
