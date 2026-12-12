@@ -526,7 +526,7 @@ test("init renders copy-paste client setup snippets for claude, cursor, codex, g
         "http://127.0.0.1:17890/local-pc/mcp",
         "local-pc",
     );
-    assert.equal(snippet.endpoint, "http://127.0.0.1:17890/local-pc/mcp/explicit");
+    assert.equal(snippet.endpoint, "http://127.0.0.1:17890/local-pc/mcp/stateless");
     assert.match(snippet.snippet, /"mcpServers"/u);
 
     const view = configView({ token: "********" });
@@ -559,8 +559,101 @@ test("init renders copy-paste client setup snippets for claude, cursor, codex, g
     );
     assert.match(
         output,
-        /claude mcp add --transport http devshell-local-pc http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp\/explicit/u,
+        /claude mcp add --transport http devshell-local-pc http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp\/stateless/u,
     );
+});
+
+test("init --preset local-coding --client claude falls back to local listener URL when publicBaseUrl is unset", async () => {
+    const view = configView({ token: "********" });
+    delete view.mcp.publicBaseUrl;
+    let output = "";
+    let result: unknown;
+    const context = {
+        clients: {
+            config: { async get() { return view; } },
+            runtime(instance: string) {
+                return { async start() { return readySnapshot(instance); } };
+            },
+        },
+        controlNegotiated: true,
+        writeValue(value: unknown, text: string) {
+            result = value;
+            output = text;
+        },
+    } as unknown as CliDispatchContext;
+
+    assert.equal(
+        await executeInit(
+            { client: "claude", kind: "init", noDoctor: true, preset: "local-coding", yes: true },
+            context,
+        ),
+        true,
+    );
+    assert.equal(
+        (result as { clientSnippet?: { endpoint: string } }).clientSnippet?.endpoint,
+        "http://127.0.0.1:17890/local-pc/mcp/stateless",
+    );
+    assert.match(output, /Using local MCP listener/u);
+    assert.match(
+        output,
+        /claude mcp add --transport http devshell-local-pc http:\/\/127\.0\.0\.1:17890\/local-pc\/mcp\/stateless/u,
+    );
+});
+
+test("init --preset remote-mcp --client gemini prints updated client snippet after configuring publicBaseUrl", async () => {
+    let view = configView({ token: "********" });
+    delete view.mcp.publicBaseUrl;
+    let output = "";
+    const stdin = Readable.from(["1\nhttps://devshell.example\n"]) as Readable & { isTTY: boolean };
+    stdin.isTTY = true;
+    const context = {
+        clients: {
+            cli: {
+                async commands() {
+                    return [{ id: "access" }];
+                },
+            },
+            config: {
+                async get() {
+                    return view;
+                },
+                async update(patch: { mcp?: ConfigMcpPatch }) {
+                    if (typeof patch.mcp?.publicBaseUrl === "string") {
+                        view = {
+                            ...view,
+                            mcp: { ...view.mcp, publicBaseUrl: patch.mcp.publicBaseUrl },
+                        };
+                    }
+                    return {};
+                },
+            },
+            runtime(instance: string) {
+                return { async start() { return readySnapshot(instance); } };
+            },
+        },
+        controlNegotiated: true,
+        outputFormat: "text",
+        stdin,
+        stderr: { write() {} },
+        stdout: {
+            write(chunk: string) {
+                output += chunk;
+            },
+        },
+        writeValue(_value: unknown, text: string) {
+            output += text;
+        },
+    } as unknown as CliDispatchContext;
+
+    assert.equal(
+        await executeInit(
+            { client: "gemini", kind: "init", noDoctor: true, preset: "remote-mcp" },
+            context,
+        ),
+        true,
+    );
+    assert.match(output, /Client setup \(Gemini Web\)/u);
+    assert.match(output, /https:\/\/devshell\.example\/local-pc\/mcp\/stateless/u);
 });
 
 test("init --preset local-coding keeps OS sandbox disabled by default unless --sandbox auto is passed", async () => {
