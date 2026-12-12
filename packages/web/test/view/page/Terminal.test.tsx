@@ -258,6 +258,60 @@ describe("WebTerminalConnection", () => {
         );
         connection.close();
     });
+
+    it("automatically reconnects after a transient transport disconnect", async () => {
+        const session = makeSession();
+        const streams: FakeTerminalStream[] = [];
+        const transport: TerminalTransport = {
+            attach: async () => {
+                const stream = new FakeTerminalStream();
+                streams.push(stream);
+                stream.push({
+                    kind: "seed",
+                    session,
+                    snapshot: {
+                        data: streams.length === 1 ? "first$ " : "reconnected$ ",
+                        seq: streams.length,
+                    },
+                });
+                return stream;
+            },
+            kill: async () => undefined,
+            list: async () => [session],
+            open: async () => session,
+        };
+
+        const chunks: string[] = [];
+        const connection = new WebTerminalConnection({
+            cols: 80,
+            mode: "control",
+            onData: (data) => chunks.push(data),
+            onStateChange: () => undefined,
+            rows: 24,
+            session,
+            transport,
+        });
+
+        await vi.waitFor(() =>
+            expect(connection.state.status).toBe("connected"),
+        );
+        expect(streams).toHaveLength(1);
+
+        streams[0]!.push({
+            error: new Error("WebSocket transport disconnected"),
+            kind: "closed",
+        });
+
+        await vi.waitFor(
+            () => {
+                expect(streams).toHaveLength(2);
+                expect(connection.state.status).toBe("connected");
+            },
+            { timeout: 2_500 },
+        );
+        expect(chunks.join("")).toContain("reconnected$ ");
+        connection.close();
+    });
 });
 
 describe("TerminalPage", () => {

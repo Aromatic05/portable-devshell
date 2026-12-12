@@ -14,6 +14,8 @@ type TerminalExitEvent = Extract<
 const OPERATION_ACK_TIMEOUT_MS = 30_000;
 const MAX_GAP_RECONNECTS = 5;
 const GAP_WINDOW_MS = 2_000;
+const MAX_TRANSIENT_RECONNECTS = 3;
+const RECONNECT_BASE_DELAY_MS = 500;
 
 export type WebTerminalMode = "observe" | "control";
 
@@ -64,6 +66,8 @@ export class WebTerminalConnection {
     #cols: number;
     #gapCount = 0;
     #gapWindowStart = Date.now();
+    #reconnectAttempts = 0;
+    #reconnectTimer?: ReturnType<typeof setTimeout>;
     #lastPipeWasCr = false;
     #mode: WebTerminalMode;
     #operationTail: Promise<void> = Promise.resolve();
@@ -186,6 +190,10 @@ export class WebTerminalConnection {
     close(): void {
         if (this.#closed) return;
         this.#closed = true;
+        if (this.#reconnectTimer !== undefined) {
+            clearTimeout(this.#reconnectTimer);
+            this.#reconnectTimer = undefined;
+        }
         this.#stream?.close();
         this.#stream = undefined;
         this.#rejectPending(new Error("Terminal attachment was detached."));
@@ -271,6 +279,7 @@ export class WebTerminalConnection {
             this.#onData(this.#formatOutput(acknowledged, seed.snapshot.data));
         }
         this.#stream = stream;
+        this.#reconnectAttempts = 0;
         this.#publish({
             error: undefined,
             mode: this.#mode,
@@ -349,6 +358,32 @@ export class WebTerminalConnection {
                         identity.state === "running" &&
                         this.#allowGapReconnect()
                     ) {
+                        await this.#attachStream(identity, true);
+                        return;
+                    }
+                }
+                if (
+                    next.error !== undefined &&
+                    this.#pending.size === 0 &&
+                    isTransientDisconnectError(next.error)
+                ) {
+                    const identity = this.#session;
+                    if (
+                        identity !== undefined &&
+                        identity.state === "running" &&
+                        this.#reconnectAttempts < MAX_TRANSIENT_RECONNECTS
+                    ) {
+                        this.#reconnectAttempts += 1;
+                        const delayMs =
+                            RECONNECT_BASE_DELAY_MS *
+                            2 ** (this.#reconnectAttempts - 1);
+                        this.#publish({
+                            ...this.#state,
+                            error: undefined,
+                            status: "connecting",
+                        });
+                        const shouldContinue = await this.#sleep(delayMs);
+                        if (!shouldContinue || this.#closed) return;
                         await this.#attachStream(identity, true);
                         return;
                     }
@@ -505,6 +540,15 @@ export class WebTerminalConnection {
         return this.#gapCount <= MAX_GAP_RECONNECTS;
     }
 
+    #sleep(ms: number): Promise<boolean> {
+        return new Promise<boolean>((resolve) => {
+            this.#reconnectTimer = setTimeout(() => {
+                this.#reconnectTimer = undefined;
+                resolve(!this.#closed);
+            }, ms);
+        });
+    }
+
     #formatOutput(session: TerminalSessionDescriptor, data: string): string {
         if (session.pty !== false) return data;
         let result = "";
@@ -553,6 +597,33 @@ function isStreamGapError(error: Error): boolean {
     return (
         "code" in error &&
         (error as { code?: unknown }).code === STREAM_GAP_CODE
+    );
+}
+
+function isTransientDisconnectError(error: Error): boolean {
+    if (isStreamGapError(error)) return false;
+    const message = error.message.toLowerCase();
+    if (
+        message.includes("no longer running") ||
+        message.includes("not found") ||
+        message.includes("exited") ||
+        message.includes("unauthorized") ||
+        message.includes("forbidden") ||
+        message.includes("invalid") ||
+        message.includes("denied")
+    ) {
+        return false;
+    }
+    return (
+        message.includes("disconnect") ||
+        message.includes("network") ||
+        message.includes("socket") ||
+        message.includes("transport") ||
+        message.includes("eof") ||
+        message.includes("closed") ||
+        message.includes("timeout") ||
+        message.includes("reset") ||
+        message.includes("aborted")
     );
 }
 

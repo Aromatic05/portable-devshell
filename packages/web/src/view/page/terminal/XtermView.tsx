@@ -11,6 +11,8 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 
+import { copyToClipboard } from "../../../app/Clipboard.js";
+
 export const TERMINAL_FONT_FAMILY =
     '"JetBrainsMono Nerd Font Mono", "JetBrainsMono Nerd Font", "MesloLGS NF", "FiraCode Nerd Font Mono", "CaskaydiaCove Nerd Font Mono", "Hack Nerd Font Mono", "Symbols Nerd Font Mono", "JetBrains Mono", "PureNerdFont", "Fira Code", Menlo, Consolas, monospace';
 
@@ -158,6 +160,40 @@ export const XtermView = forwardRef<XtermViewHandle, XtermViewProps>(
                 }
 
                 term.open(container);
+
+                term.attachCustomKeyEventHandler((event) => {
+                    if (event.type !== "keydown") return true;
+                    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+                        const key = event.key.toLowerCase();
+                        if (key === "c" && (event.shiftKey || term!.hasSelection())) {
+                            if (term!.hasSelection()) {
+                                const selected = term!.getSelection();
+                                void copyToClipboard(selected);
+                                term!.clearSelection();
+                                return false;
+                            }
+                            return !event.shiftKey;
+                        }
+                        if (key === "v" && writableRef.current) {
+                            if (
+                                typeof navigator !== "undefined" &&
+                                typeof navigator.clipboard?.readText === "function"
+                            ) {
+                                void navigator.clipboard
+                                    .readText()
+                                    .then((text) => {
+                                        if (text.length > 0 && writableRef.current) {
+                                            onInputRef.current(text);
+                                        }
+                                    })
+                                    .catch(() => undefined);
+                                return false;
+                            }
+                            return true;
+                        }
+                    }
+                    return true;
+                });
 
                 try {
                     webgl = new WebglAddon();
