@@ -91,6 +91,16 @@ fn restart_locked(
         .and_then(|value| value.get("workerSha256"))
         .and_then(serde_json::Value::as_str)
         .ok_or("cannot identify previous Worker content; daemon preserved")?;
+    replace_daemon(instance, paths, sockets, previous_sha)
+}
+
+#[cfg(not(target_os = "android"))]
+pub(super) fn replace_daemon(
+    instance: &InstanceName,
+    paths: &InstancePaths,
+    sockets: &EndpointPaths,
+    previous_sha: &str,
+) -> Result<String, String> {
     let previous = install::verified_installed_binary(previous_sha)?;
 
     // Installation verifies the content and returns its immutable path. Any

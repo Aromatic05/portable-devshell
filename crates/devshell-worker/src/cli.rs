@@ -18,6 +18,14 @@ enum Command {
     Start(InstanceArgs),
     Stop(InstanceArgs),
     Status(InstanceArgs),
+    #[cfg(target_os = "linux")]
+    #[command(name = "_android-arch", hide = true)]
+    AndroidArch {
+        #[arg(long)]
+        instance: Option<String>,
+        #[arg(long, requires = "instance")]
+        start: bool,
+    },
     Logs(InstanceArgs),
     Transport(InstanceArgs),
     Retire(InstanceArgs),
@@ -97,6 +105,10 @@ pub fn run() -> Result<String, String> {
         Command::Start(args) => instance::lifecycle::start::run(args),
         Command::Stop(args) => instance::lifecycle::stop::run(args),
         Command::Status(args) => instance::observe::status::run(args),
+        #[cfg(target_os = "linux")]
+        Command::AndroidArch { instance, start } => {
+            crate::host::lifecycle::android::run(instance, start)
+        }
         Command::Logs(args) => instance::observe::logs::run(args),
         Command::Transport(args) => crate::transport::run(&args.instance),
         Command::Retire(args) => instance::maintain::retire::run(args),
