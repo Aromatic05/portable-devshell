@@ -12,6 +12,7 @@ type TerminalExitEvent = Extract<
 >["event"];
 
 const OPERATION_ACK_TIMEOUT_MS = 30_000;
+const SEED_TIMEOUT_MS = 30_000;
 const MAX_GAP_RECONNECTS = 5;
 const GAP_WINDOW_MS = 2_000;
 const MAX_TRANSIENT_RECONNECTS = 3;
@@ -69,6 +70,7 @@ export class WebTerminalConnection {
     #gapWindowStart = Date.now();
     #reconnectAttempts = 0;
     #cancelBackoff?: () => void;
+    #cancelSeed?: () => void;
     #lastPipeWasCr = false;
     #mode: WebTerminalMode;
     #operationTail: Promise<void> = Promise.resolve();
@@ -192,6 +194,7 @@ export class WebTerminalConnection {
         if (this.#closed) return;
         this.#closed = true;
         this.#cancelBackoff?.();
+        this.#cancelSeed?.();
         this.#stream?.close();
         this.#stream = undefined;
         this.#rejectPending(new Error("Terminal attachment was detached."));
@@ -252,17 +255,27 @@ export class WebTerminalConnection {
             stream.close();
             return;
         }
+        // Own the pending attachment without exposing it to input before the seed.
+        let timer: ReturnType<typeof setTimeout>;
+        const deadline = new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("Terminal stream seed timeout.")), SEED_TIMEOUT_MS);
+            this.#cancelSeed = () => {
+                reject(new Error("Terminal attachment was detached."));
+                stream.close();
+            };
+        });
         let seed: TerminalStreamMessage;
         try {
-            seed = await stream.next();
+            seed = await Promise.race([stream.next(), deadline]);
         } catch (error) {
+            if (this.#closed) return;
             stream.close();
             throw error;
+        } finally {
+            clearTimeout(timer!);
+            this.#cancelSeed = undefined;
         }
-        if (this.#closed) {
-            stream.close();
-            return;
-        }
+        if (this.#closed) return;
         if (seed.kind !== "seed") {
             stream.close();
             if (seed.kind === "closed" && seed.error !== undefined) throw seed.error;

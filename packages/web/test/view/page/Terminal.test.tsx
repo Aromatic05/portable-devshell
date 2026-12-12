@@ -278,6 +278,36 @@ describe("WebTerminalConnection", () => {
         return stream;
     }
 
+    it("closes a reconnect attachment immediately while awaiting its seed", async ({ onTestFinished }) => {
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+        const waiting = new FakeTerminalStream();
+        const attach = vi.fn<TerminalTransport["attach"]>()
+            .mockResolvedValueOnce(flappingStream()).mockResolvedValueOnce(waiting);
+        const connection = reconnectFixture(attach);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(attach).toHaveBeenCalledTimes(2);
+        connection.close();
+        expect(waiting.closed).toBe(true);
+        await vi.runAllTimersAsync();
+        expect(connection.state.status).toBe("closed");
+        expect(attach).toHaveBeenCalledTimes(2);
+    });
+
+    it("times out silent seeds within the existing retry budget", async ({ onTestFinished }) => {
+        vi.useFakeTimers();
+        onTestFinished(() => { vi.useRealTimers(); });
+        const waiting = [new FakeTerminalStream(), new FakeTerminalStream(), new FakeTerminalStream()];
+        const attach = vi.fn<TerminalTransport["attach"]>().mockResolvedValueOnce(flappingStream());
+        for (const stream of waiting) attach.mockResolvedValueOnce(stream);
+        const connection = reconnectFixture(attach);
+        await vi.advanceTimersByTimeAsync(100_000);
+        expect(attach).toHaveBeenCalledTimes(4);
+        expect(waiting.map(stream => stream.closed)).toEqual([true, true, true]);
+        expect(connection.state).toMatchObject({ status: "error", error: "Terminal stream seed timeout." });
+        connection.close();
+    });
+
     it("bounds repeated seed/disconnect cycles and backs off between attempts", async ({ onTestFinished }) => {
         vi.useFakeTimers({ now: 0 });
         onTestFinished(() => { vi.useRealTimers(); });
