@@ -5,6 +5,7 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { WebStore } from "../../state/Store.js";
+import { copyToClipboard } from "../../app/Clipboard.js";
 
 const TTL_OPTIONS = [
     { label: "2 hours", seconds: 2 * 60 * 60 },
@@ -74,10 +75,9 @@ export function ConnectDevicePanel({
     }
 
     function copyText(key: string, value: string): void {
-        void navigator.clipboard
-            ?.writeText(value)
-            .then(() => setCopiedKey(key))
-            .catch(() => undefined);
+        void copyToClipboard(value).then((ok) => {
+            if (ok) setCopiedKey(key);
+        });
     }
 
     return (

@@ -12,6 +12,7 @@ import type {
 } from "@portable-devshell/shared";
 
 import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
+import { copyToClipboard } from "../../app/Clipboard.js";
 import type { WebStore } from "../../state/Store.js";
 import { ListInput } from "../component/ListInput.js";
 import { ConfirmationDialog } from "../component/Confirm.js";
@@ -76,6 +77,7 @@ export function Connections({
     }>();
     const [enrollment, setEnrollment] = useState<string>();
     const [copyFeedback, setCopyFeedback] = useState<string>();
+    const [copiedEndpoint, setCopiedEndpoint] = useState<"local" | "public">();
     const [approvalToken, setApprovalToken] = useState<string>();
     const [confirm, setConfirm] = useState<"revoke">();
     const [restartingControl, setRestartingControl] = useState(false);
@@ -292,9 +294,8 @@ export function Connections({
                     <p className="hint">Configured addresses; runtime reachability is not verified here.</p>
                     {selectedName === undefined ? null : (
                         <p className="hint">
+                            Recommended for Gemini Web and most MCP clients: append <code>/stateless</code> (absolute Worker paths without a Context).
                             OpenAI: use the bare MCP URL or append <code>/openai-session</code>.
-                            Explicit (Gemini Web), AGY and Stateless use their own endpoints.
-                            Stateless uses absolute Worker paths without a Context.
                         </p>
                     )}
                     <dl>
@@ -302,13 +303,49 @@ export function Connections({
                         <dd>
                             {selectedName === undefined
                                 ? "Select an instance"
-                                : localMcpEndpoint(selectedName, base)}
+                                : (
+                                    <>
+                                        <span>{localMcpEndpoint(selectedName, base)}</span>{" "}
+                                        <button
+                                            onClick={() => {
+                                                void copyToClipboard(localMcpEndpoint(selectedName, base)).then((ok) => {
+                                                    if (ok) {
+                                                        setCopiedEndpoint("local");
+                                                        window.setTimeout(() => setCopiedEndpoint((current) => current === "local" ? undefined : current), 1_800);
+                                                    }
+                                                });
+                                            }}
+                                            type="button"
+                                        >
+                                            {copiedEndpoint === "local" ? "Copied" : "Copy"}
+                                        </button>
+                                    </>
+                                )}
                         </dd>
                         <dt>Public MCP</dt>
                         <dd>
                             {selectedName === undefined
                                 ? "Select an instance"
-                                : publicMcpEndpoint(base)}
+                                : (
+                                    <>
+                                        <span>{publicMcpEndpoint(base)}</span>{" "}
+                                        {publicMcpEndpoint(base) === "not configured" ? null : (
+                                            <button
+                                                onClick={() => {
+                                                    void copyToClipboard(publicMcpEndpoint(base)).then((ok) => {
+                                                        if (ok) {
+                                                            setCopiedEndpoint("public");
+                                                            window.setTimeout(() => setCopiedEndpoint((current) => current === "public" ? undefined : current), 1_800);
+                                                        }
+                                                    });
+                                                }}
+                                                type="button"
+                                            >
+                                                {copiedEndpoint === "public" ? "Copied" : "Copy"}
+                                            </button>
+                                        )}
+                                    </>
+                                )}
                         </dd>
                         {Array.isArray(base.mcp.additionalBaseUrls) &&
                         base.mcp.additionalBaseUrls.length > 0 ? (
@@ -816,10 +853,10 @@ export function Connections({
                             <button type="button" onClick={() => {
                                 const command = enrollment.split("\n", 1)[0]!;
                                 void (async () => {
-                                    try {
-                                        await navigator.clipboard.writeText(command);
+                                    const ok = await copyToClipboard(command);
+                                    if (ok) {
                                         setCopyFeedback("Enrollment command copied.");
-                                    } catch {
+                                    } else {
                                         setCopyFeedback("Clipboard is unavailable; select the command above to copy it.");
                                     }
                                 })();
@@ -886,6 +923,10 @@ function OAuthSection({
     const pending = approvals.filter(
         (approval) => approval.status === "pending",
     );
+    const [copiedToken, setCopiedToken] = useState(false);
+    useEffect(() => {
+        setCopiedToken(false);
+    }, [newToken]);
     return (
         <article className="detail oauth-panel">
             <h3>OAuth runtime</h3>
@@ -938,6 +979,18 @@ function OAuthSection({
                         configuration reads.
                     </p>
                     <pre>{newToken}</pre>
+                    <div className="actions">
+                        <button
+                            onClick={() => {
+                                void copyToClipboard(newToken).then((ok) => {
+                                    if (ok) setCopiedToken(true);
+                                });
+                            }}
+                            type="button"
+                        >
+                            {copiedToken ? "Copied token" : "Copy token"}
+                        </button>
+                    </div>
                 </div>
             )}
         </article>

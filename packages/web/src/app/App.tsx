@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { reverseInviteCommands } from "@portable-devshell/shared";
 
 import { readSharedInvite } from "./Route.js";
+import { copyToClipboard } from "./Clipboard.js";
 
 import { createWebDomainSession } from "./transport/Client.js";
 import type { WebDomainSession } from "./domain/Session.js";
@@ -53,7 +54,7 @@ function SharedInvite({ code, controllerUrl }: { code: string; controllerUrl: st
                 </label>
                 <pre><code>{command}</code></pre>
                 <button type="button" onClick={() => {
-                    void navigator.clipboard?.writeText(command).then(() => setCopied(true), () => setCopied(false));
+                    void copyToClipboard(command).then((ok) => setCopied(ok));
                 }}>{copied ? "Copied" : "Copy command"}</button>{" "}
                 <a href="#/overview">Open console</a>
             </section>
