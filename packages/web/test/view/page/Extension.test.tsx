@@ -77,3 +77,27 @@ it("ignores an old extension read after switching pages", async () => {
     expect(screen.getByRole("cell", { name: "beta" })).toBeInTheDocument();
     expect(screen.queryByText("obsolete alpha")).not.toBeInTheDocument();
 });
+
+it("keeps refresh and row mutations mutually exclusive", async () => {
+    const domains = new WebTestDomains();
+    const refresh = deferred<WebPageSnapshot>();
+    const write = deferred<WebPageSnapshot>();
+    const webAction = vi.fn().mockReturnValue(write.promise);
+    Object.assign(domains.extension, {
+        readWebPage: vi.fn().mockResolvedValueOnce(snapshot("initial")).mockReturnValueOnce(refresh.promise),
+        webAction,
+    });
+    render(withWebDomains(domains, <ExtensionPage descriptor={{ id: "one", extensionId: "one", title: "One" }} />));
+    await screen.findByText("initial");
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+    await act(async () => refresh.resolve(snapshot("refreshed")));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Delete" }));
+    expect(webAction).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
+    await act(async () => write.resolve(snapshot("updated")));
+    expect(screen.getByText("updated")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled();
+});

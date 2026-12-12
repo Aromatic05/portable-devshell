@@ -49,30 +49,13 @@ export function ExtensionPage({
     }, [descriptor?.id, extension]);
 
     useEffect(() => {
-        generation.current += 1;
         setBusy(undefined);
         setPending(undefined);
-        const pageId = descriptor?.id;
-        if (pageId === undefined) return;
-        let active = true;
         setSnapshot(undefined);
-        setError(undefined);
-        setLoading(true);
-        void extension.readWebPage(pageId).then(
-            (value) => {
-                if (active) setSnapshot(value);
-            },
-            (failure: unknown) => {
-                if (active) setError(message(failure));
-            },
-        ).finally(() => {
-            if (active) setLoading(false);
-        });
-        return () => {
-            active = false;
-            generation.current += 1;
-        };
-    }, [descriptor?.id, extension]);
+        setLoading(false);
+        void refresh();
+        return () => { generation.current += 1; };
+    }, [refresh]);
 
     if (descriptor === undefined) {
         return (
@@ -83,10 +66,11 @@ export function ExtensionPage({
     }
 
     async function invoke(action: WebPageAction, rowId: string): Promise<void> {
+        if (disabled || loading || busy !== undefined) return;
         const operation = `${rowId}:${action.id}`;
         setBusy(operation);
         setError(undefined);
-        const requestGeneration = generation.current;
+        const requestGeneration = ++generation.current;
         try {
             const next = await extension.webAction(descriptor!.id, action.id, rowId);
             if (generation.current !== requestGeneration) return;
@@ -104,7 +88,7 @@ export function ExtensionPage({
             <div className="instances-heading">
                 <h1>{descriptor.title}</h1>
                 <button
-                    disabled={disabled || loading || busy !== undefined}
+                    disabled={disabled || loading || busy !== undefined || pending !== undefined}
                     onClick={() => void refresh()}
                     type="button"
                 >
@@ -187,7 +171,7 @@ export function ExtensionPage({
                                                                                 : undefined
                                                                         }
                                                                         disabled={
-                                                                            disabled || busy !== undefined
+                                                                            disabled || loading || busy !== undefined
                                                                         }
                                                                         key={action.id}
                                                                         onClick={() => {
@@ -234,7 +218,7 @@ export function ExtensionPage({
                     actionLabel={pending.action.label}
                     busy={busy !== undefined}
                     description={`${pending.action.label} "${pending.rowLabel}"?`}
-                    disabled={disabled}
+                    disabled={disabled || loading}
                     error={error}
                     onCancel={() => setPending(undefined)}
                     onConfirm={() => void invoke(pending.action, pending.rowId)}
