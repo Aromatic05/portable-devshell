@@ -89,13 +89,9 @@ export class TuiKeyDispatcher {
 
     #global(mode: TuiMode, press: TuiKeyPress): TuiUiIntent | undefined {
         if (press.key.ctrl && press.input === "d") {
-            return mode === "sidebarContext" ||
-                mode === "sidebarInstances" ||
-                mode === "mainBoxes" ||
-                mode === "boxDetail" ||
-                mode === "contextMessage"
-                ? { type: "app.requestQuit" }
-                : undefined;
+            return mode === "form" || mode === "wizard"
+                ? undefined
+                : { type: "app.requestQuit" };
         }
         if (press.key.escape || press.input === "\u001B") {
             return { type: "ui.cancel" };
