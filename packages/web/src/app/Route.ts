@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { isReverseInviteCode } from "@portable-devshell/shared";
+
+import { confirmLeave } from "./UnsavedChanges.js";
 
 export const webPages = [
     "overview",
@@ -206,31 +208,38 @@ export function webRouteHref(route: WebRoute): string {
     }
 }
 
-export function navigate(route: WebRoute): void {
-    const nextHash = webRouteHref(route);
-    if (window.location.hash !== nextHash) window.location.hash = nextHash;
-}
-
-export function useHashRoute(): [WebRoute, (route: WebRoute) => void] {
+export function useHashRoute(): [WebRoute, (route: WebRoute) => boolean] {
     const [route, setRoute] = useState(readHashRoute);
+    const acceptedHash = useRef(window.location.hash);
 
     useEffect(() => {
-        const update = () => setRoute(readHashRoute());
-        window.addEventListener("hashchange", update);
-        window.addEventListener("popstate", update);
+        const update = () => {
+            const hash = window.location.hash;
+            if (hash === acceptedHash.current) return;
+            if (!confirmLeave()) {
+                window.history.replaceState(window.history.state, "", acceptedHash.current || window.location.pathname + window.location.search);
+                return;
+            }
+            acceptedHash.current = hash;
+            setRoute(readHashRoute(hash));
+        };
+        window.addEventListener("hashchange", update, true);
+        window.addEventListener("popstate", update, true);
         return () => {
-            window.removeEventListener("hashchange", update);
-            window.removeEventListener("popstate", update);
+            window.removeEventListener("hashchange", update, true);
+            window.removeEventListener("popstate", update, true);
         };
     }, []);
 
-    return [
-        route,
-        (nextRoute) => {
-            navigate(nextRoute);
-            setRoute(nextRoute);
-        },
-    ];
+    return [route, (nextRoute) => {
+        const hash = webRouteHref(nextRoute);
+        if (hash === acceptedHash.current) return true;
+        if (!confirmLeave()) return false;
+        window.location.hash = hash;
+        acceptedHash.current = window.location.hash;
+        setRoute(nextRoute);
+        return true;
+    }];
 }
 
 function encodeSegment(value: string): string {

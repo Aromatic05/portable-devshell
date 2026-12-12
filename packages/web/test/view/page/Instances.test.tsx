@@ -10,6 +10,7 @@ import { useSyncExternalStore } from "react";
 import { asInstanceName } from "@portable-devshell/shared";
 import { expect, it, vi } from "vitest";
 
+import { useHashRoute } from "../../../src/app/Route.js";
 import { Instances } from "../../../src/view/page/Instances.js";
 import { WebStore } from "../../../src/state/Store.js";
 import {
@@ -57,6 +58,44 @@ function renderInstances(
     );
     return { ...view, navigate };
 }
+
+it("protects the current one-time invite against replacement, panel switches and navigation", async ({ onTestFinished }) => {
+    const { domains, store } = setup();
+    const invite = (secret: string) => ({
+        invite: { expiresAt: "2030-01-01T00:00:00Z", maxUses: 1, usedCount: 0 },
+        commands: { linux: secret, macos: secret, windows: secret },
+    });
+    const createInvite = vi.fn().mockResolvedValueOnce(invite("first-secret")).mockResolvedValueOnce(invite("second-secret"));
+    Object.assign(domains.reverse, { createInvite, listInvites: async () => ({ invites: [] }) });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const previous = window.location.href;
+    onTestFinished(() => { confirm.mockRestore(); window.history.replaceState(null, "", previous); });
+    window.history.replaceState(null, "", "#/instances");
+    function RoutedInstances() {
+        const [route, navigate] = useHashRoute();
+        return route.page === "instances" ? <>
+            <button onClick={() => navigate({ page: "overview" })}>Leave</button>
+            <Instances navigate={navigate} route={route} store={store} />
+        </> : <p>Overview</p>;
+    }
+    render(withWebDomains(domains, <RoutedInstances />));
+    fireEvent.click(screen.getByRole("button", { name: "Connect a device" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create invite" }));
+    await screen.findByText("first-secret");
+    expect(screen.getByRole("button", { name: "New instance" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Create invite" }));
+    expect(createInvite).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText("Replace anyway"));
+    await screen.findByText("second-secret");
+    fireEvent.click(screen.getByText("Leave"));
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("one-time invite"));
+    expect(screen.getByText("second-secret")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(screen.getByText("Close anyway"));
+    fireEvent.click(screen.getByText("Leave"));
+    expect(screen.getByText("Overview")).toBeInTheDocument();
+    expect(confirm).toHaveBeenCalledTimes(1);
+});
 
 it("does not offer Start or Stop for an offline self-managed reverse instance", () => {
     const { domains, store } = setup({
