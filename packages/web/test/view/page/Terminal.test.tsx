@@ -259,6 +259,64 @@ describe("WebTerminalConnection", () => {
         connection.close();
     });
 
+    function reconnectFixture(attach: TerminalTransport["attach"]) {
+        const session = makeSession();
+        return new WebTerminalConnection({
+            cols: 80, rows: 24, mode: "control", session,
+            onData: vi.fn(), onStateChange: vi.fn(),
+            transport: {
+                attach, list: async () => [session], get: async () => session,
+                open: async () => session, kill: async () => ({ ...session, state: "killed" }),
+            },
+        });
+    }
+
+    function flappingStream() {
+        const stream = new FakeTerminalStream();
+        stream.push({ kind: "seed", session: makeSession() });
+        stream.push({ kind: "closed", error: new Error("socket disconnected") });
+        return stream;
+    }
+
+    it("bounds repeated seed/disconnect cycles and backs off between attempts", async ({ onTestFinished }) => {
+        vi.useFakeTimers({ now: 0 });
+        onTestFinished(() => { vi.useRealTimers(); });
+        const times: number[] = [];
+        const connection = reconnectFixture(async () => {
+            times.push(Date.now());
+            return flappingStream();
+        });
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(times).toEqual([0, 500, 1500, 3500]);
+        expect(connection.state).toMatchObject({ status: "error", error: "socket disconnected" });
+        connection.close();
+    });
+
+    it("shares retries across attach and seed failures and recovers the budget after stability", async ({ onTestFinished }) => {
+        vi.useFakeTimers({ now: 0 });
+        onTestFinished(() => { vi.useRealTimers(); });
+        const broken = new FakeTerminalStream();
+        broken.push({ kind: "closed", error: new Error("socket reset") });
+        const stable = new FakeTerminalStream();
+        stable.push({ kind: "seed", session: makeSession() });
+        const attach = vi.fn<TerminalTransport["attach"]>()
+            .mockResolvedValueOnce(flappingStream())
+            .mockRejectedValueOnce(new Error("network timeout"))
+            .mockResolvedValueOnce(broken)
+            .mockResolvedValueOnce(stable)
+            .mockRejectedValueOnce(new Error("forbidden"));
+        const connection = reconnectFixture(attach);
+        await vi.advanceTimersByTimeAsync(3500);
+        expect(broken.closed).toBe(true);
+        expect(connection.state.status).toBe("connected");
+        await vi.advanceTimersByTimeAsync(5000);
+        stable.push({ kind: "closed", error: new Error("socket disconnected") });
+        await vi.advanceTimersByTimeAsync(500);
+        expect(attach).toHaveBeenCalledTimes(5);
+        expect(connection.state).toMatchObject({ status: "error", error: "forbidden" });
+        connection.close();
+    });
+
     it("automatically reconnects after a transient transport disconnect", async () => {
         const session = makeSession();
         const streams: FakeTerminalStream[] = [];
