@@ -7,6 +7,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.InputMethodManager
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextDecrease
 import androidx.compose.material.icons.filled.TextIncrease
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -78,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.portabledevshell.android.terminal.ManagedTerminalTab
 import com.portabledevshell.android.terminal.TerminalTabKind
 import com.portabledevshell.android.terminal.TerminalTabStatus
 import com.portabledevshell.android.ui.AppViewModel
@@ -113,6 +116,7 @@ fun TerminalScreen(
     var altActive by remember { mutableStateOf(false) }
     var showExtraKeys by remember { mutableStateOf(true) }
     var showNewTabSheet by remember { mutableStateOf(false) }
+    var pendingCloseTab by remember { mutableStateOf<ManagedTerminalTab?>(null) }
     var terminalViewRef by remember { mutableStateOf<TerminalView?>(null) }
 
     val activeTab = tabs.find { it.id == activeTabId } ?: tabs.firstOrNull()
@@ -228,7 +232,13 @@ fun TerminalScreen(
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .clickable { viewModel.closeTab(tab.id) }
+                                            .clickable {
+                                                if (tab.status == TerminalTabStatus.RUNNING) {
+                                                    pendingCloseTab = tab
+                                                } else {
+                                                    viewModel.closeTab(tab.id)
+                                                }
+                                            }
                                             .padding(5.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -547,6 +557,8 @@ fun TerminalScreen(
                         val text = clip.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
                         if (!text.isNullOrEmpty()) {
                             activeTab.session.write(text)
+                        } else {
+                            Toast.makeText(context, "Clipboard is empty", Toast.LENGTH_SHORT).show()
                         }
                     },
                 )
@@ -555,6 +567,31 @@ fun TerminalScreen(
     }
 
     // Unified "New Terminal" BottomSheet: 1-tap launch for bound Control instances + Local Arch + Android Shell
+    pendingCloseTab?.let { tabToClose ->
+        AlertDialog(
+            onDismissRequest = { pendingCloseTab = null },
+            title = { Text("Close terminal tab?") },
+            text = {
+                Text("Closing \"${tabToClose.title}\" will end the active session in this tab.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingCloseTab = null
+                        viewModel.closeTab(tabToClose.id)
+                    },
+                ) {
+                    Text("Close", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCloseTab = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     if (showNewTabSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
