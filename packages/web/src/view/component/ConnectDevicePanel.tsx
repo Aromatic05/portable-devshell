@@ -5,6 +5,7 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { WebStore } from "../../state/Store.js";
+import { useLeaveGuard } from "../../app/UnsavedChanges.js";
 import { copyToClipboard } from "../../app/Clipboard.js";
 import { detectClientPlatform, type ClientPlatform } from "../../app/Platform.js";
 
@@ -32,8 +33,11 @@ export function ConnectDevicePanel({
     const [created, setCreated] = useState<ReverseInviteCreateResult>();
     const [invites, setInvites] = useState<ReverseInviteRecord[]>([]);
     const [error, setError] = useState<string>();
-    const [copiedKey, setCopiedKey] = useState<string>();
-    const [confirmClose, setConfirmClose] = useState(false);
+    const [copied, setCopied] = useState<{ invite: ReverseInviteCreateResult; key: string }>();
+    const copiedKey = copied?.invite === created ? copied?.key : undefined;
+    const unclaimed = created !== undefined && copiedKey === undefined;
+    const [pending, setPending] = useState<"close" | "replace">();
+    useLeaveGuard(creating || unclaimed, "Leave without copying the one-time invite? Its secret cannot be viewed again.");
     const refreshInvites = useCallback(async () => {
         try {
             const result = await store.domains.reverse.listInvites();
@@ -48,6 +52,7 @@ export function ConnectDevicePanel({
     }, [refreshInvites]);
 
     async function handleCreate(): Promise<void> {
+        setPending(undefined);
         setCreating(true);
         setError(undefined);
         try {
@@ -57,8 +62,7 @@ export function ConnectDevicePanel({
                 ttlSeconds,
             });
             setCreated(result);
-            setCopiedKey(undefined);
-            setConfirmClose(false);
+            setCopied(undefined);
             await refreshInvites();
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
@@ -78,39 +82,32 @@ export function ConnectDevicePanel({
     }
 
     function copyText(key: string, value: string): void {
+        if (created === undefined) return;
         void copyToClipboard(value).then((ok) => {
             if (ok) {
-                setCopiedKey(key);
-                setConfirmClose(false);
+                setCopied({ invite: created, key });
+                setPending(undefined);
             }
         });
-    }
-
-    function requestClose(): void {
-        if (created !== undefined && copiedKey === undefined) {
-            setConfirmClose(true);
-            return;
-        }
-        onClose();
     }
 
     return (
         <section aria-label="Connect a device" className="card">
             <div className="instances-heading">
                 <h3>Connect a device</h3>
-                <button onClick={requestClose} type="button">
+                <button disabled={creating} onClick={() => unclaimed ? setPending("close") : onClose()} type="button">
                     Close
                 </button>
             </div>
-            {confirmClose ? (
+            {pending !== undefined ? (
                 <div className="notice" role="alert">
                     <span>
-                        You haven&apos;t copied this one-time invite yet. Its secret cannot be viewed again after closing.
+                        You haven&apos;t copied this one-time invite yet. Its secret cannot be viewed again after leaving or replacing it.
                     </span>{" "}
-                    <button onClick={onClose} type="button">
-                        Close anyway
+                    <button onClick={() => pending === "close" ? onClose() : void handleCreate()} type="button">
+                        {pending === "close" ? "Close anyway" : "Replace anyway"}
                     </button>{" "}
-                    <button onClick={() => setConfirmClose(false)} type="button">
+                    <button onClick={() => setPending(undefined)} type="button">
                         Keep open
                     </button>
                 </div>
@@ -165,7 +162,7 @@ export function ConnectDevicePanel({
                 <button
                     className="primary"
                     disabled={disabled || creating}
-                    onClick={() => void handleCreate()}
+                    onClick={() => unclaimed ? setPending("replace") : void handleCreate()}
                     type="button"
                 >
                     {creating ? "Creating…" : "Create invite"}

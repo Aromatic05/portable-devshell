@@ -108,10 +108,9 @@ export function Instances({
                     </button>
                     <button
                         className="primary"
-                        disabled={!interactive || creating}
+                        disabled={!interactive || creating || connectingDevice}
                         onClick={() => {
                             navigate({ page: "instances" });
-                            setConnectingDevice(false);
                             setCreating(true);
                             setCreateNotice(undefined);
                             setCopiedNotice(false);
