@@ -12,27 +12,31 @@ export function buildClientSnippet(
     client: InitClientKind,
     baseInstanceEndpoint: string,
     instanceName: string,
+    options?: { localFallback?: boolean },
 ): ClientSnippet {
-    const explicitEndpoint = `${baseInstanceEndpoint}/explicit`;
+    const statelessEndpoint = `${baseInstanceEndpoint}/stateless`;
+    const fallbackPrefix = options?.localFallback
+        ? "Using local MCP listener (set mcp.publicBaseUrl for remote access). "
+        : "";
     switch (client) {
         case "claude":
             return {
                 client,
-                endpoint: explicitEndpoint,
-                note: "Uses explicit context mode for general MCP clients.",
-                snippet: `claude mcp add --transport http devshell-${instanceName} ${explicitEndpoint}`,
+                endpoint: statelessEndpoint,
+                note: `${fallbackPrefix}Uses stateless mode (recommended; append /explicit instead for stateful Context/Wait).`,
+                snippet: `claude mcp add --transport http devshell-${instanceName} ${statelessEndpoint}`,
                 title: "Claude Code",
             };
         case "cursor":
             return {
                 client,
-                endpoint: explicitEndpoint,
-                note: "Add to .cursor/mcp.json (or global Cursor MCP settings).",
+                endpoint: statelessEndpoint,
+                note: `${fallbackPrefix}Add to .cursor/mcp.json (or global Cursor MCP settings).`,
                 snippet: JSON.stringify(
                     {
                         mcpServers: {
                             [`devshell-${instanceName}`]: {
-                                url: explicitEndpoint,
+                                url: statelessEndpoint,
                             },
                         },
                     },
@@ -44,24 +48,24 @@ export function buildClientSnippet(
         case "codex":
             return {
                 client,
-                endpoint: explicitEndpoint,
-                note: "Registers a remote HTTP MCP server in Codex CLI.",
-                snippet: `codex mcp add devshell-${instanceName} --url ${explicitEndpoint}`,
+                endpoint: statelessEndpoint,
+                note: `${fallbackPrefix}Registers an HTTP MCP server in Codex CLI (stateless mode).`,
+                snippet: `codex mcp add devshell-${instanceName} --url ${statelessEndpoint}`,
                 title: "Codex CLI",
             };
         case "gemini":
             return {
                 client,
-                endpoint: explicitEndpoint,
-                note: "Use the explicit endpoint in Gemini Web and approve OAuth with the approval token above.",
-                snippet: explicitEndpoint,
+                endpoint: statelessEndpoint,
+                note: `${fallbackPrefix}Use the stateless endpoint in Gemini Web (recommended) and approve OAuth with the approval token above.`,
+                snippet: statelessEndpoint,
                 title: "Gemini Web",
             };
         case "openai":
             return {
                 client,
                 endpoint: baseInstanceEndpoint,
-                note: "Uses the default OpenAI session endpoint (supports MCP App).",
+                note: `${fallbackPrefix}Uses the default OpenAI session endpoint (supports MCP App).`,
                 snippet: baseInstanceEndpoint,
                 title: "OpenAI / ChatGPT",
             };
