@@ -5,7 +5,7 @@ import { WebStore } from "../../state/Store.js";
 import type { WebAuthMode, WebSession } from "./Session.js";
 
 export type ApplicationBusy = "login" | "logout" | "reconnect";
-export type SessionState = "checking" | "login" | "ready";
+export type SessionState = "checking" | "login" | "unreachable" | "ready";
 
 export interface WebApplicationSession {
     authMode?: WebAuthMode;
@@ -14,6 +14,7 @@ export interface WebApplicationSession {
     login(token: string): Promise<boolean>;
     logout(): Promise<void>;
     reconnect(): Promise<void>;
+    retry(): Promise<void>;
     sessionState: SessionState;
     store?: WebStore;
 }
@@ -71,8 +72,8 @@ export function useWebApplicationSession(
                 await authenticate(current, mode);
             } catch {
                 if (current()) {
-                    setError("Unable to establish a session.");
-                    setSessionState("login");
+                    setError("Unable to reach the Control server. Verify it is running and check your network connection.");
+                    setSessionState("unreachable");
                 }
             }
         }
@@ -144,7 +145,7 @@ export function useWebApplicationSession(
                 return true;
             } catch {
                 if (lifecycle.current === generation) {
-                    setError("Unable to establish a session.");
+                    setError("Unable to reach the Control server. Verify it is running and try again.");
                 }
                 return false;
             } finally {
@@ -255,6 +256,30 @@ export function useWebApplicationSession(
         (storeContext?.domains !== createDomains ||
             storeContext?.session !== activeSession);
 
+    async function retry(): Promise<void> {
+        const generation = ++lifecycle.current;
+        setBusy("reconnect");
+        setError(undefined);
+        try {
+            const available = await activeSession.check();
+            const mode = await activeSession.authMode();
+            if (lifecycle.current !== generation) return;
+            setAuthMode(mode);
+            if (available) {
+                activateStore(generation);
+                return;
+            }
+            await authenticate(() => lifecycle.current === generation, mode);
+        } catch {
+            if (lifecycle.current === generation) {
+                setError("Unable to reach the Control server. Verify it is running and check your network connection.");
+                setSessionState("unreachable");
+            }
+        } finally {
+            if (lifecycle.current === generation) setBusy(undefined);
+        }
+    }
+
     return {
         authMode,
         busy,
@@ -262,6 +287,7 @@ export function useWebApplicationSession(
         login,
         logout,
         reconnect,
+        retry,
         sessionState: contextChanged ? "checking" : sessionState,
         store: contextChanged ? undefined : store,
     };

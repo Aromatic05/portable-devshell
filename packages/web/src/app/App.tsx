@@ -82,9 +82,18 @@ function SessionApp({
     }
     if (
         application.sessionState === "login" ||
+        application.sessionState === "unreachable" ||
         application.store === undefined
     ) {
-        return <Login authMode={application.authMode} error={application.error} onLogin={application.login} />;
+        return (
+            <Login
+                authMode={application.authMode}
+                error={application.error}
+                onLogin={application.login}
+                onRetry={application.retry}
+                unreachable={application.sessionState === "unreachable"}
+            />
+        );
     }
     return (
         <Application
