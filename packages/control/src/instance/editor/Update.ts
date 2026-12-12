@@ -1,5 +1,5 @@
 import type { InstanceRegistry } from "../Registry.js";
-import { applyConfigInstancePatch, canRebuildWorker, createRemoteError, controlErrorCodes, normalizeConfigInstanceDraft, parseConfigInstanceTargetRequest, parseConfigUpdateInstanceRequest, type ConfigUpdateInstanceRequest, type ControlConfig, type JsonValue, runtimeErrorCodes, } from "@portable-devshell/shared";
+import { applyConfigInstancePatch, canRebuildWorker, configInstanceRequiresRestart, createRemoteError, controlErrorCodes, normalizeConfigInstanceDraft, parseConfigInstanceTargetRequest, parseConfigUpdateInstanceRequest, type ConfigUpdateInstanceRequest, type ControlConfig, type JsonValue, runtimeErrorCodes, } from "@portable-devshell/shared";
 
 import type { Instance } from "@portable-devshell/core";
 import { InstanceChangeHub } from "../Change.js";
@@ -8,7 +8,6 @@ import {
     type ConfigEngine,
 } from "../../config/engine/index.js";
 import type { ConfigRuntimeChangeSet } from "../../config/engine/Api.js";
-import { requiresWorkerRebuild } from "../../config/engine/Result.js";
 
 import type { InstanceEditorCoordinatorOptions } from "./Options.js";
 import type { InstanceRetirementCoordinator } from "./retirement/index.js";
@@ -80,7 +79,7 @@ export class InstanceReconfigurationCoordinator {
         const rebuildRequired =
             descriptor !== undefined &&
             instance.enabled &&
-            requiresWorkerRebuild(existing, instance);
+            configInstanceRequiresRestart(existing, instance);
         return {
             authChanged:
                 JSON.stringify(existing.mcp.auth) !==

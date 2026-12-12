@@ -20,6 +20,13 @@ import {
 } from "../../support/DomainHarness.js";
 
 describe("Web Config", () => {
+    it("requires a restart when the worker security mode changes", () => {
+        renderConfig();
+        fireEvent.change(screen.getByLabelText("Security mode"), { target: { value: "workspace" } });
+        expect(screen.getByRole("button", { name: "Save Only" })).toBeDisabled();
+        expect(screen.getByRole("button", { name: "Save & Restart" })).toBeEnabled();
+    });
+
     it("requires Save & Restart for restart-bound changes on a running worker", async () => {
         const { store } = renderConfig();
         const validateConfig = vi.spyOn(store, "validateConfig");

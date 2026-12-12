@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
 
-import { asInstanceName, normalizeConfigInstanceDraft, type ControlInstanceConfig } from "@portable-devshell/shared";
+import { asInstanceName, configInstanceRequiresRestart, normalizeConfigInstanceDraft, type ControlInstanceConfig } from "@portable-devshell/shared";
 import { toWorkerConfig } from "../../../../src/instance/model/Instance.ts";
 import { InstancePaths } from "../../../../src/instance/model/Paths.ts";
 import { WorkerCommandClient } from "../../../../src/instance/runtime/execution/Command.ts";
@@ -16,7 +16,6 @@ import { WorkerRuntimeFactory } from "../../../../src/instance/runtime/provision
 import { ContainerAdoptionStore, containerAdoptionOwner } from "../../../../src/instance/runtime/provision/container/Adoption.ts";
 import { WorkerInstallerRemote } from "../../../../src/instance/runtime/provision/install/Remote.ts";
 import { WorkerInstanceRetirement } from "../../../../src/instance/runtime/provision/Retirement.ts";
-import { requiresWorkerRebuild } from "../../../../../control/src/config/engine/Result.ts";
 import { existingId, existingInspect, replacementId, startedAt } from "./ExistingHarness.ts";
 
 // Only provider processes and binary installation are faked. The model, factory,
@@ -156,7 +155,7 @@ for (const provider of ["docker", "podman"] as const) {
     test(`${provider}: approval policy hot update survives runtime reconstruction with the same container identity`, async (t) => {
         const f = await fixture(t, provider);
         const updated = { ...f.instance, approvalPolicy: { mode: "ask" as const } };
-        assert.equal(requiresWorkerRebuild(f.instance, updated), false);
+        assert.equal(configInstanceRequiresRestart(f.instance, updated), false);
         await f.runtime().client.start();
         const resumed = f.runtime(updated);
         assert.deepEqual(JSON.parse((await resumed.client.status()).stdout), { state: "running" });

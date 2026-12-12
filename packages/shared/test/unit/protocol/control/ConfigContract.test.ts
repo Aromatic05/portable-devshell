@@ -614,6 +614,16 @@ test("instance config change semantics distinguish hot and restart-bound fields"
     assert.equal(configInstanceRequiresRestart(previous, restart), true);
 });
 
+test("worker rebuilds track startup inputs but not remote ACL or reverse execution settings", () => {
+    const previous = { provider: "local", security: { mode: "disabled" } };
+    assert.equal(configInstanceRequiresRestart(previous, { ...previous, security: { mode: "workspace" } }), true);
+    assert.equal(configInstanceRequiresRestart(previous, { ...previous, security: { ...previous.security, remote: [] } }), false);
+    assert.equal(configInstanceRequiresRestart(previous, { ...previous, env: { PATH: "/bin" } }), true);
+    assert.equal(configInstanceRequiresRestart(previous, { ...previous, alerts: { intervalMs: 2000 } }), true);
+    const reverse = { ...previous, provider: "reverse" };
+    assert.equal(configInstanceRequiresRestart(reverse, { ...reverse, execution: { sandbox: { name: "test" } } }), false);
+});
+
 test("security.remote parses wildcard or array, normalizes defaults, validates entries, and drives ACL helpers", () => {
     const defaulted = normalizeConfigInstanceDraft({
         name: "local-one",
