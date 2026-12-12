@@ -78,7 +78,6 @@ export function Connections({
     }>();
     const [enrollment, setEnrollment] = useState<string>();
     const [copyFeedback, setCopyFeedback] = useState<string>();
-    const [copiedEndpoint, setCopiedEndpoint] = useState<"local" | "public">();
     const [approvalToken, setApprovalToken] = useState<string>();
     const [confirm, setConfirm] = useState<"revoke">();
     const [restartingControl, setRestartingControl] = useState(false);
@@ -303,53 +302,9 @@ export function Connections({
                     )}
                     <dl>
                         <dt>Local MCP</dt>
-                        <dd>
-                            {selectedName === undefined
-                                ? "Select an instance"
-                                : (
-                                    <>
-                                        <span>{localMcpEndpoint(selectedName, base)}</span>{" "}
-                                        <button
-                                            onClick={() => {
-                                                void copyToClipboard(localMcpEndpoint(selectedName, base)).then((ok) => {
-                                                    if (ok) {
-                                                        setCopiedEndpoint("local");
-                                                        window.setTimeout(() => setCopiedEndpoint((current) => current === "local" ? undefined : current), 1_800);
-                                                    }
-                                                });
-                                            }}
-                                            type="button"
-                                        >
-                                            {copiedEndpoint === "local" ? "Copied" : "Copy"}
-                                        </button>
-                                    </>
-                                )}
-                        </dd>
+                        <dd>{selectedName === undefined ? "Select an instance" : <McpAddress url={localMcpEndpoint(selectedName, base)} />}</dd>
                         <dt>Public MCP</dt>
-                        <dd>
-                            {selectedName === undefined
-                                ? "Select an instance"
-                                : (
-                                    <>
-                                        <span>{publicMcpEndpoint(base)}</span>{" "}
-                                        {publicMcpEndpoint(base) === "not configured" ? null : (
-                                            <button
-                                                onClick={() => {
-                                                    void copyToClipboard(publicMcpEndpoint(base)).then((ok) => {
-                                                        if (ok) {
-                                                            setCopiedEndpoint("public");
-                                                            window.setTimeout(() => setCopiedEndpoint((current) => current === "public" ? undefined : current), 1_800);
-                                                        }
-                                                    });
-                                                }}
-                                                type="button"
-                                            >
-                                                {copiedEndpoint === "public" ? "Copied" : "Copy"}
-                                            </button>
-                                        )}
-                                    </>
-                                )}
-                        </dd>
+                        <dd>{selectedName === undefined ? "Select an instance" : <McpAddress url={publicMcpEndpoint(base)} />}</dd>
                         {Array.isArray(base.mcp.additionalBaseUrls) &&
                         base.mcp.additionalBaseUrls.length > 0 ? (
                             <>
@@ -411,8 +366,8 @@ export function Connections({
                         <h3>Unsaved endpoint preview</h3>
                         <p className="hint">Save and apply these settings before using these addresses.</p>
                         <dl>
-                            <dt>Local MCP</dt><dd>{selectedName === undefined ? "Select an instance" : localMcpEndpoint(selectedName, drafts)}</dd>
-                            <dt>Public MCP</dt><dd>{selectedName === undefined ? "Select an instance" : publicMcpEndpoint(drafts)}</dd>
+                            <dt>Local MCP</dt><dd>{selectedName === undefined ? "Select an instance" : localMcpEndpoint(selectedName, drafts) ?? "unavailable"}</dd>
+                            <dt>Public MCP</dt><dd>{selectedName === undefined ? "Select an instance" : publicMcpEndpoint(drafts) ?? "unavailable"}</dd>
                             <dt>Web UI</dt><dd>{webEndpoint(drafts)}</dd>
                         </dl>
                     </article>
@@ -1320,27 +1275,43 @@ function oauthDraft(value: unknown):
     };
 }
 
-function ConnectionModeAddresses({ label, suffix, local, publicUrl }: {
-    label: string; suffix: string; local: string; publicUrl: string;
-}) {
+function McpAddress({ url }: { url: string | undefined }) {
+    const [copied, setCopied] = useState<string>();
+    useEffect(() => {
+        if (copied === undefined) return;
+        const timer = window.setTimeout(() => setCopied(undefined), 1_800);
+        return () => window.clearTimeout(timer);
+    }, [copied]);
+    if (url === undefined) return "unavailable";
     return <>
-        <dt>Local {label}</dt><dd>{local === "unavailable" ? local : local + suffix}</dd>
-        <dt>Public {label}</dt><dd>{publicUrl === "unavailable" ? publicUrl : publicUrl + suffix}</dd>
+        <span>{url}</span>{" "}
+        <button type="button" onClick={() => {
+            void copyToClipboard(url).then(ok => setCopied(ok ? url : undefined));
+        }}>{copied === url ? "Copied" : "Copy"}</button>
     </>;
 }
 
-function localMcpEndpoint(instance: string, drafts: ConnectionDrafts): string {
+function ConnectionModeAddresses({ label, suffix, local, publicUrl }: {
+    label: string; suffix: string; local: string | undefined; publicUrl: string | undefined;
+}) {
+    return <>
+        <dt>Local {label}</dt><dd>{local === undefined ? "unavailable" : local + suffix}</dd>
+        <dt>Public {label}</dt><dd>{publicUrl === undefined ? "unavailable" : publicUrl + suffix}</dd>
+    </>;
+}
+
+function localMcpEndpoint(instance: string, drafts: ConnectionDrafts): string | undefined {
     if (drafts.mcp.enabled === false || drafts.instanceMcp?.enabled === false)
-        return "unavailable";
+        return undefined;
     return `http://${drafts.mcp.listenHost ?? "127.0.0.1"}:${drafts.mcp.listenPort ?? 0}${drafts.instanceMcp?.path ?? `/${instance}/mcp`}`;
 }
 
-function publicMcpEndpoint(drafts: ConnectionDrafts): string {
+function publicMcpEndpoint(drafts: ConnectionDrafts): string | undefined {
     if (drafts.mcp.enabled === false || drafts.instanceMcp?.enabled === false)
-        return "unavailable";
+        return undefined;
     const base = String(drafts.mcp.publicBaseUrl ?? "").replace(/\/$/u, "");
     return base.length === 0
-        ? "unavailable"
+        ? undefined
         : `${base}${drafts.instanceMcp?.path ?? "/mcp"}`;
 }
 

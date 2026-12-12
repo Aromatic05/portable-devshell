@@ -531,3 +531,16 @@ it("edits and clears global mcp.additionalBaseUrls", async () => {
         },
     });
 });
+
+it("only offers copying for available MCP addresses", () => {
+    const config = connectionView();
+    delete config.mcp.publicBaseUrl;
+    const { domains, store } = setup({ config });
+    renderConnections(store, domains, "reverse-one");
+    const address = (label: string) => within(screen.getByText(label).nextElementSibling as HTMLElement);
+    expect(address("Local MCP").getByRole("button", { name: "Copy" })).toBeEnabled();
+    expect(address("Public MCP").queryByRole("button")).toBeNull();
+    act(() => domains.setConfig({ ...config, mcp: { ...config.mcp, enabled: false } }));
+    expect(address("Local MCP").queryByRole("button")).toBeNull();
+    expect(address("Public MCP").queryByRole("button")).toBeNull();
+});
