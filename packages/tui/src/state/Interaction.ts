@@ -57,10 +57,12 @@ export type TuiUiIntent =
     | { type: "search.submit" }
     | { text: string; type: "search.append" }
     | { type: "search.backspace" }
+    | { type: "search.delete" }
     | { direction: "left" | "right"; type: "search.cursorMove" }
     | { instance: string; toolName: string; type: "toolForm.open" }
     | { text: string; type: "toolForm.append" }
     | { type: "toolForm.backspace" }
+    | { type: "toolForm.delete" }
     | { direction: "left" | "right"; type: "toolForm.cursorMove" }
     | { type: "toolForm.submit" }
     | { type: "toolForm.cancel" }
@@ -73,6 +75,7 @@ export type TuiUiIntent =
     | { type: "editor.close" }
     | { text: string; type: "editor.append" }
     | { type: "editor.backspace" }
+    | { type: "editor.delete" }
     | { direction: "left" | "right"; type: "editor.cursorMove" }
     | { type: "editor.save" }
     | { type: "editor.saveAndRestart" }
@@ -147,6 +150,7 @@ export type TuiUiIntent =
     | { type: "contextMessage.edit" }
     | { text: string; type: "contextMessage.append" }
     | { type: "contextMessage.backspace" }
+    | { type: "contextMessage.delete" }
     | { direction: "left" | "right"; type: "contextMessage.cursorMove" }
     | { type: "contextMessage.submit" }
     | {
@@ -199,6 +203,7 @@ export type TuiUiIntent =
       }
     | { text: string; type: "reverseMigration.form.append" }
     | { type: "reverseMigration.form.backspace" }
+    | { type: "reverseMigration.form.delete" }
     | { direction: "left" | "right"; type: "reverseMigration.form.cursorMove" }
     | { type: "reverseMigration.form.submit" }
     | { type: "reverseMigration.form.cancel" };

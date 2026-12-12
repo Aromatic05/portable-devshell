@@ -11,6 +11,7 @@ import type {
     JsonValue,
 } from "@portable-devshell/shared";
 
+import { editText, type TextEdit } from "../TextEdit.js";
 import { createDefaultInstanceDraft } from "../../../state/editor/Instance.js";
 import { editableProviderChoices } from "../../../state/editor/Instance.js";
 import type { TuiAppStore } from "../../../state/store/App.js";
@@ -238,7 +239,7 @@ export class TuiCommandDispatcherEditor {
         return false;
     }
 
-    editFocusedField(input: string, backspace: boolean): boolean {
+    editFocusedField(edit: TextEdit): boolean {
         const editor = this.#store.getState().interaction.editor;
         const boxId = this.#store.getState().ui.mainFocusId;
         if (editor === undefined || boxId === undefined) {
@@ -256,19 +257,9 @@ export class TuiCommandDispatcherEditor {
         const draft = this.#editorDraft(target.key, target.fallback);
         const current = readPath(draft, target.path);
         const text = inputText(current);
-        const cursor = normalizeTuiGraphemeCursor(
-            text,
-            editor.cursor ?? text.length,
-        );
-        const previous = previousTuiGraphemeCursor(text, cursor);
-        const next = backspace
-            ? `${text.slice(0, previous)}${text.slice(cursor)}`
-            : `${text.slice(0, cursor)}${input}${text.slice(cursor)}`;
-        this.#setEditorDraft(target, setPath(draft, target.path, next));
-        this.#store.setEditor({
-            ...editor,
-            cursor: backspace ? previous : normalizeTuiGraphemeCursor(next, cursor + input.length),
-        });
+        const { value, cursor } = editText(text, editor.cursor, edit);
+        this.#setEditorDraft(target, setPath(draft, target.path, value));
+        this.#store.setEditor({ ...editor, cursor });
         return true;
     }
 

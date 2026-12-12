@@ -380,6 +380,10 @@ test("overlay cursors follow graphemes during search, JSON and migration edits",
     assert.match(await screen(), /a👩‍💻█b/u);
     await press(h, "", { backspace: true });
     assert.match(await screen(), /a█b/u);
+    await h.dispatcher.dispatch({ type: "search.append", text: "👩‍💻" });
+    await press(h, "", { leftArrow: true });
+    await press(h, "", { delete: true });
+    assert.match(await screen(), /a█b/u);
     await press(h, "", { return: true });
 
     await h.dispatcher.dispatch({ type: "toolForm.open", instance: "alpha", toolName: "bash_run" });

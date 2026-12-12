@@ -128,8 +128,10 @@ for (const [columns, rows] of [[80, 20], [120, 40]]) {
             await until(() => r.store.getState().interaction.editor!.cursor === draft.length);
             await h.key("\x7f");
             assert.equal(readContextMessageDraft(r.store.getState(), "alpha", "old"), `${draft.slice(0, -1)}Z`);
+            await h.key("\x1b[3~");
+            assert.equal(readContextMessageDraft(r.store.getState(), "alpha", "old"), draft.slice(0, -1));
             await h.key("\r");
-            assert.deepEqual(h.queued, [["alpha", "old", `${draft.slice(0, -1)}Z`]]);
+            assert.deepEqual(h.queued, [["alpha", "old", draft.slice(0, -1)]]);
             assert.equal(readContextMessageDraft(r.store.getState(), "alpha", "old"), "");
             // At an exact terminal-width boundary the end cursor needs its own row.
             const width = mainContentWidth(columns) - 2;

@@ -5,6 +5,7 @@ import type { TuiPageId } from "../../../state/Ui.js";
 import type { TuiInteractionProjection } from "../../Projection.js";
 import type { TuiFocusManager } from "../../focus/Manager.js";
 import type { TuiCommandDispatcherFocus } from "./Focus.js";
+import { editText, type TextEdit } from "../TextEdit.js";
 import { TuiCommandDispatcherOverlay } from "../Overlay.js";
 import { TuiCommandDispatcherViewport } from "./Viewport.js";
 import { selectTuiOverviewInstanceName } from "../../../state/route/Overview.js";
@@ -121,9 +122,9 @@ export class TuiCommandDispatcherNavigation {
             case "contextMessage.edit":
                 return this.#startContextMessageEditing();
             case "contextMessage.append":
-                return this.#editContextMessageDraft(intent.text, false);
             case "contextMessage.backspace":
-                return this.#editContextMessageDraft("", true);
+            case "contextMessage.delete":
+                return this.#editContextMessageDraft(intent);
             case "contextMessage.cursorMove":
                 return this.#moveContextMessageCursor(intent.direction);
             case "contextMessage.submit":
@@ -392,7 +393,7 @@ export class TuiCommandDispatcherNavigation {
         return true;
     }
 
-    #editContextMessageDraft(input: string, backspace: boolean): boolean {
+    #editContextMessageDraft(edit: TextEdit): boolean {
         const target = this.#contextMessageTarget();
         const editor = this.#store.getState().interaction.editor;
         if (
@@ -406,23 +407,13 @@ export class TuiCommandDispatcherNavigation {
             target.instance,
             target.ctxId,
         );
-        const cursor = normalizeTuiGraphemeCursor(
-            draft,
-            editor.cursor ?? draft.length,
-        );
-        const previous = previousTuiGraphemeCursor(draft, cursor);
-        const next = backspace
-            ? `${draft.slice(0, previous)}${draft.slice(cursor)}`
-            : `${draft.slice(0, cursor)}${input}${draft.slice(cursor)}`;
+        const { value, cursor } = editText(draft, editor.cursor, edit);
         this.#store.setFormDraft(
             contextMessageDraftKey(target.instance, target.ctxId),
-            next,
+            value,
             true,
         );
-        this.#store.setEditor({
-            ...editor,
-            cursor: backspace ? previous : cursor + input.length,
-        });
+        this.#store.setEditor({ ...editor, cursor });
         this.#store.setScreenStatus(target.page, undefined);
         return true;
     }

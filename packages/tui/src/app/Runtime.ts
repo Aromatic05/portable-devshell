@@ -851,7 +851,8 @@ export class TuiRuntime {
                     });
                     continue;
                 }
-                this.#inkStdin.write(frame.data);
+                // Ink otherwise reports both terminal erase (DEL) and CSI 3~ as Delete.
+                this.#inkStdin.write(frame.data === "\x7f" ? "\b" : frame.data);
                 await new Promise<void>((resolve) => setImmediate(resolve));
                 await this.#inputQueue;
             }

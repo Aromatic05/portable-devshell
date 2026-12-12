@@ -204,7 +204,7 @@ export class TuiKeyDispatcher {
         if (press.key.rightArrow) {
             return [{ delta: 1, type: "reverseInvites.form.stepValue" }];
         }
-        if (press.key.backspace || press.key.delete) {
+        if (press.key.backspace) {
             return [{ type: "reverseInvites.form.backspace" }];
         }
         if (press.key.return) {
@@ -273,9 +273,8 @@ export class TuiKeyDispatcher {
                 { direction: "next", type: "reverseMigration.form.moveField" },
             ];
         }
-        if (press.key.backspace || press.key.delete) {
-            return [{ type: "reverseMigration.form.backspace" }];
-        }
+        if (press.key.backspace) return [{ type: "reverseMigration.form.backspace" }];
+        if (press.key.delete) return [{ type: "reverseMigration.form.delete" }];
         if (press.key.leftArrow) {
             return [{ direction: "left", type: "reverseMigration.form.cursorMove" }];
         }
@@ -324,9 +323,8 @@ export class TuiKeyDispatcher {
     }
 
     #forSearch(press: TuiKeyPress): TuiUiIntent[] {
-        if (press.key.backspace || press.key.delete) {
-            return [{ type: "search.backspace" }];
-        }
+        if (press.key.backspace) return [{ type: "search.backspace" }];
+        if (press.key.delete) return [{ type: "search.delete" }];
         if (press.key.leftArrow) {
             return [{ direction: "left", type: "search.cursorMove" }];
         }
@@ -345,9 +343,8 @@ export class TuiKeyDispatcher {
     #forContextMessage(press: TuiKeyPress): TuiUiIntent[] {
         if (press.key.ctrl && press.input.toLowerCase() === "o") return [{ type: "history.loadOlder" }];
         if (press.key.ctrl && press.input.toLowerCase() === "r") return [{ type: "page.reload" }];
-        if (press.key.backspace || press.key.delete) {
-            return [{ type: "contextMessage.backspace" }];
-        }
+        if (press.key.backspace) return [{ type: "contextMessage.backspace" }];
+        if (press.key.delete) return [{ type: "contextMessage.delete" }];
         if (press.key.return) {
             return [{ type: "contextMessage.submit" }];
         }
@@ -372,9 +369,8 @@ export class TuiKeyDispatcher {
     }
 
     #forToolForm(press: TuiKeyPress): TuiUiIntent[] {
-        if (press.key.backspace || press.key.delete) {
-            return [{ type: "toolForm.backspace" }];
-        }
+        if (press.key.backspace) return [{ type: "toolForm.backspace" }];
+        if (press.key.delete) return [{ type: "toolForm.delete" }];
         if (press.key.leftArrow) {
             return [{ direction: "left", type: "toolForm.cursorMove" }];
         }
@@ -418,9 +414,8 @@ export class TuiKeyDispatcher {
         if (press.key.rightArrow) {
             return [{ direction: "right", type: "editor.cursorMove" }];
         }
-        if (press.key.backspace || press.key.delete) {
-            return [{ type: "editor.backspace" }];
-        }
+        if (press.key.backspace) return [{ type: "editor.backspace" }];
+        if (press.key.delete) return [{ type: "editor.delete" }];
         if (press.input.length > 0 && !press.key.ctrl) {
             return [{ text: press.input, type: "editor.append" }];
         }
@@ -530,29 +525,24 @@ function isShortcutDigit(
 }
 
 function normalizeKeyPresses(press: TuiKeyPress): TuiKeyPress[] {
-    const normalizedKey =
-        press.key.delete && !press.key.backspace
-            ? { ...press.key, backspace: true, delete: false }
-            : press.key;
-    if (normalizedKey.return) {
+    if (press.key.return) {
         return [
             {
                 ...press,
                 input: press.input.replace(/[\r\n]+$/u, ""),
-                key: normalizedKey,
             },
         ];
     }
     const trailingNewline = /[\r\n]+$/u.exec(press.input);
     if (trailingNewline === null) {
-        return [{ ...press, key: normalizedKey }];
+        return [press];
     }
     const text = press.input.slice(0, trailingNewline.index);
     return [
         ...(text.length === 0
             ? []
-            : [{ ...press, input: text, key: normalizedKey }]),
-        { ...press, input: "", key: { ...normalizedKey, return: true } },
+            : [{ ...press, input: text }]),
+        { ...press, input: "", key: { ...press.key, return: true } },
     ];
 }
 

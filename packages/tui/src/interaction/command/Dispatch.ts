@@ -15,7 +15,7 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { TuiFocusManager } from "../focus/Manager.js";
-import { editOverlayText, type OverlayTextEdit } from "./OverlayText.js";
+import { editText, type TextEdit } from "./TextEdit.js";
 import type { TuiUiIntent } from "../../state/Interaction.js";
 import type { TuiAppStore } from "../../state/store/App.js";
 import { topTuiOverlay } from "../../state/Overlay.js";
@@ -457,6 +457,7 @@ export class TuiCommandDispatcher {
                 return true;
             case "toolForm.append":
             case "toolForm.backspace":
+            case "toolForm.delete":
             case "toolForm.cursorMove":
                 return this.#editToolForm(intent);
             case "toolForm.submit":
@@ -488,9 +489,9 @@ export class TuiCommandDispatcher {
                 this.#editor.close();
                 return true;
             case "editor.append":
-                return this.#editor.editFocusedField(intent.text, false);
             case "editor.backspace":
-                return this.#editor.editFocusedField("", true);
+            case "editor.delete":
+                return this.#editor.editFocusedField(intent);
             case "editor.cursorMove":
                 return this.#editor.moveCursor(intent.direction);
             case "editor.validate":
@@ -658,10 +659,10 @@ export class TuiCommandDispatcher {
         return true;
     }
 
-    #editToolForm(edit: OverlayTextEdit): boolean {
+    #editToolForm(edit: TextEdit): boolean {
         const form = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (form?.kind !== "tool-form") return false;
-        const { value, cursor } = editOverlayText(form.input, form.cursor, edit);
+        const { value, cursor } = editText(form.input, form.cursor, edit);
         this.#store.replaceTopOverlay({ ...form, cursor, input: value });
         return true;
     }
