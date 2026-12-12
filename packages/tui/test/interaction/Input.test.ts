@@ -75,8 +75,9 @@ import { TuiInputFramer } from "../../src/testing.ts";
         assert.deepEqual(dispatcher.dispatch("approvalDetail", shiftTab), [
             { direction: "previous", type: "focus.move" },
         ]);
-        assert.deepEqual(dispatcher.dispatch("confirm", ctrlD), []);
-        assert.deepEqual(dispatcher.dispatch("search", ctrlD), []);
+        assert.deepEqual(dispatcher.dispatch("form", ctrlD), [
+            { type: "editor.discard" },
+        ]);
         assert.deepEqual(dispatcher.dispatch("mainBoxes", ctrlD), [
             { type: "app.requestQuit" },
         ]);

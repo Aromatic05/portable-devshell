@@ -343,6 +343,7 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
         store.setFocusScope("contextMessage");
         assert.deepEqual(selectFooterShortcuts(store.getState()), [
             "type",
+            "←→ cursor",
             "enter send",
             "pgup/pgdn",
             "esc",
