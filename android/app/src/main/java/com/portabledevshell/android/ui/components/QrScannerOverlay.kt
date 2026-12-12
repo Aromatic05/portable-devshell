@@ -1,7 +1,10 @@
 package com.portabledevshell.android.ui.components
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -34,6 +37,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -88,6 +92,7 @@ fun QrScannerOverlay(
     }
 
     val handled = remember { AtomicBoolean(false) }
+    var invalidQrHint by remember { mutableStateOf<String?>(null) }
     val executor = remember { Executors.newSingleThreadExecutor() }
     var cameraProviderRef by remember { mutableStateOf<ProcessCameraProvider?>(null) }
     val reader = remember {
@@ -147,8 +152,19 @@ fun QrScannerOverlay(
                                         val decoded = runCatching { reader.decodeWithState(bitmap) }.getOrNull()
                                         reader.reset()
                                         val text = decoded?.text?.trim()
-                                        if (!text.isNullOrEmpty() && handled.compareAndSet(false, true)) {
-                                            previewView.post { onScanned(text) }
+                                        if (!text.isNullOrEmpty()) {
+                                            val validScheme = text.startsWith("devshell://", ignoreCase = true) ||
+                                                text.startsWith("https://", ignoreCase = true) ||
+                                                text.startsWith("http://", ignoreCase = true)
+                                            if (validScheme) {
+                                                if (handled.compareAndSet(false, true)) {
+                                                    previewView.post { onScanned(text) }
+                                                }
+                                            } else {
+                                                previewView.post {
+                                                    invalidQrHint = "Unrecognized QR code — scan the QR from `devshell mobile`."
+                                                }
+                                            }
                                         }
                                     } finally {
                                         imageProxy.close()
@@ -176,10 +192,29 @@ fun QrScannerOverlay(
                     .size(250.dp)
                     .border(
                         width = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = if (invalidQrHint != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                         shape = RoundedCornerShape(24.dp),
                     ),
             )
+
+            if (invalidQrHint != null) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(top = 310.dp, start = 24.dp, end = 24.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xE6261418),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f)),
+                ) {
+                    Text(
+                        text = invalidQrHint!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    )
+                }
+            }
         } else {
             Column(
                 modifier = Modifier
@@ -209,6 +244,18 @@ fun QrScannerOverlay(
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     Text("Grant Camera Access")
+                }
+                OutlinedButton(
+                    onClick = {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null),
+                        )
+                        runCatching { context.startActivity(intent) }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("Open App Settings")
                 }
             }
         }
