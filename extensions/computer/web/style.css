@@ -24,16 +24,21 @@ html, body {
     gap: 8px;
 }
 .brand { font-weight: 600; }
-button, select {
+button, select, input[type="text"] {
     background: #252b37;
     color: #e6ebf5;
     border: 1px solid #3a4254;
     border-radius: 6px;
     padding: 4px 10px;
     font-size: 13px;
-    cursor: pointer;
 }
-button:hover { background: #31394a; }
+button, select { cursor: pointer; }
+input[type="text"] { width: 180px; }
+button:hover:not(:disabled) { background: #31394a; }
+button:disabled, select:disabled, input:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
 .badge {
     font-family: ui-monospace, monospace;
     font-size: 12px;
@@ -58,7 +63,10 @@ button:hover { background: #31394a; }
     border-radius: 6px;
     outline: none;
 }
-#desktop-canvas:focus { border-color: #60a5fa; }
+#desktop-canvas:focus {
+    border-color: #60a5fa;
+    box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.35);
+}
 .statusbar {
     padding: 6px 12px;
     font-size: 12px;

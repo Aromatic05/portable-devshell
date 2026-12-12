@@ -11,18 +11,30 @@
         <div class="group">
             <span class="brand">Computer</span>
             <select id="instance-select" aria-label="Target instance"></select>
+            <button id="refresh-btn" type="button" title="Refresh available instances">Refresh</button>
             <button id="connect-btn" type="button">Connect</button>
             <button id="disconnect-btn" type="button" disabled>Detach</button>
         </div>
         <div class="group">
             <label for="mode-select">Control:</label>
-            <select id="mode-select">
+            <select id="mode-select" disabled>
                 <option value="shared">Shared</option>
                 <option value="human">Human Takeover</option>
                 <option value="agent">Agent Focus</option>
             </select>
             <span id="rev-badge" class="badge">rev 0</span>
         </div>
+        <form id="type-form" class="group">
+            <input
+                id="type-input"
+                type="text"
+                placeholder="Send text (IME / paste)…"
+                aria-label="Send text to remote desktop"
+                autocomplete="off"
+                disabled
+            />
+            <button id="type-btn" type="submit" disabled>Send</button>
+        </form>
         <div id="shortcuts-bar" class="group shortcuts">
             <button data-combo="Super" type="button">Super</button>
             <button data-combo="Alt+Tab" type="button">Alt+Tab</button>
