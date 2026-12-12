@@ -18,7 +18,7 @@ export type CliTerminalCommand =
           workspace?: string;
       }
     | {
-          instance: string;
+          instance?: string;
           kind: "terminal.attach";
           takeover: boolean;
           target?: string;
@@ -166,15 +166,12 @@ function parseAttach(argv: readonly string[]): CliTerminalCommand {
             target = arg;
         } else {
             throw CliRenderError.usage(
-                "Usage: devshell terminal attach <instance> [target] [--takeover]",
+                "Usage: devshell terminal attach [instance] [target] [--takeover]",
             );
         }
     }
-    if (instance === undefined) {
-        throw CliRenderError.usage("terminal attach requires <instance>");
-    }
     return {
-        instance,
+        ...(instance === undefined ? {} : { instance }),
         kind: "terminal.attach",
         takeover,
         ...(target === undefined ? {} : { target }),
