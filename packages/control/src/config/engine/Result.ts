@@ -132,24 +132,6 @@ function listenerId(host: string, port: number): string {
     return `${host}:${port}`;
 }
 
-export function requiresWorkerRebuild(
-    previous: ControlInstanceConfig,
-    next: ControlInstanceConfig,
-): boolean {
-    return [
-        previous.provider !== next.provider,
-        stableStringify(previous.ssh) !== stableStringify(next.ssh),
-        stableStringify(previous.container) !== stableStringify(next.container),
-        previous.dockerBinary !== next.dockerBinary,
-        previous.podmanBinary !== next.podmanBinary,
-        stableStringify(previous.alerts) !== stableStringify(next.alerts),
-        stableStringify(previous.env) !== stableStringify(next.env),
-        previous.security.mode !== next.security.mode,
-        stableStringify(previous.logs) !== stableStringify(next.logs),
-        stableStringify(previous.tools) !== stableStringify(next.tools),
-    ].some(Boolean);
-}
-
 function hasMcpEndpointChange(
     previousInstance: ControlInstanceConfig | undefined,
     nextInstance: ControlInstanceConfig | undefined,

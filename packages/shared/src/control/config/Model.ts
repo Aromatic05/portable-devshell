@@ -543,6 +543,8 @@ export interface ConfigBatchUpdateRequest {
 }
 
 const configInstanceRestartPaths = [
+    "alerts",
+    "env",
     "provider",
     "ssh",
     "container",
@@ -550,16 +552,23 @@ const configInstanceRestartPaths = [
     "podmanBinary",
     "logs",
     "tools",
-    "execution",
 ] as const;
 
-export function configInstanceRequiresRestart(
-    previous: Readonly<Record<string, JsonValue>>,
-    next: Readonly<Record<string, JsonValue>>,
-): boolean {
-    return configInstanceRestartPaths.some(
-        (path) => JSON.stringify(previous[path]) !== JSON.stringify(next[path]),
-    );
+type RestartConfig = ControlInstanceConfig | Readonly<Record<string, JsonValue>>;
+
+function securityMode(config: RestartConfig): unknown {
+    const security = config.security;
+    return typeof security === "object" && security !== null && !Array.isArray(security)
+        ? security.mode : undefined;
+}
+
+export function configInstanceRequiresRestart(previous: RestartConfig, next: RestartConfig): boolean {
+    // Only controller-managed workers receive execution config in their startup environment.
+    return securityMode(previous) !== securityMode(next) ||
+        (next.provider !== "reverse" && JSON.stringify(previous.execution) !== JSON.stringify(next.execution)) ||
+        configInstanceRestartPaths.some(
+            (path) => JSON.stringify(previous[path]) !== JSON.stringify(next[path]),
+        );
 }
 
 export function configInstanceChangedPaths(
