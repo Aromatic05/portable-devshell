@@ -137,7 +137,10 @@ fun ArchScreen(viewModel: AppViewModel) {
     val runtimeReady = state.hasRoot != null
     val isProotMode = state.hasRoot == false
     val controlOnline = connectionStatus.isOnline
-    val archWorkerOnline = remoteInstances.any { it.name == state.workerInstance && it.ready }
+    val selectedWorker = state.selectedWorker
+    val selectionRequired = state.workerCandidates.isNotEmpty() && selectedWorker == null
+    val archWorkerOnline = state.matchesControl(savedControlUrl) &&
+        remoteInstances.any { it.name == state.workerInstance && it.ready }
     val nativeWorkerOnline = remoteInstances.any { it.name == state.nativeWorkerInstance && it.ready }
 
     val beaconColor = when {
@@ -269,7 +272,7 @@ fun ArchScreen(viewModel: AppViewModel) {
                 }
 
                 // Primary 1-tap seamless deploy & auto reverse connect when Control is online!
-                if (runtimeReady && controlOnline && (!isRunning || !archWorkerOnline)) {
+                if (runtimeReady && controlOnline && !selectionRequired && (!isRunning || !archWorkerOnline)) {
                     Button(
                         onClick = {
                             viewModel.deployAndConnectArchWorker(
@@ -483,7 +486,7 @@ fun ArchScreen(viewModel: AppViewModel) {
                                 },
                                 color = if (archWorkerOnline || state.workerRunning) StatusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (!controlOnline) {
+                            if (!controlOnline && (!rootReady || state.workerCandidates.isEmpty())) {
                                 TextButton(
                                     onClick = {
                                         enrollController = savedControlUrl
@@ -497,7 +500,19 @@ fun ArchScreen(viewModel: AppViewModel) {
                         }
                     },
                 ) {
-                    Row(
+                    if (selectionRequired) Text("Select an existing Arch Worker")
+                    state.workerCandidates.forEach { worker ->
+                        if (worker == selectedWorker) {
+                            Text(worker.instance + (state.workerVersion?.let { " · v$it" } ?: ""))
+                            Text(worker.origin, style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            TextButton(
+                                onClick = { viewModel.selectArchWorker(worker.instance) },
+                                enabled = state.busyMessage == null,
+                            ) { Text("Select ${worker.instance} · ${worker.origin}") }
+                        }
+                    }
+                    if (!selectionRequired) Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {

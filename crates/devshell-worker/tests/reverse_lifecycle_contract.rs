@@ -90,6 +90,64 @@ fn write_reverse_config(env: &TestEnv, instance: &str, controller: &str, proxy: 
     .unwrap();
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn android_arch_recovers_offline_and_replaces_only_the_daemon_on_apk_change() {
+    use std::io::Write;
+    let env = TestEnv::new();
+    let name = "android-arch-abc123";
+    write_reverse_config(&env, name, "http://127.0.0.1:1", None);
+    let worker = assert_cmd::cargo::cargo_bin("devshell-worker");
+    let arch = |binary: &std::path::Path, args: &[&str]| -> Value {
+        let mut cmd = env.std_command_for(binary);
+        cmd.env("DEVSHELL_ANDROID_CONTAINER", "1")
+            .env("PORTABLE_DEVSHELL_DISABLE_SELF_UPDATE", "1")
+            .arg("_android-arch").args(args);
+        let out = run(cmd);
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let candidates = json!([{"instance": name, "origin": "http://127.0.0.1:1"}]);
+    assert_eq!(arch(&worker, &[]), candidates);
+    let inspect = ["--instance", name];
+    let start = ["--instance", name, "--start"];
+    assert_eq!(arch(&worker, &inspect)["running"], false);
+    let original = arch(&worker, &start);
+    assert!(original["pid"].is_number());
+    assert_eq!(arch(&worker, &[]), candidates);
+    assert_eq!(arch(&worker, &inspect)["pid"], original["pid"]);
+    assert_eq!(arch(&worker, &start)["pid"], original["pid"]);
+
+    // A second APK build with the same package version but distinct executable bytes.
+    let next = env.workspace().join("new-worker");
+    fs::copy(&worker, &next).unwrap();
+    fs::OpenOptions::new().append(true).open(&next).unwrap().write_all(b"build-2").unwrap();
+    let updated = arch(&next, &inspect);
+    assert_eq!(updated["instance"], name);
+    assert_ne!(updated["pid"], original["pid"]);
+    assert_ne!(updated["workerSha256"], original["workerSha256"]);
+    assert_eq!(arch(&next, &start)["pid"], updated["pid"]);
+    assert_eq!(env.json_command(&["stop", "--instance", name])["stopped"], true);
+    assert_eq!(arch(&next, &inspect)["running"], false);
+    let config: toml::Table = fs::read_to_string(env.instance_root(name).join("config.toml")).unwrap().parse().unwrap();
+    assert_eq!(config["reverse"]["deviceToken"].as_str(), Some("contract-token"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn android_arch_discovery_does_not_treat_corrupt_config_as_empty() {
+    let env = TestEnv::new();
+    let path = env.instance_root("android-arch-broken");
+    fs::create_dir_all(&path).unwrap();
+    fs::write(path.join("config.toml"), "deviceToken = 'private-data").unwrap();
+    let mut cmd = env.std_command();
+    cmd.env("DEVSHELL_ANDROID_CONTAINER", "1").arg("_android-arch");
+    let out = run(cmd);
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("private-data"));
+    assert!(out.stdout.is_empty());
+}
+
 #[test]
 #[allow(clippy::result_large_err)]
 fn reverse_initialization_failure_repeated_start_and_repaired_config_recover() {

@@ -3,6 +3,7 @@ package com.portabledevshell.android.container
 import android.content.Context
 import android.net.Uri
 import com.portabledevshell.android.BuildConfig
+import com.portabledevshell.android.update.ApkUpdater
 import com.termux.terminal.TerminalSession
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.CancellationException
@@ -19,6 +20,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
+import java.security.DigestInputStream
 import java.util.concurrent.TimeUnit
 
 enum class ContainerBackend {
@@ -41,7 +43,21 @@ data class WorkerStatusInfo(
     val pid: Long? = null,
     val state: String = "stopped",
     val enrolled: Boolean = false,
+    val instance: String? = null,
+    val workerVersion: String? = null,
+    val workerSha256: String? = null,
 )
+
+@Serializable
+data class ArchEnrollment(val instance: String, val origin: String)
+
+private val defaultArchName = Regex("android-arch-[0-9a-f]{6}")
+
+internal fun selectArchEnrollment(
+    candidates: List<ArchEnrollment>,
+    saved: String?,
+): ArchEnrollment? = candidates.singleOrNull { it.instance == saved }
+    ?: candidates.singleOrNull()?.takeIf { defaultArchName.matches(it.instance) }
 
 @Serializable
 private data class EnrollmentInfo(val instance: String)
@@ -148,6 +164,7 @@ class ContainerManager(private val context: Context) {
     val prootTmpDir: File
         get() = File(context.filesDir, "proot-tmp").apply { mkdirs() }
 
+    internal val archOperations = Mutex()
     private val prootLifecycle = Mutex()
     @Volatile private var prootBindStorage: Boolean? = null
     private val prootCommands = mutableSetOf<ProotChild>()
@@ -185,11 +202,9 @@ class ContainerManager(private val context: Context) {
             val cmd = "${shellQuote(containerBinary.absolutePath)} status --state-dir ${shellQuote(DEFAULT_STATE_DIR)}"
             val res = Shell.cmd(cmd).exec()
             val stdout = res.out.joinToString("\n").trim()
-            if (res.isSuccess && stdout.isNotEmpty()) {
-                runCatching { json.decodeFromString<ContainerStatusInfo>(stdout) }
-                    .getOrDefault(ContainerStatusInfo())
-            } else {
-                ContainerStatusInfo()
+            check(res.isSuccess) { "Cannot query Arch container: ${res.err.joinToString()}" }
+            json.decodeFromString<ContainerStatusInfo>(stdout).also {
+                check(!it.running || it.rootfs == DEFAULT_ROOTFS_DIR) { "Unexpected active rootfs: ${it.rootfs}" }
             }
         } else {
             val running = prootBindStorage != null
@@ -373,6 +388,7 @@ class ContainerManager(private val context: Context) {
             )
             mirror?.takeIf { it.isNotBlank() }?.let { args += listOf("--mirror", it) }
             val (ok, output) = if (rootful) {
+                check(!queryStatus().running) { "Stop the Arch container before replacing its rootfs." }
                 val result = Shell.cmd((listOf(containerBinary.absolutePath) + args).joinToString(" ", transform = ::shellQuote)).exec()
                 result.isSuccess to (result.err + result.out).joinToString("\n")
             } else {
@@ -395,7 +411,6 @@ class ContainerManager(private val context: Context) {
             val bundledWorker = linuxWorkerBinary
             check(bundledWorker.isFile) { "APK is missing the bundled Arch Worker (${bundledWorker.name})." }
             if (hasRoot()) {
-                val workerArg = " --worker-bin ${shellQuote(bundledWorker.absolutePath)}"
                 val bindArg = if (bindStorage) " --bind-storage" else ""
                 val optArg = if (optimizeAndroid) " --optimize-android" else ""
                 val mirrorArg = mirror?.takeIf { it.isNotBlank() }?.let { " --mirror ${shellQuote(it)}" } ?: ""
@@ -404,7 +419,7 @@ class ContainerManager(private val context: Context) {
                     "--state-dir ${shellQuote(DEFAULT_STATE_DIR)} " +
                     "--hostname ${shellQuote(DEFAULT_HOSTNAME)} " +
                     "--arch ${shellQuote(ArchRootfsSources.deviceArch())}" +
-                    "$workerArg$bindArg$optArg$mirrorArg"
+                    "$bindArg$optArg$mirrorArg"
                 val res = Shell.cmd(cmd).to(mutableListOf(), mutableListOf()).exec()
                 if (!res.isSuccess) {
                     val detail = (res.err + res.out).joinToString("\n").trim()
@@ -568,12 +583,14 @@ class ContainerManager(private val context: Context) {
         command: List<String>,
         user: String = "root",
         timeoutMs: Long = PROOT_COMMAND_TIMEOUT_MS,
+        stdoutOnly: Boolean = false,
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         if (hasRoot()) {
             val args = command.joinToString(" ") { shellQuote(it) }
             val cmd = "${shellQuote(containerBinary.absolutePath)} enter " +
                 "--state-dir ${shellQuote(DEFAULT_STATE_DIR)} --user ${shellQuote(user)} -- $args"
             val res = Shell.cmd(cmd).to(mutableListOf(), mutableListOf()).exec()
+            if (res.isSuccess && stdoutOnly) return@withContext true to res.out.joinToString("\n").trim()
             val combined = (res.out + res.err).joinToString("\n").trim()
             res.isSuccess to if (res.isSuccess) combined else combined.ifEmpty {
                 "Container command exited with code ${res.code} without output."
@@ -662,13 +679,56 @@ class ContainerManager(private val context: Context) {
         return false to output.ifEmpty { "Worker $instance did not become ready. Check Worker logs." }
     }
 
+    private val packagedSha by lazy {
+        val digest = MessageDigest.getInstance("SHA-256")
+        DigestInputStream(linuxWorkerBinary.inputStream(), digest).use { stream ->
+            val buffer = ByteArray(64 * 1024)
+            while (stream.read(buffer) != -1) Unit
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private suspend fun archCommand(vararg args: String): String {
+        val (ok, output) = execInContainer(args.toList(), stdoutOnly = true)
+        check(ok) { output.ifBlank { "Arch Worker command failed" } }
+        return output
+    }
+
+    internal suspend fun discoverRootfulWorkers(): List<ArchEnrollment> = withContext(Dispatchers.IO) {
+        check(hasRoot()) { "Root access lost" }
+        val sha = archCommand("/bin/sh", "-c", "if [ -e $ARCH_WORKER ]; then sha256sum $ARCH_WORKER; fi").substringBefore(' ')
+        if (sha != packagedSha) {
+            if (sha.isNotEmpty()) {
+                val version = archCommand(ARCH_WORKER, "--version").substringAfterLast(' ')
+                check(version == BuildConfig.VERSION_NAME || ApkUpdater.isNewerVersion(version, BuildConfig.VERSION_NAME)) {
+                    "Cannot replace Arch Worker $version with APK ${BuildConfig.VERSION_NAME}."
+                }
+            }
+            val cmd = listOf(containerBinary.absolutePath, "sync-worker", "--rootfs", DEFAULT_ROOTFS_DIR,
+                "--worker-bin", linuxWorkerBinary.absolutePath).joinToString(" ", transform = ::shellQuote)
+            val result = Shell.cmd(cmd).exec()
+            check(result.isSuccess) { "Worker installation failed: ${result.err.joinToString()}" }
+            check(archCommand("sha256sum", ARCH_WORKER).substringBefore(' ') == packagedSha) { "Worker checksum mismatch" }
+        }
+        json.decodeFromString<List<ArchEnrollment>>(archCommand(ARCH_WORKER, "_android-arch"))
+    }
+
+    internal suspend fun manageRootfulWorker(instance: String, start: Boolean): WorkerStatusInfo = withContext(Dispatchers.IO) {
+        val args = mutableListOf(ARCH_WORKER, "_android-arch", "--instance", instance)
+        if (start) args += "--start"
+        val status = json.decodeFromString<WorkerStatusInfo>(archCommand(*args.toTypedArray()))
+        check(status.instance == instance && status.enrolled && (!start || status.running)) { "Invalid Worker status" }
+        check(!status.running || status.workerSha256 == packagedSha) { "Running Worker checksum mismatch" }
+        status
+    }
+
     suspend fun probeArchWorker(): Pair<Boolean, String> = execInContainer(listOf(ARCH_WORKER, "--version"))
 
     suspend fun enrollWorker(controllerUrl: String, deviceCode: String): Pair<String?, String> =
         withContext(Dispatchers.IO) {
             val args = listOf(ARCH_WORKER, "enroll", "--controller", controllerUrl.trim(), "--device-code", deviceCode.trim())
             if (hasRoot()) {
-                val (ok, output) = execInContainer(args)
+                val (ok, output) = execInContainer(args + "--enroll-only")
                 return@withContext if (ok) {
                     runCatching { parseEnrollment(output).instance to output }
                         .getOrElse { null to "Worker enrollment result was invalid:\n$output" }
@@ -692,9 +752,8 @@ class ContainerManager(private val context: Context) {
     private fun parseEnrollment(output: String): EnrollmentInfo =
         json.decodeFromString(output.substring(output.indexOf('{'), output.lastIndexOf('}') + 1))
 
-    suspend fun startWorker(instance: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    suspend fun startProotWorker(instance: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val name = instance.trim()
-        if (hasRoot()) return@withContext execInContainer(listOf(ARCH_WORKER, "start", "--instance", name))
         prootResult({ false to it }) { prootLifecycle.withLock { startProotWorkerLocked(name) } }
     }
 
@@ -721,15 +780,10 @@ class ContainerManager(private val context: Context) {
         )
     }
 
-    suspend fun queryArchWorkerStatus(instance: String): WorkerStatusInfo = withContext(Dispatchers.IO) {
-        val name = instance.trim()
-        if (!hasRoot()) {
-            return@withContext prootResult({ WorkerStatusInfo() }) {
-                prootLifecycle.withLock { queryProotWorkerLocked(name) }
-            }
+    suspend fun queryProotWorkerStatus(instance: String): WorkerStatusInfo = withContext(Dispatchers.IO) {
+        prootResult({ WorkerStatusInfo() }) {
+            prootLifecycle.withLock { queryProotWorkerLocked(instance.trim()) }
         }
-        val (ok, output) = execInContainer(listOf(ARCH_WORKER, "status", "--instance", name))
-        if (ok) parseWorkerStatus(output) else WorkerStatusInfo()
     }
 
     suspend fun resetRootfs(): Result<Unit> = withContext(Dispatchers.IO) {
