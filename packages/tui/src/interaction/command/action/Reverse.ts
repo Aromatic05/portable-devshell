@@ -6,6 +6,7 @@ import {
     type ReverseMigrationDirective,
 } from "@portable-devshell/shared";
 
+import { editOverlayText, type OverlayTextEdit } from "../OverlayText.js";
 import type { TuiUiIntent } from "../../../state/Interaction.js";
 import {
     findTuiOverlayByKind,
@@ -113,11 +114,10 @@ export class TuiCommandDispatcherReverse {
             case "reverseMigration.form.moveField":
                 return this.#moveMigrationFormField(intent.direction);
             case "reverseMigration.form.append":
-                return this.#appendMigrationForm(intent.text);
+                return this.#editMigrationForm({ ...intent, text: intent.text.replace(/[\r\n]+/gu, "") });
             case "reverseMigration.form.backspace":
-                return this.#backspaceMigrationForm();
             case "reverseMigration.form.cursorMove":
-                return this.#moveMigrationFormCursor(intent.direction);
+                return this.#editMigrationForm(intent);
             case "reverseMigration.form.submit":
                 return await this.#submitMigrationForm();
             case "reverseMigration.form.cancel":
@@ -695,71 +695,19 @@ export class TuiCommandDispatcherReverse {
         return true;
     }
 
-    #appendMigrationForm(text: string): boolean {
-        const overlay = this.#topMigrationOverlay();
-        const form = overlay?.form;
-        if (overlay === undefined || form === undefined) return false;
-        const cleaned = text.replace(/[\r\n]+/gu, "");
-        if (cleaned.length === 0) return true;
-        const field = form.focusedField;
-        const current = form[field];
-        const cursor = Math.max(
-            0,
-            Math.min(form.cursor ?? current.length, current.length),
-        );
-        this.#options.store.replaceTopOverlay({
-            ...overlay,
-            form: {
-                ...form,
-                cursor: cursor + cleaned.length,
-                error: undefined,
-                [field]: `${current.slice(0, cursor)}${cleaned}${current.slice(cursor)}`,
-            },
-        });
-        return true;
-    }
-
-    #backspaceMigrationForm(): boolean {
+    #editMigrationForm(edit: OverlayTextEdit): boolean {
         const overlay = this.#topMigrationOverlay();
         const form = overlay?.form;
         if (overlay === undefined || form === undefined) return false;
         const field = form.focusedField;
-        const current = form[field];
-        const cursor = Math.max(
-            0,
-            Math.min(form.cursor ?? current.length, current.length),
-        );
-        if (cursor === 0) return true;
+        const { value, cursor } = editOverlayText(form[field], form.cursor, edit);
         this.#options.store.replaceTopOverlay({
             ...overlay,
             form: {
                 ...form,
-                cursor: cursor - 1,
-                error: undefined,
-                [field]: `${current.slice(0, cursor - 1)}${current.slice(cursor)}`,
-            },
-        });
-        return true;
-    }
-
-    #moveMigrationFormCursor(direction: "left" | "right"): boolean {
-        const overlay = this.#topMigrationOverlay();
-        const form = overlay?.form;
-        if (overlay === undefined || form === undefined) return false;
-        const current = form[form.focusedField];
-        const cursor = Math.max(
-            0,
-            Math.min(form.cursor ?? current.length, current.length),
-        );
-        const nextCursor =
-            direction === "left"
-                ? Math.max(0, cursor - 1)
-                : Math.min(current.length, cursor + 1);
-        this.#options.store.replaceTopOverlay({
-            ...overlay,
-            form: {
-                ...form,
-                cursor: nextCursor,
+                cursor,
+                error: value === form[field] ? form.error : undefined,
+                [field]: value,
             },
         });
         return true;

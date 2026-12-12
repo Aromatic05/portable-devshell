@@ -12,6 +12,7 @@ import { TuiOverlayReverseInvites } from "./ReverseInvites.js";
 import { TuiOverlayReverseMigration } from "./ReverseMigration.js";
 import { TuiComponentTextDetail } from "../component/content/Detail.js";
 import {
+    overlayTextWithCursor,
     tuiApprovalActions,
     tuiApprovalActionText,
     tuiApprovalFields,
@@ -90,7 +91,7 @@ export function TuiOverlayView(props: TuiOverlayViewProps) {
         case "search":
             return (
                 <Box borderColor="cyan" borderStyle="round" paddingX={1}>
-                    <Text>{`/ ${props.state.ui.searchQueries[props.state.ui.selectedPage] ?? ""}`}</Text>
+                    <Text>{`/ ${overlayTextWithCursor(props.state.ui.searchQueries[props.state.ui.selectedPage] ?? "", overlay.cursor)}`}</Text>
                 </Box>
             );
         case "tool-form":
@@ -103,7 +104,7 @@ export function TuiOverlayView(props: TuiOverlayViewProps) {
                 >
                     <Text bold>{`Call Tool: ${overlay.toolName}`}</Text>
                     <Text dimColor>{`instance ${overlay.instance}`}</Text>
-                    <Text>{overlay.input}</Text>
+                    <Text>{overlayTextWithCursor(overlay.input, overlay.cursor)}</Text>
                 </Box>
             );
         case "reverse-invites":

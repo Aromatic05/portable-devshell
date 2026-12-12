@@ -368,3 +368,35 @@ test("X06 failed queued Comment renders its delivery error without dropping the 
     assert.match(screen, /Context is disabled/);
     assert.match(screen, /User comment/);
 });
+
+test("overlay cursors follow graphemes during search, JSON and migration edits", async () => {
+    const h = round6Tui({ onGetReverseMigrationStatus: async () => ({ migration: null }) });
+    const screen = () => ink(createElement(TuiOverlayView, {
+        reader: h.domains.reader, state: h.store.getState(), viewportRows: 20, width: 76,
+    }));
+    await h.dispatcher.dispatch({ type: "search.open" });
+    await h.dispatcher.dispatch({ type: "search.append", text: "a👩‍💻b" });
+    await press(h, "", { leftArrow: true });
+    assert.match(await screen(), /a👩‍💻█b/u);
+    await press(h, "", { backspace: true });
+    assert.match(await screen(), /a█b/u);
+    await press(h, "", { return: true });
+
+    await h.dispatcher.dispatch({ type: "toolForm.open", instance: "alpha", toolName: "bash_run" });
+    await press(h, "", { leftArrow: true });
+    await press(h, "", { leftArrow: true });
+    await h.dispatcher.dispatch({ type: "toolForm.append", text: "👩‍💻" });
+    await press(h, "", { leftArrow: true });
+    assert.match(await screen(), /"command":"█👩‍💻"/u);
+    await press(h, "", { rightArrow: true });
+    await press(h, "", { backspace: true });
+    assert.match(await screen(), /"command":"█"/u);
+    await h.dispatcher.dispatch({ type: "toolForm.cancel" });
+
+    await h.dispatcher.dispatch({ type: "reverseMigration.open" });
+    await h.dispatcher.dispatch({ type: "reverseMigration.openStart" });
+    await h.dispatcher.dispatch({ type: "reverseMigration.form.append", text: "https://host/👩‍💻" });
+    await press(h, "", { leftArrow: true });
+    await press(h, "a");
+    assert.match(await screen(), /host\/a█👩‍💻/u);
+});

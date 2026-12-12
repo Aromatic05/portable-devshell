@@ -5,6 +5,7 @@ import type {
     TuiReverseMigrationFormState,
     TuiReverseMigrationOverlay,
 } from "../../state/Overlay.js";
+import { overlayTextWithCursor } from "../../layout/Overlay.js";
 import { wrapTerminalText } from "../../terminal/Public.js";
 
 export interface TuiOverlayReverseMigrationProps {
@@ -105,12 +106,14 @@ function StartMigrationForm(props: {
                 new address.
             </Text>
             <FormFieldLine
+                cursor={form.cursor}
                 focused={form.focusedField === "controllerUrl"}
                 label="New Control URL (required)"
                 placeholder="https://control.example"
                 value={form.controllerUrl}
             />
             <FormFieldLine
+                cursor={form.cursor}
                 focused={form.focusedField === "spkiSha256"}
                 label="SPKI SHA-256 (optional)"
                 placeholder="leave blank if unchanged"
@@ -127,24 +130,21 @@ function StartMigrationForm(props: {
 }
 
 function FormFieldLine(props: {
+    cursor?: number;
     focused: boolean;
     label: string;
     placeholder?: string;
     value: string;
 }) {
     const prefix = props.focused ? "> " : "  ";
-    const displayValue =
-        props.value.length > 0
-            ? props.value
-            : props.focused
-              ? ""
-              : (props.placeholder ?? "-");
-    const cursor = props.focused ? "█" : "";
+    const displayValue = props.focused
+        ? overlayTextWithCursor(props.value, props.cursor)
+        : props.value || props.placeholder || "-";
     return (
         <Text
             bold={props.focused}
             color={props.focused ? "cyan" : undefined}
-        >{`${prefix}${props.label}: ${displayValue}${cursor}`}</Text>
+        >{`${prefix}${props.label}: ${displayValue}`}</Text>
     );
 }
 

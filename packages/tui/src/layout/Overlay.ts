@@ -4,8 +4,14 @@ import type {
 } from "@portable-devshell/shared";
 import stringWidth from "string-width";
 
+import { normalizeTuiGraphemeCursor } from "../interaction/selection/Model.js";
 import type { TuiConfirmationOverlay } from "../state/Overlay.js";
 import { wrapTerminalText } from "../terminal/Public.js";
+
+export function overlayTextWithCursor(value: string, position = value.length): string {
+    const cursor = normalizeTuiGraphemeCursor(value, position);
+    return `${value.slice(0, cursor)}█${value.slice(cursor)}`;
+}
 
 export type TuiApprovalAction = "back" | "input" | "deny" | "approve";
 export type TuiConfirmationAction = "cancel" | "confirm";

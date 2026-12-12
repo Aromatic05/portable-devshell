@@ -1,5 +1,6 @@
 import type { TuiInteractionProjection } from "../Projection.js";
 import { tuiApprovalFields, tuiConfirmationBodyText, tuiOverlayBodyLayout } from "../../layout/Overlay.js";
+import { editOverlayText, type OverlayTextEdit } from "./OverlayText.js";
 import type { TuiUiIntent } from "../../state/Interaction.js";
 import { errorMessage } from "@portable-devshell/shared";
 import type { TuiAppStore } from "../../state/store/App.js";
@@ -43,11 +44,9 @@ export class TuiCommandDispatcherOverlay {
             case "search.open":
                 return this.#openSearch();
             case "search.append":
-                return this.#editSearch(intent.text, false);
             case "search.backspace":
-                return this.#editSearch("", true);
             case "search.cursorMove":
-                return this.#moveSearchCursor(intent.direction);
+                return this.#editSearch(intent);
             case "search.submit":
                 return this.#closeOverlay("search");
             case "confirm.focus":
@@ -113,48 +112,17 @@ export class TuiCommandDispatcherOverlay {
         return true;
     }
 
-    #editSearch(text: string, backspace: boolean): boolean {
-        const page = this.#store.getState().ui.selectedPage;
-        const current = this.#store.getState().ui.searchQueries[page] ?? "";
-        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
-        const rawCursor =
-            overlay?.kind === "search" && overlay.cursor !== undefined
-                ? overlay.cursor
-                : current.length;
-        const cursor = Math.max(0, Math.min(rawCursor, current.length));
-        let nextValue = current;
-        let nextCursor = cursor;
-        if (backspace) {
-            if (cursor > 0) {
-                nextValue = `${current.slice(0, cursor - 1)}${current.slice(cursor)}`;
-                nextCursor = cursor - 1;
-            }
-        } else if (text.length > 0) {
-            nextValue = `${current.slice(0, cursor)}${text}${current.slice(cursor)}`;
-            nextCursor = cursor + text.length;
-        }
-        this.#store.setSearchQuery(page, nextValue);
-        if (overlay?.kind === "search") {
-            this.#store.replaceTopOverlay({ ...overlay, cursor: nextCursor });
-        }
-        this.#focus.syncMainFocus();
-        return true;
-    }
-
-    #moveSearchCursor(direction: "left" | "right"): boolean {
-        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
+    #editSearch(edit: OverlayTextEdit): boolean {
+        const { ui, interaction } = this.#store.getState();
+        const overlay = topTuiOverlay(interaction.overlays);
         if (overlay?.kind !== "search") return false;
-        const page = this.#store.getState().ui.selectedPage;
-        const current = this.#store.getState().ui.searchQueries[page] ?? "";
-        const cursor = Math.max(
-            0,
-            Math.min(overlay.cursor ?? current.length, current.length),
-        );
-        const nextCursor =
-            direction === "left"
-                ? Math.max(0, cursor - 1)
-                : Math.min(current.length, cursor + 1);
-        this.#store.replaceTopOverlay({ ...overlay, cursor: nextCursor });
+        const current = ui.searchQueries[ui.selectedPage] ?? "";
+        const { value, cursor } = editOverlayText(current, overlay.cursor, edit);
+        this.#store.replaceTopOverlay({ ...overlay, cursor });
+        if (value !== current) {
+            this.#store.setSearchQuery(ui.selectedPage, value);
+            this.#focus.syncMainFocus();
+        }
         return true;
     }
 
