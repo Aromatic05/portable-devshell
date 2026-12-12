@@ -156,12 +156,10 @@ fun QrScannerOverlay(
                                         reader.reset()
                                         val text = decoded?.text?.trim()
                                         if (!text.isNullOrEmpty()) {
-                                            val parsed = MobilePairUri.parse(text)
-                                            val error = when {
-                                                parsed == null -> "Unrecognized QR code — scan the QR from `devshell mobile`."
-                                                !MobilePairUri.isTransportAllowed(parsed.webUrl) -> "Use HTTPS or a private LAN address."
-                                                else -> null
-                                            }
+                                            val error = MobilePairUri.validationError(
+                                                text,
+                                                "Unrecognized QR code — scan the QR from `devshell mobile`.",
+                                            )
                                             if (error != null) {
                                                 previewView.post { invalidQrHint = error }
                                             } else if (handled.compareAndSet(false, true)) {

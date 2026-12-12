@@ -620,11 +620,11 @@ fun ControlScreen(
                     Button(
                         onClick = {
                             val raw = draftInput.trim()
-                            if (MobilePairUri.parse(raw) == null) {
-                                manualError = "Enter a pairing link or a valid HTTP(S) or WS(S) Control URL."
-                                return@Button
-                            }
-                            manualError = null
+                            manualError = MobilePairUri.validationError(
+                                raw,
+                                "Enter a pairing link or a valid HTTP(S) or WS(S) Control URL.",
+                            )
+                            if (manualError != null) return@Button
                             showManualSheet = false
                             if (raw.startsWith("devshell://", ignoreCase = true)) {
                                 viewModel.pairFromUri(raw)

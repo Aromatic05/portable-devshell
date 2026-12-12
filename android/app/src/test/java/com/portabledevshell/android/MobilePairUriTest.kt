@@ -88,6 +88,20 @@ class MobilePairUriTest {
     }
 
     @Test
+    fun validatesNormalizedPairingTransportBeforeAcceptingInput() {
+        val blocked = "Use HTTPS or a private LAN address."
+        assertEquals(blocked, MobilePairUri.validationError("http://dev.example.com", "Invalid URL"))
+        assertEquals(blocked, MobilePairUri.validationError("ws://dev.example.com/control/v1/connect", "Invalid URL"))
+        assertEquals(
+            blocked,
+            MobilePairUri.validationError("devshell://pair?url=http%3A%2F%2Fdev.example.com&code=abc", "Invalid QR"),
+        )
+        assertEquals("Invalid URL", MobilePairUri.validationError("not a URL", "Invalid URL"))
+        assertNull(MobilePairUri.validationError("https://dev.example.com", "Invalid URL"))
+        assertNull(MobilePairUri.validationError("ws://192.168.1.10:43110/control/v1/connect", "Invalid URL"))
+    }
+
+    @Test
     fun enforcesHttpsOrPrivateLanForTransport() {
         assertTrue(MobilePairUri.isTransportAllowed("https://dev.example.com/web/"))
         assertTrue(MobilePairUri.isTransportAllowed("http://127.0.0.1:43110/web/"))

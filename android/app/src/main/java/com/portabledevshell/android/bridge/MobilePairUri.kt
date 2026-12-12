@@ -43,6 +43,12 @@ object MobilePairUri {
         return ParsedMobilePair(webUrl = webUrl, authMode = "token")
     }
 
+    fun validationError(raw: String, invalidFormatMessage: String): String? {
+        val parsed = parse(raw) ?: return invalidFormatMessage
+        if (!isTransportAllowed(parsed.webUrl)) return "Use HTTPS or a private LAN address."
+        return null
+    }
+
     fun normalizeControlWebUrl(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
