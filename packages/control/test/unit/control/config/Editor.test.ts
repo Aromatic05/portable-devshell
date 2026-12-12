@@ -1333,6 +1333,35 @@ test("instance reconfigure failure restores persisted and runtime configuration"
     assert.equal(originalDescriptor.config.enabled, true);
 });
 
+test("reverse configuration rebuild replaces only a disconnected offline binding", async () => {
+    let config = createConfig();
+    config.instances = [normalizeConfigInstanceDraft({ name: "demo-local", provider: "reverse" })];
+    let offline = false;
+    const current = descriptor({
+        managementMode: "selfManaged",
+        snapshot: () => ({
+            ...runningSnapshot(), ready: !offline,
+            connectionState: offline ? "disconnected" : "connected",
+            daemonState: offline ? "unknown" : "running",
+            reverse: { managementMode: "selfManaged", availability: offline ? "offline" : "online" },
+        }),
+        stop: assert.fail,
+    }, { provider: "reverse" });
+    const registry = new InstanceRegistry([current]);
+    const engine = configEngine(() => config, next => { config = next; });
+    const service = makeConfigEditor(engine, new InstanceEditorCoordinator({
+        engine, instanceRegistry: registry,
+        createRuntimeInstance: next => createTestInstance(next, { managementMode: "selfManaged" }),
+    }));
+    const patch = { instance: { instanceName: "demo-local", patch: { logs: { retentionDays: 14 } } } };
+    await assert.rejects(service.updateConfig(patch), /Disconnect self-managed/u);
+    offline = true;
+    await service.updateConfig(patch);
+    assert.equal(config.instances[0]?.logs?.retentionDays, 14);
+    assert.ok(registry.get("demo-local"));
+    assert.notEqual(registry.get("demo-local"), current);
+});
+
 test("successful instance rebuild replaces the descriptor then closes the old Worker generation", async () => {
     let config = createConfig();
     const actions: string[] = [];

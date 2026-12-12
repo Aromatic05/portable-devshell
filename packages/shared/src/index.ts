@@ -44,7 +44,7 @@ export { type WorkerAlertAdvice, type WorkerAlertsReadResult, type WorkerExtensi
 export { createEnvironmentTransport, ENVIRONMENT_PORT, type EnvironmentTransport } from "./execution/environment/Transport.js";
 export { createInstanceRuntimeTransport, INSTANCE_RUNTIME_PORT, type InstanceRuntimeTransport } from "./execution/instance/Transport.js";
 export { type InstanceLogEntry, isProcessEventType, type ProcessEvent } from "./execution/process/Event.js";
-export { type ConnectionState, type DaemonState, type EffectiveSecurityMode, type InstanceListEntry, type InstanceProcessEnvelope, type InstanceSnapshot, type InstanceWorkerInfo, type ProcessStatus, type ReverseDirectProbeCandidateResult, type ReverseDirectProbeSummary, type ReverseEndpointScope, type ReverseEnrollmentState, type ReverseInstanceStatus, type ReverseLinkMode, type ReverseTransport } from "./execution/process/Model.js";
+export { canRebuildWorker, type ConnectionState, type DaemonState, type EffectiveSecurityMode, type InstanceListEntry, type InstanceProcessEnvelope, type InstanceSnapshot, type InstanceWorkerInfo, type ProcessStatus, type ReverseDirectProbeCandidateResult, type ReverseDirectProbeSummary, type ReverseEndpointScope, type ReverseEnrollmentState, type ReverseInstanceStatus, type ReverseLinkMode, type ReverseTransport } from "./execution/process/Model.js";
 export { readInstanceSnapshot } from "./execution/process/Snapshot.js";
 export { createProcessTransport, PROCESS_PORT, type ProcessStartOptions, type ProcessTransport } from "./execution/process/Transport.js";
 export { ProcessViewModel } from "./execution/process/ViewModel.js";

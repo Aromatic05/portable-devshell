@@ -1,5 +1,5 @@
 import type { InstanceRegistry } from "../Registry.js";
-import { applyConfigInstancePatch, createRemoteError, controlErrorCodes, normalizeConfigInstanceDraft, parseConfigInstanceTargetRequest, parseConfigUpdateInstanceRequest, type ConfigUpdateInstanceRequest, type ControlConfig, type JsonValue, runtimeErrorCodes, } from "@portable-devshell/shared";
+import { applyConfigInstancePatch, canRebuildWorker, createRemoteError, controlErrorCodes, normalizeConfigInstanceDraft, parseConfigInstanceTargetRequest, parseConfigUpdateInstanceRequest, type ConfigUpdateInstanceRequest, type ControlConfig, type JsonValue, runtimeErrorCodes, } from "@portable-devshell/shared";
 
 import type { Instance } from "@portable-devshell/core";
 import { InstanceChangeHub } from "../Change.js";
@@ -96,7 +96,7 @@ export class InstanceReconfigurationCoordinator {
     assertUpdateReady(plan: InstanceConfigUpdatePlan): void {
         if (!plan.rebuildRequired || plan.descriptor === undefined) return;
         const snapshot = plan.descriptor.supervision.snapshot();
-        if (snapshot.daemonState === "stopped") return;
+        if (canRebuildWorker(snapshot)) return;
         throw createRemoteError({
             code: runtimeErrorCodes.instanceConflict,
             details: {
@@ -104,7 +104,9 @@ export class InstanceReconfigurationCoordinator {
                 operation: "update",
                 status: snapshot.status,
             },
-            message: `Instance ${plan.target} must be stopped before rebuilding its worker configuration.`,
+            message: snapshot.reverse?.managementMode === "selfManaged"
+                ? `Disconnect self-managed instance ${plan.target} before rebuilding its worker configuration.`
+                : `Instance ${plan.target} must be stopped before rebuilding its worker configuration.`,
             retryable: false,
         });
     }
@@ -236,8 +238,8 @@ export class InstanceReconfigurationCoordinator {
                 entry.name === request.instanceName ? plan.instance : entry,
             ),
         });
-        const preparedDescriptor = this.prepareUpdate(plan);
         this.assertUpdateReady(plan);
+        const preparedDescriptor = this.prepareUpdate(plan);
         const release = await this.reservePreparedUpdate(plan);
         try {
             await this.persistPreparedConfig(nextConfig, plan, preparedDescriptor);

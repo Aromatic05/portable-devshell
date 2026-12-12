@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
     applyConfigInstancePatch,
@@ -336,28 +336,27 @@ function configView(instanceOverrides?: Record<string, unknown>) {
 it("requires a remote stop before saving restart-bound changes on a self-managed worker", async () => {
     const domains = new WebTestDomains();
     domains.setConfig(configView({ provider: "reverse" }));
-    domains.setInstances([
-        {
-            enabled: true,
-            mcpEnabled: true,
-            name: "alpha",
-            snapshot: {
-                connectionState: "connected",
-                daemonState: "running",
-                lastSeq: 1,
-                name: asInstanceName("alpha"),
-                provider: "reverse",
-                ready: true,
-                reverse: {
-                    connected: true,
-                    enrollmentState: "enrolled",
-                    managementMode: "selfManaged",
-                    transport: "sse",
-                },
-                status: "ready",
+    const entry = {
+        enabled: true,
+        mcpEnabled: true,
+        name: "alpha",
+        snapshot: {
+            connectionState: "connected",
+            daemonState: "running",
+            lastSeq: 1,
+            name: asInstanceName("alpha"),
+            provider: "reverse",
+            ready: true,
+            reverse: {
+                availability: "online",
+                enrollmentState: "enrolled",
+                managementMode: "selfManaged",
+                transport: "sse",
             },
+            status: "ready",
         },
-    ]);
+    };
+    domains.setInstances([entry]);
     const store = new WebStore(domains.domains);
     render(withWebDomains(domains, <Config instance="alpha" store={store} />));
     await store.load();
@@ -375,4 +374,16 @@ it("requires a remote stop before saving restart-bound changes on a self-managed
     fireEvent.click(screen.getByRole("checkbox", { name: "Workspace enabled" }));
     expect(saveOnly).toBeEnabled();
     expect(screen.queryByText(/Stop alpha on the remote machine/iu)).toBeNull();
+
+    fireEvent.change(retentionInput, { target: { value: "14" } });
+    act(() => domains.setInstances([{ ...entry, snapshot: {
+        ...entry.snapshot, daemonState: "unknown", ready: false, connectionState: "disconnected",
+        reverse: { ...entry.snapshot.reverse, availability: "offline" },
+    } }]));
+    expect(screen.getByText("Worker: unknown")).toBeInTheDocument();
+    expect(saveOnly).toBeEnabled();
+    const update = vi.spyOn(store, "updateConfig");
+    fireEvent.click(saveOnly);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("Configuration saved.")).toBeInTheDocument();
 });

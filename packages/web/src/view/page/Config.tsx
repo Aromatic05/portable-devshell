@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
+    canRebuildWorker,
     configInstanceChangedPaths,
     configInstanceRequiresRestart,
 } from "@portable-devshell/shared";
@@ -110,7 +111,7 @@ export function Config({
     const running =
         snapshot?.daemonState === "running" || snapshot?.ready === true;
     const selfManaged = snapshot?.reverse?.managementMode === "selfManaged";
-    const needsRemoteStop = selfManaged && restartRequired && snapshot.daemonState !== "stopped";
+    const needsRemoteStop = selfManaged && restartRequired && !canRebuildWorker(snapshot);
     const operationPending =
         busy || storeState.operations["config:update"] !== undefined ||
         storeState.operations["config:validate"] !== undefined;
@@ -323,10 +324,12 @@ export function Config({
                                 : "restart"
                             : "hot"}
                     </span>
-                    <span>Worker: {running ? "running" : "stopped"}</span>
+                    <span>Worker: {snapshot?.daemonState ?? "unknown"}</span>
                 </div>
                 {needsRemoteStop ? (
-                    <p className="hint">Stop {selectedName} on the remote machine before saving these changes, then start it there again.</p>
+                    <p className="hint">Stop {selectedName} on the remote machine before saving these changes. Wait for it to disconnect, then save and restart it there.</p>
+                ) : selfManaged && restartRequired ? (
+                    <p className="hint">Worker offline. Control cannot verify a remote stop. Saved changes apply on reconnection.</p>
                 ) : null}
                 <div className="control-grid config-structured-grid">
                     <article className="card">
