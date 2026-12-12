@@ -17,6 +17,7 @@ import {
 import { toolCallResult } from "./Model.js";
 import { ApprovalActions, type ApprovalReviewSelection } from "../approval/Review.js";
 import { CheckIcon, CopyIcon } from "../../../../component/Icons.js";
+import { copyToClipboard } from "../../../../../app/Clipboard.js";
 
 export function ToolCallEntry({
     approval,
@@ -490,13 +491,12 @@ function CopyPayloadButton({
             aria-label={label}
             className="payload-copy-btn"
             onClick={() => {
-                void navigator.clipboard
-                    ?.writeText(text)
-                    .then(() => {
+                void copyToClipboard(text).then((ok) => {
+                    if (ok) {
                         setCopied(true);
                         window.setTimeout(() => setCopied(false), 1_800);
-                    })
-                    .catch(() => undefined);
+                    }
+                });
             }}
             type="button"
         >

@@ -192,10 +192,14 @@ export function ReverseMigrationPanel({
                                 <span>SPKI SHA-256 (optional)</span>
                                 <input
                                     value={pin}
+                                    placeholder="sha256/... or 64-char hex"
                                     onChange={(event) =>
                                         setPin(event.target.value)
                                     }
                                 />
+                                <small className="hint">
+                                    Optional TLS public-key pin for self-signed or private CA targets. Leave blank for standard public HTTPS certificates.
+                                </small>
                             </label>
                             <button
                                 type="button"

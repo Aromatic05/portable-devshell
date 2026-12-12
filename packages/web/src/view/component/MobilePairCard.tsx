@@ -6,6 +6,7 @@ import {
 
 import { useWebDomains } from "../../app/domain/Context.js";
 import { isAndroidHost } from "../../app/android/Bridge.js";
+import { copyToClipboard } from "../../app/Clipboard.js";
 
 export function MobilePairCard() {
     const domains = useWebDomains();
@@ -36,12 +37,10 @@ export function MobilePairCard() {
 
     async function copyPairUri(): Promise<void> {
         if (pair === undefined) return;
-        try {
-            await navigator.clipboard?.writeText(pair.pairUri);
+        const ok = await copyToClipboard(pair.pairUri);
+        if (ok) {
             setCopied(true);
             window.setTimeout(() => setCopied(false), 2_500);
-        } catch {
-            // Ignore clipboard errors in restricted contexts
         }
     }
 
