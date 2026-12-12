@@ -11,7 +11,7 @@ export function options(select: HTMLSelectElement, values: { value: string; labe
 }
 
 export class Management {
-    private pendingConfirm?: (confirmed: boolean) => void;
+    private pendingConfirm?: { target: Target; resolve(confirmed: boolean): void };
 
     constructor(private api: RemoteBrowser, private selection: () => Target, private refresh: (preferredProfile?: string) => Promise<void>, private detach: () => void) {
         this.bind("settings", async () => {
@@ -37,6 +37,7 @@ export class Management {
             await this.refresh(); await this.load();
         });
         this.bind("create", async () => {
+            this.resolveConfirm(false);
             const name = get<HTMLInputElement>("new-profile").value.trim();
             if (!name) return;
             await this.api.request("command", this.selection(), ["profile", "create", name]);
@@ -60,7 +61,7 @@ export class Management {
         });
         this.bind("delete-profile", async () => {
             const target = this.selection();
-            if (!(await this.confirmInline("Delete DevShell profile " + target.profile + ", its managed data and credentials? External browser data is kept.", "Delete"))) return;
+            if (!(await this.confirmInline(target, "Delete DevShell profile " + target.profile + ", its managed data and credentials? External browser data is kept.", "Delete"))) return;
             this.detach(); await this.api.request("profile-delete", target);
             await this.refresh(); await this.load();
         });
@@ -69,13 +70,15 @@ export class Management {
             const file = input.files?.[0];
             if (!file) throw new Error("Choose a dotenv file.");
             if (file.size > 65536) throw new Error("Credential file exceeds 64 KiB.");
-            if (!(await this.confirmInline("Replace this profile's stored credentials?", "Replace"))) return;
-            await this.api.request("credentials-import", this.selection(), await file.text());
+            const target = this.selection();
+            if (!(await this.confirmInline(target, `Replace stored credentials for ${target.instance} / ${target.profile}?`, "Replace"))) return;
+            await this.api.request("credentials-import", target, await file.text());
             input.value = ""; await this.load();
         });
         this.bind("credential-clear", async () => {
-            if (!(await this.confirmInline("Clear this profile's stored credentials?", "Clear"))) return;
-            await this.api.request("credentials-clear", this.selection());
+            const target = this.selection();
+            if (!(await this.confirmInline(target, `Clear stored credentials for ${target.instance} / ${target.profile}?`, "Clear"))) return;
+            await this.api.request("credentials-clear", target);
             await this.load();
         });
         this.bind("files-refresh", () => this.files());
@@ -83,7 +86,7 @@ export class Management {
         this.bind("requests", () => this.activity("requests"));
     }
 
-    private confirmInline(text: string, actionLabel: string): Promise<boolean> {
+    private confirmInline(target: Target, text: string, actionLabel: string): Promise<boolean> {
         this.resolveConfirm(false);
         const bar = get("management-confirm");
         get("management-confirm-text").textContent = text;
@@ -91,16 +94,18 @@ export class Management {
         bar.hidden = false;
         get<HTMLButtonElement>("management-confirm-cancel").focus();
         return new Promise<boolean>((resolve) => {
-            this.pendingConfirm = resolve;
+            this.pendingConfirm = { target, resolve };
         });
     }
 
     private resolveConfirm(confirmed: boolean): void {
         const bar = get("management-confirm");
         bar.hidden = true;
-        const resolver = this.pendingConfirm;
+        const pending = this.pendingConfirm;
         this.pendingConfirm = undefined;
-        resolver?.(confirmed);
+        if (!pending) return;
+        const current = this.selection();
+        pending.resolve(confirmed && current.instance === pending.target.instance && current.profile === pending.target.profile);
     }
 
     private section(id: string) {
@@ -143,6 +148,7 @@ export class Management {
     }
 
     async load() {
+        this.resolveConfirm(false);
         const target = this.selection();
         get("managed-target").textContent = target.instance + " / " + target.profile;
         const [instances, bundles, names, source] = await Promise.all([

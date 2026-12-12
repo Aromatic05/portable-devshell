@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const request = vi.hoisted(() => vi.fn(async (op: string) => ({
     runtimes: [{ instance: "local-pc", installed: true }],
     profiles: ["other"],
+    credentials: [],
+    bundles: [],
     "profile-source": { kind: "managed" },
     state: { active: 0, tabs: [] },
 })[op]));
@@ -61,4 +63,21 @@ it.each([
     document.querySelector<HTMLInputElement>("#url")!.value = input;
     fireEvent.submit(document.getElementById("navigate")!);
     expect(request).toHaveBeenCalledWith("command", { instance: "local-pc", profile: "default" }, ["goto", expected]);
+});
+
+
+it.each(["clear", "import"])("cancels credential %s when creating another profile", async (operation) => {
+    const get = (id: string) => document.getElementById(id)!;
+    fireEvent.change(get("credential-file"), { target: { files: [new File(["KEY=value"], "test.env")] } });
+    get(`credential-${operation}`).click();
+    expect(get("management-confirm").hidden).toBe(false);
+    fireEvent.change(get("new-profile"), { target: { value: "other" } });
+    get("create").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get("profile")).toHaveValue("other");
+    expect(get("management-confirm").hidden).toBe(true);
+    get("management-confirm-ok").click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request.mock.calls.filter(([op]) => op === `credentials-${operation}`)).toEqual([]);
+    expect(get("management-status")).toBeEmptyDOMElement();
 });
