@@ -1,6 +1,22 @@
 export type InputSender = (payload: Record<string, unknown>) => Promise<void>;
+export type PasteSender = (text: string) => Promise<void>;
 
 const BUTTONS = ["left", "middle", "right"] as const;
+const REPEATABLE_KEYS = new Set([
+    "Backspace",
+    "Delete",
+    "Enter",
+    "Tab",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "PageUp",
+    "PageDown",
+    "Home",
+    "End",
+    " ",
+]);
 
 export class DesktopInput {
     private readonly pending: Record<string, unknown>[] = [];
@@ -10,6 +26,7 @@ export class DesktopInput {
         private readonly canvas: HTMLCanvasElement,
         private readonly dimensions: () => { width: number; height: number },
         private readonly send: InputSender,
+        private readonly onPasteText?: PasteSender,
     ) {
         this.canvas.tabIndex = 0;
         this.canvas.addEventListener("pointermove", (e) => {
@@ -26,24 +43,42 @@ export class DesktopInput {
             e.preventDefault();
             void this.enqueue({ button: BUTTONS[e.button] ?? "left", type: "up", ...this.coords(e) });
         });
+        this.canvas.addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+        });
         this.canvas.addEventListener("pointercancel", () => { void this.release(); });
+        this.canvas.addEventListener("lostpointercapture", () => { void this.release(); });
         this.canvas.addEventListener("blur", () => { void this.release(); });
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) void this.release();
+        });
         this.canvas.addEventListener("wheel", (e) => {
             e.preventDefault();
             void this.enqueue({ dx: e.deltaX, dy: e.deltaY, type: "wheel", ...this.coords(e) });
         }, { passive: false });
         this.canvas.addEventListener("keydown", (e) => {
+            if (e.isComposing || e.key === "Process" || e.key === "Dead") return;
             if (e.shiftKey && e.key === "Escape") {
                 e.preventDefault();
                 this.canvas.blur();
                 return;
             }
             e.preventDefault();
-            if (!e.repeat) void this.enqueue({ code: e.code, key: e.key, type: "keyDown" });
+            if (!e.repeat || REPEATABLE_KEYS.has(e.key)) {
+                void this.enqueue({ code: e.code, key: e.key, type: "keyDown" });
+            }
         });
         this.canvas.addEventListener("keyup", (e) => {
+            if (e.isComposing || e.key === "Process" || e.key === "Dead") return;
             e.preventDefault();
             void this.enqueue({ code: e.code, key: e.key, type: "keyUp" });
+        });
+        this.canvas.addEventListener("paste", (e) => {
+            if (this.onPasteText === undefined) return;
+            const text = e.clipboardData?.getData("text");
+            if (!text) return;
+            e.preventDefault();
+            void this.onPasteText(text);
         });
     }
 
