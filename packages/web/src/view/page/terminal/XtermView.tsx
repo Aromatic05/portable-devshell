@@ -174,23 +174,8 @@ export const XtermView = forwardRef<XtermViewHandle, XtermViewProps>(
                             }
                             return !event.shiftKey;
                         }
-                        if (key === "v" && writableRef.current) {
-                            if (
-                                typeof navigator !== "undefined" &&
-                                typeof navigator.clipboard?.readText === "function"
-                            ) {
-                                void navigator.clipboard
-                                    .readText()
-                                    .then((text) => {
-                                        if (text.length > 0 && writableRef.current) {
-                                            onInputRef.current(text);
-                                        }
-                                    })
-                                    .catch(() => undefined);
-                                return false;
-                            }
-                            return true;
-                        }
+                        // Leave the native paste event to xterm, including bracketed paste.
+                        if (key === "v" && writableRef.current) return false;
                     }
                     return true;
                 });
