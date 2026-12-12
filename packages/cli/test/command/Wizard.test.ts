@@ -100,6 +100,36 @@ test("instance wizard validates a preset with no optional container prompts", as
     });
 });
 
+test("instance wizard validates instance name inline before asking provider questions", async () => {
+    const output = createBuffer();
+    const result = await createWizard(["myserver", "my-server", ""], output).run(
+        schema,
+        async (draft) => summaryFor(draft),
+    );
+    assert.deepEqual(result?.draft, { name: "my-server", provider: "local" });
+    assert.match(output.flush(), /must contain at least one '-'/u);
+});
+
+test("instance wizard accepts full ssh command without double-wrapping and cancels on :q", async () => {
+    const output = createBuffer();
+    const sshSchema = { ...schema, defaultProvider: "ssh" as const };
+    const result = await createWizard(
+        ["gpu-box", "", "ssh -p 2222 ops@10.0.0.5"],
+        output,
+    ).run(sshSchema, async (draft) => summaryFor(draft));
+    assert.equal(result?.draft.ssh?.command, "ssh -p 2222 ops@10.0.0.5");
+
+    const cancelOut = createBuffer();
+    const cancelled = await createWizard(["gpu-box", ":q"], cancelOut).run(
+        schema,
+        async () => {
+            throw new Error("should not validate when cancelled");
+        },
+    );
+    assert.equal(cancelled, undefined);
+    assert.match(cancelOut.flush(), /Cancelled\./u);
+});
+
 function createWizard(
     lines: string[],
     output: ReturnType<typeof createBuffer>,

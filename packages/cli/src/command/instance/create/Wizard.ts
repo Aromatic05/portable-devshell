@@ -9,6 +9,14 @@ import type {
     InstanceCreateSummary,
 } from "@portable-devshell/shared";
 
+const INSTANCE_NAME_PATTERN = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$/u;
+
+class WizardCancelledError extends Error {
+    constructor() {
+        super("Instance creation cancelled.");
+    }
+}
+
 export interface CliWizardInstanceCreateOptions {
     input?: NodeJS.ReadableStream;
     output?: { write(chunk: string): void };
@@ -35,9 +43,18 @@ export class CliWizardInstanceCreate {
         const readline = createInterface({ input: this.#input });
         const lines = readline[Symbol.asyncIterator]();
         try {
+            this.#output.write(
+                "Create instance (enter ':q' at any prompt to cancel)\n",
+            );
             const draft = await this.#collectDraft(lines, schema);
             const summary = await validateDraft(draft);
             return { draft, summary };
+        } catch (error) {
+            if (error instanceof WizardCancelledError) {
+                this.#output.write("Cancelled.\n");
+                return undefined;
+            }
+            throw error;
         } finally {
             readline.close();
         }
@@ -47,13 +64,23 @@ export class CliWizardInstanceCreate {
         lines: AsyncIterator<string>,
         schema: InstanceCreateSchema,
     ): Promise<InstanceCreateDraft> {
-        const name = await this.#required(lines, "instance name");
+        const name = await this.#instanceName(lines);
         const provider = await this.#provider(lines, schema);
         return {
             name,
             provider,
             ...(await this.#providerFields(lines, schema, name, provider)),
         };
+    }
+
+    async #instanceName(lines: AsyncIterator<string>): Promise<string> {
+        while (true) {
+            const name = await this.#required(lines, "instance name (e.g. my-server)");
+            if (INSTANCE_NAME_PATTERN.test(name)) return name;
+            this.#output.write(
+                "Instance name must contain at least one '-' and use only letters, digits, and '-' (e.g. my-server).\n",
+            );
+        }
     }
 
     async #provider(
@@ -151,9 +178,19 @@ export class CliWizardInstanceCreate {
                     : sshHosts[0];
                 const host =
                     preferred === undefined
-                        ? await this.#required(lines, "ssh host")
-                        : await this.#optional(lines, "ssh host", preferred);
-                return { ssh: { command: `ssh ${quoteArgument(host)}` } };
+                        ? await this.#required(
+                              lines,
+                              "ssh host (or full ssh command)",
+                          )
+                        : await this.#optional(
+                              lines,
+                              "ssh host (or full ssh command)",
+                              preferred,
+                          );
+                const command = /^ssh(?:\s|$)/u.test(host)
+                    ? host
+                    : `ssh ${quoteArgument(host)}`;
+                return { ssh: { command } };
             }
             case "docker":
             case "podman":
@@ -297,6 +334,7 @@ export class CliWizardInstanceCreate {
         this.#output.write(prompt);
         const next = await lines.next();
         if (next.done) throw new Error("Input closed before wizard completed.");
+        if (next.value.trim() === ":q") throw new WizardCancelledError();
         return next.value;
     }
 }
