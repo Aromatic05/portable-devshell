@@ -3,6 +3,7 @@ package com.portabledevshell.android.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -110,6 +111,9 @@ fun ArchScreen(viewModel: AppViewModel) {
     var showResetConfirm by remember { mutableStateOf(false) }
     var pendingOverwriteAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingOverwriteLabel by remember { mutableStateOf("") }
+    var pendingStopAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingStopTitle by remember { mutableStateOf("") }
+    var pendingStopMessage by remember { mutableStateOf("") }
     var selectedPackages by remember { mutableStateOf(setOf("git", "openssh", "ripgrep", "vim", "tmux")) }
 
     val pickTarball = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -288,6 +292,12 @@ fun ArchScreen(viewModel: AppViewModel) {
                             },
                         )
                     }
+                } else if (runtimeReady && !controlOnline) {
+                    Text(
+                        text = "Control is offline. Pair on the Control tab for 1-tap Deploy & Connect, or start offline / use Manual Enroll below.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 // Standalone / direct container lifecycle controls (always available offline!)
@@ -306,7 +316,11 @@ fun ArchScreen(viewModel: AppViewModel) {
                             Text("Enter Shell")
                         }
                         OutlinedButton(
-                            onClick = { viewModel.stopContainer() },
+                            onClick = {
+                                pendingStopTitle = "Stop Arch Container?"
+                                pendingStopMessage = "Stopping the container will terminate running processes and disconnect any active Arch shells or workers."
+                                pendingStopAction = { viewModel.stopContainer() }
+                            },
                             enabled = state.busyMessage == null,
                             shape = RoundedCornerShape(14.dp),
                         ) {
@@ -489,7 +503,11 @@ fun ArchScreen(viewModel: AppViewModel) {
                     ) {
                         if (state.workerRunning) {
                             OutlinedButton(
-                                onClick = { viewModel.stopLocalWorker(state.workerInstance) },
+                                onClick = {
+                                    pendingStopTitle = "Stop Arch Worker?"
+                                    pendingStopMessage = "Stopping the Arch worker will disconnect \"${state.workerInstance}\" from Control."
+                                    pendingStopAction = { viewModel.stopLocalWorker(state.workerInstance) }
+                                },
                                 enabled = state.busyMessage == null,
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.weight(1f),
@@ -576,7 +594,11 @@ fun ArchScreen(viewModel: AppViewModel) {
                     }
                     if (state.nativeWorkerRunning) {
                         OutlinedButton(
-                            onClick = { viewModel.stopNativeAndroidWorker() },
+                            onClick = {
+                                pendingStopTitle = "Stop Native Android Worker?"
+                                pendingStopMessage = "Stopping the native worker will disconnect \"${state.nativeWorkerInstance}\" from Control."
+                                pendingStopAction = { viewModel.stopNativeAndroidWorker() }
+                            },
                             enabled = state.busyMessage == null,
                             shape = RoundedCornerShape(14.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -635,6 +657,7 @@ fun ArchScreen(viewModel: AppViewModel) {
                                 onClick = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     cm.setPrimaryClip(ClipData.newPlainText("DevShell Output", state.lastOutput))
+                                    Toast.makeText(context, "Output copied", Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.size(32.dp),
                             ) {
@@ -800,6 +823,28 @@ fun ArchScreen(viewModel: AppViewModel) {
             },
             dismissButton = {
                 TextButton(onClick = { pendingOverwriteAction = null }) { Text("Cancel") }
+            },
+        )
+    }
+
+    val stopAction = pendingStopAction
+    if (stopAction != null) {
+        AlertDialog(
+            onDismissRequest = { pendingStopAction = null },
+            title = { Text(pendingStopTitle) },
+            text = { Text(pendingStopMessage) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingStopAction = null
+                        stopAction()
+                    },
+                ) {
+                    Text("Stop", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingStopAction = null }) { Text("Cancel") }
             },
         )
     }
