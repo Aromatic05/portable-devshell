@@ -461,6 +461,14 @@ export async function activate(context: ExtensionContext): Promise<void> {
         if (body.op === "input") {
             return await computer.input(instance, body.args, invocation.signal);
         }
+        if (body.op === "type") {
+            return await computer.invoke(
+                instance,
+                "type",
+                { text: requireString(body.text, "text") },
+                { actor: "human", signal: invocation.signal },
+            );
+        }
         if (body.op === "webrtcOffer") {
             const trusted = await readTrustedWebRtcConfig(context);
             return await computer.webrtcOffer(
