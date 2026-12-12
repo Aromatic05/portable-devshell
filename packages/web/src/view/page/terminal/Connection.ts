@@ -16,6 +16,7 @@ const MAX_GAP_RECONNECTS = 5;
 const GAP_WINDOW_MS = 2_000;
 const MAX_TRANSIENT_RECONNECTS = 3;
 const RECONNECT_BASE_DELAY_MS = 500;
+const STABLE_CONNECTION_MS = 5_000;
 
 export type WebTerminalMode = "observe" | "control";
 
@@ -67,7 +68,7 @@ export class WebTerminalConnection {
     #gapCount = 0;
     #gapWindowStart = Date.now();
     #reconnectAttempts = 0;
-    #reconnectTimer?: ReturnType<typeof setTimeout>;
+    #cancelBackoff?: () => void;
     #lastPipeWasCr = false;
     #mode: WebTerminalMode;
     #operationTail: Promise<void> = Promise.resolve();
@@ -190,10 +191,7 @@ export class WebTerminalConnection {
     close(): void {
         if (this.#closed) return;
         this.#closed = true;
-        if (this.#reconnectTimer !== undefined) {
-            clearTimeout(this.#reconnectTimer);
-            this.#reconnectTimer = undefined;
-        }
+        this.#cancelBackoff?.();
         this.#stream?.close();
         this.#stream = undefined;
         this.#rejectPending(new Error("Terminal attachment was detached."));
@@ -254,13 +252,20 @@ export class WebTerminalConnection {
             stream.close();
             return;
         }
-        const seed = await stream.next();
+        let seed: TerminalStreamMessage;
+        try {
+            seed = await stream.next();
+        } catch (error) {
+            stream.close();
+            throw error;
+        }
         if (this.#closed) {
             stream.close();
             return;
         }
         if (seed.kind !== "seed") {
             stream.close();
+            if (seed.kind === "closed" && seed.error !== undefined) throw seed.error;
             throw new Error("Terminal stream seed is missing.");
         }
         this.#lastPipeWasCr = false;
@@ -279,7 +284,6 @@ export class WebTerminalConnection {
             this.#onData(this.#formatOutput(acknowledged, seed.snapshot.data));
         }
         this.#stream = stream;
-        this.#reconnectAttempts = 0;
         this.#publish({
             error: undefined,
             mode: this.#mode,
@@ -339,6 +343,7 @@ export class WebTerminalConnection {
     }
 
     async #consume(stream: TerminalAttachment): Promise<void> {
+        const connectedAt = Date.now();
         while (!this.#closed && this.#stream === stream) {
             const next = await stream.next();
             if (this.#closed || this.#stream !== stream) return;
@@ -363,30 +368,13 @@ export class WebTerminalConnection {
                     }
                 }
                 if (
-                    next.error !== undefined &&
-                    this.#pending.size === 0 &&
-                    isTransientDisconnectError(next.error)
+                    next.error !== undefined && this.#pending.size === 0 &&
+                    this.#session?.state === "running" && isTransientDisconnectError(next.error)
                 ) {
-                    const identity = this.#session;
-                    if (
-                        identity !== undefined &&
-                        identity.state === "running" &&
-                        this.#reconnectAttempts < MAX_TRANSIENT_RECONNECTS
-                    ) {
-                        this.#reconnectAttempts += 1;
-                        const delayMs =
-                            RECONNECT_BASE_DELAY_MS *
-                            2 ** (this.#reconnectAttempts - 1);
-                        this.#publish({
-                            ...this.#state,
-                            error: undefined,
-                            status: "connecting",
-                        });
-                        const shouldContinue = await this.#sleep(delayMs);
-                        if (!shouldContinue || this.#closed) return;
-                        await this.#attachStream(identity, true);
-                        return;
-                    }
+                    // A seed alone does not mean a flapping connection has recovered.
+                    if (Date.now() - connectedAt >= STABLE_CONNECTION_MS) this.#reconnectAttempts = 0;
+                    await this.#reconnect(this.#session, next.error);
+                    return;
                 }
                 if (next.error !== undefined) throw next.error;
                 if (this.#state.status !== "exited") {
@@ -540,13 +528,28 @@ export class WebTerminalConnection {
         return this.#gapCount <= MAX_GAP_RECONNECTS;
     }
 
-    #sleep(ms: number): Promise<boolean> {
-        return new Promise<boolean>((resolve) => {
-            this.#reconnectTimer = setTimeout(() => {
-                this.#reconnectTimer = undefined;
-                resolve(!this.#closed);
-            }, ms);
-        });
+    async #reconnect(identity: TerminalSessionDescriptor, failure: Error): Promise<void> {
+        while (!this.#closed && this.#reconnectAttempts < MAX_TRANSIENT_RECONNECTS) {
+            const delay = RECONNECT_BASE_DELAY_MS * 2 ** this.#reconnectAttempts++;
+            this.#publish({ ...this.#state, error: undefined, status: "connecting" });
+            await new Promise<void>((resolve) => {
+                const timer = setTimeout(resolve, delay);
+                this.#cancelBackoff = () => {
+                    clearTimeout(timer);
+                    resolve();
+                };
+            });
+            this.#cancelBackoff = undefined;
+            if (this.#closed) return;
+            try {
+                await this.#attachStream(identity, true);
+                return;
+            } catch (error) {
+                failure = asError(error);
+                if (!isTransientDisconnectError(failure)) throw failure;
+            }
+        }
+        throw failure;
     }
 
     #formatOutput(session: TerminalSessionDescriptor, data: string): string {
