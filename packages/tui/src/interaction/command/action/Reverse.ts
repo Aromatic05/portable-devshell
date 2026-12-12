@@ -6,7 +6,7 @@ import {
     type ReverseMigrationDirective,
 } from "@portable-devshell/shared";
 
-import { editOverlayText, type OverlayTextEdit } from "../OverlayText.js";
+import { editText, type TextEdit } from "../TextEdit.js";
 import type { TuiUiIntent } from "../../../state/Interaction.js";
 import {
     findTuiOverlayByKind,
@@ -116,6 +116,7 @@ export class TuiCommandDispatcherReverse {
             case "reverseMigration.form.append":
                 return this.#editMigrationForm({ ...intent, text: intent.text.replace(/[\r\n]+/gu, "") });
             case "reverseMigration.form.backspace":
+            case "reverseMigration.form.delete":
             case "reverseMigration.form.cursorMove":
                 return this.#editMigrationForm(intent);
             case "reverseMigration.form.submit":
@@ -695,12 +696,12 @@ export class TuiCommandDispatcherReverse {
         return true;
     }
 
-    #editMigrationForm(edit: OverlayTextEdit): boolean {
+    #editMigrationForm(edit: TextEdit): boolean {
         const overlay = this.#topMigrationOverlay();
         const form = overlay?.form;
         if (overlay === undefined || form === undefined) return false;
         const field = form.focusedField;
-        const { value, cursor } = editOverlayText(form[field], form.cursor, edit);
+        const { value, cursor } = editText(form[field], form.cursor, edit);
         this.#options.store.replaceTopOverlay({
             ...overlay,
             form: {

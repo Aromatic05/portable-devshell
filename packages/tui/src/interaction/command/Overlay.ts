@@ -1,6 +1,6 @@
 import type { TuiInteractionProjection } from "../Projection.js";
 import { tuiApprovalFields, tuiConfirmationBodyText, tuiOverlayBodyLayout } from "../../layout/Overlay.js";
-import { editOverlayText, type OverlayTextEdit } from "./OverlayText.js";
+import { editText, type TextEdit } from "./TextEdit.js";
 import type { TuiUiIntent } from "../../state/Interaction.js";
 import { errorMessage } from "@portable-devshell/shared";
 import type { TuiAppStore } from "../../state/store/App.js";
@@ -45,6 +45,7 @@ export class TuiCommandDispatcherOverlay {
                 return this.#openSearch();
             case "search.append":
             case "search.backspace":
+            case "search.delete":
             case "search.cursorMove":
                 return this.#editSearch(intent);
             case "search.submit":
@@ -112,12 +113,12 @@ export class TuiCommandDispatcherOverlay {
         return true;
     }
 
-    #editSearch(edit: OverlayTextEdit): boolean {
+    #editSearch(edit: TextEdit): boolean {
         const { ui, interaction } = this.#store.getState();
         const overlay = topTuiOverlay(interaction.overlays);
         if (overlay?.kind !== "search") return false;
         const current = ui.searchQueries[ui.selectedPage] ?? "";
-        const { value, cursor } = editOverlayText(current, overlay.cursor, edit);
+        const { value, cursor } = editText(current, overlay.cursor, edit);
         this.#store.replaceTopOverlay({ ...overlay, cursor });
         if (value !== current) {
             this.#store.setSearchQuery(ui.selectedPage, value);

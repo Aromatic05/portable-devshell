@@ -146,6 +146,8 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
         await waitUntil(() => draft(harness.runtime, "ctx-alpha") === "abcd");
         harness.terminal.write("\u007f");
         await waitUntil(() => draft(harness.runtime, "ctx-alpha") === "abc");
+        harness.terminal.write("\u001b[D");
+        await waitUntil(() => harness.runtime.store.getState().interaction.editor?.cursor === 2);
         harness.terminal.write("\u001b[3~");
         await waitUntil(() => draft(harness.runtime, "ctx-alpha") === "ab");
 

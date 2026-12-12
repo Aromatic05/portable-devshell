@@ -2155,7 +2155,7 @@ import {
                     name?: unknown;
                 }
             ).name,
-            "zcd",
+            "zad",
         );
         const wizard = selectMainScreenModel(harness.store.getState(), harness.domains.reader).boxes[0];
         const selectedLine = renderExpandableBoxLines(wizard!, 80).find(
