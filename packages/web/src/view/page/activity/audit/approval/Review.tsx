@@ -6,15 +6,16 @@ import { ConfirmationDialog } from "../../../../component/Confirm.js";
 
 export type ApprovalReviewSelection = { approval: ApprovalRequest; decision: "approve" | "deny" };
 
-export function ApprovalActions({ approval, disabled, pending, onReview }: {
+export function ApprovalActions({ approval, disabled, pending, onReview, showInput = true }: {
     approval: ApprovalRequest;
     disabled: boolean;
     pending: boolean;
     onReview(selection: ApprovalReviewSelection): void;
+    showInput?: boolean;
 }) {
     return (
         <>
-        <ApprovalInput approval={approval} />
+        {showInput ? <ApprovalInput approval={approval} /> : null}
         <span className="audit-approval-actions" onClick={(event) => {
             event.preventDefault(); event.stopPropagation();
         }}>
@@ -37,6 +38,7 @@ export function ApprovalReview({ selection, available, disabled, pending, store,
 }) {
     const { approval, decision } = selection;
     const [busy, setBusy] = useState(false);
+    const [remember, setRemember] = useState(false);
     const [failure, setFailure] = useState<string>();
     const epoch = useRef(0);
     const working = useRef(false);
@@ -53,7 +55,18 @@ export function ApprovalReview({ selection, available, disabled, pending, store,
         setBusy(true);
         setFailure(undefined);
         const requestEpoch = epoch.current;
-        const succeeded = await store.decideTool(approval.instance, approval.approvalId, decision);
+        const succeeded = remember
+            ? await store.decideTool(
+                  approval.instance,
+                  approval.approvalId,
+                  decision,
+                  { remember: true },
+              )
+            : await store.decideTool(
+                  approval.instance,
+                  approval.approvalId,
+                  decision,
+              );
         if (requestEpoch !== epoch.current) return;
         working.current = false;
         setBusy(false);
@@ -69,7 +82,18 @@ export function ApprovalReview({ selection, available, disabled, pending, store,
         onCancel={onClose}
         onConfirm={() => void confirm()}
         variant={decision === "deny" ? "destructive" : "default"}
-    />;
+    >
+        <ApprovalInput approval={approval} />
+        <label className="checkbox-inline" style={{ display: "flex", gap: "0.5rem", alignItems: "center", marginTop: "0.5rem" }}>
+            <input
+                checked={remember}
+                disabled={busy || pending || disabled}
+                onChange={(event) => setRemember(event.target.checked)}
+                type="checkbox"
+            />
+            <span>Remember this decision for matching future requests</span>
+        </label>
+    </ConfirmationDialog>;
 }
 
 /** Kept separate from the compact list summary; mounted only when requested. */

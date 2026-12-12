@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 
 export function ConfirmationDialog({
     actionLabel,
     busyLabel,
     busy,
+    children,
     description,
     disabled = false,
     error,
@@ -14,6 +15,7 @@ export function ConfirmationDialog({
     actionLabel: string;
     busyLabel?: string;
     busy: boolean;
+    children?: ReactNode;
     description: string;
     disabled?: boolean;
     error?: string;
@@ -68,6 +70,7 @@ export function ConfirmationDialog({
                     Confirm {actionLabel.toLowerCase()}
                 </h2>
                 <p>{description}</p>
+                {children}
                 {error === undefined ? null : (
                     <p className="error" role="alert">
                         {error}
