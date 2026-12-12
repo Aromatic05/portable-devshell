@@ -37,6 +37,7 @@ describe("App session unreachable vs login state", () => {
         await waitFor(() => {
             expect(screen.getByLabelText("Access token")).toBeTruthy();
         });
-        expect(screen.getByText(/devshell config get web\.auth/)).toBeTruthy();
+        expect(screen.getByText("[web]")).toBeInTheDocument();
+        expect(screen.getByText("~/.devshell/control/config.toml")).toBeInTheDocument();
     });
 });

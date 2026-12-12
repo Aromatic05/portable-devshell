@@ -107,9 +107,9 @@ export function Login({
                     <h1>portable-devshell</h1>
                 </div>
                 <p className="hint">
-                    Enter the Web UI access token configured on the Control
-                    server (check TUI → Connections → Connector, or run{" "}
-                    <code>devshell config get web.auth</code> on the host).
+                    Enter the Web UI access token. On the Control host, look for{" "}
+                    <code>token</code> under <code>[web]</code> in the global
+                    configuration (default: <code>~/.devshell/control/config.toml</code>).
                 </p>
                 <label htmlFor="access-token">Access token</label>
                 <span className="token-field">
