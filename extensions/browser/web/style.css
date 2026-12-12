@@ -186,6 +186,23 @@ small { display: block; color: var(--muted); font-size: 11px; line-height: 1.55;
     .context-select select { max-width: 120px; }
     .address-bar { min-width: 200px; }
 }
+.management-confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 18px;
+    background: rgba(239, 68, 68, 0.12);
+    border-top: 1px solid rgba(239, 68, 68, 0.35);
+    font-size: 13px;
+}
+.management-confirm[hidden] { display: none; }
+.stop-button.confirming {
+    outline: 2px solid #ef4444;
+    background: rgba(239, 68, 68, 0.25);
+}
+
 @media (max-width: 600px) {
     .tabbar { padding-left: 7px; padding-right: 7px; }
     .brand > span:last-child, .connection-indicator, .settings-button span { display: none; }
