@@ -3,6 +3,22 @@ import { parseContextMessageDirective } from "@portable-devshell/shared";
 
 import type { WebMessageEntry } from "../Model.js";
 
+function findScrollParent(node: HTMLElement | null): HTMLElement | null {
+    let current = node?.parentElement ?? null;
+    while (current !== null && current !== document.body && current !== document.documentElement) {
+        const style = window.getComputedStyle(current);
+        const overflowY = style.overflowY;
+        if (
+            (overflowY === "auto" || overflowY === "scroll") &&
+            current.scrollHeight > current.clientHeight + 1
+        ) {
+            return current;
+        }
+        current = current.parentElement;
+    }
+    return null;
+}
+
 export const MessageHistory = memo(function MessageHistory({
     entries,
     error,
@@ -12,6 +28,7 @@ export const MessageHistory = memo(function MessageHistory({
     error?: string;
     threadKey: string;
 }) {
+    const historyRef = useRef<HTMLDivElement>(null);
     const historyEndRef = useRef<HTMLDivElement>(null);
     const followBottomRef = useRef(true);
     const previousThreadKeyRef = useRef<string>();
@@ -32,23 +49,49 @@ export const MessageHistory = memo(function MessageHistory({
     }, [latestEntryId, threadKey]);
 
     useEffect(() => {
+        const container = historyRef.current;
+        const scrollParent = findScrollParent(container);
         const updateFollowBottom = () => {
+            const el = historyRef.current;
+            if (el !== null && el.scrollHeight > el.clientHeight + 1) {
+                const distance = el.scrollHeight - el.clientHeight - el.scrollTop;
+                followBottomRef.current = distance <= 96;
+                return;
+            }
+            const parent = findScrollParent(el);
+            if (parent !== null) {
+                const distance =
+                    parent.scrollHeight - parent.clientHeight - parent.scrollTop;
+                followBottomRef.current = distance <= 96;
+                return;
+            }
             const distanceFromBottom =
                 document.documentElement.scrollHeight -
                 window.innerHeight -
                 window.scrollY;
             followBottomRef.current = distanceFromBottom <= 96;
         };
+        container?.addEventListener("scroll", updateFollowBottom, {
+            passive: true,
+        });
+        scrollParent?.addEventListener("scroll", updateFollowBottom, {
+            passive: true,
+        });
         window.addEventListener("scroll", updateFollowBottom, {
             passive: true,
         });
-        return () => window.removeEventListener("scroll", updateFollowBottom);
+        return () => {
+            container?.removeEventListener("scroll", updateFollowBottom);
+            scrollParent?.removeEventListener("scroll", updateFollowBottom);
+            window.removeEventListener("scroll", updateFollowBottom);
+        };
     }, [threadKey]);
 
     return (
         <div
             aria-label="Message history"
             className="message-history"
+            ref={historyRef}
             role="log"
         >
             {error === undefined ? null : <p className="error" role="alert">{error}</p>}

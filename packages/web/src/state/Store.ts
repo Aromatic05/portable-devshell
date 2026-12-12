@@ -221,6 +221,7 @@ export class WebStore {
         instance: string,
         approvalId: string,
         decision: "approve" | "deny",
+        options?: { remember?: boolean },
     ): Promise<boolean> {
         const generation = this.#generation;
         return await this.#operations.run(
@@ -234,7 +235,7 @@ export class WebStore {
                 signal.throwIfAborted();
                 if (!this.domains.ownsInstanceModel(instance, approval))
                     throw new Error("Instance was replaced before approval.");
-                await approval.decide(approvalId, decision, undefined, signal);
+                await approval.decide(approvalId, decision, options, signal);
             },
         );
     }

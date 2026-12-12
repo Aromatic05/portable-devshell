@@ -388,6 +388,7 @@ function ApplicationBody({
                         descriptor={extension.webPages.find(
                             (page) => page.id === route.id,
                         )}
+                        disabled={interactionDisabled}
                     />
                 ) : null}
                 {route.page === "instances" ? (
