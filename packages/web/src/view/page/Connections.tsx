@@ -13,6 +13,7 @@ import type {
 
 import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
 import { copyToClipboard } from "../../app/Clipboard.js";
+import { useUnsavedChangesGuard } from "../../app/UnsavedChanges.js";
 import type { WebStore } from "../../state/Store.js";
 import { ListInput } from "../component/ListInput.js";
 import { ConfirmationDialog } from "../component/Confirm.js";
@@ -127,6 +128,7 @@ export function Connections({
                   (entry) => entry.name === selectedName,
               )?.snapshot);
     const dirty = JSON.stringify(drafts) !== editor.baseline;
+    useUnsavedChangesGuard(dirty);
     const conflict = dirty && editor.baseline !== baseText;
     const pending = saving || operations["config:update"] !== undefined || operations["config:validate"] !== undefined;
     const interactive = server.status === "online" && !disabled && !pending;
@@ -281,8 +283,9 @@ export function Connections({
                 <div>
                     <h3>Connections</h3>
                     <p className="hint">
-                        MCP/Web endpoints, authentication, OAuth and reverse
-                        enrollment.
+                        {selectedName === undefined
+                            ? "Global Control server MCP/Web endpoints, authentication, OAuth and migration settings."
+                            : `Instance MCP settings for ${selectedName}, plus global Control server settings below (marked [Global]).`}
                     </p>
                 </div>
             </div>
@@ -470,6 +473,9 @@ export function Connections({
                     className={`card collapsible-card${globalMcpOpen ? "" : " is-collapsed"}`}
                 >
                     <h3>[Global] MCP listener</h3>
+                    <p className="hint">
+                        Shared across all instances on this Control server.
+                    </p>
                     <button
                         aria-expanded={globalMcpOpen}
                         className="card-collapse-toggle"
@@ -637,6 +643,9 @@ export function Connections({
                     className={`card collapsible-card${globalWebOpen ? "" : " is-collapsed"}`}
                 >
                     <h3>[Global] Web UI</h3>
+                    <p className="hint">
+                        Shared across all instances on this Control server.
+                    </p>
                     <button
                         aria-expanded={globalWebOpen}
                         className="card-collapse-toggle"
