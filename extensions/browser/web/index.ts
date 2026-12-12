@@ -18,8 +18,26 @@ let instances: Instance[] = [];
 let selectedSource: BrowserSource = { kind: "managed" };
 let opening = false;
 let refreshing = false;
+let closeArmedUntil = 0;
+let closeArmTimer: number | undefined;
 const busy = new Set<string>();
 
+function normalizeNavigationUrl(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return "";
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(trimmed)) return trimmed;
+    const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/iu.test(trimmed);
+    return `${isLocal ? "http" : "https"}://${trimmed}`;
+}
+
+function resetCloseArm() {
+    closeArmedUntil = 0;
+    if (closeArmTimer !== undefined) {
+        window.clearTimeout(closeArmTimer);
+        closeArmTimer = undefined;
+    }
+    get<HTMLButtonElement>("close").classList.remove("confirming");
+}
 function message(text: string, tone = "normal") {
     status.textContent = text;
     status.parentElement!.dataset.tone = tone;
@@ -59,7 +77,15 @@ function renderChrome() {
     close.setAttribute("aria-label", selectedSource.kind === "extension" ? "Disconnect browser" : "Close browser");
     instance.disabled = profile.disabled = opening;
 }
-const controller = new BrowserInput(screen, get<HTMLTextAreaElement>("keyboard"), input);
+const controller = new BrowserInput(
+    screen,
+    get<HTMLTextAreaElement>("keyboard"),
+    input,
+    () => {
+        url.focus();
+        url.select();
+    },
+);
 const frameView = new FrameView(screen, (width, height) => {
     controller.dimensions(width, height);
     get("frame-size").textContent = width + " × " + height;
@@ -126,7 +152,7 @@ async function open() {
         renderChrome();
         await state();
         if (target !== selected) return;
-        message("Connected — click the page to interact.");
+        message("Connected — click the page to interact (Shift+Esc releases focus, Ctrl+L focuses URL).");
         void api.watch(selected, frame => {
             if (target === selected) frameView.push(frame);
         }).then(() => {
@@ -143,12 +169,33 @@ function bind(id: string, fn: () => Promise<void>) {
 async function command(args: string[]) { if (target) await api.request("command", target, args); await state(); }
 bind("open", open);
 bind("detach", async () => { stop(); message("Viewer detached. Browser remains open."); });
-bind("close", async () => { const current = target || selection(); stop(); message(await api.request<string>("command", current, ["close"])); });
+bind("close", async () => {
+    const now = Date.now();
+    if (now > closeArmedUntil) {
+        closeArmedUntil = now + 4_000;
+        get<HTMLButtonElement>("close").classList.add("confirming");
+        message("Click Close browser again within 4s to confirm closing the browser session.", "warning");
+        closeArmTimer = window.setTimeout(() => {
+            resetCloseArm();
+        }, 4_000);
+        return;
+    }
+    resetCloseArm();
+    const current = target || selection();
+    stop();
+    message(await api.request<string>("command", current, ["close"]));
+});
 bind("newtab", async () => { await input({ type: "newTab" }); await state(); });
 bind("back", () => command(["go-back"]));
 bind("forward", () => command(["go-forward"]));
 bind("refresh", () => command(["reload"]));
-get<HTMLFormElement>("navigate").addEventListener("submit", event => { event.preventDefault(); void command(["goto", url.value]).catch(report); });
+get<HTMLFormElement>("navigate").addEventListener("submit", event => {
+    event.preventDefault();
+    const normalized = normalizeNavigationUrl(url.value);
+    if (!normalized) return;
+    url.value = normalized;
+    void command(["goto", normalized]).catch(report);
+});
 instance.addEventListener("change", () => { stop(); message("Select a profile and connect."); void refresh().catch(report); });
 profile.addEventListener("change", () => { stop(); message("Select a profile and connect."); void refreshSource().catch(report); });
 window.addEventListener("pagehide", stop);

@@ -8,7 +8,12 @@ export class BrowserInput {
     private buttons = new Map<number, { x: number; y: number; button: string }>();
     private composing = false;
 
-    constructor(private screen: HTMLCanvasElement, private keyboard: HTMLTextAreaElement, private send: (value: unknown) => Promise<void>) {
+    constructor(
+        private screen: HTMLCanvasElement,
+        private keyboard: HTMLTextAreaElement,
+        private send: (value: unknown) => Promise<void>,
+        private onFocusAddressBar?: () => void,
+    ) {
         screen.addEventListener("pointermove", event => this.pointerMove(event));
         screen.addEventListener("pointerdown", event => {
             if (!this.width) return;
@@ -33,6 +38,17 @@ export class BrowserInput {
         }, { passive: false });
         keyboard.addEventListener("keydown", event => {
             if (!this.width || event.isComposing || this.composing || event.key === "Process" || event.key === "Dead") return;
+            if (event.shiftKey && event.key === "Escape") {
+                event.preventDefault();
+                keyboard.blur();
+                return;
+            }
+            if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "l" && this.onFocusAddressBar !== undefined) {
+                event.preventDefault();
+                this.release();
+                this.onFocusAddressBar();
+                return;
+            }
             if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "v") return;
             const key = event.key === " " ? "Space" : event.key;
             if (key === "Unidentified") return;
@@ -65,6 +81,9 @@ export class BrowserInput {
             if (text) void this.send({ type: "text", text });
         });
         keyboard.addEventListener("blur", () => this.release());
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) this.release();
+        });
     }
 
     dimensions(width: number, height: number): void { this.width = width; this.height = height; }

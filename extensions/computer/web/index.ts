@@ -6,8 +6,12 @@ const remote = new RemoteComputer();
 const canvas = document.getElementById("desktop-canvas") as HTMLCanvasElement;
 const instanceSelect = document.getElementById("instance-select") as HTMLSelectElement;
 const modeSelect = document.getElementById("mode-select") as HTMLSelectElement;
+const refreshBtn = document.getElementById("refresh-btn") as HTMLButtonElement;
 const connectBtn = document.getElementById("connect-btn") as HTMLButtonElement;
 const disconnectBtn = document.getElementById("disconnect-btn") as HTMLButtonElement;
+const typeForm = document.getElementById("type-form") as HTMLFormElement;
+const typeInput = document.getElementById("type-input") as HTMLInputElement;
+const typeBtn = document.getElementById("type-btn") as HTMLButtonElement;
 const statusText = document.getElementById("status-text") as HTMLSpanElement;
 const revBadge = document.getElementById("rev-badge") as HTMLSpanElement;
 const shortcutsBar = document.getElementById("shortcuts-bar") as HTMLDivElement;
@@ -31,9 +35,11 @@ const SHORTCUT_PRESETS: Record<"default" | "macos", ReadonlyArray<{ combo: strin
 
 function renderShortcuts(preset: "default" | "macos"): void {
     shortcutsBar.innerHTML = "";
+    const connected = connectBtn.disabled;
     for (const item of SHORTCUT_PRESETS[preset]) {
         const btn = document.createElement("button");
         btn.type = "button";
+        btn.disabled = !connected;
         btn.dataset.combo = item.combo;
         btn.textContent = item.label;
         btn.addEventListener("click", () => {
@@ -67,6 +73,13 @@ function setConnectedUi(connected: boolean): void {
     connectBtn.disabled = connected;
     disconnectBtn.disabled = !connected;
     instanceSelect.disabled = connected;
+    refreshBtn.disabled = connected;
+    modeSelect.disabled = !connected;
+    typeInput.disabled = !connected;
+    typeBtn.disabled = !connected;
+    for (const btn of shortcutsBar.querySelectorAll<HTMLButtonElement>("button")) {
+        btn.disabled = !connected;
+    }
 }
 
 function stopStatusPoll(): void {
@@ -100,6 +113,14 @@ const desktopInput = new DesktopInput(
             await remote.request("input", { args: payload, instance: activeInstance });
         } catch (error) {
             report(`Input error: ${error instanceof Error ? error.message : String(error)}`);
+        }
+    },
+    async (text) => {
+        if (!activeInstance || !connectBtn.disabled) return;
+        try {
+            await remote.request("type", { instance: activeInstance, text });
+        } catch (error) {
+            report(`Paste error: ${error instanceof Error ? error.message : String(error)}`);
         }
     },
 );
@@ -193,5 +214,32 @@ modeSelect.addEventListener("change", () => {
         });
 });
 
+refreshBtn.addEventListener("click", () => {
+    refreshBtn.disabled = true;
+    void refreshInstances().finally(() => {
+        if (!connectBtn.disabled) refreshBtn.disabled = false;
+    });
+});
+
+typeForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const text = typeInput.value;
+    if (!activeInstance || !connectBtn.disabled || text.length === 0) return;
+    typeBtn.disabled = true;
+    void remote
+        .request("type", { instance: activeInstance, text })
+        .then(() => {
+            typeInput.value = "";
+            canvas.focus();
+        })
+        .catch((error) => {
+            report(`Send text error: ${error instanceof Error ? error.message : String(error)}`);
+        })
+        .finally(() => {
+            if (connectBtn.disabled) typeBtn.disabled = false;
+        });
+});
+
 renderShortcuts("default");
+setConnectedUi(false);
 void refreshInstances();
