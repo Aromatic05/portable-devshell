@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.portabledevshell.android.bridge.MobilePairUri
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -153,17 +154,16 @@ fun QrScannerOverlay(
                                         reader.reset()
                                         val text = decoded?.text?.trim()
                                         if (!text.isNullOrEmpty()) {
-                                            val validScheme = text.startsWith("devshell://", ignoreCase = true) ||
-                                                text.startsWith("https://", ignoreCase = true) ||
-                                                text.startsWith("http://", ignoreCase = true)
-                                            if (validScheme) {
-                                                if (handled.compareAndSet(false, true)) {
-                                                    previewView.post { onScanned(text) }
-                                                }
-                                            } else {
-                                                previewView.post {
-                                                    invalidQrHint = "Unrecognized QR code — scan the QR from `devshell mobile`."
-                                                }
+                                            val parsed = MobilePairUri.parse(text)
+                                            val error = when {
+                                                parsed == null -> "Unrecognized QR code — scan the QR from `devshell mobile`."
+                                                !MobilePairUri.isTransportAllowed(parsed.webUrl) -> "Use HTTPS or a private LAN address."
+                                                else -> null
+                                            }
+                                            if (error != null) {
+                                                previewView.post { invalidQrHint = error }
+                                            } else if (handled.compareAndSet(false, true)) {
+                                                previewView.post { onScanned(text) }
                                             }
                                         }
                                     } finally {

@@ -49,6 +49,18 @@ class MobilePairUriTest {
     }
 
     @Test
+    fun parsesWebSocketControlAddressesForPairing() {
+        assertEquals(
+            ParsedMobilePair("https://dev.example.com/web/", "token"),
+            MobilePairUri.parse("wss://dev.example.com/control/v1/connect"),
+        )
+        assertEquals(
+            ParsedMobilePair("http://192.168.1.10:43110/web/", "token"),
+            MobilePairUri.parse("ws://192.168.1.10:43110/control/v1/connect"),
+        )
+    }
+
+    @Test
     fun normalizesWsAndLegacyConnectPaths() {
         assertEquals(
             "https://dev.example.com/web/",

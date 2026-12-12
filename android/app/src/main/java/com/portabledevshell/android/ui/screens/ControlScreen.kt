@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.portabledevshell.android.bridge.MobilePairUri
 import com.portabledevshell.android.ui.AppViewModel
 import com.portabledevshell.android.ui.components.CardCorner
 import com.portabledevshell.android.ui.components.QrScannerOverlay
@@ -619,11 +620,8 @@ fun ControlScreen(
                     Button(
                         onClick = {
                             val raw = draftInput.trim()
-                            val validScheme = raw.startsWith("devshell://", ignoreCase = true) ||
-                                raw.startsWith("https://", ignoreCase = true) ||
-                                raw.startsWith("http://", ignoreCase = true)
-                            if (!validScheme) {
-                                manualError = "Enter a devshell://pair?... link or an http(s):// Control URL."
+                            if (MobilePairUri.parse(raw) == null) {
+                                manualError = "Enter a pairing link or a valid HTTP(S) or WS(S) Control URL."
                                 return@Button
                             }
                             manualError = null
