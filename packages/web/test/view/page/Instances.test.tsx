@@ -18,7 +18,7 @@ import {
     withWebDomains,
 } from "../../support/DomainHarness.js";
 
-import { deferred } from "../../support/BetaMatrixHarness.js";
+import { configView, deferred } from "../../support/BetaMatrixHarness.js";
 
 function setup(
     options: {
@@ -95,6 +95,54 @@ it("protects the current one-time invite against replacement, panel switches and
     fireEvent.click(screen.getByText("Leave"));
     expect(screen.getByText("Overview")).toBeInTheDocument();
     expect(confirm).toHaveBeenCalledTimes(1);
+});
+
+it("guards dirty configuration on instance switches, New instance and history navigation", async ({ onTestFinished }) => {
+    const { domains, store } = setup({
+        config: configView(),
+        instances: ["alpha", "beta"].map(name => ({ ...localInstance("ready"), name })),
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const previous = window.location.href;
+    onTestFinished(() => { confirm.mockRestore(); window.history.replaceState(null, "", previous); });
+    const hash = "#/instances/alpha?view=config";
+    window.history.replaceState(null, "", hash);
+    function RoutedInstances() {
+        const [route, navigate] = useHashRoute();
+        return route.page === "instances" ? <Instances navigate={navigate} route={route} store={store} /> : <p>Left</p>;
+    }
+    render(withWebDomains(domains, <RoutedInstances />));
+    const retention = await screen.findByLabelText("Log retention days");
+    fireEvent.change(retention, { target: { value: "30" } });
+    fireEvent.click(screen.getByRole("link", { name: "beta" }));
+    fireEvent.click(screen.getByRole("button", { name: "New instance" }));
+    window.history.replaceState(null, "", "#/overview");
+    fireEvent(window, new PopStateEvent("popstate"));
+    fireEvent(window, new HashChangeEvent("hashchange"));
+    expect(confirm).toHaveBeenCalledTimes(3);
+    expect(window.location.hash).toBe(hash);
+    expect(screen.getByLabelText("Log retention days")).toHaveValue(30);
+    confirm.mockReturnValue(true);
+    window.history.replaceState(null, "", "#/overview");
+    fireEvent(window, new HashChangeEvent("hashchange"));
+    expect(screen.getByText("Left")).toBeInTheDocument();
+});
+
+it("guards creation edits but not schema-provided SSH defaults", async ({ onTestFinished }) => {
+    const { domains, store } = setup({ instances: [localInstance("ready")] });
+    vi.spyOn(domains.instances, "createSchema").mockResolvedValue({ ...createSchema(), sshHosts: ["my-host"] });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => { confirm.mockRestore(); });
+    renderInstances(domains, store);
+    fireEvent.click(screen.getByText("New instance"));
+    await screen.findByLabelText("Name");
+    fireEvent.click(screen.getByText("Back to instances"));
+    expect(confirm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("New instance"));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "new-pc" } });
+    fireEvent.click(screen.getByText("Connect a device"));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.getByLabelText("Name")).toHaveValue("new-pc");
 });
 
 it("does not offer Start or Stop for an offline self-managed reverse instance", () => {

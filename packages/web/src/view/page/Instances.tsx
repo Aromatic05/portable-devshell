@@ -20,6 +20,7 @@ import { Connections } from "./Connections.js";
 import { InstanceCreate } from "./InstancesCreate.js";
 import { ConnectDevicePanel } from "../component/ConnectDevicePanel.js";
 import { useNow } from "../Clock.js";
+import { confirmLeave } from "../../app/UnsavedChanges.js";
 import { copyToClipboard } from "../../app/Clipboard.js";
 
 type InstanceView = "config" | "connections" | "overview";
@@ -31,7 +32,7 @@ export function Instances({
     store,
 }: {
     disabled?: boolean;
-    navigate(route: WebRoute): void;
+    navigate(route: WebRoute): boolean | void;
     route: Extract<WebRoute, { page: "instances" }>;
     store: WebStore;
 }) {
@@ -98,6 +99,7 @@ export function Instances({
                     <button
                         disabled={!interactive || connectingDevice}
                         onClick={() => {
+                            if (creating && !confirmLeave()) return;
                             setCreating(false);
                             setConnectingDevice((open) => !open);
                         }}
@@ -110,7 +112,9 @@ export function Instances({
                         className="primary"
                         disabled={!interactive || creating || connectingDevice}
                         onClick={() => {
-                            navigate({ page: "instances" });
+                            if (route.instance === undefined) {
+                                if (!confirmLeave()) return;
+                            } else if (navigate({ page: "instances" }) === false) return;
                             setCreating(true);
                             setCreateNotice(undefined);
                             setCopiedNotice(false);
@@ -168,7 +172,7 @@ export function Instances({
             {creating ? (
                 <InstanceCreate
                     disabled={!interactive}
-                    onCancel={() => setCreating(false)}
+                    onCancel={() => { if (confirmLeave()) setCreating(false); }}
                     onCreated={(enrollment) => {
                         setCreating(false);
                         setCreateNotice(

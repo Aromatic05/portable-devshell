@@ -1,27 +1,22 @@
 import { useEffect } from "react";
 
-export function useUnsavedChangesGuard(dirty: boolean): void {
+const leaveWarnings = new Map<symbol, string>();
+
+export function useUnsavedChangesGuard(dirty: boolean, message = "Discard unsaved changes?"): void {
     useEffect(() => {
-        if (!dirty || typeof window === "undefined") return;
+        if (!dirty) return;
+        const id = Symbol();
+        leaveWarnings.set(id, message);
         const onBeforeUnload = (event: BeforeUnloadEvent) => {
             event.preventDefault();
             event.returnValue = "";
         };
         window.addEventListener("beforeunload", onBeforeUnload);
-        return () => window.removeEventListener("beforeunload", onBeforeUnload);
-    }, [dirty]);
-}
-
-const leaveWarnings = new Map<symbol, string>();
-
-export function useLeaveGuard(active: boolean, message: string): void {
-    useUnsavedChangesGuard(active);
-    useEffect(() => {
-        if (!active) return;
-        const id = Symbol();
-        leaveWarnings.set(id, message);
-        return () => { leaveWarnings.delete(id); };
-    }, [active, message]);
+        return () => {
+            leaveWarnings.delete(id);
+            window.removeEventListener("beforeunload", onBeforeUnload);
+        };
+    }, [dirty, message]);
 }
 
 export function confirmLeave(): boolean {
