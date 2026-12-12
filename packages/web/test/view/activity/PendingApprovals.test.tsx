@@ -105,6 +105,7 @@ it.each(["approve", "deny"] as const)("production Approval projection loads zero
     await waitFor(() => expect(peer.subscribers("alpha")).toBe(1));
     const pending = deferred<void>(); peer.hooks.decide = async () => pending.promise;
     fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(within(screen.getByRole("dialog")).queryByRole("checkbox", { name: /remember/i })).toBeNull();
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: label }));
     await waitFor(() => expect(peer.decisions).toEqual([{ instance: "alpha", approvalId: "review", decision }]));
     expect(peer.models.get("alpha")!.state.approvals).toHaveLength(0);
