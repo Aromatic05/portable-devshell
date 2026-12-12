@@ -25,8 +25,9 @@ const busy = new Set<string>();
 function normalizeNavigationUrl(raw: string): string {
     const trimmed = raw.trim();
     if (!trimmed) return "";
-    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(trimmed)) return trimmed;
-    const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/|$)/iu.test(trimmed);
+    const hasPort = /^[^:/?#]+:\d+(?:[/?#]|$)/u.test(trimmed);
+    if (!hasPort && /^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(trimmed)) return trimmed;
+    const isLocal = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)/iu.test(trimmed);
     return `${isLocal ? "http" : "https"}://${trimmed}`;
 }
 

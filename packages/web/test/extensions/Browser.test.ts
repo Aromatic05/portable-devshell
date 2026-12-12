@@ -50,3 +50,15 @@ it("requires a fresh close confirmation after switching profiles", async () => {
     close.click();
     expect(request).toHaveBeenCalledWith("command", { instance: "local-pc", profile: "other" }, ["close"]);
 });
+
+it.each([
+    ["localhost:3000/demo", "http://localhost:3000/demo"],
+    ["example.com:8080?q=1", "https://example.com:8080?q=1"],
+    ["[::1]:3000#start", "http://[::1]:3000#start"],
+    ["https://localhost:3000", "https://localhost:3000"],
+    ["about:blank", "about:blank"],
+])("navigates to the intended URL for %s", (input, expected) => {
+    document.querySelector<HTMLInputElement>("#url")!.value = input;
+    fireEvent.submit(document.getElementById("navigate")!);
+    expect(request).toHaveBeenCalledWith("command", { instance: "local-pc", profile: "default" }, ["goto", expected]);
+});
