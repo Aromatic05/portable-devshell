@@ -72,6 +72,56 @@ test("CliParser parses update with an optional release version", () => {
     assert.throws(() => parser.parse(["update", "0.7.7", "extra"]));
 });
 
+test("CliParser parses key=value config set shorthand and optional terminal attach instance", () => {
+    const parser = new CliParser();
+    assert.deepEqual(
+        parser.parse([
+            "config",
+            "mcp",
+            "set",
+            "enabled=true",
+            "oauth2.approval=tui",
+            "listenPort=17890",
+        ]),
+        {
+            input: {
+                kind: "mcp",
+                source: JSON.stringify({
+                    enabled: true,
+                    oauth2: { approval: "tui" },
+                    listenPort: 17890,
+                }),
+            },
+            kind: "config.update",
+        },
+    );
+    assert.deepEqual(
+        parser.parse([
+            "config",
+            "instance",
+            "set",
+            "local-pc",
+            "mcp.enabled=false",
+        ]),
+        {
+            input: {
+                instance: "local-pc",
+                kind: "instance",
+                source: JSON.stringify({ mcp: { enabled: false } }),
+            },
+            kind: "config.update",
+        },
+    );
+    assert.throws(
+        () => parser.parse(["config", "mcp", "set", "not-a-pair"]),
+        /Expected key=value/u,
+    );
+    assert.deepEqual(parser.parse(["terminal", "attach", "--takeover"]), {
+        kind: "terminal.attach",
+        takeover: true,
+    });
+});
+
 test("CliParser rejects invalid command shapes", () => {
     const parser = new CliParser();
 

@@ -47,9 +47,24 @@ function parsePatch(
     target: "instance" | "mcp" | "web",
 ): CliParsedCommand {
     if (target === "instance") {
+        if (argv[0] === "set") {
+            if (argv.length < 3) {
+                throw CliRenderError.usage(
+                    "config instance set requires <instance> <key=value ...>",
+                );
+            }
+            return {
+                input: {
+                    instance: required(argv[1], "instance name is required"),
+                    kind: "instance",
+                    source: JSON.stringify(parseKeyValueAssignments(argv.slice(2))),
+                },
+                kind: "config.update",
+            };
+        }
         if (argv[0] !== "patch" || argv.length !== 3)
             throw CliRenderError.usage(
-                "config instance patch requires <instance> <jsonPatch>",
+                "config instance patch requires <instance> <jsonPatch> (or use `config instance set <instance> key=value ...`)",
             );
         return {
             input: {
@@ -60,9 +75,23 @@ function parsePatch(
             kind: "config.update",
         };
     }
+    if (argv[0] === "set") {
+        if (argv.length < 2) {
+            throw CliRenderError.usage(
+                `config ${target} set requires <key=value ...>`,
+            );
+        }
+        return {
+            input: {
+                kind: target,
+                source: JSON.stringify(parseKeyValueAssignments(argv.slice(1))),
+            },
+            kind: "config.update",
+        };
+    }
     if (argv[0] !== "patch" || argv.length !== 2)
         throw CliRenderError.usage(
-            `config ${target} patch requires <jsonPatch>`,
+            `config ${target} patch requires <jsonPatch> (or use \`config ${target} set key=value ...\`)`,
         );
     return {
         input: {
@@ -71,6 +100,70 @@ function parsePatch(
         },
         kind: "config.update",
     };
+}
+
+function parseKeyValueAssignments(
+    pairs: readonly string[],
+): Record<string, unknown> {
+    const root: Record<string, unknown> = {};
+    for (const pair of pairs) {
+        const separator = pair.indexOf("=");
+        if (separator <= 0) {
+            throw CliRenderError.usage(
+                `Expected key=value assignment, got "${pair}".`,
+            );
+        }
+        const rawPath = pair.slice(0, separator).trim();
+        const rawValue = pair.slice(separator + 1);
+        const segments = rawPath.split(".").map((segment) => segment.trim());
+        if (
+            segments.length === 0 ||
+            segments.some(
+                (segment) =>
+                    segment.length === 0 ||
+                    segment === "__proto__" ||
+                    segment === "constructor" ||
+                    segment === "prototype",
+            )
+        ) {
+            throw CliRenderError.usage(`Invalid config key path "${rawPath}".`);
+        }
+        let cursor: Record<string, unknown> = root;
+        for (let index = 0; index < segments.length - 1; index += 1) {
+            const key = segments[index]!;
+            const existing = cursor[key];
+            if (
+                existing === undefined ||
+                typeof existing !== "object" ||
+                existing === null ||
+                Array.isArray(existing)
+            ) {
+                cursor[key] = {};
+            }
+            cursor = cursor[key] as Record<string, unknown>;
+        }
+        cursor[segments[segments.length - 1]!] = parseScalarValue(rawValue);
+    }
+    return root;
+}
+
+function parseScalarValue(raw: string): unknown {
+    if (raw === "true") return true;
+    if (raw === "false") return false;
+    if (raw === "null") return null;
+    if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(raw)) return Number(raw);
+    if (
+        (raw.startsWith("{") && raw.endsWith("}")) ||
+        (raw.startsWith("[") && raw.endsWith("]")) ||
+        (raw.startsWith('"') && raw.endsWith('"'))
+    ) {
+        try {
+            return JSON.parse(raw);
+        } catch {
+            return raw;
+        }
+    }
+    return raw;
 }
 
 function singleJsonSource(argv: readonly string[], message: string): string {
