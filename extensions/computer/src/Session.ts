@@ -152,6 +152,18 @@ export class ComputerSession {
         expectedRevision?: number;
     }): void {
         this.assertWritesSettled();
+        if (options.actor === "human" && this.controlMode === "agent") {
+            throw new ExtensionError({
+                code: "computer.agent_focus",
+                details: {
+                    controlMode: this.controlMode,
+                    currentRevision: this.revision,
+                },
+                message:
+                    "Desktop control is in Agent Focus mode. Switch to Shared or Human Takeover before sending viewer input.",
+                retryable: true,
+            });
+        }
         if (options.actor === "model" && this.#controlMode === "human") {
             throw new ExtensionError({
                 code: "computer.human_takeover",
