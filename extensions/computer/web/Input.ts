@@ -21,6 +21,7 @@ const REPEATABLE_KEYS = new Set([
 export class DesktopInput {
     private readonly pending: Record<string, unknown>[] = [];
     private draining?: Promise<void>;
+    private readonly pressedPointers = new Set<number>();
 
     constructor(
         private readonly canvas: HTMLCanvasElement,
@@ -36,10 +37,12 @@ export class DesktopInput {
         this.canvas.addEventListener("pointerdown", (e) => {
             this.canvas.focus();
             this.canvas.setPointerCapture(e.pointerId);
+            this.pressedPointers.add(e.pointerId);
             e.preventDefault();
             void this.enqueue({ button: BUTTONS[e.button] ?? "left", type: "down", ...this.coords(e) });
         });
         this.canvas.addEventListener("pointerup", (e) => {
+            this.pressedPointers.delete(e.pointerId);
             e.preventDefault();
             void this.enqueue({ button: BUTTONS[e.button] ?? "left", type: "up", ...this.coords(e) });
         });
@@ -47,7 +50,10 @@ export class DesktopInput {
             e.preventDefault();
         });
         this.canvas.addEventListener("pointercancel", () => { void this.release(); });
-        this.canvas.addEventListener("lostpointercapture", () => { void this.release(); });
+        this.canvas.addEventListener("lostpointercapture", (e) => {
+            // Normal pointerup also releases capture. Keep held keyboard modifiers.
+            if (this.pressedPointers.has(e.pointerId)) void this.release();
+        });
         this.canvas.addEventListener("blur", () => { void this.release(); });
         document.addEventListener("visibilitychange", () => {
             if (document.hidden) void this.release();
@@ -83,6 +89,7 @@ export class DesktopInput {
     }
 
     release(): Promise<void> {
+        this.pressedPointers.clear();
         return this.enqueue({ type: "releaseAll" });
     }
 
