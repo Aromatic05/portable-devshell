@@ -89,9 +89,13 @@ export class TuiKeyDispatcher {
 
     #global(mode: TuiMode, press: TuiKeyPress): TuiUiIntent | undefined {
         if (press.key.ctrl && press.input === "d") {
-            return mode === "form" || mode === "wizard"
-                ? undefined
-                : { type: "app.requestQuit" };
+            return mode === "sidebarContext" ||
+                mode === "sidebarInstances" ||
+                mode === "mainBoxes" ||
+                mode === "boxDetail" ||
+                mode === "contextMessage"
+                ? { type: "app.requestQuit" }
+                : undefined;
         }
         if (press.key.escape || press.input === "\u001B") {
             return { type: "ui.cancel" };
@@ -290,13 +294,10 @@ export class TuiKeyDispatcher {
     #forConfirm(press: TuiKeyPress): TuiUiIntent[] {
         const scroll = overlayScroll(press);
         if (scroll !== undefined) return [scroll];
-        if (press.key.tab && press.key.shift) {
+        if ((press.key.tab && press.key.shift) || press.key.leftArrow) {
             return [{ direction: "previous", type: "focus.move" }];
         }
-        if (press.key.tab || press.key.leftArrow) {
-            return [{ direction: "previous", type: "focus.move" }];
-        }
-        if (press.key.rightArrow) {
+        if (press.key.tab || press.key.rightArrow) {
             return [{ direction: "next", type: "focus.move" }];
         }
         if (press.key.return) {
@@ -308,13 +309,10 @@ export class TuiKeyDispatcher {
     #forApprovalDetail(press: TuiKeyPress): TuiUiIntent[] {
         const scroll = overlayScroll(press);
         if (scroll !== undefined) return [scroll];
-        if (press.key.tab && press.key.shift) {
+        if ((press.key.tab && press.key.shift) || press.key.upArrow) {
             return [{ direction: "previous", type: "focus.move" }];
         }
-        if (press.key.tab || press.key.upArrow) {
-            return [{ direction: "previous", type: "focus.move" }];
-        }
-        if (press.key.downArrow) {
+        if (press.key.tab || press.key.downArrow) {
             return [{ direction: "next", type: "focus.move" }];
         }
         if (press.key.return) {

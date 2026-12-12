@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { TuiKeyDispatcher } from "../../src/interaction/Input.ts";
 import { TuiInputFramer } from "../../src/testing.ts";
 
 {
@@ -53,6 +54,31 @@ import { TuiInputFramer } from "../../src/testing.ts";
         assert.deepEqual(router.push(bytes.subarray(2)), [
             { data: "中", type: "data" },
             { data: "文", type: "data" },
+        ]);
+    });
+
+    test("key dispatcher moves forward on Tab in confirm/approval overlays and guards Ctrl+D inside overlays", () => {
+        const dispatcher = new TuiKeyDispatcher();
+        const tab = { input: "\t", key: { tab: true } };
+        const shiftTab = { input: "", key: { shift: true, tab: true } };
+        const ctrlD = { input: "d", key: { ctrl: true } };
+
+        assert.deepEqual(dispatcher.dispatch("confirm", tab), [
+            { direction: "next", type: "focus.move" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("confirm", shiftTab), [
+            { direction: "previous", type: "focus.move" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("approvalDetail", tab), [
+            { direction: "next", type: "focus.move" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("approvalDetail", shiftTab), [
+            { direction: "previous", type: "focus.move" },
+        ]);
+        assert.deepEqual(dispatcher.dispatch("confirm", ctrlD), []);
+        assert.deepEqual(dispatcher.dispatch("search", ctrlD), []);
+        assert.deepEqual(dispatcher.dispatch("mainBoxes", ctrlD), [
+            { type: "app.requestQuit" },
         ]);
     });
 }
