@@ -66,6 +66,8 @@ async function detectTargetShortcuts(instance: string): Promise<void> {
 }
 
 let activeInstance = "";
+let viewerGeneration = 0;
+let draftRevision = 0;
 let activeLinkMode: "relay" | "webrtc" = "relay";
 let statusPollTimer: number | undefined;
 
@@ -165,6 +167,8 @@ connectBtn.addEventListener("click", () => {
     if (!selected) return;
     remote.stop();
     stopStatusPoll();
+    const generation = ++viewerGeneration;
+    if (activeInstance !== selected) typeInput.value = "";
     activeInstance = selected;
     setConnectedUi(true);
     report(`Connecting screencast for ${selected}...`);
@@ -175,6 +179,7 @@ connectBtn.addEventListener("click", () => {
         .watch(
             selected,
             (frame) => {
+                if (generation !== viewerGeneration) return;
                 frameView.push(frame);
                 const linkLabel = activeLinkMode === "webrtc" ? "WebRTC Direct" : "Relay";
                 report(
@@ -182,19 +187,24 @@ connectBtn.addEventListener("click", () => {
                 );
             },
             (mode) => {
-                activeLinkMode = mode;
+                if (generation === viewerGeneration) activeLinkMode = mode;
             },
         )
         .catch((error) => {
+            if (generation !== viewerGeneration) return;
             report(`Stream ended: ${error instanceof Error ? error.message : String(error)}`);
         })
         .finally(() => {
+            if (generation !== viewerGeneration) return;
+            viewerGeneration++;
             stopStatusPoll();
             setConnectedUi(false);
         });
 });
 
 disconnectBtn.addEventListener("click", async () => {
+    viewerGeneration++;
+    disconnectBtn.disabled = typeBtn.disabled = typeInput.disabled = true;
     canvas.blur();
     await desktopInput.release();
     remote.stop();
@@ -221,22 +231,26 @@ refreshBtn.addEventListener("click", () => {
     });
 });
 
+typeInput.addEventListener("input", () => { draftRevision++; });
+
 typeForm.addEventListener("submit", (event) => {
     event.preventDefault();
     const text = typeInput.value;
-    if (!activeInstance || !connectBtn.disabled || text.length === 0) return;
+    if (!activeInstance || typeBtn.disabled || text.length === 0) return;
+    const generation = viewerGeneration;
+    const revision = draftRevision;
     typeBtn.disabled = true;
     void remote
         .request("type", { instance: activeInstance, text })
         .then(() => {
-            typeInput.value = "";
-            canvas.focus();
+            if (generation === viewerGeneration && revision === draftRevision) typeInput.value = "";
         })
         .catch((error) => {
+            if (generation !== viewerGeneration) return;
             report(`Send text error: ${error instanceof Error ? error.message : String(error)}`);
         })
         .finally(() => {
-            if (connectBtn.disabled) typeBtn.disabled = false;
+            if (generation === viewerGeneration) typeBtn.disabled = false;
         });
 });
 
