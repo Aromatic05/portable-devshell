@@ -12,7 +12,7 @@ use crate::transport::reverse::state::{self, ReverseConnectionState};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct StatusResponse {
+pub(crate) struct StatusResponse {
     ok: bool,
     instance: String,
     host: String,
@@ -21,10 +21,11 @@ struct StatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     controller_url: Option<String>,
     state: &'static str,
-    running: bool,
+    pub(crate) running: bool,
     pid: Option<u32>,
     #[serde(rename = "workerSha256")]
-    worker_sha256: Option<String>,
+    pub(crate) worker_sha256: Option<String>,
+    pub(crate) worker_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reverse: Option<ReverseConnectionState>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -55,10 +56,14 @@ pub(crate) fn local_hostname() -> String {
 
 pub fn run(args: InstanceArgs) -> Result<String, String> {
     let instance = InstanceName::parse(&args.instance)?;
-    let instance_paths = InstancePaths::resolve(&instance)?;
-    let socket_paths = EndpointPaths::resolve(&instance)?;
+    serde_json::to_string_pretty(&inspect(&instance)?).map_err(|error| error.to_string())
+}
+
+pub(crate) fn inspect(instance: &InstanceName) -> Result<StatusResponse, String> {
+    let instance_paths = InstancePaths::resolve(instance)?;
+    let socket_paths = EndpointPaths::resolve(instance)?;
     let reverse_config = if instance_paths.config_file.exists() {
-        read_config(&instance_paths, &instance)
+        read_config(&instance_paths, instance)
             .ok()
             .and_then(|config| config.reverse)
     } else {
@@ -92,7 +97,7 @@ pub fn run(args: InstanceArgs) -> Result<String, String> {
         DaemonState::Stale => ("stale", false),
     };
 
-    serde_json::to_string_pretty(&StatusResponse {
+    Ok(StatusResponse {
         ok: true,
         instance: instance.as_str().to_string(),
         host: local_hostname(),
@@ -103,12 +108,15 @@ pub fn run(args: InstanceArgs) -> Result<String, String> {
         running,
         pid,
         worker_sha256,
+        worker_version: daemon_status.as_ref()
+            .and_then(|result| result.get("workerVersion"))
+            .and_then(serde_json::Value::as_str)
+            .map(ToString::to_string),
         reverse: if running {
             state::read(&instance_paths)
         } else {
             None
         },
-        service: service::status_if_installed(&instance),
+        service: service::status_if_installed(instance),
     })
-    .map_err(|error| error.to_string())
 }
