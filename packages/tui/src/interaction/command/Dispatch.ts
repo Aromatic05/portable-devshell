@@ -447,6 +447,7 @@ export class TuiCommandDispatcher {
             case "toolForm.open":
                 this.#focusManager.pushRestore("toolForm");
                 this.#store.pushOverlay({
+                    cursor: '{"command":""}'.length,
                     input: '{"command":""}',
                     instance: intent.instance,
                     kind: "tool-form",
@@ -454,11 +455,11 @@ export class TuiCommandDispatcher {
                 });
                 return true;
             case "toolForm.append":
-                return this.#updateToolForm((input) => {
-                    return `${input}${intent.text}`;
-                });
+                return this.#editToolForm(intent.text, false);
             case "toolForm.backspace":
-                return this.#updateToolForm((input) => input.slice(0, -1));
+                return this.#editToolForm("", true);
+            case "toolForm.cursorMove":
+                return this.#moveToolFormCursor(intent.direction);
             case "toolForm.submit":
                 return await this.#submitToolForm();
             case "toolForm.cancel":
@@ -658,10 +659,44 @@ export class TuiCommandDispatcher {
         return true;
     }
 
-    #updateToolForm(update: (value: string) => string): boolean {
+    #editToolForm(text: string, backspace: boolean): boolean {
         const form = topTuiOverlay(this.#store.getState().interaction.overlays);
         if (form?.kind !== "tool-form") return false;
-        this.#store.replaceTopOverlay({ ...form, input: update(form.input) });
+        const cursor = Math.max(
+            0,
+            Math.min(form.cursor ?? form.input.length, form.input.length),
+        );
+        let nextInput = form.input;
+        let nextCursor = cursor;
+        if (backspace) {
+            if (cursor > 0) {
+                nextInput = `${form.input.slice(0, cursor - 1)}${form.input.slice(cursor)}`;
+                nextCursor = cursor - 1;
+            }
+        } else if (text.length > 0) {
+            nextInput = `${form.input.slice(0, cursor)}${text}${form.input.slice(cursor)}`;
+            nextCursor = cursor + text.length;
+        }
+        this.#store.replaceTopOverlay({
+            ...form,
+            cursor: nextCursor,
+            input: nextInput,
+        });
+        return true;
+    }
+
+    #moveToolFormCursor(direction: "left" | "right"): boolean {
+        const form = topTuiOverlay(this.#store.getState().interaction.overlays);
+        if (form?.kind !== "tool-form") return false;
+        const cursor = Math.max(
+            0,
+            Math.min(form.cursor ?? form.input.length, form.input.length),
+        );
+        const nextCursor =
+            direction === "left"
+                ? Math.max(0, cursor - 1)
+                : Math.min(form.input.length, cursor + 1);
+        this.#store.replaceTopOverlay({ ...form, cursor: nextCursor });
         return true;
     }
 

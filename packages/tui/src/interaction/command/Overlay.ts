@@ -43,11 +43,11 @@ export class TuiCommandDispatcherOverlay {
             case "search.open":
                 return this.#openSearch();
             case "search.append":
-                return this.#updateSearch(
-                    (current) => `${current}${intent.text}`,
-                );
+                return this.#editSearch(intent.text, false);
             case "search.backspace":
-                return this.#updateSearch((current) => current.slice(0, -1));
+                return this.#editSearch("", true);
+            case "search.cursorMove":
+                return this.#moveSearchCursor(intent.direction);
             case "search.submit":
                 return this.#closeOverlay("search");
             case "confirm.focus":
@@ -107,16 +107,54 @@ export class TuiCommandDispatcherOverlay {
     #openSearch(): boolean {
         const page = this.#store.getState().ui.selectedPage;
         if (!isTuiSearchablePage(page)) return false;
+        const current = this.#store.getState().ui.searchQueries[page] ?? "";
         this.#focusManager.pushRestore("search");
-        this.#store.pushOverlay({ kind: "search", page });
+        this.#store.pushOverlay({ cursor: current.length, kind: "search", page });
         return true;
     }
 
-    #updateSearch(update: (value: string) => string): boolean {
+    #editSearch(text: string, backspace: boolean): boolean {
         const page = this.#store.getState().ui.selectedPage;
         const current = this.#store.getState().ui.searchQueries[page] ?? "";
-        this.#store.setSearchQuery(page, update(current));
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
+        const rawCursor =
+            overlay?.kind === "search" && overlay.cursor !== undefined
+                ? overlay.cursor
+                : current.length;
+        const cursor = Math.max(0, Math.min(rawCursor, current.length));
+        let nextValue = current;
+        let nextCursor = cursor;
+        if (backspace) {
+            if (cursor > 0) {
+                nextValue = `${current.slice(0, cursor - 1)}${current.slice(cursor)}`;
+                nextCursor = cursor - 1;
+            }
+        } else if (text.length > 0) {
+            nextValue = `${current.slice(0, cursor)}${text}${current.slice(cursor)}`;
+            nextCursor = cursor + text.length;
+        }
+        this.#store.setSearchQuery(page, nextValue);
+        if (overlay?.kind === "search") {
+            this.#store.replaceTopOverlay({ ...overlay, cursor: nextCursor });
+        }
         this.#focus.syncMainFocus();
+        return true;
+    }
+
+    #moveSearchCursor(direction: "left" | "right"): boolean {
+        const overlay = topTuiOverlay(this.#store.getState().interaction.overlays);
+        if (overlay?.kind !== "search") return false;
+        const page = this.#store.getState().ui.selectedPage;
+        const current = this.#store.getState().ui.searchQueries[page] ?? "";
+        const cursor = Math.max(
+            0,
+            Math.min(overlay.cursor ?? current.length, current.length),
+        );
+        const nextCursor =
+            direction === "left"
+                ? Math.max(0, cursor - 1)
+                : Math.min(current.length, cursor + 1);
+        this.#store.replaceTopOverlay({ ...overlay, cursor: nextCursor });
         return true;
     }
 
