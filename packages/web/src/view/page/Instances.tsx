@@ -20,6 +20,7 @@ import { Connections } from "./Connections.js";
 import { InstanceCreate } from "./InstancesCreate.js";
 import { ConnectDevicePanel } from "../component/ConnectDevicePanel.js";
 import { useNow } from "../Clock.js";
+import { copyToClipboard } from "../../app/Clipboard.js";
 
 type InstanceView = "config" | "connections" | "overview";
 
@@ -57,6 +58,7 @@ export function Instances({
     const [creating, setCreating] = useState(false);
     const [connectingDevice, setConnectingDevice] = useState(false);
     const [createNotice, setCreateNotice] = useState<string>();
+    const [copiedNotice, setCopiedNotice] = useState(false);
     const [artifactConfirmation, setArtifactConfirmation] = useState<
         { kind: "share"; id: string } | { kind: "transfer"; id: string }
     >();
@@ -99,6 +101,7 @@ export function Instances({
                             setCreating(false);
                             setConnectingDevice((open) => !open);
                         }}
+                        title="Generate a one-time invite link or command to enroll a remote device"
                         type="button"
                     >
                         Connect a device
@@ -111,7 +114,9 @@ export function Instances({
                             setConnectingDevice(false);
                             setCreating(true);
                             setCreateNotice(undefined);
+                            setCopiedNotice(false);
                         }}
+                        title="Configure a local, SSH, or manual reverse instance"
                         type="button"
                     >
                         New instance
@@ -126,9 +131,40 @@ export function Instances({
                 />
             ) : null}
             {createNotice === undefined ? null : (
-                <p className="notice" role="status">
-                    {createNotice}
-                </p>
+                createNotice.includes("\n") || createNotice.includes("devshell-worker") ? (
+                    <div className="card notice" role="status">
+                        <div className="instances-heading">
+                            <strong>Instance enrollment</strong>
+                            <div className="actions">
+                                <button
+                                    onClick={() => {
+                                        const firstLine = createNotice.split("\n", 1)[0] ?? createNotice;
+                                        void copyToClipboard(firstLine).then((ok) => {
+                                            if (ok) setCopiedNotice(true);
+                                        });
+                                    }}
+                                    type="button"
+                                >
+                                    {copiedNotice ? "Copied" : "Copy command"}
+                                </button>
+                                <button
+                                    onClick={() => {
+                                        setCreateNotice(undefined);
+                                        setCopiedNotice(false);
+                                    }}
+                                    type="button"
+                                >
+                                    Dismiss
+                                </button>
+                            </div>
+                        </div>
+                        <pre><code>{createNotice}</code></pre>
+                    </div>
+                ) : (
+                    <p className="notice" role="status">
+                        {createNotice}
+                    </p>
+                )
             )}
             {creating ? (
                 <InstanceCreate
