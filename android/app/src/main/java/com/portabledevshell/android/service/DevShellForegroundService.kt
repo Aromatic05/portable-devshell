@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 class DevShellForegroundService : Service() {
     companion object {
@@ -73,11 +74,10 @@ class DevShellForegroundService : Service() {
                 if (!nativeInstance.isNullOrBlank()) {
                     runCatching { containerManager.stopNativeAndroidWorker(nativeInstance) }
                 }
-                val archInstance = prefs.getString("worker_instance", null)
-                if (!archInstance.isNullOrBlank() && containerManager.hasRoot() && containerManager.queryStatus().running) {
-                    runCatching { containerManager.stopWorker(archInstance) }
+                val stopped = containerManager.archOperations.withLock {
+                    // Stop the entire runtime, including surviving Workers not known to this APK.
+                    containerManager.stopContainer()
                 }
-                val stopped = containerManager.stopContainer()
                 if (stopped.isFailure) {
                     startForegroundCompat("Could not stop Arch runtime: ${stopped.exceptionOrNull()?.message}")
                     return@launch
@@ -94,7 +94,10 @@ class DevShellForegroundService : Service() {
             // then inspect real container runtime state to resume DNS monitoring.
             startForegroundCompat("Restoring Portable DevShell runtime...")
             scope.launch {
-                val running = containerManager.queryStatus().running
+                val running = runCatching { containerManager.queryStatus().running }.getOrElse {
+                    startForegroundCompat("Unable to check Arch runtime: ${it.message}")
+                    return@launch
+                }
                 if (running) {
                     dnsMonitor.start()
                     startForegroundCompat("Arch container & DNS monitor active")

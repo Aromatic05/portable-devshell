@@ -16,6 +16,9 @@ import com.portabledevshell.android.bridge.RemoteInstanceSummary
 import com.portabledevshell.android.bridge.WebConnectionStatus
 import com.portabledevshell.android.bridge.WebControlBridge
 import com.portabledevshell.android.container.ArchRootfsSources
+import com.portabledevshell.android.container.ArchEnrollment
+import com.portabledevshell.android.container.WorkerStatusInfo
+import com.portabledevshell.android.container.selectArchEnrollment
 import com.portabledevshell.android.container.ContainerManager
 import com.portabledevshell.android.container.ContainerStatusInfo
 import com.portabledevshell.android.container.DnsMonitor
@@ -42,6 +45,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -63,11 +67,19 @@ data class ArchUiState(
     val workerRunning: Boolean = false,
     val workerPid: Long? = null,
     val workerEnrolled: Boolean = false,
+    val workerCandidates: List<ArchEnrollment> = emptyList(),
+    val workerVersion: String? = null,
     val nativeWorkerInstance: String = "android-shell",
     val nativeWorkerRunning: Boolean = false,
     val nativeWorkerPid: Long? = null,
     val nativeWorkerEnrolled: Boolean = false,
-)
+) {
+    val selectedWorker: ArchEnrollment?
+        get() = workerCandidates.singleOrNull { workerEnrolled && it.instance == workerInstance }
+
+    fun matchesControl(url: String): Boolean = hasRoot != true ||
+        (workerRunning && selectedWorker != null && selectedWorker?.origin == MobilePairUri.extractOrigin(url))
+}
 
 data class AppUpdateUiState(
     val currentVersion: String = BuildConfig.VERSION_NAME,
@@ -113,7 +125,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val defaultNative = "android-shell-$suffix"
             val archName = prefs.getString("worker_instance", null)
                 ?.takeIf { it.isNotBlank() }
-                ?: defaultArch.also { prefs.edit().putString("worker_instance", it).apply() }
+                ?: defaultArch
             val nativeName = prefs.getString("native_worker_instance", null)
                 ?.takeIf { it.isNotBlank() }
                 ?: defaultNative.also { prefs.edit().putString("native_worker_instance", it).apply() }
@@ -186,7 +198,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 _archState.value = _archState.value.copy(busyMessage = initialBusyMessage)
-                block()
+                containerManager.archOperations.withLock { block() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _archState.value = _archState.value.copy(lastOutput = "Arch operation failed: ${error.message}")
             } finally {
                 archOpBusy.set(false)
                 if (_archState.value.busyMessage != null) {
@@ -204,7 +220,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val useArchWorker = arch.containerStatus.running || arch.workerRunning || arch.hasRoot == true
             val activeInstance = if (useArchWorker) arch.workerInstance else arch.nativeWorkerInstance
             val activeRunning = if (useArchWorker) arch.workerRunning else arch.nativeWorkerRunning
-            val online = remoteInstances.value.any { it.name == activeInstance && it.ready }
+            val online = (!useArchWorker || arch.matchesControl(_savedControlUrl.value)) &&
+                remoteInstances.value.any { it.name == activeInstance && it.ready }
             AndroidDeviceInfoSnapshot(
                 appVersion = BuildConfig.VERSION_NAME,
                 arch = ArchRootfsSources.deviceArch(),
@@ -231,7 +248,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _showQrScanner.value = true
         },
         onOpenLocalArch = {
-            _selectedDestination.value = 2
+            selectDestination(2)
         },
         onBridgeReady = { generation ->
             handleWebBridgeReady(generation)
@@ -357,14 +374,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         // Defer root probe until the user opens the Local Runtime tab (avoids unexpected root prompts on first launch).
         viewModelScope.launch {
             appInstance.runtimeStopEvents.collect {
-                closeAllRemoteTabs()
                 _archState.value = _archState.value.copy(
                     containerStatus = ContainerStatusInfo(),
                     workerRunning = false,
                     workerPid = null,
+                    workerCandidates = emptyList(),
+                    workerVersion = null,
+                    workerEnrolled = false,
                     nativeWorkerRunning = false,
                     nativeWorkerPid = null,
                 )
+                closeAllRemoteTabs()
             }
         }
         val initialUrl = _savedControlUrl.value
@@ -388,7 +408,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectDestination(index: Int) {
         _selectedDestination.value = index
-        if (index == 2 && _archState.value.hasRoot == null) {
+        if (index == 2) {
             refreshArchEnvironment()
         }
     }
@@ -770,41 +790,81 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshArchEnvironment() {
         viewModelScope.launch {
-            val root = containerManager.hasRoot()
-            val installed = containerManager.isRootfsInstalled()
-            val status = containerManager.queryStatus()
-            val archWorkerInstance = _archState.value.workerInstance
-            val archWorkerStatus = if (status.running || (installed && !root)) {
-                containerManager.queryArchWorkerStatus(archWorkerInstance)
-            } else {
-                com.portabledevshell.android.container.WorkerStatusInfo()
+            try {
+                containerManager.archOperations.withLock { refreshArchLocked() }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _archState.value = _archState.value.copy(lastOutput = "Arch status unavailable: ${error.message}")
             }
-
-            val nativeInstance = _archState.value.nativeWorkerInstance
-            val nativeStatus = containerManager.queryNativeAndroidWorkerStatus(nativeInstance)
-
-            _archState.value = _archState.value.copy(
-                hasRoot = root,
-                rootfsInstalled = installed,
-                containerStatus = status,
-                workerEnrolled = archWorkerStatus.enrolled,
-                workerRunning = archWorkerStatus.running,
-                workerPid = archWorkerStatus.pid,
-                nativeWorkerEnrolled = nativeStatus.enrolled,
-                nativeWorkerRunning = nativeStatus.running,
-                nativeWorkerPid = nativeStatus.pid,
-            )
-            if (status.running) {
-                startDnsSyncLoop()
-            }
-            updateForegroundServiceState()
         }
+    }
+
+    fun selectArchWorker(name: String) {
+        launchExclusiveArchOp("Checking Arch Worker...") {
+            restoreRootfulWorker(start = false, choice = name)
+        }
+    }
+
+    // Only a successful, empty discovery permits provisioning. Ambiguity is not absence.
+    private suspend fun restoreRootfulWorker(
+        start: Boolean,
+        choice: String? = null,
+        connect: Boolean = false,
+    ): Boolean {
+        val candidates = containerManager.discoverRootfulWorkers()
+        val selected = selectArchEnrollment(candidates, choice ?: prefs.getString("worker_instance", null))
+        check(choice == null || selected?.instance == choice) { "Worker selection changed. Refresh Arch." }
+        if (selected == null) {
+            _archState.value = _archState.value.copy(
+                workerCandidates = candidates, workerEnrolled = false, workerRunning = false,
+                workerPid = null, workerVersion = null,
+            )
+            if (candidates.isNotEmpty() && start) error("Select an existing Arch Worker first.")
+            return candidates.isNotEmpty()
+        }
+        val bound = MobilePairUri.extractOrigin(_savedControlUrl.value)
+        val differentControl = bound != null && selected.origin != bound
+        val status = containerManager.manageRootfulWorker(selected.instance, start && !(connect && differentControl))
+        prefs.edit().putString("worker_instance", selected.instance).apply()
+        _archState.value = _archState.value.copy(
+            workerCandidates = candidates, workerInstance = selected.instance,
+            workerRunning = status.running, workerPid = status.pid, workerEnrolled = status.enrolled,
+            workerVersion = status.workerVersion,
+        )
+        updateForegroundServiceState()
+        check(!connect || !differentControl) { "${selected.instance} belongs to ${selected.origin}. Binding unchanged." }
+        return true
+    }
+
+    private suspend fun refreshArchLocked() {
+        val root = containerManager.hasRoot()
+        val installed = containerManager.isRootfsInstalled()
+        val status = containerManager.queryStatus()
+        val nativeStatus = containerManager.queryNativeAndroidWorkerStatus(_archState.value.nativeWorkerInstance)
+        val worker = if (!root && installed) {
+            containerManager.queryProotWorkerStatus(_archState.value.workerInstance)
+        } else WorkerStatusInfo()
+        _archState.value = _archState.value.copy(
+            hasRoot = root, rootfsInstalled = installed, containerStatus = status,
+            nativeWorkerEnrolled = nativeStatus.enrolled, nativeWorkerRunning = nativeStatus.running,
+            nativeWorkerPid = nativeStatus.pid, workerEnrolled = worker.enrolled,
+            workerRunning = worker.running, workerPid = worker.pid,
+            workerCandidates = emptyList(), workerVersion = null,
+        )
+        if (status.running) startDnsSyncLoop()
+        updateForegroundServiceState()
+        if (root && status.running) restoreRootfulWorker(start = false)
     }
 
     fun resetArchRootfs() {
         launchExclusiveArchOp("Stopping container and removing rootfs...") {
             dnsMonitor.stop()
             val result = containerManager.resetRootfs()
+            if (result.isSuccess && _archState.value.hasRoot == true) {
+                prefs.edit().remove("worker_instance").apply()
+                _archState.value = _archState.value.copy(workerInstance = "android-arch-${UUID.randomUUID().toString().take(6)}")
+            }
             _archState.value = _archState.value.copy(
                 busyMessage = null,
                 workerRunning = false,
@@ -830,8 +890,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         sha256SumsUrl: String? = null,
     ) {
         launchExclusiveArchOp("Preparing Arch container...") {
-            val instanceName = _archState.value.workerInstance
-            if (!_archState.value.rootfsInstalled) {
+            if (!containerManager.isRootfsInstalled()) {
                 _archState.value = _archState.value.copy(busyMessage = "Downloading Arch rootfs...")
                 val dl = containerManager.downloadAndExtractRootfs(
                     url = rootfsUrl,
@@ -850,7 +909,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            if (!_archState.value.containerStatus.running) {
+            if (!containerManager.queryStatus().running) {
                 _archState.value = _archState.value.copy(busyMessage = "Starting Arch container...")
                 val started = containerManager.startContainer(
                     bindStorage = true,
@@ -873,6 +932,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 updateForegroundServiceState()
             }
 
+            val root = containerManager.hasRoot()
+            if (root && restoreRootfulWorker(start = true, connect = true)) {
+                webBridge.refreshInstances()
+                _archState.value = _archState.value.copy(lastOutput = "Using existing Worker '${_archState.value.workerInstance}'.")
+                return@launchExclusiveArchOp
+            }
+            val instanceName = _archState.value.workerInstance
             if (!connectionStatus.value.isOnline) {
                 _archState.value = _archState.value.copy(
                     busyMessage = null,
@@ -906,7 +972,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _archState.value = _archState.value.copy(busyMessage = "Enrolling Worker inside Arch container...")
             var (enrolledInstance, out) = containerManager.enrollWorker(code.controllerUrl, code.deviceCode)
             val fallbackBase = MobilePairUri.baseControlOriginUrl(_savedControlUrl.value)
-            if (enrolledInstance == null && fallbackBase.isNotBlank() && fallbackBase != code.controllerUrl.trimEnd('/')) {
+            if (!root && enrolledInstance == null && fallbackBase.isNotBlank() && fallbackBase != code.controllerUrl.trimEnd('/')) {
                 _archState.value = _archState.value.copy(busyMessage = "Retrying enroll via bound Control URL...")
                 val retry = containerManager.enrollWorker(fallbackBase, code.deviceCode)
                 enrolledInstance = retry.first
@@ -922,7 +988,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             _archState.value = _archState.value.copy(busyMessage = "Starting reverse Worker '$instanceName'...")
-            val (startOk, startOut) = containerManager.startWorker(code.instance)
+            if (root) {
+                check(enrolledInstance == code.instance) { "Registered Worker identity mismatch" }
+                restoreRootfulWorker(start = true, choice = enrolledInstance)
+                webBridge.refreshInstances()
+                _archState.value = _archState.value.copy(lastOutput = "Worker '$enrolledInstance' started.")
+                return@launchExclusiveArchOp
+            }
+            val (startOk, startOut) = containerManager.startProotWorker(code.instance)
             webBridge.refreshInstances()
             _archState.value = _archState.value.copy(
                 busyMessage = null,
@@ -1086,9 +1159,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     containerStatus = status,
                 )
                 val instance = _archState.value.workerInstance
-                if (containerManager.queryArchWorkerStatus(instance).enrolled) {
+                updateForegroundServiceState()
+                if (containerManager.hasRoot()) {
+                    restoreRootfulWorker(start = true)
+                    webBridge.refreshInstances()
+                } else if (containerManager.queryProotWorkerStatus(instance).enrolled) {
                     _archState.value = _archState.value.copy(busyMessage = "Auto-starting enrolled Worker ($instance)...")
-                    containerManager.startWorker(instance)
+                    containerManager.startProotWorker(instance)
                     webBridge.refreshInstances()
                 }
                 _archState.value = _archState.value.copy(
@@ -1142,9 +1219,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun enrollLocalWorker(controllerUrl: String, deviceCode: String) {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Enrolling Worker in Arch container...")
+        launchExclusiveArchOp("Enrolling Worker in Arch container...") {
+            val root = containerManager.hasRoot()
+            if (root) check(!restoreRootfulWorker(start = false)) { "An Arch Worker is already enrolled." }
             val (instance, output) = containerManager.enrollWorker(controllerUrl, deviceCode)
+            if (root && instance != null) restoreRootfulWorker(start = true, choice = instance)
             if (instance != null) prefs.edit().putString("worker_instance", instance).apply()
             _archState.value = _archState.value.copy(
                 busyMessage = null,
@@ -1157,11 +1236,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startLocalWorker(instance: String) {
-        prefs.edit().putString("worker_instance", instance).apply()
-        _archState.value = _archState.value.copy(workerInstance = instance)
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Starting devshell-worker ($instance)...")
-            val (ok, output) = containerManager.startWorker(instance)
+        launchExclusiveArchOp("Starting devshell-worker ($instance)...") {
+            if (containerManager.hasRoot()) {
+                check(restoreRootfulWorker(start = true)) { "Enroll the Arch Worker first." }
+                webBridge.refreshInstances()
+                _archState.value = _archState.value.copy(lastOutput = "Worker '${_archState.value.workerInstance}' started.")
+                return@launchExclusiveArchOp
+            }
+            prefs.edit().putString("worker_instance", instance).apply()
+            val (ok, output) = containerManager.startProotWorker(instance)
             _archState.value = _archState.value.copy(
                 busyMessage = null,
                 workerRunning = ok,
@@ -1172,12 +1255,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopLocalWorker(instance: String) {
-        viewModelScope.launch {
-            _archState.value = _archState.value.copy(busyMessage = "Stopping devshell-worker ($instance)...")
+        launchExclusiveArchOp("Stopping devshell-worker ($instance)...") {
             val (ok, output) = containerManager.stopWorker(instance)
             _archState.value = _archState.value.copy(
                 busyMessage = null,
                 workerRunning = !ok && _archState.value.workerRunning,
+                workerPid = if (ok) null else _archState.value.workerPid,
+                workerVersion = if (ok) null else _archState.value.workerVersion,
                 lastOutput = if (ok) output.ifEmpty { "Worker stopped." } else "Worker stop failed:\n$output",
             )
             updateForegroundServiceState()

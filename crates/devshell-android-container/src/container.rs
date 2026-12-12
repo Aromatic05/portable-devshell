@@ -33,7 +33,6 @@ pub struct StartOptions {
     pub state_dir: PathBuf,
     pub hostname: String,
     pub bind_storage: bool,
-    pub worker_bin: Option<PathBuf>,
     pub mirror_url: Option<String>,
     pub username: Option<String>,
     pub arch_hint: Option<String>,
@@ -149,10 +148,6 @@ pub fn start(options: StartOptions) -> Result<ContainerStatus, String> {
         options.username.as_deref(),
         options.arch_hint.as_deref(),
     )?;
-
-    if let Some(worker_src) = &options.worker_bin {
-        install_worker_into_rootfs(worker_src, &rootfs)?;
-    }
 
     if options.optimize_android {
         best_effort_android_optimizations();
@@ -734,17 +729,6 @@ fn enter_namespace(pid: u32, ns_name: &str, nstype: libc::c_int) -> Result<(), S
         return Err(format!("setns({path}) failed: {err}"));
     }
     Ok(())
-}
-
-fn install_worker_into_rootfs(worker_src: &Path, rootfs: &Path) -> Result<(), String> {
-    if !worker_src.is_file() {
-        return Err(format!(
-            "worker binary does not exist: {}",
-            worker_src.display()
-        ));
-    }
-    let root = crate::rootfs_fs::RootfsDir::open(rootfs)?;
-    root.copy_file_atomic(worker_src, "usr/local/bin/devshell-worker", 0o755)
 }
 
 fn best_effort_android_optimizations() {

@@ -54,8 +54,6 @@ enum Commands {
         #[arg(long, default_value_t = false)]
         bind_storage: bool,
         #[arg(long)]
-        worker_bin: Option<PathBuf>,
-        #[arg(long)]
         mirror: Option<String>,
         #[arg(long)]
         username: Option<String>,
@@ -63,6 +61,13 @@ enum Commands {
         arch: Option<String>,
         #[arg(long, default_value_t = false)]
         optimize_android: bool,
+    },
+    /// Update the packaged CLI without restarting the container or its terminals.
+    SyncWorker {
+        #[arg(long)]
+        rootfs: PathBuf,
+        #[arg(long)]
+        worker_bin: PathBuf,
     },
     /// Enter a running container's mount/UTS/IPC namespaces and exec a shell or command.
     Enter {
@@ -125,7 +130,6 @@ fn main() {
             state_dir,
             hostname,
             bind_storage,
-            worker_bin,
             mirror,
             username,
             arch,
@@ -135,13 +139,15 @@ fn main() {
             state_dir,
             hostname,
             bind_storage,
-            worker_bin,
             mirror_url: mirror,
             username,
             arch_hint: arch,
             optimize_android,
         })
         .and_then(|status| serde_json::to_string(&status).map_err(|e| e.to_string())),
+        Commands::SyncWorker { rootfs, worker_bin } => rootfs_fs::RootfsDir::open(&rootfs)
+            .and_then(|root| root.copy_file_atomic(&worker_bin, "usr/local/bin/devshell-worker", 0o755))
+            .map(|()| serde_json::json!({ "ok": true }).to_string()),
         Commands::Enter {
             state_dir,
             user,
