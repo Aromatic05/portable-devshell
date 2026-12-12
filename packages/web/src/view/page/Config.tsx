@@ -110,6 +110,7 @@ export function Config({
     const running =
         snapshot?.daemonState === "running" || snapshot?.ready === true;
     const selfManaged = snapshot?.reverse?.managementMode === "selfManaged";
+    const needsRemoteStop = selfManaged && restartRequired && snapshot.daemonState !== "stopped";
     const operationPending =
         busy || storeState.operations["config:update"] !== undefined ||
         storeState.operations["config:validate"] !== undefined;
@@ -158,14 +159,14 @@ export function Config({
         const current = () => requestEpoch === epoch.current;
         try {
             if (!(await validate(requestEpoch))) return;
-            if (restart && selfManaged) {
+            if ((restart && selfManaged) || needsRemoteStop) {
                 setFeedback({
                     kind: "error",
-                    text: `Instance ${selectedName} is self-managed; restart it on the remote machine.`,
+                    text: `Instance ${selectedName} is self-managed; stop it on the remote machine before saving.`,
                 });
                 return;
             }
-            if (!restart && restartRequired && running && !selfManaged) {
+            if (!restart && restartRequired && running) {
                 setFeedback({
                     kind: "error",
                     text: "These changes require a worker restart. Use Save & Restart or stop the instance first.",
@@ -221,8 +222,6 @@ export function Config({
                 kind: "success",
                 text: stopped
                     ? "Configuration saved and worker restarted."
-                    : selfManaged && restartRequired && running
-                      ? `Configuration saved. Restart ${selectedName} on the remote machine to apply worker changes.`
                     : "Configuration saved.",
             });
         } finally {
@@ -326,6 +325,9 @@ export function Config({
                     </span>
                     <span>Worker: {running ? "running" : "stopped"}</span>
                 </div>
+                {needsRemoteStop ? (
+                    <p className="hint">Stop {selectedName} on the remote machine before saving these changes, then start it there again.</p>
+                ) : null}
                 <div className="control-grid config-structured-grid">
                     <article className="card">
                         <h3>General</h3>
@@ -907,7 +909,7 @@ export function Config({
                                 !interactive ||
                                 !dirty ||
                                 parsed.value === undefined ||
-                                (restartRequired && running && !selfManaged)
+                                needsRemoteStop || (restartRequired && running)
                             }
                             onClick={() => void save(false)}
                             type="button"

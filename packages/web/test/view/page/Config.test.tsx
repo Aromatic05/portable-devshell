@@ -333,7 +333,7 @@ function configView(instanceOverrides?: Record<string, unknown>) {
     };
 }
 
-it("allows Save Only for an online self-managed reverse worker when restart-required fields change", async () => {
+it("requires a remote stop before saving restart-bound changes on a self-managed worker", async () => {
     const domains = new WebTestDomains();
     domains.setConfig(configView({ provider: "reverse" }));
     domains.setInstances([
@@ -367,11 +367,12 @@ it("allows Save Only for an online self-managed reverse worker when restart-requ
 
     const saveOnly = screen.getByRole("button", { name: "Save Only" }) as HTMLButtonElement;
     const saveRestart = screen.getByRole("button", { name: "Save & Restart" }) as HTMLButtonElement;
-    expect(saveOnly.disabled).toBe(false);
-    expect(saveRestart.disabled).toBe(true);
+    expect(saveOnly).toBeDisabled();
+    expect(saveRestart).toBeDisabled();
+    expect(screen.getByText(/Stop alpha on the remote machine before saving/iu)).toBeInTheDocument();
 
-    fireEvent.click(saveOnly);
-    expect(
-        await screen.findByText(/Restart alpha on the remote machine/iu),
-    ).toBeTruthy();
+    fireEvent.change(retentionInput, { target: { value: "7" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Workspace enabled" }));
+    expect(saveOnly).toBeEnabled();
+    expect(screen.queryByText(/Stop alpha on the remote machine/iu)).toBeNull();
 });
