@@ -5,7 +5,7 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { WebStore } from "../../state/Store.js";
-import { useLeaveGuard } from "../../app/UnsavedChanges.js";
+import { useUnsavedChangesGuard } from "../../app/UnsavedChanges.js";
 import { copyToClipboard } from "../../app/Clipboard.js";
 import { detectClientPlatform, type ClientPlatform } from "../../app/Platform.js";
 
@@ -37,7 +37,7 @@ export function ConnectDevicePanel({
     const copiedKey = copied?.invite === created ? copied?.key : undefined;
     const unclaimed = created !== undefined && copiedKey === undefined;
     const [pending, setPending] = useState<"close" | "replace">();
-    useLeaveGuard(creating || unclaimed, "Leave without copying the one-time invite? Its secret cannot be viewed again.");
+    useUnsavedChangesGuard(creating || unclaimed, "Leave without copying the one-time invite? Its secret cannot be viewed again.");
     const refreshInvites = useCallback(async () => {
         try {
             const result = await store.domains.reverse.listInvites();
