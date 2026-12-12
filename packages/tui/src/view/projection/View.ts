@@ -350,14 +350,24 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
                           "shift+1-9 instances",
                       ]
                 : [
+                      "↑↓ move",
                       "enter open",
                       "→ main",
+                      ...(state.ui.selectedPage === "instances"
+                          ? ["i invites", "g migrate"]
+                          : []),
                       "? help",
                       "0-9 pages",
                       "shift+1-9 instances",
                   ];
         case "sidebarInstances":
-            return ["enter select", "→ main", "? help", "shift+1-9 instances"];
+            return [
+                "↑↓ move",
+                "enter select",
+                "→ main",
+                "? help",
+                "shift+1-9 instances",
+            ];
         case "mainBoxes":
             if (state.ui.selectedPage === "overview") {
                 return ["← sidebar", "enter instance", "r", "/", "esc back"];
@@ -398,10 +408,10 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
             ];
         case "boxDetail":
             return [
-                "enter",
-                "space",
-                "r",
-                "↑↓",
+                "enter select",
+                "space toggle",
+                "r refresh",
+                "↑↓ move",
                 ...(state.ui.selectedPage === "instances"
                     ? ["i invites", "g migrate"]
                     : []),
@@ -410,14 +420,14 @@ export function selectFooterShortcuts(state: TuiAppState): string[] {
                 "esc back",
             ];
         case "search":
-            return ["type", "bs", "enter", "esc"];
+            return ["type", "←→ cursor", "bs", "enter", "esc"];
         case "toolForm":
-            return ["type JSON", "bs", "enter", "esc"];
+            return ["type JSON", "←→ cursor", "bs", "enter", "esc"];
         case "contextMessage":
-            return ["type", "enter send", "pgup/pgdn", "esc"];
+            return ["type", "←→ cursor", "enter send", "pgup/pgdn", "esc"];
         case "form":
         case "wizard":
-            return ["tab", "enter", "ctrl+s", "ctrl+[", "ctrl+d"];
+            return ["tab next", "enter edit", "ctrl+s save", "esc discard"];
         case "textDetail": {
             const overlay = topTuiOverlay(state.interaction.overlays);
             const multiImage =
