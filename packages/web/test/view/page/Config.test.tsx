@@ -332,3 +332,46 @@ function configView(instanceOverrides?: Record<string, unknown>) {
         },
     };
 }
+
+it("allows Save Only for an online self-managed reverse worker when restart-required fields change", async () => {
+    const domains = new WebTestDomains();
+    domains.setConfig(configView({ provider: "reverse" }));
+    domains.setInstances([
+        {
+            enabled: true,
+            mcpEnabled: true,
+            name: "alpha",
+            snapshot: {
+                connectionState: "connected",
+                daemonState: "running",
+                lastSeq: 1,
+                name: asInstanceName("alpha"),
+                provider: "reverse",
+                ready: true,
+                reverse: {
+                    connected: true,
+                    enrollmentState: "enrolled",
+                    managementMode: "selfManaged",
+                    transport: "sse",
+                },
+                status: "ready",
+            },
+        },
+    ]);
+    const store = new WebStore(domains.domains);
+    render(withWebDomains(domains, <Config instance="alpha" store={store} />));
+    await store.load();
+
+    const retentionInput = await screen.findByLabelText(/Retention days/iu);
+    fireEvent.change(retentionInput, { target: { value: "14" } });
+
+    const saveOnly = screen.getByRole("button", { name: "Save Only" }) as HTMLButtonElement;
+    const saveRestart = screen.getByRole("button", { name: "Save & Restart" }) as HTMLButtonElement;
+    expect(saveOnly.disabled).toBe(false);
+    expect(saveRestart.disabled).toBe(true);
+
+    fireEvent.click(saveOnly);
+    expect(
+        await screen.findByText(/Restart alpha on the remote machine/iu),
+    ).toBeTruthy();
+});

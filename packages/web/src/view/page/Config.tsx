@@ -163,7 +163,7 @@ export function Config({
                 });
                 return;
             }
-            if (!restart && restartRequired && running) {
+            if (!restart && restartRequired && running && !selfManaged) {
                 setFeedback({
                     kind: "error",
                     text: "These changes require a worker restart. Use Save & Restart or stop the instance first.",
@@ -219,6 +219,8 @@ export function Config({
                 kind: "success",
                 text: stopped
                     ? "Configuration saved and worker restarted."
+                    : selfManaged && restartRequired && running
+                      ? `Configuration saved. Restart ${selectedName} on the remote machine to apply worker changes.`
                     : "Configuration saved.",
             });
         } finally {
@@ -903,7 +905,7 @@ export function Config({
                                 !interactive ||
                                 !dirty ||
                                 parsed.value === undefined ||
-                                (restartRequired && running)
+                                (restartRequired && running && !selfManaged)
                             }
                             onClick={() => void save(false)}
                             type="button"
