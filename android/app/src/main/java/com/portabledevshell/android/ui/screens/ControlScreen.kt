@@ -106,6 +106,7 @@ fun ControlScreen(
     var showManualSheet by remember { mutableStateOf(false) }
     var draftInput by remember(savedUrl) { mutableStateOf(savedUrl) }
     var draftToken by remember(savedToken) { mutableStateOf(savedToken) }
+    var manualError by remember { mutableStateOf<String?>(null) }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
@@ -367,6 +368,7 @@ fun ControlScreen(
                                     onClick = {
                                         draftInput = savedUrl
                                         draftToken = savedToken
+                                        manualError = null
                                         showManualSheet = true
                                     },
                                     shape = RoundedCornerShape(14.dp),
@@ -483,6 +485,18 @@ fun ControlScreen(
                                         Text("Disconnect", color = MaterialTheme.colorScheme.error)
                                     }
                                 }
+                                TextButton(
+                                    onClick = {
+                                        draftInput = savedUrl
+                                        draftToken = savedToken
+                                        manualError = null
+                                        showManualSheet = true
+                                    },
+                                ) {
+                                    Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Edit URL or Paste Pair Link")
+                                }
                             }
                         }
                     }
@@ -530,15 +544,24 @@ fun ControlScreen(
                 )
                 OutlinedTextField(
                     value = draftInput,
-                    onValueChange = { draftInput = it },
+                    onValueChange = {
+                        draftInput = it
+                        manualError = null
+                    },
                     label = { Text("Pair URI or Control URL") },
                     placeholder = { Text("devshell://pair?... or https://...") },
                     singleLine = true,
+                    isError = manualError != null,
                     shape = RoundedCornerShape(14.dp),
                     trailingIcon = {
                         IconButton(onClick = {
                             val clip = readClipboard()
-                            if (clip.isNotEmpty()) draftInput = clip
+                            if (clip.isNotEmpty()) {
+                                draftInput = clip
+                                manualError = null
+                            } else {
+                                manualError = "Clipboard is empty."
+                            }
                         }) {
                             Icon(Icons.Default.ContentPaste, contentDescription = "Paste")
                         }
@@ -548,7 +571,10 @@ fun ControlScreen(
                 if (!draftInput.trim().startsWith("devshell://", ignoreCase = true)) {
                     OutlinedTextField(
                         value = draftToken,
-                        onValueChange = { draftToken = it },
+                        onValueChange = {
+                            draftToken = it
+                            manualError = null
+                        },
                         label = { Text("Bearer Token (optional)") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -556,12 +582,24 @@ fun ControlScreen(
                         trailingIcon = {
                             IconButton(onClick = {
                                 val clip = readClipboard()
-                                if (clip.isNotEmpty()) draftToken = clip
+                                if (clip.isNotEmpty()) {
+                                    draftToken = clip
+                                    manualError = null
+                                } else {
+                                    manualError = "Clipboard is empty."
+                                }
                             }) {
                                 Icon(Icons.Default.ContentPaste, contentDescription = "Paste Token")
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (manualError != null) {
+                    Text(
+                        text = manualError!!,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
                     )
                 }
                 Row(
@@ -580,8 +618,16 @@ fun ControlScreen(
                     }
                     Button(
                         onClick = {
-                            showManualSheet = false
                             val raw = draftInput.trim()
+                            val validScheme = raw.startsWith("devshell://", ignoreCase = true) ||
+                                raw.startsWith("https://", ignoreCase = true) ||
+                                raw.startsWith("http://", ignoreCase = true)
+                            if (!validScheme) {
+                                manualError = "Enter a devshell://pair?... link or an http(s):// Control URL."
+                                return@Button
+                            }
+                            manualError = null
+                            showManualSheet = false
                             if (raw.startsWith("devshell://", ignoreCase = true)) {
                                 viewModel.pairFromUri(raw)
                             } else {
