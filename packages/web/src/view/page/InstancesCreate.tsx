@@ -6,6 +6,7 @@ import type {
 } from "@portable-devshell/shared";
 
 import type { WebStore } from "../../state/Store.js";
+import { useUnsavedChangesGuard } from "../../app/UnsavedChanges.js";
 
 type ContainerMode = InstanceCreateSchema["container"]["defaultMode"];
 
@@ -40,6 +41,15 @@ export function InstanceCreate({
     const [validationError, setValidationError] = useState<string>();
     const operation = `instance-create:${form.name.trim() || "new"}`;
     const busy = store.state.operations[operation] !== undefined;
+    const dirty =
+        !busy &&
+        (form.name.trim().length > 0 ||
+            form.sshHost.trim().length > 0 ||
+            form.image.trim().length > 0 ||
+            form.buildContext.trim().length > 0 ||
+            form.composeFile.trim().length > 0 ||
+            form.existingContainer.trim().length > 0);
+    useUnsavedChangesGuard(dirty);
 
     useEffect(() => {
         const requestGeneration = ++generation.current;

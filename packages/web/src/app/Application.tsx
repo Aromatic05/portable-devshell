@@ -11,6 +11,7 @@ import { PartialFailures } from "../view/component/Feedback.js";
 import { BrandMarkIcon } from "../view/component/Icons.js";
 import { ThemeMenu } from "../view/component/ThemeMenu.js";
 import { useHashRoute, type WebRoute } from "./Route.js";
+import { copyToClipboard } from "./Clipboard.js";
 import type { WebStore } from "../state/Store.js";
 import type { WebAuthMode } from "./session/Session.js";
 import type { ApplicationBusy } from "./session/Hook.js";
@@ -306,10 +307,9 @@ function ApplicationBody({
                                                         null,
                                                         2,
                                                     );
-                                                    void navigator.clipboard
-                                                        ?.writeText(payload)
-                                                        .then(() => setCopiedDiagnostics(true))
-                                                        .catch(() => undefined);
+                                                    void copyToClipboard(payload).then((ok) => {
+                                                        if (ok) setCopiedDiagnostics(true);
+                                                    });
                                                 }}
                                                 type="button"
                                             >
@@ -388,6 +388,7 @@ function ApplicationBody({
                         descriptor={extension.webPages.find(
                             (page) => page.id === route.id,
                         )}
+                        disabled={interactionDisabled}
                     />
                 ) : null}
                 {route.page === "instances" ? (

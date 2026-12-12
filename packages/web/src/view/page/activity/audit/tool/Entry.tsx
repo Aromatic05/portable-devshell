@@ -15,8 +15,9 @@ import {
     toolCallDuration,
 } from "./Model.js";
 import { toolCallResult } from "./Model.js";
-import { ApprovalActions, type ApprovalReviewSelection } from "../approval/Review.js";
+import { ApprovalActions, ApprovalInput, type ApprovalReviewSelection } from "../approval/Review.js";
 import { CheckIcon, CopyIcon } from "../../../../component/Icons.js";
+import { copyToClipboard } from "../../../../../app/Clipboard.js";
 
 export function ToolCallEntry({
     approval,
@@ -131,9 +132,15 @@ export function ToolCallEntry({
                             disabled={disabled}
                             pending={approvalPending}
                             onReview={onReviewApproval}
+                            showInput={false}
                         />
                     )}
                 </summary>
+                {open && approval !== undefined ? (
+                    <div style={{ padding: "0.5rem 0.75rem 0" }}>
+                        <ApprovalInput approval={approval} />
+                    </div>
+                ) : null}
                 {open && loading ? <p>Loading details…</p> : null}
                 {open && loadFailure !== undefined ? (
                     <p className="error" role="alert">
@@ -490,13 +497,12 @@ function CopyPayloadButton({
             aria-label={label}
             className="payload-copy-btn"
             onClick={() => {
-                void navigator.clipboard
-                    ?.writeText(text)
-                    .then(() => {
+                void copyToClipboard(text).then((ok) => {
+                    if (ok) {
                         setCopied(true);
                         window.setTimeout(() => setCopied(false), 1_800);
-                    })
-                    .catch(() => undefined);
+                    }
+                });
             }}
             type="button"
         >

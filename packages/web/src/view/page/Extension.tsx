@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type {
     WebPageAction,
@@ -12,21 +12,41 @@ import { ConfirmationDialog } from "../component/Confirm.js";
 interface PendingAction {
     action: WebPageAction;
     rowId: string;
+    rowLabel: string;
 }
 
 export function ExtensionPage({
     descriptor,
+    disabled = false,
 }: {
     descriptor?: WebPageDescriptor;
+    disabled?: boolean;
 }) {
     const domains = useWebDomains();
     const extension = domains.extension;
     const [snapshot, setSnapshot] = useState<WebPageSnapshot>();
     const [error, setError] = useState<string>();
+    const [loading, setLoading] = useState(false);
     const [busy, setBusy] = useState<string>();
     const [pending, setPending] = useState<PendingAction>();
 
     const generation = useRef(0);
+
+    const refresh = useCallback(async () => {
+        const pageId = descriptor?.id;
+        if (pageId === undefined) return;
+        const requestGeneration = ++generation.current;
+        setLoading(true);
+        setError(undefined);
+        try {
+            const value = await extension.readWebPage(pageId);
+            if (generation.current === requestGeneration) setSnapshot(value);
+        } catch (failure) {
+            if (generation.current === requestGeneration) setError(message(failure));
+        } finally {
+            if (generation.current === requestGeneration) setLoading(false);
+        }
+    }, [descriptor?.id, extension]);
 
     useEffect(() => {
         generation.current += 1;
@@ -37,6 +57,7 @@ export function ExtensionPage({
         let active = true;
         setSnapshot(undefined);
         setError(undefined);
+        setLoading(true);
         void extension.readWebPage(pageId).then(
             (value) => {
                 if (active) setSnapshot(value);
@@ -44,7 +65,9 @@ export function ExtensionPage({
             (failure: unknown) => {
                 if (active) setError(message(failure));
             },
-        );
+        ).finally(() => {
+            if (active) setLoading(false);
+        });
         return () => {
             active = false;
             generation.current += 1;
@@ -78,7 +101,16 @@ export function ExtensionPage({
 
     return (
         <section className="extension-page">
-            <h1>{descriptor.title}</h1>
+            <div className="instances-heading">
+                <h1>{descriptor.title}</h1>
+                <button
+                    disabled={disabled || loading || busy !== undefined}
+                    onClick={() => void refresh()}
+                    type="button"
+                >
+                    {loading ? "Refreshing…" : "Refresh"}
+                </button>
+            </div>
             {error === undefined ? null : (
                 <p className="error" role="alert">
                     {error}
@@ -87,6 +119,9 @@ export function ExtensionPage({
             {snapshot === undefined && error === undefined ? (
                 <p className="hint">Loading…</p>
             ) : null}
+            {snapshot !== undefined && snapshot.tables.length === 0 ? (
+                <p className="empty">No data reported by this extension yet.</p>
+            ) : null}
             {snapshot?.tables.map((table) => {
                 const hasActions = table.rows.some(
                     (row) => (row.actions?.length ?? 0) > 0,
@@ -94,6 +129,9 @@ export function ExtensionPage({
                 return (
                     <section className="extension-table" key={table.id}>
                         {table.title === undefined ? null : <h2>{table.title}</h2>}
+                        {table.rows.length === 0 ? (
+                            <p className="empty">No items.</p>
+                        ) : (
                         <div className="extension-table-scroll">
                             <table>
                                 <thead>
@@ -149,19 +187,23 @@ export function ExtensionPage({
                                                                                 : undefined
                                                                         }
                                                                         disabled={
-                                                                            busy !== undefined
+                                                                            disabled || busy !== undefined
                                                                         }
                                                                         key={action.id}
                                                                         onClick={() => {
                                                                             if (
                                                                                 action.tone ===
                                                                                 "danger"
-                                                                            )
+                                                                            ) {
+                                                                                const firstLabel = table.columns
+                                                                                    .map((col) => row.cells[col.id]?.text?.trim())
+                                                                                    .find((text): text is string => Boolean(text));
                                                                                 setPending({
                                                                                     action,
                                                                                     rowId: row.id,
+                                                                                    rowLabel: firstLabel ?? row.id,
                                                                                 });
-                                                                            else
+                                                                            } else
                                                                                 void invoke(
                                                                                     action,
                                                                                     row.id,
@@ -183,6 +225,7 @@ export function ExtensionPage({
                                 </tbody>
                             </table>
                         </div>
+                        )}
                     </section>
                 );
             })}
@@ -190,7 +233,8 @@ export function ExtensionPage({
                 <ConfirmationDialog
                     actionLabel={pending.action.label}
                     busy={busy !== undefined}
-                    description={`${pending.action.label} ${pending.rowId}?`}
+                    description={`${pending.action.label} "${pending.rowLabel}"?`}
+                    disabled={disabled}
                     error={error}
                     onCancel={() => setPending(undefined)}
                     onConfirm={() => void invoke(pending.action, pending.rowId)}

@@ -26,6 +26,16 @@ const MIN_FONT_SIZE = 11;
 const MAX_FONT_SIZE = 22;
 const DEFAULT_FONT_SIZE = 14;
 const FONT_SIZE_STORAGE_KEY = "devshell.web.terminal.fontSize.v1";
+const TERMINAL_EXTRA_KEYS: ReadonlyArray<{ label: string; sequence: string; title: string }> = [
+    { label: "Esc", sequence: "\x1b", title: "Escape" },
+    { label: "Tab", sequence: "\t", title: "Tab" },
+    { label: "Ctrl+C", sequence: "\x03", title: "Interrupt (SIGINT)" },
+    { label: "Ctrl+D", sequence: "\x04", title: "EOF (Ctrl+D)" },
+    { label: "↑", sequence: "\x1b[A", title: "Up arrow" },
+    { label: "↓", sequence: "\x1b[B", title: "Down arrow" },
+    { label: "←", sequence: "\x1b[D", title: "Left arrow" },
+    { label: "→", sequence: "\x1b[C", title: "Right arrow" },
+];
 
 function readInitialFontSize(): number {
     if (typeof window === "undefined") return DEFAULT_FONT_SIZE;
@@ -873,6 +883,27 @@ export function TerminalPage({
                             ref={xtermRef}
                             writable={writable}
                         />
+                        {writable ? (
+                            <div
+                                aria-label="Terminal extra keys"
+                                className="terminal-extra-keys"
+                                role="toolbar"
+                            >
+                                {TERMINAL_EXTRA_KEYS.map((item) => (
+                                    <button
+                                        key={item.label}
+                                        onClick={() => {
+                                            connectionRef.current?.write(item.sequence);
+                                            xtermRef.current?.focus();
+                                        }}
+                                        title={item.title}
+                                        type="button"
+                                    >
+                                        {item.label}
+                                    </button>
+                                ))}
+                            </div>
+                        ) : null}
                     </div>
                 )}
             </div>

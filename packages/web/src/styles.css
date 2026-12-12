@@ -4169,11 +4169,30 @@ main.page-terminal > .global-feedback:empty {
 
 .terminal-canvas-host {
     display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
     width: 100%;
     border-top: 2px solid transparent;
     background: var(--md-terminal-bg);
+}
+
+.terminal-extra-keys {
+    display: flex;
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: 6px 10px;
+    overflow-x: auto;
+    border-top: 1px solid var(--md-sys-color-outline-variant);
+    background: var(--md-sys-color-surface-container-low);
+}
+
+.terminal-extra-keys button {
+    flex: 0 0 auto;
+    min-width: 38px;
+    padding: 4px 10px;
+    font-family: var(--font-mono, monospace);
+    font-size: 12px;
 }
 
 .terminal-canvas-host.mode-control {

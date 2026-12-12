@@ -32,10 +32,14 @@ export function Login({
     authMode,
     error,
     onLogin,
+    onRetry,
+    unreachable = false,
 }: {
     authMode?: WebAuthMode;
     error?: string;
     onLogin(token: string): Promise<boolean>;
+    onRetry?(): Promise<void>;
+    unreachable?: boolean;
 }) {
     const [token, setToken] = useState("");
     const [showToken, setShowToken] = useState(false);
@@ -45,10 +49,35 @@ export function Login({
         event.preventDefault();
         setSubmitting(true);
         try {
-            if (await onLogin(token)) setToken("");
+            if (unreachable && onRetry !== undefined) {
+                await onRetry();
+            } else if (await onLogin(token)) {
+                setToken("");
+            }
         } finally {
             setSubmitting(false);
         }
+    }
+
+    if (unreachable) {
+        return (
+            <main className="session">
+                <form onSubmit={(event) => void submit(event)}>
+                    <div className="session-brand">
+                        <BrandMarkIcon size={28} />
+                        <h1>portable-devshell</h1>
+                    </div>
+                    <h2>Control server unreachable</h2>
+                    <p className="hint">
+                        {error ?? "Unable to reach the Control server. Verify it is running and check your network connection."}
+                    </p>
+                    <button disabled={submitting} type="submit">
+                        {submitting ? "Connecting…" : "Retry connection"}
+                    </button>
+                    <AndroidLoginEscape disabled={submitting} />
+                </form>
+            </main>
+        );
     }
 
     if (authMode !== "token") {
@@ -78,8 +107,9 @@ export function Login({
                     <h1>portable-devshell</h1>
                 </div>
                 <p className="hint">
-                    Enter the access token configured for the Web UI in TUI →
-                    Connections → Connector.
+                    Enter the Web UI access token configured on the Control
+                    server (check TUI → Connections → Connector, or run{" "}
+                    <code>devshell config get web.auth</code> on the host).
                 </p>
                 <label htmlFor="access-token">Access token</label>
                 <span className="token-field">

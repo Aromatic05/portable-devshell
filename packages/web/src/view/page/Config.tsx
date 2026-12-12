@@ -11,6 +11,7 @@ import type {
 
 import { ListInput } from "../component/ListInput.js";
 import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
+import { useUnsavedChangesGuard } from "../../app/UnsavedChanges.js";
 import type { WebStore } from "../../state/Store.js";
 import {
     buildInstancePatch,
@@ -95,6 +96,7 @@ export function Config({
         parsed.value === undefined || baseline === undefined
             ? draftText !== editor.baselineText
             : changedPaths.length > 0;
+    useUnsavedChangesGuard(dirty);
     const restartRequired =
         parsed.value !== undefined && baseline !== undefined
             ? configInstanceRequiresRestart(baseline, parsed.value)
@@ -163,7 +165,7 @@ export function Config({
                 });
                 return;
             }
-            if (!restart && restartRequired && running) {
+            if (!restart && restartRequired && running && !selfManaged) {
                 setFeedback({
                     kind: "error",
                     text: "These changes require a worker restart. Use Save & Restart or stop the instance first.",
@@ -219,6 +221,8 @@ export function Config({
                 kind: "success",
                 text: stopped
                     ? "Configuration saved and worker restarted."
+                    : selfManaged && restartRequired && running
+                      ? `Configuration saved. Restart ${selectedName} on the remote machine to apply worker changes.`
                     : "Configuration saved.",
             });
         } finally {
@@ -903,7 +907,7 @@ export function Config({
                                 !interactive ||
                                 !dirty ||
                                 parsed.value === undefined ||
-                                (restartRequired && running)
+                                (restartRequired && running && !selfManaged)
                             }
                             onClick={() => void save(false)}
                             type="button"
