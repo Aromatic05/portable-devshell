@@ -18,7 +18,7 @@ let instances: Instance[] = [];
 let selectedSource: BrowserSource = { kind: "managed" };
 let opening = false;
 let refreshing = false;
-let closeArmedUntil = 0;
+let pendingClose: (Target & { expiresAt: number }) | undefined;
 let closeArmTimer: number | undefined;
 const busy = new Set<string>();
 
@@ -31,7 +31,7 @@ function normalizeNavigationUrl(raw: string): string {
 }
 
 function resetCloseArm() {
-    closeArmedUntil = 0;
+    pendingClose = undefined;
     if (closeArmTimer !== undefined) {
         window.clearTimeout(closeArmTimer);
         closeArmTimer = undefined;
@@ -129,6 +129,7 @@ async function state() {
     } finally { refreshing = false; }
 }
 function stop() {
+    resetCloseArm();
     controller.release();
     api.stop(); target = undefined; controller.dimensions(0, 0);
     frameView.clear();
@@ -170,9 +171,12 @@ async function command(args: string[]) { if (target) await api.request("command"
 bind("open", open);
 bind("detach", async () => { stop(); message("Viewer detached. Browser remains open."); });
 bind("close", async () => {
+    const current = target ?? selection();
     const now = Date.now();
-    if (now > closeArmedUntil) {
-        closeArmedUntil = now + 4_000;
+    if (!pendingClose || pendingClose.instance !== current.instance ||
+        pendingClose.profile !== current.profile || now >= pendingClose.expiresAt) {
+        resetCloseArm();
+        pendingClose = { ...current, expiresAt: now + 4_000 };
         get<HTMLButtonElement>("close").classList.add("confirming");
         message("Click Close browser again within 4s to confirm closing the browser session.", "warning");
         closeArmTimer = window.setTimeout(() => {
@@ -180,8 +184,6 @@ bind("close", async () => {
         }, 4_000);
         return;
     }
-    resetCloseArm();
-    const current = target || selection();
     stop();
     message(await api.request<string>("command", current, ["close"]));
 });
