@@ -6,6 +6,7 @@ import {
     readAndroidDeviceInfo,
     type AndroidDeviceInfo,
 } from "../../app/android/Bridge.js";
+import { copyToClipboard } from "../../app/Clipboard.js";
 import type { WebAuthMode } from "../../app/session/Session.js";
 import type { ApplicationBusy } from "../../app/session/Hook.js";
 
@@ -28,6 +29,8 @@ export function DevicePage({
     const [deviceInfo, setDeviceInfo] = useState<AndroidDeviceInfo>(() =>
         readAndroidDeviceInfo(),
     );
+    const [copiedUrl, setCopiedUrl] = useState(false);
+    const [refreshedNotice, setRefreshedNotice] = useState(false);
     const [confirmUnbind, setConfirmUnbind] = useState(false);
     const [unbinding, setUnbinding] = useState(false);
 
@@ -88,7 +91,22 @@ export function DevicePage({
                 <dl className="device-meta">
                     <div className="device-meta-wide">
                         <dt>Control URL</dt>
-                        <dd><code>{boundUrl}</code></dd>
+                        <dd>
+                            <code>{boundUrl}</code>{" "}
+                            <button
+                                onClick={() => {
+                                    void copyToClipboard(boundUrl).then((ok) => {
+                                        if (ok) {
+                                            setCopiedUrl(true);
+                                            window.setTimeout(() => setCopiedUrl(false), 1_800);
+                                        }
+                                    });
+                                }}
+                                type="button"
+                            >
+                                {copiedUrl ? "Copied" : "Copy"}
+                            </button>
+                        </dd>
                     </div>
                     <div>
                         <dt>Transport</dt>
@@ -99,6 +117,11 @@ export function DevicePage({
                         <dd>{authMode ?? "none"}</dd>
                     </div>
                 </dl>
+                {serverStatus === "offline" ? (
+                    <p className="hint" role="status">
+                        Control is currently offline. You can retry connecting, scan a new QR, or disconnect locally.
+                    </p>
+                ) : null}
                 <div className="device-actions">
                     <button
                         disabled={busy !== undefined || unbinding}
@@ -154,10 +177,14 @@ export function DevicePage({
                         </p>
                     </div>
                     <button
-                        onClick={() => setDeviceInfo(readAndroidDeviceInfo())}
+                        onClick={() => {
+                            setDeviceInfo(readAndroidDeviceInfo());
+                            setRefreshedNotice(true);
+                            window.setTimeout(() => setRefreshedNotice(false), 1_800);
+                        }}
                         type="button"
                     >
-                        Refresh
+                        {refreshedNotice ? "Refreshed" : "Refresh"}
                     </button>
                 </div>
                 <dl className="device-meta">
