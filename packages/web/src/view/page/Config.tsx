@@ -11,6 +11,7 @@ import type {
 
 import { ListInput } from "../component/ListInput.js";
 import { useDomainSnapshot, useWebDomains } from "../../app/domain/Context.js";
+import { useUnsavedChangesGuard } from "../../app/UnsavedChanges.js";
 import type { WebStore } from "../../state/Store.js";
 import {
     buildInstancePatch,
@@ -95,6 +96,7 @@ export function Config({
         parsed.value === undefined || baseline === undefined
             ? draftText !== editor.baselineText
             : changedPaths.length > 0;
+    useUnsavedChangesGuard(dirty);
     const restartRequired =
         parsed.value !== undefined && baseline !== undefined
             ? configInstanceRequiresRestart(baseline, parsed.value)
