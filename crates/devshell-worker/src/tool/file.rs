@@ -232,6 +232,7 @@ mod tests {
             ctx_id: "ctx-1".to_string(),
             operation_id: "op-1".to_string(),
             wait_handoff: false,
+            grep_page_bytes: None,
             task_creation_id: None,
             source: None,
             policy,

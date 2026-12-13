@@ -536,6 +536,7 @@ mod tests {
             ctx_id: "search-tests".to_string(),
             operation_id: "search-tests".to_string(),
             wait_handoff: false,
+            grep_page_bytes: None,
             task_creation_id: None,
             source: None,
             policy: build_security_policy(mode),

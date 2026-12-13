@@ -640,19 +640,10 @@ function renderFileGrepModelToolResult(
                     : path;
             })
             .join("\n");
-        const preview = previewText(rendered, semanticBudget);
-        const lines = [preview.text];
-        if (preview.clipped) {
-            lines.push(
-                "projectionClipped=true; rerun file_grep with narrower paths if omitted files are required",
-            );
-        }
-        if (typeof value.nextCursor === "string") {
-            lines.push(
-                `nextCursor=${value.nextCursor}; continue with file_grep cursor only`,
-            );
-        }
-        return lines.filter((line) => line.length > 0).join("\n");
+        // The worker already paged these entries against the full output budget.
+        return typeof value.nextCursor === "string"
+            ? `${rendered}\nnextCursor=${value.nextCursor}; continue with file_grep cursor only`
+            : rendered;
     }
     const contentBudgets = allocateWaterFillingBudgets(
         files.map((file) =>

@@ -41,6 +41,8 @@ export interface ToolCallContext {
     syncDeadlineMs?: number;
     /** Internal destination-Core flag; the Worker pins a running Wait handoff. */
     waitHandoff?: boolean;
+    /** Serialized byte budget for a file_grep summary page, including its cursor. */
+    grepPageBytes?: number;
     ctxId?: string;
     extensionId?: string;
     workspace?: string;

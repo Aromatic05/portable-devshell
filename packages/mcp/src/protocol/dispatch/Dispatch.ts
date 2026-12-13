@@ -197,6 +197,9 @@ export class McpEndpointDispatch {
             routed.instance,
             signal,
         );
+        if (toolName === "file_grep" && requestContext.grepPageBytes !== undefined) {
+            context.grepPageBytes = requestContext.grepPageBytes;
+        }
         let accepted: McpAcceptedCall | undefined;
         let nativeResult = false;
         const prepareCall = async (

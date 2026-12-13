@@ -4029,6 +4029,48 @@ fn file_edit_noop_patch_and_rewrite_do_not_rewrite_file_on_disk() {
 }
 
 #[test]
+fn file_grep_summary_cursor_delivers_every_path_within_the_model_budget() {
+    let env = TestEnv::new();
+    let instance = "file-grep-summary-budget";
+    let mut expected = Vec::new();
+    for i in 0..200 {
+        let name = format!("feature-{i:03}-{}.txt", "x".repeat(80));
+        fs::write(env.workspace().join(&name), "hit\nhit\n").unwrap();
+        expected.push(format!("./{name}"));
+    }
+    start(&env, instance);
+    for mode in ["files", "count"] {
+        let mut input = json!({ "pattern": "hit", "paths": ["./"], "outputMode": mode });
+        let mut paths = Vec::new();
+        loop {
+            let reply = env.rpc(instance, "tool", &json!({
+                "protocol": "rpc", "type": "request", "id": format!("{mode}-{}", paths.len()),
+                "method": "file_grep", "message": {
+                    "input": input,
+                    "context": { "ctxId": "ctx-a", "source": "mcp", "workspace": env.workspace(), "grepPageBytes": 3000 }
+                }
+            }));
+            assert_eq!(reply["type"], "reply", "{reply}");
+            let page = &reply["message"];
+            assert_eq!(page["outputMode"], mode);
+            assert!(serde_json::to_vec(page).unwrap().len() <= 3000);
+            let files = page["files"].as_array().unwrap();
+            assert!(!files.is_empty());
+            for file in files {
+                assert_eq!(file["matchCount"].as_u64(), (mode == "count").then_some(2));
+                paths.push(file["path"].as_str().unwrap().to_string());
+            }
+            assert!(paths.len() <= expected.len());
+            let Some(cursor) = page["nextCursor"].as_str() else { break };
+            input = json!({ "cursor": cursor });
+        }
+        paths.sort();
+        assert_eq!(paths, expected);
+    }
+    env.json_command(&["stop", "--instance", instance]);
+}
+
+#[test]
 fn file_grep_supports_output_modes_and_max_matches_per_file() {
     let env = TestEnv::new();
     let instance = "aromatic-file-grep-output-modes";
