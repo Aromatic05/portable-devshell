@@ -367,7 +367,12 @@ test("lightweight MCP binding respects per-tool default budgets when policy over
         const text = parsed.result?.content?.[0]?.text ?? "";
         // task_manage default token budget is 1,000 tokens -> 3,000 characters
         assert.ok(text.length > 0 && text.length <= 3_000, `length=${text.length}`);
-        assert.match(text, /\[tool result truncated:/u);
+        const payload = JSON.parse(text) as {
+            omittedTasks?: number;
+            tasks?: Array<{ id?: string }>;
+        };
+        assert.ok(Array.isArray(payload.tasks) && payload.tasks.length > 0 && payload.tasks.length < 60);
+        assert.equal(payload.omittedTasks, 60 - payload.tasks.length);
     } finally {
         runtime.close();
     }

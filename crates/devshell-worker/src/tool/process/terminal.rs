@@ -61,11 +61,23 @@ enum TaskManageCommand {
     Close,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum TaskListState {
+    #[default]
+    All,
+    Running,
+    Exited,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ManageParams {
     /// Management operation: list, create, or close.
     command: TaskManageCommand,
+    /// Optional state filter for list: running, exited, or all (default all; ignored for create/close).
+    #[serde(default)]
+    state: Option<TaskListState>,
     /// Task or terminal ID to close (required for close; ignored for list/create).
     #[serde(default)]
     #[schemars(length(min = 1))]
@@ -74,7 +86,7 @@ struct ManageParams {
     #[serde(default)]
     #[schemars(length(min = 1, max = 64))]
     name: Option<String>,
-    /// Working directory for create (workspace-relative or absolute; required absolute in stateless mode).
+    /// Working directory for create (workspace-relative or absolute; required absolute in stateless mode), or optional directory prefix filter for list.
     #[serde(default)]
     #[schemars(length(min = 1))]
     cwd: Option<String>,
@@ -164,7 +176,7 @@ impl ToolHandler for TerminalTool {
             ),
             _ => catalog_entry_with_meta::<ManageParams, TaskManageOutput>(
                 &self.name,
-                "Manage tasks and persistent interactive terminals in the current execution scope. Allowed fields per command: list -> {}; create -> {name?, cwd?}; close -> {task}. Use create only when you need a persistent login shell or human terminal attach (it auto-respawns on shell exit and does not inject the model devshell CLI; prefer bash_run for one-shot commands or background services). A successful close request does not guarantee that the task has ended.",
+                "Manage tasks and persistent interactive terminals in the current execution scope. Allowed fields per command: list -> {state?, cwd?}; create -> {name?, cwd?}; close -> {task}. Use create only when you need a persistent login shell or human terminal attach (it auto-respawns on shell exit and does not inject the model devshell CLI; prefer bash_run for one-shot commands or background services). A successful close request does not guarantee that the task has ended.",
                 [ToolCapability::Execute],
                 json!({
                     "devshell": { "mcp": {
@@ -175,10 +187,11 @@ impl ToolHandler for TerminalTool {
                             "readOnlyHint": false
                         },
                         "inputHints": {
-                            "command": "Operation: \"list\" (no fields), \"create\" (optional name/cwd), or \"close\" (requires task). Close returns taskId, killRequested, and observed state. If state is still running, poll with task_manage(command=\"list\") until it leaves running.",
+                            "command": "Operation: \"list\" (optional state/cwd filters), \"create\" (optional name/cwd), or \"close\" (requires task). Close returns taskId, killRequested, and observed state. If state is still running, poll with task_manage(command=\"list\") until it leaves running.",
+                            "state": "Optional state filter for list only: \"running\", \"exited\", or \"all\" (default \"all\").",
                             "task": "Task or terminal ID to close (required for close).",
                             "name": "Optional name for create only (1-64 ASCII alphanumeric or ._-; must start with alphanumeric).",
-                            "cwd": "Working directory for create only; workspace-relative or absolute (required absolute in stateless mode)."
+                            "cwd": "Working directory for create (workspace-relative or absolute; required absolute in stateless mode), or optional directory prefix filter for list."
                         },
                         "title": "Manage tasks and interactive terminals"
                     }}
@@ -249,6 +262,12 @@ impl ToolHandler for TerminalTool {
                                 state: None,
                             });
                         };
+                        let state_filter = params.state.unwrap_or_default();
+                        let cwd_filter = params
+                            .cwd
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty());
                         let mut active = Vec::new();
                         let mut completed = Vec::new();
                         for descriptor in client
@@ -259,6 +278,9 @@ impl ToolHandler for TerminalTool {
                         {
                             if scoped(&call, descriptor)? {
                                 let summary = summarize(descriptor)?;
+                                if !matches_list_filters(&summary, state_filter, cwd_filter) {
+                                    continue;
+                                }
                                 if summary.state == "running" || summary.persistent {
                                     active.push(summary);
                                 } else {
@@ -387,6 +409,44 @@ impl ToolHandler for TerminalTool {
     }
 }
 
+fn matches_list_filters(
+    summary: &TaskSummary,
+    state_filter: TaskListState,
+    cwd_filter: Option<&str>,
+) -> bool {
+    let state_matches = match state_filter {
+        TaskListState::All => true,
+        TaskListState::Running => summary.state == "running",
+        TaskListState::Exited => summary.state != "running",
+    };
+    if !state_matches {
+        return false;
+    }
+    let Some(filter) = cwd_filter else {
+        return true;
+    };
+    let Some(task_cwd) = summary.cwd.as_deref() else {
+        return false;
+    };
+    let normalized_filter = normalize_dir_prefix(filter);
+    let normalized_cwd = normalize_dir_prefix(task_cwd);
+    if normalized_filter.is_empty() {
+        return true;
+    }
+    normalized_cwd == normalized_filter
+        || normalized_cwd
+            .strip_prefix(normalized_filter)
+            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
+}
+
+fn normalize_dir_prefix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed == "/" || trimmed == "\\" {
+        return trimmed;
+    }
+    trimmed.trim_end_matches(['/', '\\'])
+}
+
 fn summarize(descriptor: &Value) -> Result<TaskSummary, ToolError> {
     let id = descriptor["id"]
         .as_str()
@@ -483,12 +543,52 @@ mod tests {
             Some(&json!(["list", "create", "close"]))
         );
         let properties = schema.get("properties").unwrap();
+        assert!(properties.get("state").is_some());
         assert!(properties.get("name").is_some());
         assert!(properties.get("cwd").is_some());
         assert!(properties.get("task").is_some());
         assert!(properties.get("shell").is_none());
         assert!(properties.get("cols").is_none());
         assert!(properties.get("rows").is_none());
+    }
+
+    #[test]
+    fn task_list_filters_by_state_and_cwd_prefix() {
+        let make = |id: &str, state: &str, cwd: Option<&str>| super::TaskSummary {
+            id: id.into(),
+            kind: "task".into(),
+            persistent: false,
+            pty: false,
+            state: state.into(),
+            name: None,
+            cwd: cwd.map(str::to_string),
+            command: Some("cargo test".into()),
+            human_control: false,
+            exit_code: (state != "running").then_some(0),
+            created_at_ms: 1,
+        };
+        let running = make("t1", "running", Some("/repo/wt-a/crates/worker"));
+        let exited = make("t2", "exited", Some("/repo/wt-a"));
+        let other_wt = make("t3", "running", Some("/repo/wt-ab"));
+
+        assert!(super::matches_list_filters(&running, super::TaskListState::Running, None));
+        assert!(!super::matches_list_filters(&exited, super::TaskListState::Running, None));
+        assert!(super::matches_list_filters(&exited, super::TaskListState::Exited, None));
+        assert!(super::matches_list_filters(
+            &running,
+            super::TaskListState::All,
+            Some("/repo/wt-a/")
+        ));
+        assert!(super::matches_list_filters(
+            &exited,
+            super::TaskListState::All,
+            Some("/repo/wt-a")
+        ));
+        assert!(!super::matches_list_filters(
+            &other_wt,
+            super::TaskListState::All,
+            Some("/repo/wt-a")
+        ));
     }
 
     #[test]
