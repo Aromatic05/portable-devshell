@@ -18,6 +18,7 @@ use crate::tool::{ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHan
 
 const FILES_PER_PAGE: usize = 20;
 const SUMMARY_FILES_PER_PAGE: usize = 200;
+const DEFAULT_SUMMARY_PAGE_BYTES: usize = 5 * 1024;
 const MATCHES_PER_FILE: usize = 20;
 const SINGLE_FILE_MATCHES: usize = 200;
 const MAX_MATCHES_PER_FILE: usize = 500;
@@ -258,10 +259,13 @@ impl ToolHandler for FileGrepTool {
                 )
             };
 
-        let files_per_page = if continuation.output_mode == GrepOutputMode::Content {
-            FILES_PER_PAGE
-        } else {
-            SUMMARY_FILES_PER_PAGE
+        // Apply the model budget before advancing the cursor past a summary entry.
+        let (files_per_page, page_limit) = match continuation.output_mode {
+            GrepOutputMode::Content => (FILES_PER_PAGE, MAX_SERIALIZED_OUTPUT_BYTES),
+            GrepOutputMode::Files | GrepOutputMode::Count => (
+                SUMMARY_FILES_PER_PAGE,
+                call.grep_page_bytes.unwrap_or(DEFAULT_SUMMARY_PAGE_BYTES).min(MAX_SERIALIZED_OUTPUT_BYTES),
+            ),
         };
         let output_mode_field =
             (continuation.output_mode != GrepOutputMode::Content).then_some(continuation.output_mode);
@@ -286,7 +290,7 @@ impl ToolHandler for FileGrepTool {
                 .map_err(|error| ToolError::new("tool.internalError", error.to_string()))?
                 .len();
             let candidate_bytes = page_bytes + usize::from(!page.is_empty()) + item_bytes;
-            if candidate_bytes > MAX_SERIALIZED_OUTPUT_BYTES {
+            if candidate_bytes > page_limit {
                 if page.is_empty() {
                     return Err(ToolError::new(
                         "file.outputTooLarge",

@@ -1415,6 +1415,32 @@ test("tools/call applies the configured model output budget on the HTTP wire", a
     }
 });
 
+test("lightweight file_grep sends the configured page budget on cursor calls and renders the whole page", async (t) => {
+    const files = Array.from({ length: 10 }, (_, i) => ({ path: `./${"x".repeat(155)}-${i}.ts` }));
+    const page = { files, outputMode: "files", nextCursor: "next-page" };
+    const harness = createWorkerHarness({
+        tools: [{ name: "file_grep", group: "file", description: "Search files",
+            inputSchema: { type: "object", properties: { cursor: { type: "string" } } },
+            outputSchema: { type: "object" }, requiredCapabilities: ["read"] }],
+        result: page,
+    });
+    const server = await createBindingServer(createBinding(harness, {
+        modelOutput: { byTool: { file_grep: 650 } },
+    }));
+    t.after(() => server.close());
+    const session = await initialize(server.url);
+    const ctxId = await createContext(server.url, session.headers);
+    const response = await postJson(server.url, {
+        id: "req-grep", jsonrpc: "2.0", method: "tools/call",
+        params: { name: "file_grep", arguments: { ctxId, cursor: "previous-page" } },
+    }, session.headers);
+    assert.equal(response.body.error, undefined);
+    assert.equal(harness.auditedCalls[0]!.context.grepPageBytes, 1950);
+    assert.deepEqual(harness.calls[0]!.input, { cursor: "previous-page" });
+    assert.equal(response.body.result.content[0].text,
+        [...files.map(file => file.path), "nextCursor=next-page; continue with file_grep cursor only"].join("\n"));
+});
+
 function createBinding(
     harness = createWorkerHarness(),
     options?: {
@@ -1667,11 +1693,11 @@ function createWorkerHarness(options?: {
     comments?: readonly string[];
     hasToolSchemaCache?: boolean;
     ready?: boolean;
-    result?: CommandResult;
+    result?: JsonValue;
     tools?: ToolDefinition[];
 }) {
     const auditedCalls: Array<{
-        context: { ctxId?: string; requestId?: string; source: string };
+        context: { ctxId?: string; grepPageBytes?: number; requestId?: string; source: string };
         input: JsonValue;
         toolName: string;
     }> = [];

@@ -106,6 +106,9 @@ export class McpEndpointBinding {
         const endpoint = this.#endpoint;
         const modePolicy = getMcpModePolicy(endpoint.contextMode);
         const mirrorStructuredText = modePolicy.resultFormat !== "structured" || !endpoint.hasAppResources();
+        // A structured result mirrored as text spends the same budget twice.
+        const grepPageBytes = Math.floor(resolveToolOutputBudget("file_grep", this.#modelOutput).maxBytes /
+            (modePolicy.resultFormat === "structured" && mirrorStructuredText ? 2 : 1));
         const resources = endpoint.listResources();
         const appResources = endpoint.hasAppResources();
         const server = new Server(
@@ -192,6 +195,7 @@ export class McpEndpointBinding {
                               .catch(() => undefined);
                       };
                 const context = {
+                    ...(request.params.name === "file_grep" ? { grepPageBytes } : {}),
                     principal: readPrincipal(ctx.http?.authInfo),
                     ...(requestMeta === undefined ? {} : { requestMeta }),
                     requestId: toRequestId(ctx.mcpReq.id),

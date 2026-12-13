@@ -40,6 +40,7 @@ pub struct ToolCall {
     pub ctx_id: String,
     pub operation_id: String,
     pub wait_handoff: bool,
+    pub grep_page_bytes: Option<usize>,
     pub task_creation_id: Option<String>,
     pub source: Option<String>,
     pub policy: Arc<dyn SecurityPolicy>,
