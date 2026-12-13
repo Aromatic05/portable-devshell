@@ -345,7 +345,7 @@ export function changedTuiConfigFields(
         ? normalizeTuiInstanceEditorRecord(next)
         : coerceTuiEditorRecord(next);
     const merged = kind === "instance"
-        ? new Set(["mcp", "security", "workspace", "extensions"])
+        ? new Set(["mcp", "security", "workspace"])
         : new Set(kind === "mcp" ? ["oauth2"] : []);
     const patch: Record<string, JsonValue> = {};
     for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {

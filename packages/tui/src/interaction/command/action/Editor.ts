@@ -1,7 +1,4 @@
-import {
-    defaultConfigNormalizeContext,
-    MASKED_CONFIG_TOKEN,
-} from "@portable-devshell/shared";
+import { MASKED_CONFIG_TOKEN } from "@portable-devshell/shared";
 import type {
     ConfigBatchUpdateRequest,
     ConfigDraft,
@@ -85,9 +82,6 @@ export class TuiCommandDispatcherEditor {
                     {
                         approvalPolicy: { mode: "disabled" },
                         enabled: schema.defaultEnabled,
-                        extensions: {
-                            model: [...schema.defaultModelExtensions],
-                        },
                         mcp: {
                             auth: "none",
                             enabled: schema.defaultMcpEnabled,
@@ -800,11 +794,6 @@ export class TuiCommandDispatcherEditor {
             cloneRecord(
                 asRecord(entry) ?? {
                     enabled: true,
-                    extensions: {
-                        model: [
-                            ...defaultConfigNormalizeContext.defaultModelExtensions,
-                        ],
-                    },
                     mcp: {
                         auth: "none",
                         enabled: true,

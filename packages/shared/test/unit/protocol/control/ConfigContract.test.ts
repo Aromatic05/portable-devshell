@@ -292,7 +292,7 @@ test("instance token auth requires a non-trivial configured secret", () => {
 
 
 
-test("config normalization deduplicates model Extension allowlists", () => {
+test("config normalization ignores retired model Extension allowlists", () => {
     const config = normalizeConfigDraft({
         instances: [
             {
@@ -303,35 +303,20 @@ test("config normalization deduplicates model Extension allowlists", () => {
         ],
     });
 
-    assert.deepEqual(config.instances[0]?.extensions.model, [
-        "instance",
-        "artifact",
-    ]);
-});
+    assert.equal(config.instances[0]?.extensions, undefined);
 
-test("model Extension allowlist defaults to the installed builtin model surfaces", () => {
-    const normalized = normalizeConfigInstanceDraft({
+    const defaultInstance = normalizeConfigInstanceDraft({
         name: "default-model-extensions",
         provider: "local",
     });
-    assert.deepEqual(normalized.extensions.model, [
-        "artifact",
-        "comment",
-        "instance",
-        "mcp",
-        "recall",
-        "secret",
-        "skill",
-    ]);
-});
+    assert.equal(defaultInstance.extensions, undefined);
 
-test("explicit empty model Extension allowlist disables all model commands", () => {
-    const normalized = normalizeConfigInstanceDraft({
+    const emptyLegacy = normalizeConfigInstanceDraft({
         extensions: { model: [] },
         name: "model-disabled",
         provider: "local",
     });
-    assert.deepEqual(normalized.extensions.model, []);
+    assert.equal(emptyLegacy.extensions, undefined);
 });
 
 test("execution config parses, clones, and sorts environment entries by order", () => {
@@ -435,7 +420,7 @@ test("instance config rejects the retired mcp.tools policy field", () => {
     );
 });
 
-test("config rejects invalid model Extension ids", () => {
+test("config tolerates and strips legacy model Extension allowlist values during validation", () => {
     const normalized = normalizeConfigDraft({
         instances: [
             {
@@ -446,10 +431,8 @@ test("config rejects invalid model Extension ids", () => {
         ],
     });
 
-    assert.throws(
-        () => validateConfigSemantics(normalized),
-        /\[a-z\]\[a-z0-9-\]\*/u,
-    );
+    assert.equal(normalized.instances[0]?.extensions, undefined);
+    assert.doesNotThrow(() => validateConfigSemantics(normalized));
 });
 
 test("provider changes discard stale provider-specific fields before normalization", () => {

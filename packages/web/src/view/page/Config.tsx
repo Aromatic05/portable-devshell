@@ -546,26 +546,8 @@ export function Config({
                     </article>
 
                     <article className="card">
-                        <h3>Model & Security</h3>
+                        <h3>Security</h3>
                         <div className="form-grid">
-                            <Field label="Model extensions" wide>
-                                <ListInput
-                                    disabled={
-                                        !interactive ||
-                                        parsed.value === undefined
-                                    }
-                                    onChange={(raw) =>
-                                        updateDraft(
-                                            "extensions.model",
-                                            splitList(raw),
-                                        )
-                                    }
-                                    value={stringListValue(
-                                        parsed.value,
-                                        "extensions.model",
-                                    )}
-                                />
-                            </Field>
                             <Field label="Security mode">
                                 <select
                                     disabled={
@@ -1079,13 +1061,6 @@ function stringListValue(
               .filter((item): item is string => typeof item === "string")
               .join(", ")
         : "";
-}
-
-function splitList(value: string): string[] {
-    return value
-        .split(",")
-        .map((entry) => entry.trim())
-        .filter(Boolean);
 }
 
 function numberValue(

@@ -1,15 +1,9 @@
-import {
-    defaultConfigNormalizeContext,
-    type JsonValue,
-} from "@portable-devshell/shared";
+import type { JsonValue } from "@portable-devshell/shared";
 
 export function createDefaultInstanceDraft(): Record<string, JsonValue> {
     return {
         approvalPolicy: { mode: "disabled" },
         enabled: true,
-        extensions: {
-            model: [...defaultConfigNormalizeContext.defaultModelExtensions],
-        },
         mcp: { auth: "none", enabled: true },
         name: "",
         provider: "local",

@@ -37,7 +37,8 @@ export interface InstanceCreateSchema {
     defaultProvider: InstanceCreateProvider;
     defaultEnabled: boolean;
     defaultMcpEnabled: boolean;
-    defaultModelExtensions: readonly string[];
+    /** @deprecated Retired; installed and enabled extensions are trusted without per-instance allowlists. */
+    defaultModelExtensions?: readonly string[];
     defaultSecurityMode: ControlSecurityMode;
     defaultSecurityRemote?: readonly string[];
     sshHosts?: readonly string[];

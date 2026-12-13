@@ -2682,10 +2682,7 @@ test("config editor hot-applies model Extension ACL and MCP auth changes without
     assert.deepEqual(retiredMcpApps, []);
     assert.equal(registered[0]?.instance, "demo-local");
     assert.deepEqual(registered[0]?.auth, { mode: "none" });
-    assert.deepEqual(registry.get("demo-local")?.config.modelExtensions, [
-        "instance",
-        "artifact",
-    ]);
+    assert.equal(registry.get("demo-local")?.config.modelExtensions, undefined);
 
     await service.updateInstanceConfig({
         instanceName: "demo-local",

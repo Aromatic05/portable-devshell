@@ -21,7 +21,7 @@ test("instance composition keeps configured security mode and starts with no adm
         assert.equal(instance.supervision.snapshot().ready, false);
         assert.equal(instance.supervision.managementMode, "controllerManaged");
         assert.equal(instance.config.mcpPath, "/demo-local/mcp");
-        assert.deepEqual(instance.config.modelExtensions, ["instance"]);
+        assert.equal(instance.config.modelExtensions, undefined);
     } finally {
         if (previousHome === undefined) delete process.env.HOME;
         else process.env.HOME = previousHome;

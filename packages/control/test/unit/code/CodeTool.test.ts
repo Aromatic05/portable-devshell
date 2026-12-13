@@ -127,7 +127,7 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
         );
         assert.equal(toolRegistry.get("mcp-off", codeEvalToolName), undefined);
 
-        // 1. Describe mode respects modelExtensions ACL (`skill` yes, `secret` no)
+        // 1. Describe mode exposes all installed & enabled code object extensions (install = trust)
         const described = (await enabled.toolRuntime.api.call(
             "mcp-on",
             codeEvalToolName,
@@ -139,11 +139,11 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
             },
         )) as { dts: string; mode: string; namespaces: string[] };
         assert.equal(described.mode, "describe");
-        assert.deepEqual(described.namespaces, ["skill"]);
+        assert.deepEqual(described.namespaces, ["secret", "skill"]);
         assert.match(described.dts, /readonly skill:/u);
-        assert.doesNotMatch(described.dts, /secret/u);
+        assert.match(described.dts, /readonly secret:/u);
 
-        // 2. Eval mode runs with model principal and can invoke allowed extension
+        // 2. Eval mode runs with model principal and can invoke installed extensions
         const evaluated = (await enabled.toolRuntime.api.call(
             "mcp-on",
             codeEvalToolName,
@@ -159,19 +159,19 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
         assert.deepEqual(evaluated.value, { from: "skill" });
         assert.equal(allowedCalls.length, 1);
 
-        // 3. Disallowed extension is blocked inside eval
+        // 3. Unknown namespace is still rejected inside eval
         await assert.rejects(
             enabled.toolRuntime.api.call(
                 "mcp-on",
                 codeEvalToolName,
-                { source: "await devshell.secret.scan()" },
+                { source: "await devshell.nonexistent.scan()" },
                 {
                     ctxId: "ctx-1",
                     source: "mcp",
                     workspace: "/repo",
                 },
             ),
-            /Unknown namespace on devshell: secret/u,
+            /Unknown namespace on devshell: nonexistent/u,
         );
     } finally {
         uninstall();

@@ -10,10 +10,7 @@ import type { CodePort } from "./code/Api.js";
 import { installCodeTools } from "./code/Public.js";
 import type { ContextEnvironmentRetiredEvent, ContextRuntime } from "./context/Api.js";
 import { installContextTools } from "./context/Public.js";
-import {
-    ModelCommandBroker,
-    modelCommandAuthorized,
-} from "./extension/api/point/cli/command/Broker.js";
+import { ModelCommandBroker } from "./extension/api/point/cli/command/Broker.js";
 import { createDebugRuntime } from "./debug/index.js";
 import type { DebugRuntime } from "./debug/Api.js";
 import type { ExtensionRuntime } from "./extension/Api.js";
@@ -110,14 +107,8 @@ export class ControlState {
             contexts: this.contexts.api,
             instances: options.instances,
         });
-        const modelCommands = (instance: string): readonly string[] => {
-            const allowed =
-                options.instances.get(instance)?.config.modelExtensions ?? [];
-            return modelCliCommands
-                .list()
-                .filter((command) => modelCommandAuthorized(allowed, command))
-                .map((command) => command.id);
-        };
+        const modelCommands = (_instance: string): readonly string[] =>
+            modelCliCommands.list().map((command) => command.id);
 
         this.#modelCommands = new ModelCommandBroker({
             changes: options.instanceChanges,

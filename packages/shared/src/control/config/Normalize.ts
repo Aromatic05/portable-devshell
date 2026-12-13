@@ -178,11 +178,6 @@ export function normalizeConfigInstanceDraft(
         ...(draft.execution === undefined
             ? {}
             : { execution: normalizeExecution(draft.execution) }),
-        extensions: {
-            model: deduplicate(
-                draft.extensions?.model ?? context.defaultModelExtensions,
-            ),
-        },
         logs: cloneOptionalRecord(draft.logs),
         mcp: {
             auth: normalizeInstanceMcpAuth(draft.mcp),
@@ -321,12 +316,6 @@ export function applyConfigInstancePatch(
         ...(patch.execution === undefined
             ? {}
             : { execution: applyNullable(patch.execution, base.execution) }),
-        extensions:
-            patch.extensions === undefined
-                ? base.extensions
-                : {
-                      model: patch.extensions.model ?? base.extensions?.model,
-                  },
         logs: applyNullable(patch.logs, base.logs),
         mcp:
             mcpPatch === undefined
@@ -536,7 +525,6 @@ export function toConfigInstanceDraft(
         ...(instance.execution === undefined
             ? {}
             : { execution: normalizeExecution(instance.execution) }),
-        extensions: { model: [...instance.extensions.model] },
         logs: cloneOptionalRecord(instance.logs),
         mcp: {
             ...toInstanceMcpAuthDraft(instance.mcp.auth),

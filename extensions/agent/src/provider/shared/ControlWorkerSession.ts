@@ -178,9 +178,6 @@ export async function openControlWorkerSession(
         let rebindChain: Promise<void> = Promise.resolve();
 
         return {
-            ...(entryConfig?.extensions.model === undefined
-                ? {}
-                : { allowedExtensions: [...entryConfig.extensions.model] }),
             get autoSession() {
                 return currentAutoSession;
             },

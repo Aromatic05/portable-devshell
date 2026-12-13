@@ -136,7 +136,7 @@ devshell skill read <name> <path>
 - 不支持 `push` / `get`、`--workspace` 或任意目标 instance；
 - 从当前 Context 注入权威 `instance` 与 `workspace`，通过 Worker `file_glob/file_read`（`view: "raw"` + 分页续读）读取当前 workspace 的 `.agents/skills`；
 - 与 Control 的 managed/global catalog（`~/.devshell/skills` 与 `$XDG_CONFIG_HOME/agents/skills`）合并，project 同名优先；
-- 按当前实例的 `modelExtensions` 与入口实例 `security.remote` ACL 自动过滤内置 Skill（例如 `security.remote = []` 时隐藏 `devshell-remote`，未启用 `browser`/`computer` 时分别隐藏 `devshell-browser`/`devshell-computer`），并隐藏 `disable-model-invocation: true` 的 Skill；
+- 按入口实例 `security.remote` ACL 与已安装/启用扩展状态自动过滤内置 Skill（例如 `security.remote = []` 时隐藏 `devshell-remote`，已安装且启用 `browser`/`computer`/`web` 时自动暴露对应 Skill），并隐藏 `disable-model-invocation: true` 的 Skill；
 - 结果去掉 Control `sourcePath`。
 
 ## Pi 插件与外部 Agent

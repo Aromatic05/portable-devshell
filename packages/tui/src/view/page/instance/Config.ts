@@ -1,7 +1,6 @@
 import {
     configInstanceChangedPaths,
     configInstanceRequiresRestart,
-    defaultConfigNormalizeContext,
     type JsonValue,
 } from "@portable-devshell/shared";
 
@@ -180,27 +179,6 @@ export function buildConfigPageBoxes(
                 ),
             ],
             title: "Workspace",
-        }),
-        makeBox(state, "config", instanceName, {
-            detailLines: [
-                fieldLine(
-                    "extensions.model",
-                    "model",
-                    readPath(draft, "extensions.model"),
-                ),
-                ...editorErrorLine(state, "config", "model-extensions", [
-                    "extensions",
-                ]),
-            ],
-            id: "model-extensions",
-            status: configStatus(state, ["extensions"], "normal"),
-            summaryLines: [
-                compactSummary([
-                    "allowed",
-                    stringValue(readPath(draft, "extensions.model"), "none"),
-                ]),
-            ],
-            title: "Model Extensions",
         }),
         makeBox(state, "config", instanceName, {
             detailLines: [
@@ -651,11 +629,6 @@ function instanceDraft(
     return record === undefined
         ? {
               enabled: true,
-              extensions: {
-                  model: [
-                      ...defaultConfigNormalizeContext.defaultModelExtensions,
-                  ],
-              },
               mcp: {
                   auth: "none",
                   enabled: true,

@@ -10,7 +10,8 @@ export interface InstanceConfig {
     readonly mcpPath: string;
     readonly inlineToolCalls?: boolean;
     readonly workspaceEnabled?: boolean;
-    readonly modelExtensions: readonly string[];
+    /** @deprecated Retired; installed and enabled extensions are trusted without per-instance allowlists. */
+    readonly modelExtensions?: readonly string[];
     readonly name: string;
     readonly provider: ControlInstanceConfig["provider"];
     readonly remoteAcl?: readonly string[];
@@ -30,7 +31,6 @@ export function toInstanceConfig(
         mcpPath: config.mcp.path,
         inlineToolCalls: config.workspace.inlineToolCalls ?? false,
         workspaceEnabled: config.workspace.enabled,
-        modelExtensions: [...config.extensions.model],
         name: config.name,
         provider: config.provider,
         remoteAcl: [...resolveRemoteInstanceAcl(config.security.remote)],
