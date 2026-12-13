@@ -6,8 +6,8 @@ import type {
 export function renderExtensionUsage(): string {
     return [
         "Usage:",
-        "  devshell extension install <bundle-or-directory>",
-        "  devshell extension update <bundle-or-directory>",
+        "  devshell extension install <bundle-or-product-dir> [--instance <name>] [--no-runtime]",
+        "  devshell extension update <bundle-or-product-dir> [--instance <name>] [--no-runtime]",
         "  devshell extension remove <extensionId> [--purge]",
         "  devshell extension list [--json]",
         "  devshell extension inspect <extensionId>",
@@ -15,6 +15,8 @@ export function renderExtensionUsage(): string {
         "  devshell extension disable <extensionId> [--cascade]",
         "  devshell extension reload <extensionId>",
         "",
+        "When installing a product directory containing extension/ and runtime/, the matching",
+        "runtime is installed automatically onto the default/local instance unless --no-runtime is passed.",
         "Installed Extension commands use `devshell <extension-id> [args...]`.",
     ].join("\n");
 }

@@ -135,6 +135,15 @@ export class WebRuntime {
         generation: string,
         signal: AbortSignal,
     ): Promise<ExtensionJsonValue> {
+        return await this.#projectRuntime(instance, generation, signal, true);
+    }
+
+    async #projectRuntime(
+        instance: string,
+        generation: string,
+        signal: AbortSignal,
+        closeExistingSession: boolean,
+    ): Promise<ExtensionJsonValue> {
         const assets = requireCapability(this.context.capabilities.assets, "assets");
         const bundle = await assets.resolveBundle(generation);
         if (!bundle) throw new Error("Web runtime bundle is not installed.");
@@ -149,7 +158,9 @@ export class WebRuntime {
             await this.#probe(instance, generation, manifest.executable, signal);
         } catch {
             signal.throwIfAborted();
-            await this.closeSession(instance);
+            if (closeExistingSession) {
+                await this.closeSession(instance);
+            }
             const projected = await assets.projectBundle({
                 generation: bundle.generation,
                 overwrite: true,
@@ -734,14 +745,38 @@ export class WebRuntime {
         }
     }
 
+    async #ensureRuntime(
+        instance: string,
+        signal?: AbortSignal,
+    ): Promise<{ executable: string; generation: string }> {
+        const bound = await this.store.runtime(instance);
+        if (bound !== undefined) return bound;
+
+        const assets = this.context.capabilities.assets;
+        if (assets !== undefined) {
+            const bundles = await assets.listBundles().catch(() => []);
+            const effectiveSignal = signal ?? new AbortController().signal;
+            for (let i = bundles.length - 1; i >= 0; i -= 1) {
+                effectiveSignal.throwIfAborted();
+                const candidate = bundles[i]!;
+                try {
+                    await this.#projectRuntime(instance, candidate.generation, effectiveSignal, false);
+                    const projected = await this.store.runtime(instance);
+                    if (projected !== undefined) return projected;
+                } catch {
+                    // Try any other cached bundle (e.g., different OS/architecture).
+                }
+            }
+        }
+
+        throw new Error(
+            `Install a Web runtime for instance "${instance}" first: devshell web runtime install ${instance} <runtime-directory>`,
+        );
+    }
+
     async #startHelper(instance: string, signal?: AbortSignal): Promise<WebSession> {
         signal?.throwIfAborted();
-        const runtime = await this.store.runtime(instance);
-        if (runtime === undefined) {
-            throw new Error(
-                `Install a Web runtime for instance "${instance}" first: devshell web runtime install ${instance} <runtime-directory>`,
-            );
-        }
+        const runtime = await this.#ensureRuntime(instance, signal);
         const workerProcesses = requireCapability(
             this.context.capabilities.workerProcesses,
             "workerProcesses",
