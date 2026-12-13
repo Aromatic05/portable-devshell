@@ -1,5 +1,5 @@
 import { expect, it, vi, afterEach } from "vitest";
-import { Endpoint, Rpc, Stream, type Channel } from "@portable-devshell/shared";
+import { CONTROL_PROTOCOL_VERSION, Endpoint, Rpc, Stream, type Channel } from "@portable-devshell/shared";
 import { WebDomainSession } from "../../src/app/domain/Session.js";
 import { WebStore } from "../../src/state/Store.js";
 
@@ -16,6 +16,10 @@ const flush = async () => {
 afterEach(() => vi.useRealTimers());
 function peer(gate = Promise.resolve()) {
     const server = new Endpoint({ host: "control" });
+    const control = new Rpc(server.bind("server", "@control"), {
+        hello: () => ({ protocolVersion: CONTROL_PROTOCOL_VERSION, capabilities: ["request", "stream"] }),
+        status: () => ({ instanceCount: 1, ok: true }),
+    });
     const session = new WebDomainSession({
         connectChannel: async (signal) => {
             await gate;
@@ -34,7 +38,7 @@ function peer(gate = Promise.resolve()) {
         operationTimeoutMs: 10,
         requestTimeoutMs: 10,
     });
-    return { server, session, store };
+    return { control, server, session, store };
 }
 const mutations = {
     queue: (s: WebStore) => s.queueContextMessage("alpha", "ctx", "comment"),
@@ -61,8 +65,12 @@ for (const [name, mutate] of Object.entries(mutations)) {
     it(`${name}: timeout before initial connection prevents every later RPC send`, async () => {
         vi.useFakeTimers();
         const gate = deferred<void>();
-        const { server, session, store } = peer(gate.promise);
+        const { control, server, session, store } = peer(gate.promise);
         const received: string[] = [];
+        control.handle("restart", () => {
+            received.push("restart");
+            return {};
+        });
         const services = [
             "message",
             "context",
@@ -71,7 +79,6 @@ for (const [name, mutate] of Object.entries(mutations)) {
             "artifact",
             "config",
             "connection",
-            "server",
         ].flatMap((port) =>
             ["alpha", "@control"].map(
                 (host) =>
@@ -94,7 +101,6 @@ for (const [name, mutate] of Object.entries(mutations)) {
                                 "createCode",
                                 "rotateToken",
                                 "revokeToken",
-                                "restart",
                             ].map((op) => [
                                 op,
                                 () => {

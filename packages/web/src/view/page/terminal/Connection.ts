@@ -50,7 +50,7 @@ export interface WebTerminalConnectionOptions {
     onStateChange(state: WebTerminalConnectionState): void;
     operationAckTimeoutMs?: number;
     rows: number;
-    session?: TerminalSessionDescriptor;
+    terminalId?: string;
     transport: TerminalTransport;
     workspace?: string;
 }
@@ -90,15 +90,12 @@ export class WebTerminalConnection {
             options.operationAckTimeoutMs ?? OPERATION_ACK_TIMEOUT_MS;
         this.#transport = options.transport;
         this.#workspace = options.workspace;
-        this.#session = options.session;
-        this.#mode =
-            options.session?.pty === false ? "observe" : options.mode;
+        this.#mode = options.mode;
         this.#state = {
             mode: this.#mode,
-            ...(this.#session === undefined ? {} : { session: this.#session }),
             status: "connecting",
         };
-        this.#ready = this.#connect().catch((error: unknown) => {
+        this.#ready = this.#connect(options.terminalId).catch((error: unknown) => {
             if (!this.#closed) {
                 this.#fail(asError(error), false);
             }
@@ -204,21 +201,20 @@ export class WebTerminalConnection {
         });
     }
 
-    async #connect(): Promise<void> {
-        let identity = this.#session;
-        if (identity !== undefined) {
+    async #connect(terminalId?: string): Promise<void> {
+        let identity: TerminalSessionDescriptor;
+        if (terminalId !== undefined) {
             const listed = await this.#transport.list();
             if (this.#closed) return;
             const live = listed.find(
                 (candidate) =>
-                    candidate.terminalId === identity!.terminalId &&
+                    candidate.terminalId === terminalId &&
                     candidate.state === "running",
             );
             if (live === undefined) {
                 throw new Error("Selected terminal session is no longer running.");
             }
             identity = live;
-            this.#session = identity;
             if (identity.pty === false) {
                 this.#mode = "observe";
             }
@@ -232,9 +228,9 @@ export class WebTerminalConnection {
                 workspace: this.#workspace,
             });
             if (this.#closed) return;
-            this.#session = identity;
             this.#mode = "control";
         }
+        this.#session = identity;
         await this.#attachStream(identity, false);
     }
 
@@ -317,7 +313,7 @@ export class WebTerminalConnection {
         this.#operationTail = this.#operationTail
             .then(async () => {
                 await this.#ready;
-                if (this.#closed || this.#state.status !== "connected") return;
+                if (this.#closed || this.#state.status !== "connected" || this.#mode !== "control") return;
                 const stream = this.#stream;
                 const identity = this.#session;
                 if (stream === undefined || identity === undefined) return;
@@ -599,6 +595,7 @@ export class WebTerminalConnection {
         this.#publish({
             ...this.#state,
             error: detail,
+            session: this.#session,
             status: "error",
         });
     }

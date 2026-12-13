@@ -2,7 +2,6 @@ import { useEffect, useRef } from "react";
 import type {
     BrowserTransportLinkInfo,
     InstanceListEntry,
-    TerminalSessionDescriptor,
 } from "@portable-devshell/shared";
 
 import type { WebDomainSession } from "../domain/Session.js";
@@ -199,19 +198,10 @@ export function useAndroidBridgeController({
         if (host === undefined) return;
         const bridgeGeneration = ++nextBridgeGeneration;
         const terminals = terminalsRef.current;
-        const tabGenerations = new Map<string, number>();
         const inputDecoders = new Map<string, TextDecoder>();
-        let disposed = false;
-
-        const nextGeneration = (tabId: string): number => {
-            const next = (tabGenerations.get(tabId) ?? 0) + 1;
-            tabGenerations.set(tabId, next);
-            return next;
-        };
 
         const bridge: AndroidWebBridge = {
             closeTerminal(tabId) {
-                nextGeneration(tabId);
                 inputDecoders.delete(tabId);
                 const existing = terminals.get(tabId);
                 if (existing !== undefined) {
@@ -229,63 +219,36 @@ export function useAndroidBridgeController({
             },
 
             openTerminal(tabId, instance, workspace, cols, rows, terminalId) {
-                const generation = nextGeneration(tabId);
                 inputDecoders.set(tabId, new TextDecoder("utf-8", { fatal: false }));
                 const existing = terminals.get(tabId);
                 if (existing !== undefined) {
                     terminals.delete(tabId);
                     existing.close();
                 }
-                const transport = domains.terminalTransport(instance);
-                const requestedId = terminalId?.trim();
-                const startConnection = (session?: TerminalSessionDescriptor): void => {
-                    if (disposed || tabGenerations.get(tabId) !== generation) return;
-                    const connection = new WebTerminalConnection({
-                        cols: Math.max(2, cols),
-                        mode: "control",
-                        onData(data) {
-                            host.onTerminalOutput?.(tabId, utf8ToBase64(data));
-                        },
-                        onStateChange(state) {
-                            host.onTerminalState?.(
-                                tabId,
-                                JSON.stringify({
-                                    ...(state.error === undefined ? {} : { error: state.error }),
-                                    ...(state.exit?.exitCode === undefined ? {} : { exitCode: state.exit.exitCode }),
-                                    ...(state.session?.terminalId === undefined ? {} : { terminalId: state.session.terminalId }),
-                                    status: state.status,
-                                }),
-                            );
-                        },
-                        rows: Math.max(2, rows),
-                        ...(session === undefined ? {} : { session }),
-                        transport,
-                        workspace: workspace || "/",
-                    });
-                    terminals.set(tabId, connection);
-                };
-                if (requestedId !== undefined && requestedId.length > 0) {
-                    void transport
-                        .list()
-                        .then((listed) => {
-                            const matched = listed.find(
-                                (item) => item.terminalId === requestedId && item.state === "running",
-                            );
-                            if (matched === undefined && !disposed && tabGenerations.get(tabId) === generation) {
-                                host.onTerminalState?.(
-                                    tabId,
-                                    JSON.stringify({
-                                        error: "Previous terminal session no longer exists; starting a new session.",
-                                        status: "session_lost",
-                                    }),
-                                );
-                            }
-                            startConnection(matched);
-                        })
-                        .catch(() => startConnection(undefined));
-                } else {
-                    startConnection(undefined);
-                }
+                const requestedId = terminalId?.trim() || undefined;
+                const connection = new WebTerminalConnection({
+                    cols: Math.max(2, cols),
+                    mode: "control",
+                    onData(data) {
+                        host.onTerminalOutput?.(tabId, utf8ToBase64(data));
+                    },
+                    onStateChange(state) {
+                        host.onTerminalState?.(
+                            tabId,
+                            JSON.stringify({
+                                error: state.error,
+                                exitCode: state.exit?.exitCode,
+                                terminalId: state.session?.terminalId ?? requestedId,
+                                status: state.status,
+                            }),
+                        );
+                    },
+                    rows: Math.max(2, rows),
+                    terminalId: requestedId,
+                    transport: domains.terminalTransport(instance),
+                    workspace: workspace || "/",
+                });
+                terminals.set(tabId, connection);
             },
 
             provisionLocalReverseWorker(requestId, instanceName) {
@@ -359,8 +322,6 @@ export function useAndroidBridgeController({
         window.__devshellWebBridge = bridge;
         host.onBridgeReady?.(bridgeGeneration);
         return () => {
-            disposed = true;
-            tabGenerations.clear();
             inputDecoders.clear();
             if (window.__devshellWebBridge === bridge) {
                 delete window.__devshellWebBridge;

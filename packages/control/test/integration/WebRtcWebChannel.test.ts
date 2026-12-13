@@ -5,10 +5,8 @@ import test from "node:test";
 
 import {
     CONTROL_PROTOCOL_VERSION,
-    Endpoint,
     ServerSession,
     createPortClient,
-    createServerTransport,
     routeModule,
     type Channel,
     type ControlHostDefinition,
@@ -169,13 +167,11 @@ test(
             const webrtcChannel = await clientChannelPromise;
 
             // 6. Run real Endpoint + ServerSession + >64 KiB RPC over WebRTC DataChannel.
-            const endpoint = new Endpoint({
+            const serverSession = new ServerSession({
+                clientKind: "web",
                 connectChannel: async () => webrtcChannel,
             });
-            const serverSession = new ServerSession(
-                endpoint,
-                createServerTransport(endpoint, { clientKind: "web" }),
-            );
+            const endpoint = serverSession.endpoint;
             await serverSession.connect();
             assert.equal(serverSession.state.status, "online");
             assert.equal(serverSession.state.server?.instanceCount, 2);

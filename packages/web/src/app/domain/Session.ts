@@ -5,7 +5,7 @@ import {
     MessagePreferenceViewModel,
     ContextViewModel,
     MessageHistoryViewModel,
-    Endpoint,
+    type Endpoint,
     ExtensionViewModel,
     GoalViewModel,
     InstanceConfigViewModel,
@@ -28,7 +28,6 @@ import {
     createOverviewTransport,
     createConnectionTransport,
     createProcessTransport,
-    createServerTransport,
     createSecretTransport,
     createTerminalTransport,
     createToolTransport,
@@ -94,7 +93,8 @@ export class WebDomainSession {
     #closed = false;
 
     constructor(options: WebDomainSessionOptions) {
-        this.#endpoint = new Endpoint({
+        this.server = new ServerSession({
+            clientKind: "web",
             connectChannel: (signal) => {
                 const inCooldown = Date.now() < this.#webrtcCooldownUntilMs;
                 return options.connectChannel(signal, {
@@ -114,6 +114,8 @@ export class WebDomainSession {
                 });
             },
         });
+        this.#endpoint = this.server.endpoint;
+        this.serverTransport = this.server.transport;
         this.#unsubscribeTransportClose = this.#endpoint.onTransportClose(
             () => {
                 if (
@@ -137,10 +139,6 @@ export class WebDomainSession {
         );
         this.#messageTransport = createMessageTransport(this.#endpoint);
 
-        this.serverTransport = createServerTransport(this.#endpoint, {
-            clientKind: "web",
-        });
-        this.server = new ServerSession(this.#endpoint, this.serverTransport);
         this.config = new ConfigViewModel(createConfigTransport(this.#endpoint));
         this.messagePreferences = new MessagePreferenceViewModel(
             createMessagePreferenceTransport(this.#endpoint),

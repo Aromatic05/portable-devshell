@@ -173,7 +173,7 @@ describe("WebTerminalConnection", () => {
             onData: (data) => chunks.push(data),
             onStateChange: (state) => states.push(state),
             rows: 30,
-            session,
+            terminalId: session.terminalId,
             transport,
         });
 
@@ -239,7 +239,7 @@ describe("WebTerminalConnection", () => {
             onData: (data) => chunks.push(data),
             onStateChange: () => undefined,
             rows: 24,
-            session: pipe,
+            terminalId: pipe.terminalId,
             transport,
         });
 
@@ -262,7 +262,7 @@ describe("WebTerminalConnection", () => {
     function reconnectFixture(attach: TerminalTransport["attach"]) {
         const session = makeSession();
         return new WebTerminalConnection({
-            cols: 80, rows: 24, mode: "control", session,
+            cols: 80, rows: 24, mode: "control", terminalId: session.terminalId,
             onData: vi.fn(), onStateChange: vi.fn(),
             transport: {
                 attach, list: async () => [session], get: async () => session,
@@ -364,7 +364,8 @@ describe("WebTerminalConnection", () => {
                 });
                 return stream;
             },
-            kill: async () => undefined,
+            get: async () => session,
+            kill: async () => ({ ...session, state: "killed" }),
             list: async () => [session],
             open: async () => session,
         };
@@ -376,7 +377,7 @@ describe("WebTerminalConnection", () => {
             onData: (data) => chunks.push(data),
             onStateChange: () => undefined,
             rows: 24,
-            session,
+            terminalId: session.terminalId,
             transport,
         });
 
