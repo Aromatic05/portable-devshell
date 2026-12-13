@@ -77,7 +77,6 @@ function validateInstance(
     validateScheduler(instance.tools?.scheduler, base);
     validateApprovalPolicy(instance, base);
     validateContainer(instance, base);
-    validateModelExtensions(instance, base);
     validateSecurityRemote(instance, base);
     validateInstanceMetadata(instance, base);
     validateMcpAuth(instance, base);
@@ -125,22 +124,6 @@ function validateSecurityRemote(
                 [...base, "security", "remote", index],
                 "config.security.remoteInvalid",
                 'must be "*" or a valid instance name',
-            );
-        }
-    }
-}
-
-function validateModelExtensions(
-    instance: ControlInstanceConfig,
-    base: readonly (string | number)[],
-): void {
-    for (const [index, extensionId] of instance.extensions.model.entries()) {
-        if (!/^[a-z][a-z0-9-]*$/u.test(extensionId)) {
-            throw configInputError(
-                "semantic",
-                [...base, "extensions", "model", index],
-                "config.instance.modelExtensionInvalid",
-                "must match [a-z][a-z0-9-]*",
             );
         }
     }

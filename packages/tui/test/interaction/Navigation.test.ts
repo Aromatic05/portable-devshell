@@ -2484,46 +2484,16 @@ import {
         );
     });
 
-    test("config separates model Extension access and hot-applies it without a worker restart", () => {
+    test("config omits the retired model-extensions allowlist box", () => {
         const harness = createHarness();
         harness.store.setSelectedPage("config");
-        openEditorForBox(harness, "config", "configuration");
-        harness.store.setFormDraft("config:alpha", {
-            ...(harness.store.getState().ui.formDrafts[
-                "config:alpha"
-            ] as Record<string, unknown>),
-            extensions: { model: ["instance", "artifact"] },
-            mcp: {
-                enabled: true,
-                path: "/alpha/mcp",
-            },
-        });
-
-        const modelExtensions = expandBox(harness, "model-extensions");
-        const actions = expandBox(harness, "configuration-actions");
+        const boxes = selectMainScreenModel(
+            harness.store.getState(),
+            harness.domains.reader,
+        ).boxes;
         assert.equal(
-            modelExtensions.expandedLines.some((line) =>
-                line.text.includes("artifact"),
-            ),
-            true,
-        );
-        assert.equal(
-            modelExtensions.expandedLines.some((line) =>
-                line.text.includes("instance"),
-            ),
-            true,
-        );
-        assert.notEqual(
-            actions.expandedLines.find((line) =>
-                line.id?.endsWith(":button:save"),
-            )?.disabled,
-            true,
-        );
-        assert.equal(
-            actions.expandedLines.find((line) =>
-                line.id?.endsWith(":button:save-restart"),
-            )?.disabled,
-            true,
+            boxes.some((box) => box.id === "model-extensions"),
+            false,
         );
     });
 

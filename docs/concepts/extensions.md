@@ -471,7 +471,7 @@ CLI、Web 与 TUI 因此只共享 Extension lifecycle、Config、generation leas
 
 `execution.environment` 与 `execution.sandbox` 注册 versioned JSON driver descriptor。Control 在 Worker start 时解析所选 generation；环境/cwd 求值在目标 Worker 上执行。环境配置是有序数组，sandbox 是单一选择；内置 `variables` 与 `bubblewrap` 由 Core 处理，Direnv 通过 Extension environment point 提供。字段见[配置参考](../operations/configuration.md)。
 
-`mcp.tools` 使用静态 tool declaration 建立模型可见 catalog，执行时 acquire binding；Comment 的 `progress_report` 属于这一入口。它与 shell shim 的 `cli.model-commands`、`[extensions].model` allowlist 是不同入口。
+`mcp.tools` 使用静态 tool declaration 建立模型可见 catalog，执行时 acquire binding；Comment 的 `progress_report` 属于这一入口。它与 shell shim 的 `cli.model-commands` 是不同入口；已安装且启用的扩展默认对模型开放其 `cli.model-commands` 与 `code.objects`（安装即信任，旧 `[extensions].model` 配置已废弃并会在读取时忽略）。
 
 `McpToolResult` 除必填的 `structuredContent` 外，还可通过可选 `content[]` 返回 `text`（`{ type: "text", text }`）与原生 `image`（`{ type: "image", data, mediaType }`）内容块。Control 在传输前会校验 `mediaType`（匹配 `image/*`）与单次结果的序列化总载荷上限（`structuredContent` 与全部 `content` 合计不超过 7 MiB）；返回的图片块会进入统一 ToolCall presentation（在 MCP 与 Agent 端点透传原生 `ImageContent`，在 `code_eval` 内部自动拆包还原结构化结果）。
 

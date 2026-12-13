@@ -103,7 +103,8 @@ export interface ControlInstanceConfigBase {
     enabled: boolean;
     env?: Record<string, string>;
     execution?: ControlExecutionConfig;
-    extensions: ControlInstanceExtensionsConfig;
+    /** @deprecated Model extension allowlists are retired; installed and enabled extensions are trusted. */
+    extensions?: ControlInstanceExtensionsConfig;
     logs?: ControlInstanceLogsConfig;
     mcp: ControlInstanceMcpConfig;
     name: string;
@@ -232,7 +233,8 @@ export interface ConfigNormalizeContext {
     containerPresets: readonly ConfigPresetDefinition[];
     defaultEnabled: boolean;
     defaultMcpEnabled: boolean;
-    defaultModelExtensions: readonly string[];
+    /** @deprecated Retired; installed and enabled extensions are trusted without per-instance allowlists. */
+    defaultModelExtensions?: readonly string[];
     defaultSecurityMode: ControlSecurityMode;
     defaultSecurityRemote?: readonly string[];
 }
@@ -245,7 +247,6 @@ export const defaultConfigNormalizeContext: ConfigNormalizeContext = {
     ],
     defaultEnabled: true,
     defaultMcpEnabled: true,
-    defaultModelExtensions: ["artifact", "comment", "instance", "mcp", "recall", "secret", "skill"],
     defaultSecurityMode: "disabled",
     defaultSecurityRemote: DEFAULT_REMOTE_INSTANCE_ACL,
 };

@@ -356,11 +356,6 @@ function wizardFields(
                       ]
                     : []),
                 `path preview        /${String(readPath(draft, "name") ?? "<name>")}/mcp`,
-                fieldLine(
-                    "extensions.model",
-                    "model Extensions",
-                    readPath(draft, "extensions.model"),
-                ),
             ];
         }
         case 4:

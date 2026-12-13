@@ -201,7 +201,7 @@ export class ExtensionWorkerCapabilityControl implements ExtensionWorkerRuntime 
 class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
     readonly environment: ExtensionWorkerEnvironment;
     readonly instance: string;
-    readonly modelExtensions: readonly string[];
+    readonly modelExtensions?: readonly string[];
     readonly remoteAccess: boolean;
     readonly workspace: string;
     readonly #instance: Instance;
@@ -242,9 +242,6 @@ class ExtensionWorkerSessionControl implements ExtensionWorkerSession {
         this.#resolveClosed = () => resolveClosed();
         this.#instance = options.instance;
         this.instance = options.instance.config.name;
-        this.modelExtensions = Object.freeze([
-            ...(options.instance.config.modelExtensions ?? []),
-        ]);
         this.remoteAccess = hasRemoteInstanceAccess(
             options.instance.config.remoteAcl,
         );

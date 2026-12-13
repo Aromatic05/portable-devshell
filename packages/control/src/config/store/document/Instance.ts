@@ -27,9 +27,9 @@ export class ControlInstanceTomlDocument {
             "sshBinary",
             "is not supported; use ssh.command",
         );
-        const { version: _version, ...versionless } = record;
-        // Retire the persisted v4 selector on read. Public draft/patch inputs
-        // no longer accept this key; the next write emits canonical TOML.
+        const { version: _version, extensions: _retiredExtensions, ...versionless } = record;
+        // Retire persisted v4 selectors (mcp.contextMode and extensions.model) on read.
+        // The next write emits canonical TOML without these retired keys.
         const { mcp } = versionless;
         if (typeof mcp === "object" && mcp !== null && !Array.isArray(mcp) && "contextMode" in mcp) {
             const { contextMode: _retired, ...settings } = mcp;
@@ -52,9 +52,6 @@ export class ControlInstanceTomlDocument {
             dockerBinary: instance.dockerBinary,
             podmanBinary: instance.podmanBinary,
             env: instance.env,
-            extensions: {
-                model: [...instance.extensions.model],
-            },
             alerts: instance.alerts,
             mcp: {
                 auth: instance.mcp.auth.mode,

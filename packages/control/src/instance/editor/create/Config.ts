@@ -61,8 +61,6 @@ export function resolveInstanceCreateSchema(options: {
             ],
             presets: containerPresets,
         },
-        defaultModelExtensions:
-            defaultConfigNormalizeContext.defaultModelExtensions,
         defaultEnabled: defaultConfigNormalizeContext.defaultEnabled,
         defaultMcpEnabled: defaultConfigNormalizeContext.defaultMcpEnabled,
         defaultProvider:
@@ -142,7 +140,6 @@ export function summarizeInstanceCreate(
         ...(instance.execution === undefined
             ? {}
             : { execution: redactExecution(instance.execution) }),
-        extensions: { model: [...instance.extensions.model] },
         ...(instance.logs === undefined ? {} : { logs: { ...instance.logs } }),
         ...(instance.podmanBinary === undefined
             ? {}

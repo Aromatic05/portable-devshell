@@ -146,7 +146,6 @@ function summaryFor(draft: InstanceCreateDraft): InstanceCreateSummary {
         ...(instance.container === undefined
             ? {}
             : { container: instance.container }),
-        extensions: { model: [...instance.extensions.model] },
         enabled: instance.enabled,
         mcp: {
             auth: { mode: instance.mcp.auth.mode },

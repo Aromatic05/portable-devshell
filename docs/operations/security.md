@@ -6,7 +6,7 @@ portable-devshell 不把安全边界压缩成一个“safe mode”。权限来�
 OS user / Control socket
 provider identity
 MCP/Web auth
-MCP tool catalog / model Extension command allowlist
+MCP tool catalog / installed & enabled extensions
 workspace security mode
 approval policy
 Context / app capability

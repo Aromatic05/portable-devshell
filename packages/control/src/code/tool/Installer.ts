@@ -39,10 +39,9 @@ export function installCodeTools(
             entry.registration.dispose();
             registrations.delete(instance);
         }
-        for (const [instance, descriptor] of exposed) {
+        for (const [instance] of exposed) {
             const grammar = code.larkGrammar?.(
                 Object.freeze({
-                    allowedExtensions: descriptor.config.modelExtensions,
                     audience: "model",
                     instance,
                     localOwner: false,
@@ -77,7 +76,6 @@ export function installCodeTools(
             });
             const instanceName = value.context.instance;
             const descriptor = instances.get(instanceName);
-            const allowedExtensions = descriptor?.config.modelExtensions ?? [];
             const controlCtxId =
                 !isStateless &&
                 value.context.ctxId !== undefined &&
@@ -116,7 +114,6 @@ export function installCodeTools(
             }
             const toolCtxId = value.context.ctxId;
             const principal: CodeExecutionPrincipal = Object.freeze({
-                allowedExtensions,
                 audience: "model",
                 ...(autoRemote ? { autoRemote: true } : {}),
                 ...(controlCtxId === undefined

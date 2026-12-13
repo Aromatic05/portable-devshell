@@ -119,7 +119,6 @@ export function createTestInstance(
             enabled: config.enabled,
             mcpEnabled: config.mcp.enabled,
             mcpPath: config.mcp.path,
-            modelExtensions: [...config.extensions.model],
             name: config.name,
             provider: config.provider,
             remoteAcl: [...(config.security.remote ?? ["*"])],

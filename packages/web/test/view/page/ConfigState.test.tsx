@@ -214,18 +214,7 @@ it("reconnect cancels validation with its real reason; retry succeeds and the de
     expect(retention()).toHaveValue(30);
 });
 
-it("keeps the trailing comma while typing model extensions and persists both entries", async () => {
-    const { domains } = setupConfig();
-    const update = vi.spyOn(domains.config, "update");
-    const extensions = screen.getByRole("textbox", { name: "Model extensions" });
-    fireEvent.change(extensions, { target: { value: "instance," } });
-    expect(extensions).toHaveValue("instance,");
-    fireEvent.change(extensions, { target: { value: "instance,comment" } });
-    fireEvent.blur(extensions);
-    expect(extensions).toHaveValue("instance, comment");
-    fireEvent.click(screen.getByRole("button", { name: "Save Only" }));
-    await waitFor(() => expect(update).toHaveBeenCalledWith(expect.objectContaining({
-        instance: expect.objectContaining({ instanceName: "alpha", patch: expect.objectContaining({ extensions: { model: ["instance", "comment"] } }) }),
-    }), expect.any(AbortSignal)));
-    expect(await screen.findByText("Configuration saved.")).toBeInTheDocument();
+it("omits the retired model extensions field from instance configuration", () => {
+    setupConfig();
+    expect(screen.queryByRole("textbox", { name: "Model extensions" })).not.toBeInTheDocument();
 });

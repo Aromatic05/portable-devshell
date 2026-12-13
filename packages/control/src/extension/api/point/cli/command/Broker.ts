@@ -16,25 +16,12 @@ import type {
 import type { ContextApi } from "../../../../../context/Api.js";
 import type { CliExtensionCommandService } from "./index.js";
 
-// Match only historical generated defaults. Never broaden custom allowlists.
-const PRE_MEMORY_MODEL_DEFAULT = ["artifact", "instance", "mcp", "secret", "skill"];
-const PRE_RECALL_MODEL_DEFAULT = ["artifact", "comment", "instance", "mcp", "secret", "skill"];
-
-function matchesModelDefault(allowed: readonly string[], defaults: readonly string[]): boolean {
-    return allowed.length === defaults.length &&
-        defaults.every((id, index) => allowed[index] === id);
-}
-
 export function modelCommandAuthorized(
-    allowed: readonly string[],
-    command: { id: string; extensionId: string },
+    _allowed: readonly string[] | undefined,
+    _command: { id: string; extensionId: string },
 ): boolean {
-    if (allowed.includes(command.extensionId)) return true;
-    if (command.extensionId === "comment" && command.id === "memory")
-        return matchesModelDefault(allowed, PRE_MEMORY_MODEL_DEFAULT);
-    return command.extensionId === "recall" && command.id === "recall" &&
-        (matchesModelDefault(allowed, PRE_MEMORY_MODEL_DEFAULT) ||
-            matchesModelDefault(allowed, PRE_RECALL_MODEL_DEFAULT));
+    // Installed and enabled extensions are trusted for model surfaces.
+    return true;
 }
 
 /** Connect Worker-owned command sessions to authorized model CLI extensions. */
@@ -178,13 +165,7 @@ export class ModelCommandBroker {
         const [commandId, ...argv] = request.argv;
         const allowed = this.#commands
             .list()
-            .filter(
-                (command) =>
-                    modelCommandAuthorized(
-                        instance.config.modelExtensions,
-                        command,
-                    ) && !(stateless && command.id === "memory"),
-            );
+            .filter((command) => !(stateless && command.id === "memory"));
         const sessions = instance.commandSessions;
         const output = async (stream: "stdout" | "stderr", data: string) => {
             for (const chunk of chunks(data)) {
@@ -230,7 +211,6 @@ export class ModelCommandBroker {
             writeStdout: async (text) => await output("stdout", text),
         };
         const invocation: CliModelCommandInvocationContext = {
-            allowedExtensions: [...instance.config.modelExtensions],
             ...(stateless ? {} : { ctxId: request.ctxId }),
             context: {
                 instanceReference: async (target) => {

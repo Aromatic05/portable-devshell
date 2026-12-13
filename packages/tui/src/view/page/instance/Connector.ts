@@ -1,7 +1,6 @@
 import {
     CONTROL_WEB_BASE_PATH,
     controlWebBasePath,
-    defaultConfigNormalizeContext,
     type JsonValue,
 } from "@portable-devshell/shared";
 
@@ -553,11 +552,6 @@ function selectedInstanceDraft(
         : undefined;
     return (
         asRecord(entry) ?? {
-            extensions: {
-                model: [
-                    ...defaultConfigNormalizeContext.defaultModelExtensions,
-                ],
-            },
             mcp: {
                 auth: "none",
                 enabled: true,

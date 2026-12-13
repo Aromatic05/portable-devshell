@@ -118,21 +118,28 @@ test("valid global and instance documents are assembled into canonical config", 
         const instance = config.instances[0];
         assert.equal(instance?.name, "demo-local");
         assert.equal(instance?.mcp.path, "/demo-local/mcp");
-        assert.deepEqual(instance?.extensions.model, [
-            "artifact",
-            "comment",
-            "instance",
-            "mcp",
-            "recall",
-            "secret",
-            "skill",
-        ]);
+        assert.equal(instance?.extensions, undefined);
         assert.equal(instance?.logs?.maxBytes, 33_554_432);
         assert.equal(instance?.approvalPolicy?.rules?.[0]?.source, "mcp");
         assert.equal(instance?.security.mode, "workspace");
     } finally {
         await rm(homeDirectory, { force: true, recursive: true });
     }
+});
+
+test("instance TOML retires legacy extensions.model without error and omits it on encode", () => {
+    const draft = instanceDocument.decode(toml.decode(`
+version = 4
+name = "legacy-ext"
+provider = "local"
+[extensions]
+model = ["artifact", "instance"]
+[mcp]
+path = "/legacy-ext/mcp"
+`));
+    assert.equal(draft.extensions, undefined);
+    const encoded = instanceDocument.encode(normalizeConfigInstanceDraft(draft));
+    assert.equal("extensions" in encoded, false);
 });
 
 test("instance TOML retires the old selector without changing the existing MCP URL or auth", () => {

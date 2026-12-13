@@ -1,6 +1,5 @@
 import type { ContextApi } from "../../../../../context/Api.js";
 import type { InstanceRegistry } from "../../../../../instance/Api.js";
-import { modelCommandAuthorized } from "./Broker.js";
 import type { CliExtensionCommandService } from "./index.js";
 
 interface MemoryStatus {
@@ -23,8 +22,7 @@ export function createModelMemoryLookup(options: {
         if (provider !== undefined) lastProvider = provider;
         const candidate = provider ?? lastProvider;
         if (candidate === undefined) return undefined;
-        const allowed = options.instances.get(instance)?.config.modelExtensions ?? [];
-        if (!modelCommandAuthorized(allowed, candidate)) return undefined;
+        if (options.instances.get(instance) === undefined) return undefined;
 
         const result = await options.commands.command(candidate.id, ["status"], {
             ctxId,
