@@ -117,9 +117,10 @@ import { TuiTestDomains } from "../support/DomainHarness.js";
         store.setSelectedPage("extensions");
 
         let model = selectMainScreenModel(store.getState(), domains.reader);
-        assert.deepEqual(
-            model.boxes.map((box) => box.id),
-            ["extension:access"],
+        assert.equal(model.boxes[0]?.id, "extension:access");
+        assert.ok(
+            model.boxes.some((box) => box.id === "ext-catalog:web"),
+            "extensions page should surface available official catalog entries",
         );
         assert.deepEqual(model.boxes[0]?.primaryAction, {
             kind: "navigate",

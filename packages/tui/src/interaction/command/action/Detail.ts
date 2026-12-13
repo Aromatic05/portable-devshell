@@ -228,6 +228,45 @@ export class TuiCommandDispatcherDetail {
 
         if (
             state.ui.selectedPage === "extensions" &&
+            button?.startsWith("ext.manage:") === true
+        ) {
+            const parts = button.slice("ext.manage:".length).split(":");
+            const action = parts[0];
+            const extensionId = parts[1];
+            if (
+                extensionId &&
+                (action === "disable" ||
+                    action === "enable" ||
+                    action === "install" ||
+                    action === "purge" ||
+                    action === "reload" ||
+                    action === "remove")
+            ) {
+                const intent: TuiUiIntent = {
+                    action,
+                    extensionId,
+                    type: "extension.manage",
+                };
+                if (action === "remove" || action === "purge") {
+                    const body =
+                        action === "purge"
+                            ? `Remove "${extensionId}" and purge ALL stored databases, files, and extension:${extensionId} vault secrets? This cannot be undone.`
+                            : `Remove extension "${extensionId}"? Stored data and secrets will be kept.`;
+                    return await this.#dispatch({
+                        body,
+                        confirmIntent: intent,
+                        confirmLabel:
+                            action === "purge" ? "Remove + Purge" : "Remove",
+                        title: `Confirm Remove · ${extensionId}`,
+                        type: "overlay.openConfirm",
+                    });
+                }
+                return await this.#dispatch(intent);
+            }
+        }
+
+        if (
+            state.ui.selectedPage === "extensions" &&
             button?.startsWith("extension.action:") === true &&
             boxId !== undefined
         ) {

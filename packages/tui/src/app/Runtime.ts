@@ -496,6 +496,42 @@ export class TuiRuntime {
             onInstanceDangerAction: async (_action, instance) => {
                 await this.#operations.deleteInstance(instance);
             },
+            onExtensionManage: async (action, extensionId) => {
+                switch (action) {
+                    case "enable":
+                        await domains.extension.enable(extensionId);
+                        return;
+                    case "disable":
+                        await domains.extension.disable(extensionId);
+                        return;
+                    case "reload":
+                        await domains.extension.reload(extensionId);
+                        return;
+                    case "remove":
+                        await domains.extension.remove(extensionId, false);
+                        return;
+                    case "purge":
+                        await domains.extension.remove(extensionId, true);
+                        return;
+                    case "install": {
+                        const result =
+                            await domains.extension.installFromCatalog(
+                                extensionId as import("@portable-devshell/shared").OfficialExtensionId,
+                            );
+                        const runtime = result.runtimeInstall;
+                        if (runtime?.status === "skipped") {
+                            return `Installed "${extensionId}", but runtime was skipped (${runtime.reason ?? "unknown error"}). ${runtime.hint ?? ""}`.trim();
+                        }
+                        if (runtime?.status === "on-demand") {
+                            return `Installed "${extensionId}". ${runtime.hint ?? ""}`.trim();
+                        }
+                        if (runtime?.status === "installed") {
+                            return `Installed "${extensionId}" and its runtime.`;
+                        }
+                        return;
+                    }
+                }
+            },
             onExtensionPageAction: async (pageId, actionId, itemId) => {
                 await domains.extension.tuiAction(pageId, actionId, itemId);
             },
