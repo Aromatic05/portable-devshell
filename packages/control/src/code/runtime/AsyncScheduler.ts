@@ -15,7 +15,7 @@ export interface AsyncSchedulerOptions {
         QuickJsEngineLimits,
         "maxConcurrentCalls" | "maxQueuedCalls"
     >;
-    readonly runSyncSlice?: <T>(work: () => T) => T;
+    readonly runSyncSlice: <T>(work: () => T) => T;
     readonly runtime: QuickJSRuntime;
     readonly signal: AbortSignal;
     readonly vm: QuickJSContext;
@@ -44,7 +44,7 @@ export class AsyncScheduler {
     constructor(options: AsyncSchedulerOptions) {
         this.#jsonParseHandle = options.jsonParseHandle;
         this.#limits = options.limits;
-        this.#runSyncSlice = options.runSyncSlice ?? ((work) => work());
+        this.#runSyncSlice = options.runSyncSlice;
         this.#runtime = options.runtime;
         this.#signal = options.signal;
         this.#vm = options.vm;
@@ -129,13 +129,19 @@ export class AsyncScheduler {
                             return;
                         }
                         try {
-                            const handle = toQuickJsHandle(
-                                this.#vm,
-                                this.#jsonParseHandle,
-                                result,
-                            );
-                            deferred.resolve(handle);
-                            handle.dispose();
+                            this.#runSyncSlice(() => {
+                                const handle = toQuickJsHandle(
+                                    this.#vm,
+                                    this.#jsonParseHandle,
+                                    result,
+                                );
+                                try {
+                                    // Promise resolution can invoke a guest-defined `then` getter.
+                                    deferred.resolve(handle);
+                                } finally {
+                                    handle.dispose();
+                                }
+                            });
                         } catch (error) {
                             const errHandle = this.#vm.newError(
                                 toErrorMessage(error),

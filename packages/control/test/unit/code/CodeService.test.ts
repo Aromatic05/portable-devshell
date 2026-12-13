@@ -712,6 +712,25 @@ test("code_eval enforces CPU and wall deadlines while exporting guest values", a
     });
 });
 
+test("code_eval enforces the CPU deadline when resolving an async tool result", async () => {
+    const { provider, invocations } = createMockProviders();
+    const service = new CodeService({ limits: { maxSyncCpuMs: 100 }, providers: [provider] });
+    const source = `
+        Object.defineProperty(Array.prototype, "then", {
+            get() {
+                const end = Date.now() + 400;
+                while (Date.now() < end) {}
+            }
+        });
+        (await devshell.instance.list()).length;
+    `;
+    await assert.rejects(
+        service.eval({ source, timeoutMs: 2_000 }, { principal: createTestPrincipal() }),
+        { code: "control.codeEvalTimeout", message: /synchronous CPU limit/u },
+    );
+    assert.deepEqual(invocations.map(call => call.method), ["list"]);
+});
+
 test("CodeService propagates deadlineMs to providers and includes logs and observedTasks on timeout", async () => {
     let seenDeadlineMs: number | undefined;
     const provider: CodeObjectProvider = {
