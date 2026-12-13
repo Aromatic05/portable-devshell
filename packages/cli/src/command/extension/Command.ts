@@ -1,9 +1,38 @@
 import { resolve } from "node:path";
+import { parseArgs } from "node:util";
 
 import { CliRenderError } from "../../app/Failure.js";
 import type { CliDispatchContext } from "../Dispatch.js";
 import type { CliParsedCommand } from "../Parse.js";
 import { renderExtensionList, renderExtensionUsage } from "./Render.js";
+
+function parseSubcommandArgs(
+    subcommand: string,
+    argv: readonly string[],
+    options: Record<string, { short?: string; type: "boolean" | "string" }>,
+): { positionals: string[]; values: Record<string, boolean | string | undefined> } {
+    try {
+        const parsed = parseArgs({
+            allowPositionals: true,
+            args: [...argv],
+            options,
+            strict: true,
+        });
+        return {
+            positionals: parsed.positionals,
+            values: parsed.values as Record<string, boolean | string | undefined>,
+        };
+    } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const unknownMatch = /^Unknown option '([^']+)'/u.exec(message);
+        if (unknownMatch !== null) {
+            throw CliRenderError.usage(
+                `Unknown extension ${subcommand} option: ${unknownMatch[1]}`,
+            );
+        }
+        throw CliRenderError.usage(message);
+    }
+}
 
 export function parseExtensionCommand(
     argv: readonly string[],
@@ -11,80 +40,101 @@ export function parseExtensionCommand(
     if (argv.length === 0) return { kind: "extension.help" };
     if (argv[0] === "help" || argv[0] === "--help" || argv[0] === "-h")
         return expectNoExtra(argv, { kind: "extension.help" });
-    switch (argv[0]) {
-        case "list":
-            if (argv.length === 1)
-                return { json: false, kind: "extension.list" };
-            if (argv.length === 2 && argv[1] === "--json")
-                return { json: true, kind: "extension.list" };
-            throw CliRenderError.usage("extension list accepts only [--json]");
+    const subcommand = argv[0];
+    const rest = argv.slice(1);
+    switch (subcommand) {
+        case "list": {
+            const parsed = parseSubcommandArgs(subcommand, rest, {
+                help: { short: "h", type: "boolean" },
+                json: { type: "boolean" },
+            });
+            if (parsed.values.help === true) return { kind: "extension.help" };
+            if (parsed.positionals.length > 0)
+                throw CliRenderError.usage("extension list accepts only [--json]");
+            return { json: parsed.values.json === true, kind: "extension.list" };
+        }
         case "install":
-        case "update":
-            if (argv.length !== 2)
+        case "update": {
+            const parsed = parseSubcommandArgs(subcommand, rest, {
+                help: { short: "h", type: "boolean" },
+            });
+            if (parsed.values.help === true) return { kind: "extension.help" };
+            if (parsed.positionals.length !== 1)
                 throw CliRenderError.usage(
-                    `extension ${argv[0]} requires <bundle-or-directory>`,
+                    `extension ${subcommand} requires <bundle-or-directory>`,
                 );
             return {
                 kind: "extension.install",
                 source: required(
-                    argv[1],
-                    `extension ${argv[0]} source is required`,
+                    parsed.positionals[0],
+                    `extension ${subcommand} source is required`,
                 ),
             };
+        }
         case "remove": {
-            if (argv.length < 2 || argv.length > 3)
+            const parsed = parseSubcommandArgs(subcommand, rest, {
+                help: { short: "h", type: "boolean" },
+                purge: { type: "boolean" },
+            });
+            if (parsed.values.help === true) return { kind: "extension.help" };
+            if (parsed.positionals.length !== 1)
                 throw CliRenderError.usage(
                     "extension remove requires <extensionId> [--purge]",
                 );
-            const purge = argv[2] === "--purge";
-            if (argv[2] !== undefined && !purge)
-                throw CliRenderError.usage(
-                    `Unknown extension remove option: ${argv[2]}`,
-                );
             return {
-                extensionId: extensionId(argv[1]),
+                extensionId: extensionId(parsed.positionals[0]),
                 kind: "extension.remove",
-                purge,
+                purge: parsed.values.purge === true,
             };
         }
-        case "inspect":
-            if (argv.length !== 2)
+        case "inspect": {
+            const parsed = parseSubcommandArgs(subcommand, rest, {
+                help: { short: "h", type: "boolean" },
+            });
+            if (parsed.values.help === true) return { kind: "extension.help" };
+            if (parsed.positionals.length !== 1)
                 throw CliRenderError.usage(
                     "extension inspect requires <extensionId>",
                 );
             return {
-                extensionId: extensionId(argv[1]),
+                extensionId: extensionId(parsed.positionals[0]),
                 kind: "extension.inspect",
             };
+        }
         case "disable": {
-            if (argv.length < 2 || argv.length > 3)
+            const parsed = parseSubcommandArgs(subcommand, rest, {
+                cascade: { type: "boolean" },
+                help: { short: "h", type: "boolean" },
+            });
+            if (parsed.values.help === true) return { kind: "extension.help" };
+            if (parsed.positionals.length !== 1)
                 throw CliRenderError.usage(
                     "extension disable requires <extensionId> [--cascade]",
                 );
-            const cascade = argv[2] === "--cascade";
-            if (argv[2] !== undefined && !cascade)
-                throw CliRenderError.usage(
-                    `Unknown extension disable option: ${argv[2]}`,
-                );
             return {
-                ...(cascade ? { cascade: true } : {}),
-                extensionId: extensionId(argv[1]),
+                ...(parsed.values.cascade === true ? { cascade: true } : {}),
+                extensionId: extensionId(parsed.positionals[0]),
                 kind: "extension.disable",
             };
         }
         case "enable":
-        case "reload":
-            if (argv.length !== 2)
+        case "reload": {
+            const parsed = parseSubcommandArgs(subcommand, rest, {
+                help: { short: "h", type: "boolean" },
+            });
+            if (parsed.values.help === true) return { kind: "extension.help" };
+            if (parsed.positionals.length !== 1)
                 throw CliRenderError.usage(
-                    `extension ${argv[0]} requires <extensionId>`,
+                    `extension ${subcommand} requires <extensionId>`,
                 );
             return {
-                extensionId: extensionId(argv[1]),
-                kind: `extension.${argv[0]}`,
+                extensionId: extensionId(parsed.positionals[0]),
+                kind: `extension.${subcommand}`,
             } as CliParsedCommand;
+        }
         default:
             throw CliRenderError.usage(
-                `Unknown extension command: ${argv[0] ?? ""}`.trim(),
+                `Unknown extension command: ${subcommand ?? ""}`.trim(),
             );
     }
 }
@@ -170,10 +220,14 @@ export async function executeExtensionCommand(
                             target.write(chunk);
                         },
                     });
+                    const envDefaultInstance = process.env.DEVSHELL_INSTANCE?.trim();
                     return await context.clients.cli.command(
                         command.commandId,
                         command.args,
                         {
+                            ...(envDefaultInstance
+                                ? { defaultInstance: envDefaultInstance }
+                                : {}),
                             relay: {
                                 input: context.stdin,
                                 stderr: wrapRelay(context.stderr),

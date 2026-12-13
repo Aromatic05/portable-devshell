@@ -414,6 +414,154 @@ export class WebRuntime {
         );
     }
 
+    async status(
+        instance: string,
+        signal?: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
+        signal?.throwIfAborted();
+        const cfg = await this.#readConfig();
+        const runtime = await this.store.runtime(instance);
+        const secrets = await this.#readSecrets([
+            "BRAVE_API_KEY",
+            "GITHUB_TOKEN",
+            "SEARXNG_URL",
+        ]);
+        const searxngConfigured = Boolean(
+            (cfg.searxngUrl && cfg.searxngUrl.length > 0) || secrets.SEARXNG_URL,
+        );
+        const braveConfigured = Boolean(secrets.BRAVE_API_KEY);
+        const searchBackends = [
+            ...(searxngConfigured ? ["searxng"] : []),
+            ...(braveConfigured ? ["brave"] : []),
+            "exa",
+            "ddgs",
+            "bing-rss",
+        ];
+        const browserServiceAvailable =
+            (await this.context.capabilities.services
+                ?.has("browser.render-extract@1")
+                .catch(() => false)) ?? false;
+        return {
+            browserFallback: {
+                enabled: cfg.defaultBrowserFallback,
+                serviceAvailable: browserServiceAvailable,
+            },
+            instance,
+            ready: runtime !== undefined,
+            runtime:
+                runtime === undefined
+                    ? null
+                    : {
+                          executable: runtime.executable,
+                          generation: runtime.generation,
+                      },
+            searchBackends,
+            sessionActive: this.#sessions.has(instance),
+        };
+    }
+
+    async doctor(
+        instance: string,
+        signal?: AbortSignal,
+    ): Promise<ExtensionJsonValue> {
+        signal?.throwIfAborted();
+        const cfg = await this.#readConfig();
+        const runtime = await this.store.runtime(instance);
+        const cachedBundles =
+            (await this.context.capabilities.assets?.listBundles().catch(() => [])) ??
+            [];
+        const secrets = await this.#readSecrets([
+            "BRAVE_API_KEY",
+            "GITHUB_TOKEN",
+            "SEARXNG_URL",
+        ]);
+        const browserServiceAvailable =
+            (await this.context.capabilities.services
+                ?.has("browser.render-extract@1")
+                .catch(() => false)) ?? false;
+
+        let helperOk = false;
+        let helperError: string | undefined;
+        let helperHint: string | undefined;
+        if (runtime === undefined) {
+            helperError = `No Web runtime bundle is bound to instance "${instance}".`;
+            helperHint =
+                cachedBundles.length > 0
+                    ? `Run "devshell web runtime use ${instance} ${cachedBundles[0]!.generation}" or "devshell web runtime install ${instance} <runtime-directory>".`
+                    : `Run "devshell web runtime install ${instance} <runtime-directory>".`;
+        } else {
+            try {
+                await this.#probe(
+                    instance,
+                    runtime.generation,
+                    runtime.executable,
+                    signal ?? new AbortController().signal,
+                );
+                helperOk = true;
+            } catch (error) {
+                helperError =
+                    error instanceof Error ? error.message : String(error);
+                helperHint = `Re-project or reinstall the Web runtime: devshell web runtime use ${instance} ${runtime.generation}`;
+            }
+        }
+
+        const searxngConfigured = Boolean(
+            (cfg.searxngUrl && cfg.searxngUrl.length > 0) || secrets.SEARXNG_URL,
+        );
+        const braveConfigured = Boolean(secrets.BRAVE_API_KEY);
+        const searchBackends = [
+            ...(searxngConfigured ? ["searxng"] : []),
+            ...(braveConfigured ? ["brave"] : []),
+            "exa",
+            "ddgs",
+            "bing-rss",
+        ];
+
+        return {
+            browserFallback: {
+                enabled: cfg.defaultBrowserFallback,
+                ok: !cfg.defaultBrowserFallback || browserServiceAvailable,
+                serviceAvailable: browserServiceAvailable,
+                ...(cfg.defaultBrowserFallback && !browserServiceAvailable
+                    ? {
+                          note: "Optional browser extension is not installed/enabled; JS-only pages will fall back to HTTP extraction.",
+                      }
+                    : {}),
+            },
+            cachedBundles: cachedBundles.map((bundle) => bundle.generation),
+            helper: {
+                ok: helperOk,
+                ...(helperError === undefined ? {} : { error: helperError }),
+                ...(helperHint === undefined ? {} : { hint: helperHint }),
+            },
+            instance,
+            ready: runtime !== undefined && helperOk,
+            runtime: {
+                installed: runtime !== undefined,
+                ...(runtime === undefined
+                    ? {}
+                    : {
+                          executable: runtime.executable,
+                          generation: runtime.generation,
+                      }),
+            },
+            searchBackends,
+            secrets: {
+                BRAVE_API_KEY: braveConfigured,
+                GITHUB_TOKEN: Boolean(secrets.GITHUB_TOKEN),
+                SEARXNG_URL: Boolean(secrets.SEARXNG_URL),
+            },
+            settings: {
+                allowPrivateHosts: cfg.allowPrivateHosts,
+                artifactTtlSeconds: cfg.artifactTtlSeconds,
+                defaultBrowserFallback: cfg.defaultBrowserFallback,
+                ...(cfg.searxngUrl === undefined
+                    ? {}
+                    : { searxngUrl: cfg.searxngUrl }),
+            },
+        };
+    }
+
     session(instance: string, signal?: AbortSignal): Promise<WebSession> {
         return this.#transition(instance, () => this.#ensureSession(instance, signal));
     }

@@ -2,8 +2,11 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ExtensionContext, ExtensionJsonValue } from "@portable-devshell/extension";
 import {
+    extractGnuOptions,
     modelCommands,
     nativeCommands,
+    parseGnuArgs,
+    resolveCliInstance,
     type CliCommandResult,
 } from "@portable-devshell/extension/cli";
 import { objects as codeObjects } from "@portable-devshell/extension/code";
@@ -55,7 +58,7 @@ async function readTrustedWebRtcConfig(context: ExtensionContext): Promise<{
 let runtime: ComputerRuntime | undefined;
 
 const usage = [
-    "devshell computer [--instance <name>] <command>",
+    "devshell computer <command> [--instance <name>] [options]",
     "  run <js-source | --file <path>>         Run JS with injected `computer` object",
     "  doctor | displays | windows | status    Inspect desktop & readiness",
     "  observe [--window <id>]                 Read accessibility tree (AT-SPI2 / AXUIElement)",
@@ -66,13 +69,15 @@ const usage = [
     "  focus <windowId>",
     "  screenshot [--window <id>] [--out <workspace-relative-path>]",
     "User commands (local Control owner):",
-    "  runtime install <instance> <directory> | runtime list | runtime use <instance> <generation>",
+    "  runtime install [instance] <directory> | runtime list [--instance <name>] | runtime use [instance] <generation>",
     "  takeover | release | mode <shared|human|agent> | close",
+    "Options may appear before or after the subcommand (GNU getopt style). Omit --instance to use the default/local instance.",
 ].join("\n");
 
-function isHelp(args: readonly string[]): boolean {
-    return args.length === 0 || (args.length === 1 && ["help", "--help", "-h"].includes(args[0]!));
-}
+const GLOBAL_OPTIONS = {
+    help: { short: "h", type: "boolean" as const },
+    instance: { short: "i", type: "string" as const },
+} as const;
 
 function result(value: ExtensionJsonValue): CliCommandResult {
     return typeof value === "string" ? { kind: "text", text: value } : { kind: "json", value };
@@ -99,64 +104,8 @@ function requireString(value: ExtensionJsonValue | undefined, label: string): st
     return value;
 }
 
-function parseLeadingInstance(
-    args: readonly string[],
-    boundInstance?: string,
-): { instance: string; argv: string[] } {
-    const argv = [...args];
-    let instance = boundInstance;
-    let seen = false;
-    while (argv.length > 0) {
-        const flag = argv[0]!;
-        if (flag === "--instance" || flag.startsWith("--instance=")) {
-            if (boundInstance !== undefined) {
-                throw new Error("The model computer command binds to its current instance; omit --instance.");
-            }
-            if (seen) throw new Error("Duplicate --instance flag.");
-            seen = true;
-            argv.shift();
-            instance = flag === "--instance" ? argv.shift() : flag.slice("--instance=".length);
-            if (!instance) throw new Error("Specify --instance <name>.");
-            continue;
-        }
-        break;
-    }
-    if (!instance) throw new Error("Specify --instance <name>.");
-    return { argv, instance };
-}
-
-function parseFlags(args: readonly string[]): {
-    flags: Record<string, string | boolean>;
-    positionals: string[];
-} {
-    const flags: Record<string, string | boolean> = {};
-    const positionals: string[] = [];
-    for (let i = 0; i < args.length; i++) {
-        const token = args[i]!;
-        if (!token.startsWith("--") || token.length <= 2) {
-            positionals.push(token);
-            continue;
-        }
-        const eq = token.indexOf("=");
-        if (eq !== -1) {
-            flags[token.slice(2, eq)] = token.slice(eq + 1);
-            continue;
-        }
-        const key = token.slice(2);
-        const next = args[i + 1];
-        if (next === undefined || next.startsWith("--")) {
-            flags[key] = true;
-        } else {
-            flags[key] = next;
-            i++;
-        }
-    }
-    return { flags, positionals };
-}
-
-function optionalIntFlag(flags: Record<string, string | boolean>, key: string): number | undefined {
-    const raw = flags[key];
-    if (raw === undefined || typeof raw === "boolean") return undefined;
+function optionalInt(raw: string | undefined, key: string): number | undefined {
+    if (raw === undefined) return undefined;
     const n = Number(raw);
     if (!Number.isInteger(n)) throw new Error(`Flag --${key} must be an integer.`);
     return n;
@@ -177,15 +126,16 @@ async function dispatchCliOperation(
 ): Promise<ExtensionJsonValue> {
     const sub = argv[0];
     if (sub === undefined || sub === "help") return usage;
-    const { flags, positionals } = parseFlags(argv.slice(1));
-    const expectedRevision = optionalIntFlag(flags, "revision");
-    const windowId = typeof flags.window === "string" ? flags.window : undefined;
+    const rest = argv.slice(1);
 
     switch (sub) {
         case "run": {
+            const { positionals, values } = parseGnuArgs(rest, {
+                file: { short: "f", type: "string" },
+            });
             let source: string;
-            if (typeof flags.file === "string") {
-                const filePath = resolve(options.workingDirectory ?? ".", flags.file);
+            if (values.file !== undefined) {
+                const filePath = resolve(options.workingDirectory ?? ".", values.file);
                 source = await readFile(filePath, "utf8");
             } else if (positionals.length > 0) {
                 source = positionals.join(" ");
@@ -205,40 +155,69 @@ async function dispatchCliOperation(
         }
         case "doctor":
         case "displays":
-        case "status":
+        case "status": {
+            const parsed = parseGnuArgs(rest, {});
+            if (parsed.positionals.length > 0) {
+                throw new Error(`Usage: devshell computer ${sub} [--instance <name>]`);
+            }
             return await computer.invoke(instance, sub, {}, options);
-        case "windows":
+        }
+        case "windows": {
+            const { positionals, values } = parseGnuArgs(rest, {
+                app: { type: "string" },
+                title: { type: "string" },
+            });
+            if (positionals.length > 0) {
+                throw new Error("Usage: devshell computer windows [--app <id>] [--title <text>]");
+            }
             return await computer.invoke(
                 instance,
                 "windows",
                 {
-                    ...(typeof flags.app === "string" ? { appId: flags.app } : {}),
-                    ...(typeof flags.title === "string" ? { title: flags.title } : {}),
+                    ...(values.app === undefined ? {} : { appId: values.app }),
+                    ...(values.title === undefined ? {} : { title: values.title }),
                 },
                 options,
             );
+        }
         case "focus": {
-            const target = positionals[0] ?? windowId;
+            const { positionals, values } = parseGnuArgs(rest, {
+                window: { type: "string" },
+            });
+            const target = positionals[0] ?? values.window;
             if (!target) throw new Error("Usage: devshell computer focus <windowId>");
             return await computer.invoke(instance, "focus", { windowId: target }, options);
         }
-        case "observe":
+        case "observe": {
+            const { positionals, values } = parseGnuArgs(rest, {
+                depth: { type: "string" },
+                window: { type: "string" },
+            });
+            if (positionals.length > 0) {
+                throw new Error("Usage: devshell computer observe [--window <id>] [--depth <n>]");
+            }
+            const maxDepth = optionalInt(values.depth, "depth");
             return await computer.invoke(
                 instance,
                 "observe",
                 {
-                    ...(windowId === undefined ? { focused: true } : { windowId }),
-                    ...(optionalIntFlag(flags, "depth") === undefined
-                        ? {}
-                        : { maxDepth: optionalIntFlag(flags, "depth")! }),
+                    ...(values.window === undefined ? { focused: true } : { windowId: values.window }),
+                    ...(maxDepth === undefined ? {} : { maxDepth }),
                 },
                 options,
             );
+        }
         case "act": {
+            const { positionals, values } = parseGnuArgs(rest, {
+                revision: { type: "string" },
+                value: { type: "string" },
+                window: { type: "string" },
+            });
             const [ref, action] = positionals;
             if (!ref || !action) {
                 throw new Error("Usage: devshell computer act <ref> <action> [--value <v>] [--revision <n>]");
             }
+            const expectedRevision = optionalInt(values.revision, "revision");
             return await computer.invoke(
                 instance,
                 "act",
@@ -246,17 +225,23 @@ async function dispatchCliOperation(
                     action,
                     ...(expectedRevision === undefined ? {} : { expectedRevision }),
                     ref,
-                    ...(typeof flags.value === "string" ? { value: flags.value } : {}),
-                    ...(windowId === undefined ? {} : { windowId }),
+                    ...(values.value === undefined ? {} : { value: values.value }),
+                    ...(values.window === undefined ? {} : { windowId: values.window }),
                 },
                 options,
             );
         }
         case "click": {
+            const { positionals, values } = parseGnuArgs(rest, {
+                button: { type: "string" },
+                revision: { type: "string" },
+                window: { type: "string" },
+            });
+            const expectedRevision = optionalInt(values.revision, "revision");
             const args: Record<string, ExtensionJsonValue> = {
-                ...(typeof flags.button === "string" ? { button: flags.button } : {}),
+                ...(values.button === undefined ? {} : { button: values.button }),
                 ...(expectedRevision === undefined ? {} : { expectedRevision }),
-                ...(windowId === undefined ? {} : { windowId }),
+                ...(values.window === undefined ? {} : { windowId: values.window }),
             };
             if (positionals.length === 1) {
                 args.ref = positionals[0]!;
@@ -272,45 +257,67 @@ async function dispatchCliOperation(
             return await computer.invoke(instance, "click", args, options);
         }
         case "type": {
+            const { positionals, values } = parseGnuArgs(rest, {
+                ref: { type: "string" },
+                revision: { type: "string" },
+                submit: { type: "boolean" },
+                window: { type: "string" },
+            });
             const text = positionals.join(" ");
             if (text.length === 0) throw new Error("Usage: devshell computer type <text>");
+            const expectedRevision = optionalInt(values.revision, "revision");
             return await computer.invoke(
                 instance,
                 "type",
                 {
                     ...(expectedRevision === undefined ? {} : { expectedRevision }),
-                    ...(typeof flags.ref === "string" ? { ref: flags.ref } : {}),
-                    ...(flags.submit === true ? { submit: true } : {}),
+                    ...(values.ref === undefined ? {} : { ref: values.ref }),
+                    ...(values.submit === true ? { submit: true } : {}),
                     text,
-                    ...(windowId === undefined ? {} : { windowId }),
+                    ...(values.window === undefined ? {} : { windowId: values.window }),
                 },
                 options,
             );
         }
         case "key": {
+            const { positionals, values } = parseGnuArgs(rest, {
+                revision: { type: "string" },
+                window: { type: "string" },
+            });
             const combo = positionals[0];
             if (!combo) throw new Error("Usage: devshell computer key <combo>");
+            const expectedRevision = optionalInt(values.revision, "revision");
             return await computer.invoke(
                 instance,
                 "key",
                 {
                     combo,
                     ...(expectedRevision === undefined ? {} : { expectedRevision }),
-                    ...(windowId === undefined ? {} : { windowId }),
+                    ...(values.window === undefined ? {} : { windowId: values.window }),
                 },
                 options,
             );
         }
-        case "screenshot":
+        case "screenshot": {
+            const { positionals, values } = parseGnuArgs(rest, {
+                out: { type: "string" },
+                window: { type: "string" },
+            });
+            if (positionals.length > 0) {
+                throw new Error(
+                    "Usage: devshell computer screenshot [--window <id>] [--out <workspace-relative-path>]",
+                );
+            }
             return await computer.invoke(
                 instance,
                 "screenshot",
                 {
-                    ...(typeof flags.out === "string" ? { out: flags.out } : {}),
-                    ...(windowId === undefined ? {} : { windowId }),
+                    ...(values.out === undefined ? {} : { out: values.out }),
+                    ...(values.window === undefined ? {} : { windowId: values.window }),
                 },
                 options,
             );
+        }
         default:
             throw new Error(`Unknown computer command "${sub}".\n\n${usage}`);
     }
@@ -327,26 +334,84 @@ export async function activate(context: ExtensionContext): Promise<void> {
         if (!invocation.localOwner) {
             throw new Error("Computer management requires the local Control owner.");
         }
-        if (isHelp(args)) return result(usage);
-        if (args[0] === "runtime" && args[1] === "install") {
-            if (args.length !== 4) {
-                throw new Error("Usage: devshell computer runtime install <instance> <directory>");
+        const { rest: argv, values: global } = extractGnuOptions(args, GLOBAL_OPTIONS);
+        if (global.help === true || argv.length === 0 || argv[0] === "help") {
+            return result(usage);
+        }
+        if (argv[0] === "runtime") {
+            const action = argv[1];
+            const parsed = parseGnuArgs(argv.slice(2), {});
+            if (action === "list") {
+                if (parsed.positionals.length > 0) {
+                    throw new Error("Usage: devshell computer runtime list [--instance <name>]");
+                }
+                const runtimes = await store.runtimes();
+                return result(
+                    global.instance === undefined
+                        ? runtimes
+                        : runtimes.filter((entry) => entry.instance === global.instance),
+                );
             }
-            return result(
-                await computer.install(
-                    args[2]!,
-                    resolve(invocation.workingDirectory ?? ".", args[3]!),
-                    invocation.signal,
-                ),
+            if (action === "install") {
+                let targetInstance: string;
+                let directoryArg: string;
+                if (parsed.positionals.length === 2 && global.instance === undefined) {
+                    targetInstance = parsed.positionals[0]!;
+                    directoryArg = parsed.positionals[1]!;
+                } else if (parsed.positionals.length === 1) {
+                    targetInstance = resolveCliInstance({
+                        availableInstances: invocation.availableInstances,
+                        command: "computer",
+                        defaultInstance: invocation.defaultInstance,
+                        flag: global.instance,
+                    });
+                    directoryArg = parsed.positionals[0]!;
+                } else {
+                    throw new Error(
+                        "Usage: devshell computer runtime install [instance] <directory>",
+                    );
+                }
+                return result(
+                    await computer.install(
+                        targetInstance,
+                        resolve(invocation.workingDirectory ?? ".", directoryArg),
+                        invocation.signal,
+                    ),
+                );
+            }
+            if (action === "use") {
+                let targetInstance: string;
+                let generation: string;
+                if (parsed.positionals.length === 2 && global.instance === undefined) {
+                    targetInstance = parsed.positionals[0]!;
+                    generation = parsed.positionals[1]!;
+                } else if (parsed.positionals.length === 1) {
+                    targetInstance = resolveCliInstance({
+                        availableInstances: invocation.availableInstances,
+                        command: "computer",
+                        defaultInstance: invocation.defaultInstance,
+                        flag: global.instance,
+                    });
+                    generation = parsed.positionals[0]!;
+                } else {
+                    throw new Error(
+                        "Usage: devshell computer runtime use [instance] <generation>",
+                    );
+                }
+                return result(
+                    await computer.useRuntime(targetInstance, generation, invocation.signal),
+                );
+            }
+            throw new Error(
+                "Usage: devshell computer runtime <install [instance] <dir> | list [--instance <name>] | use [instance] <generation>>",
             );
         }
-        if (args[0] === "runtime" && args[1] === "list") {
-            return result(await store.runtimes());
-        }
-        if (args[0] === "runtime" && args[1] === "use" && args.length === 4) {
-            return result(await computer.useRuntime(args[2]!, args[3]!, invocation.signal));
-        }
-        const { argv, instance } = parseLeadingInstance(args);
+        const instance = resolveCliInstance({
+            availableInstances: invocation.availableInstances,
+            command: "computer",
+            defaultInstance: invocation.defaultInstance,
+            flag: global.instance,
+        });
         if (argv[0] === "takeover") {
             return result(await computer.setControlMode(instance, "human", "cli"));
         }
@@ -356,7 +421,9 @@ export async function activate(context: ExtensionContext): Promise<void> {
         if (argv[0] === "mode") {
             const next = argv[1];
             if (next !== "shared" && next !== "human" && next !== "agent") {
-                throw new Error("Usage: devshell computer --instance <name> mode <shared|human|agent>");
+                throw new Error(
+                    "Usage: devshell computer mode <shared|human|agent> [--instance <name>]",
+                );
             }
             return result(await computer.setControlMode(instance, next, "cli"));
         }
@@ -365,7 +432,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
             return result({ closed: true, instance });
         }
         return result(
-            await dispatchCliOperation(computer, codeObject, instance, argv, {
+            await dispatchCliOperation(computer, codeObject, instance, [...argv], {
                 actor: "cli",
                 requestId: invocation.requestId,
                 signal: invocation.signal,
@@ -377,8 +444,15 @@ export async function activate(context: ExtensionContext): Promise<void> {
     });
 
     context.register(modelCommands, "computer", async (args, invocation) => {
-        if (isHelp(args)) return result(usage);
-        const { argv, instance } = parseLeadingInstance(args, invocation.instance);
+        const { rest: argv, values: global } = extractGnuOptions(args, GLOBAL_OPTIONS);
+        if (global.help === true || argv.length === 0 || argv[0] === "help") {
+            return result(usage);
+        }
+        const instance = resolveCliInstance({
+            boundInstance: invocation.instance,
+            command: "computer",
+            flag: global.instance,
+        });
         if (
             argv[0] === "runtime" ||
             argv[0] === "takeover" ||
@@ -389,7 +463,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
             throw new Error("Computer runtime and control-mode management require the user.");
         }
         return result(
-            await dispatchCliOperation(computer, codeObject, instance, argv, {
+            await dispatchCliOperation(computer, codeObject, instance, [...argv], {
                 actor: "model",
                 requestId: invocation.requestId,
                 signal: invocation.signal,

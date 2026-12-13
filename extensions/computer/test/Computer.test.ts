@@ -670,5 +670,30 @@ describe("Computer extension code.objects and CLI run JS sandbox", () => {
             { peer: "web", signal },
         )) as { viewers: number };
         assert.equal(statusAfterClose.viewers, 0);
+
+        // GNU-style --instance after subcommand AND omitting --instance via defaultInstance both work
+        const nativeCli = getBinding<
+            (argv: readonly string[], ctx: Record<string, unknown>) => Promise<{ kind: string; value?: unknown }>
+        >(nativeCommands, "computer");
+        const doctorTrailing = await nativeCli(["doctor", "--instance", "niri-box"], {
+            localOwner: true,
+            requestId: "req-doc-1",
+            signal,
+        });
+        assert.equal(doctorTrailing.kind, "json");
+        const doctorDefault = await nativeCli(["doctor"], {
+            defaultInstance: "niri-box",
+            localOwner: true,
+            requestId: "req-doc-2",
+            signal,
+        });
+        assert.equal(doctorDefault.kind, "json");
+        const runtimeFiltered = await nativeCli(["--instance", "niri-box", "runtime", "list"], {
+            localOwner: true,
+            requestId: "req-rt-1",
+            signal,
+        });
+        assert.equal(runtimeFiltered.kind, "json");
+        assert.equal(Array.isArray(runtimeFiltered.value) && runtimeFiltered.value.length, 1);
     });
 });
