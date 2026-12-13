@@ -18,6 +18,7 @@ import {
     realWorkerTestOptions,
     readRelativeMarkerCommand,
     resolveTestWorkerBinary,
+    retireTestWorkerInstance,
     workerPathEnvironmentName,
 } from "../../../../test/TestPlatformSupport.js";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.js";
@@ -287,6 +288,10 @@ async function runRealWorkerSmoke(): Promise<void> {
             await waitForControlShutdown(xdgRuntimeDir).catch(() => undefined);
         }
         await ensureProcessExit(controlPid).catch(() => undefined);
+        retireTestWorkerInstance(workerBinaryPath, "aromatic-pc", {
+            homeDirectory,
+            xdgRuntimeDir,
+        });
         restoreEnv(workerEnvName, previousWorkerPath);
         restoreWindowsIdentity();
         await rm(homeDirectory, { force: true, recursive: true });
@@ -480,6 +485,10 @@ async function runInteractiveCreateFlow(t: {
             await waitForControlShutdown(xdgRuntimeDir).catch(() => undefined);
         }
         await ensureProcessExit(controlPid).catch(() => undefined);
+        retireTestWorkerInstance(workerBinaryPath, "aromatic-pc", {
+            homeDirectory,
+            xdgRuntimeDir,
+        });
         restoreEnv(workerEnvName, previousWorkerPath);
         restoreWindowsIdentity();
         await rm(homeDirectory, { force: true, recursive: true });

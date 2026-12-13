@@ -153,6 +153,9 @@ test(
             await execFileAsync(WORKER_BIN, ["stop", "--instance", instanceName], {
                 env: workerEnv,
             }).catch(() => undefined);
+            await execFileAsync(WORKER_BIN, ["retire", "--instance", instanceName], {
+                env: workerEnv,
+            }).catch(() => undefined);
             ingress.stop();
             await publicHost.stop();
             connections.stop();

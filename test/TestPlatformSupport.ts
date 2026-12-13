@@ -183,6 +183,38 @@ export function commandAvailable(
     return result.status === 0;
 }
 
+export function retireTestWorkerInstance(
+    workerBinaryPath: string | undefined,
+    instanceName: string,
+    options: {
+        env?: NodeJS.ProcessEnv;
+        homeDirectory: string;
+        xdgRuntimeDir?: string;
+    },
+): void {
+    if (workerBinaryPath === undefined) {
+        return;
+    }
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...options.env,
+        HOME: options.homeDirectory,
+        PORTABLE_DEVSHELL_HOME: resolve(options.homeDirectory, ".devshell"),
+        USERPROFILE: options.homeDirectory,
+    };
+    if (options.xdgRuntimeDir !== undefined) {
+        env.XDG_RUNTIME_DIR = options.xdgRuntimeDir;
+    }
+    for (const subcommand of ["stop", "retire"]) {
+        spawnSync(workerBinaryPath, [subcommand, "--instance", instanceName], {
+            env,
+            stdio: "ignore",
+            timeout: 15_000,
+            windowsHide: true,
+        });
+    }
+}
+
 
 function normalizeWorkerPlatform(platform: string): string {
     switch (platform) {

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -92,6 +92,25 @@ impl LocalIpcListener {
                     "named pipe accept thread stopped",
                 )),
             }
+        }
+    }
+
+    pub fn accept_timeout(&self, timeout: Duration) -> IoResult<Option<LocalIpcStream>> {
+        let accepted = self
+            .accepted
+            .lock()
+            .map_err(|_| Error::other("named pipe listener lock poisoned"))?;
+        match accepted.recv_timeout(timeout) {
+            Ok(Ok(inner)) => Ok(Some(LocalIpcStream {
+                inner,
+                read_timeout_ms: AtomicU64::new(0),
+            })),
+            Ok(Err(error)) => Err(error),
+            Err(RecvTimeoutError::Timeout) => Ok(None),
+            Err(RecvTimeoutError::Disconnected) => Err(Error::new(
+                ErrorKind::BrokenPipe,
+                "named pipe accept thread stopped",
+            )),
         }
     }
 }
