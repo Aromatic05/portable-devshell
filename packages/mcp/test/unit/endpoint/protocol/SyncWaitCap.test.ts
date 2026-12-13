@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { JsonValue, ToolCallApi, ToolDefinition } from "@portable-devshell/shared";
+import { runtimeErrorCodes, type JsonValue, type ToolCallApi, type ToolDefinition } from "@portable-devshell/shared";
+import { barrier, round4Target } from "../../../../../core/test/unit/tool/Round4Harness.ts";
 import { McpEndpoint } from "../../../../src/protocol/Endpoint.ts";
 import {
     DEFAULT_LIGHTWEIGHT_MAX_SYNC_WAIT_MS,
@@ -63,6 +64,7 @@ const baseTools: ToolDefinition[] = [
 function createEndpoint(
     contextMode: "stateless" | "explicit" | "openai-session",
     maxSyncWaitMs?: number,
+    runtime?: ToolCallApi,
 ) {
     const received: Array<{ toolName: string; input: JsonValue }> = [];
     const tools: ToolCallApi = {
@@ -112,7 +114,7 @@ function createEndpoint(
             list: () => baseTools.map((definition) => ({ definition, scope: "alpha" })),
             revision: () => "1",
         },
-        tools,
+        tools: runtime ?? tools,
     });
     return { endpoint, received };
 }
@@ -202,4 +204,49 @@ test("explicit MCP endpoint caps sub-handoff waits while preserving durable Wait
         callContext,
     );
     assert.equal((received[3]!.input as Record<string, JsonValue>).waitMs, 120_000);
+});
+
+
+test("MCP spends one deadline across the scheduler queue and execution", async (t) => {
+    const h = await round4Target({ maxRunning: 1 }, "alpha");
+    const release = barrier();
+    t.after(async () => { release.resolve(); await h.close(); });
+    const blocker = h.scheduler.reserve({
+        callId: "blocker", instanceName: h.instanceName, source: "mcp", toolName: "bash_run",
+    }).run(() => release.promise);
+    const waits: JsonValue[] = [];
+    h.runtime.hooks.registerExecute("bash_run", async (_id, input) => {
+        const waitMs = (input as Record<string, JsonValue>).waitMs!;
+        waits.push(waitMs);
+        return { waitMs, termination: "running", waitReason: "timeout" };
+    });
+    const queued = [barrier(), barrier()];
+    const reserve = h.scheduler.reserve.bind(h.scheduler);
+    let index = 0;
+    t.mock.method(h.scheduler, "reserve", (...args: Parameters<typeof reserve>) => {
+        const reservation = reserve(...args);
+        return {
+            release: reservation.release,
+            run<T>(work: () => Promise<T>) {
+                const pending = reservation.run(work);
+                queued[index++]!.resolve();
+                return pending;
+            },
+        };
+    });
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    const call = (cap: number) => createEndpoint("stateless", cap, h.runtime.api).endpoint.callTool(
+        "bash_run", { command: "build", cwd: "/repo", waitMs: 900 }, { principal: "tester" },
+    );
+    const expired = assert.rejects(call(100), { code: runtimeErrorCodes.toolQueueTimeout });
+    await queued[0]!.promise;
+    const waiting = call(450);
+    await queued[1]!.promise;
+    t.mock.timers.tick(240);
+    await expired;
+    release.resolve();
+    await blocker;
+    const result = await waiting;
+    assert.deepEqual(waits, [210]);
+    assert.match(JSON.stringify(result), /capped at 210ms/u);
 });

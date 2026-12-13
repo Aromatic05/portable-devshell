@@ -74,6 +74,7 @@ export interface WorkerToolSchedulerRequest {
      * - `undefined`: defaults to `ctxId` for backwards compatibility.
      */
     fairnessKey?: string | null;
+    syncDeadlineMs?: number;
     source: ToolCallContext["source"];
     toolName: string;
     toolCallClass?: WorkerToolSchedulerCallClass;
@@ -371,6 +372,9 @@ export class WorkerToolCallScheduler {
             entry.reject = reject;
             entry.run = work;
             entry.state = "queued";
+            const deadline = entry.request.syncDeadlineMs;
+            const queueTimeoutMs = deadline === undefined ? this.#limits.queueTimeoutMs
+                : Math.max(0, Math.min(this.#limits.queueTimeoutMs, deadline - entry.queuedAt));
             entry.timeout = setTimeout(() => {
                 if (entry.state !== "queued") {
                     return;
@@ -382,7 +386,7 @@ export class WorkerToolCallScheduler {
                     new WorkerToolQueueTimeoutError({
                         callId: entry.request.callId,
                         instance: entry.request.instanceName,
-                        queueTimeoutMs: this.#limits.queueTimeoutMs,
+                        queueTimeoutMs,
                         queuedForMs:
                             entry.queuedAt === undefined
                                 ? 0
@@ -392,7 +396,7 @@ export class WorkerToolCallScheduler {
                     }),
                 );
                 this.#drain();
-            }, this.#limits.queueTimeoutMs);
+            }, queueTimeoutMs);
             this.#waiting.push(entry);
             this.#drain();
         });

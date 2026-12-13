@@ -100,6 +100,7 @@ export class McpEndpointDispatch {
         onExecuted?: (callId: string, value: Readonly<ToolCallHookValue>, result: JsonValue) => void,
         onProgress?: (progress: JsonValue) => void,
     ): Promise<McpEndpointResult> {
+        const startedAt = Date.now();
         throwIfMcpEndpointAborted(signal);
         const selection = this.#catalog.selectForCall(toolName);
 
@@ -228,7 +229,9 @@ export class McpEndpointDispatch {
             this.#maxSyncWaitMs,
             this.#policy.stateless,
             this.#explicitMaxSyncWaitMs,
+            startedAt,
         );
+        if (syncCap.deadlineMs !== undefined) context.syncDeadlineMs = syncCap.deadlineMs;
         const callInput = syncCap.input;
         const result = await this.#tools.call(
                 routed.instance,
@@ -249,12 +252,10 @@ export class McpEndpointDispatch {
             );
         const presented = presentMcpEndpointResult(result, nativeResult);
         const advice = [...(accepted?.workspaceAdvice ?? [])];
-        if (
-            syncCap.clampedWaitMs !== undefined &&
-            isRunningTimeoutResult(presented)
-        ) {
+        const waited = runningTimeoutWaitMs(presented);
+        if (syncCap.requestedWaitMs !== undefined && waited !== undefined && waited < syncCap.requestedWaitMs) {
             advice.push(
-                `Sync wait capped at ${syncCap.clampedWaitMs}ms to stay within MCP client timeouts; task is still running—poll with task_input using the returned cursor.`,
+                `Sync wait capped at ${waited}ms to stay within MCP client timeouts; task is still running—poll with task_input using the returned cursor.`,
             );
         }
         return appendWorkspaceAdvice(presented, advice);
@@ -413,10 +414,12 @@ function clampMcpSyncWaitInput(
     maxSyncWaitMs: number | undefined,
     stateless: boolean,
     explicitCap: boolean,
-): { input: JsonValue; clampedWaitMs?: number } {
+    startedAt: number,
+): { input: JsonValue; deadlineMs?: number; requestedWaitMs?: number } {
     if (maxSyncWaitMs === undefined || !isRecord(input)) {
         return { input };
     }
+    const deadlineMs = startedAt + maxSyncWaitMs;
     if (toolName === "bash_run" || toolName === "task_input") {
         const defaultWait =
             toolName === "bash_run"
@@ -426,9 +429,6 @@ function clampMcpSyncWaitInput(
             typeof input.waitMs === "number" && Number.isSafeInteger(input.waitMs)
                 ? input.waitMs
                 : defaultWait;
-        if (requestedWait <= maxSyncWaitMs) {
-            return { input };
-        }
         // Preserve explicit durable Wait handoff requests in context-bound modes
         // unless the operator explicitly configured a lower sync wait cap.
         if (!stateless && !explicitCap) {
@@ -442,8 +442,9 @@ function clampMcpSyncWaitInput(
             }
         }
         return {
-            input: { ...input, waitMs: maxSyncWaitMs },
-            clampedWaitMs: maxSyncWaitMs,
+            input: requestedWait > maxSyncWaitMs ? { ...input, waitMs: maxSyncWaitMs } : input,
+            deadlineMs,
+            requestedWaitMs: requestedWait,
         };
     }
     if (
@@ -456,24 +457,22 @@ function clampMcpSyncWaitInput(
             Number.isSafeInteger(input.timeoutMs)
                 ? input.timeoutMs
                 : DEFAULT_CODE_EVAL_TIMEOUT_MS;
-        if (requestedTimeout <= maxSyncWaitMs) {
-            return { input };
-        }
         return {
-            input: { ...input, timeoutMs: maxSyncWaitMs },
+            input: requestedTimeout > maxSyncWaitMs ? { ...input, timeoutMs: maxSyncWaitMs } : input,
+            deadlineMs,
         };
     }
     return { input };
 }
 
-function isRunningTimeoutResult(result: McpEndpointResult): boolean {
+function runningTimeoutWaitMs(result: McpEndpointResult): number | undefined {
     const value =
         result instanceof McpNativeToolResult ? result.structuredContent : result;
     return (
         isRecord(value) &&
         value.termination === "running" &&
-        value.waitReason === "timeout"
-    );
+        value.waitReason === "timeout" && typeof value.waitMs === "number"
+    ) ? value.waitMs : undefined;
 }
 
 function isRecord(
