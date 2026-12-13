@@ -32,14 +32,18 @@ test("release asset jobs install the frozen dependency graph before building", a
     );
 });
 
-test("release matrix publishes one platform-neutral Agent Extension and no Provider artifacts", async () => {
+test("release matrix publishes platform-neutral official Extensions, web runtimes, and no Provider artifacts", async () => {
     const workflow = await readReleaseWorkflow();
     const buildStart = workflow.indexOf("    build-worker:\n");
     const publishStart = workflow.indexOf("    publish:\n", buildStart);
     const buildJob = workflow.slice(buildStart, publishStart);
     assert.match(
         buildJob,
-        /if: matrix\.target == 'linux-x64'[\s\S]*?pnpm package:agent -- --output-dir \.\/release-assets/u,
+        /pnpm package:web-runtime -- --target "\$\{\{ matrix\.target \}\}" --output-dir \.\/release-assets/u,
+    );
+    assert.match(
+        buildJob,
+        /if: matrix\.target == 'linux-x64'[\s\S]*?pnpm package:agent -- --output-dir \.\/release-assets[\s\S]*?pnpm package:extensions -- --extension all --no-build --output-dir \.\/release-assets/u,
     );
     assert.doesNotMatch(buildJob, /\.dsprovider/u);
 });

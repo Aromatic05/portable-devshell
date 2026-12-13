@@ -23,6 +23,7 @@ export function expectedReleaseAssetNames() {
     for (const target of TARGETS) {
         const application = `portable-devshell-app-${target}.tar.gz`;
         const computerRuntime = `portable-devshell-computer-runtime-${target}.tar.gz`;
+        const webRuntime = `portable-devshell-web-runtime-${target}.tar.gz`;
         const worker = target.startsWith("windows-")
             ? `devshell-worker-${target}.exe`
             : `devshell-worker-${target}`;
@@ -31,6 +32,8 @@ export function expectedReleaseAssetNames() {
             `${application}.sha256`,
             computerRuntime,
             `${computerRuntime}.sha256`,
+            webRuntime,
+            `${webRuntime}.sha256`,
             worker,
             `${worker}.sha256`,
         );
@@ -43,6 +46,12 @@ export function expectedReleaseAssetNames() {
     assets.push(
         "portable-devshell-agent.dsext",
         "portable-devshell-agent.dsext.sha256",
+        "portable-devshell-browser.dsext",
+        "portable-devshell-browser.dsext.sha256",
+        "portable-devshell-computer.dsext",
+        "portable-devshell-computer.dsext.sha256",
+        "portable-devshell-web.dsext",
+        "portable-devshell-web.dsext.sha256",
         "install-release.sh",
         "install-release.sh.sha256",
         "install-release.ps1",
