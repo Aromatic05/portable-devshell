@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -52,6 +51,19 @@ function createMockContext(overrides: Record<string, unknown> = {}) {
                     async install() {
                         return { enabled: true, id: "web", retired: [], state: "installed", version: "0.1.0" };
                     },
+                    async installFromCatalog(id: string) {
+                        return {
+                            extension: {
+                                enabled: true,
+                                id,
+                                retired: [],
+                                selectedGeneration: `gen-${id}`,
+                                state: "installed",
+                                version: "0.1.0",
+                            },
+                            version: "1.4.0",
+                        };
+                    },
                     async list() {
                         return [];
                     },
@@ -93,23 +105,6 @@ function createMockContext(overrides: Record<string, unknown> = {}) {
         writtenJson,
         writtenValues,
     };
-}
-
-function fakeFetchFromFiles(files: Record<string, Buffer>): typeof fetch {
-    return (async (input: string | URL | Request) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        const name = url.slice(url.lastIndexOf("/") + 1);
-        const content = files[name];
-        if (content === undefined) {
-            return new Response("Not Found", { status: 404 });
-        }
-        return new Response(new Uint8Array(content), { status: 200 });
-    }) as typeof fetch;
-}
-
-function sha256Doc(name: string, payload: Buffer): Buffer {
-    const digest = createHash("sha256").update(payload).digest("hex");
-    return Buffer.from(`${digest}  ${name}\n`, "utf8");
 }
 
 test("resolveExtensionInstallSource detects product root and sibling runtime directories", async () => {
@@ -199,79 +194,120 @@ test("extension install auto-installs product runtime onto default instance unle
     }
 });
 
-test("extension install by official name verifies sha256 and installs runtime tarball automatically", async () => {
-    const bundleBytes = Buffer.from("fake-web-dsext-bytes", "utf8");
-    const runtimeBytes = Buffer.from("fake-web-runtime-tar-gz", "utf8");
-    const targetOs =
-        process.platform === "win32"
-            ? "windows"
-            : process.platform === "darwin"
-              ? "darwin"
-              : "linux";
-    const targetArch = process.arch === "arm64" ? "arm64" : "x64";
-    const runtimeAsset = `portable-devshell-web-runtime-${targetOs}-${targetArch}.tar.gz`;
-    const fetchImpl = fakeFetchFromFiles({
-        "portable-devshell-web.dsext": bundleBytes,
-        "portable-devshell-web.dsext.sha256": sha256Doc("portable-devshell-web.dsext", bundleBytes),
-        [runtimeAsset]: runtimeBytes,
-        [`${runtimeAsset}.sha256`]: sha256Doc(runtimeAsset, runtimeBytes),
-    });
+test("official catalog names take priority over same-named CWD directories while explicit ./path installs locally", async () => {
+    const tempDir = await realpath(await mkdtemp(join(tmpdir(), "devshell-cwd-shadow-")));
+    const previousCwd = process.cwd();
+    try {
+        // Create a local directory literally named "web" in CWD (P1 repro).
+        const localWebDir = join(tempDir, "web");
+        await mkdir(localWebDir, { recursive: true });
+        await writeFile(join(localWebDir, "devshell-extension.json"), "{}");
+        process.chdir(tempDir);
 
-    const installedPaths: string[] = [];
-    const cliCalls: Array<{ argv: readonly string[]; commandId: string }> = [];
-    const mock = createMockContext({
-        clients: {
-            cli: {
-                async command(commandId: string, argv: readonly string[]) {
-                    cliCalls.push({ argv, commandId });
-                    return { kind: "json" as const, value: { generation: "sha256-abc" } };
+        const catalogCalls: Array<{ id: string; options: unknown }> = [];
+        const localCalls: string[] = [];
+        const mock = createMockContext({
+            clients: {
+                cli: { async command() { return { kind: "json" as const, value: {} }; } },
+                extension: {
+                    async install(source: string) {
+                        localCalls.push(source);
+                        return { enabled: true, id: "web", retired: [], state: "installed", version: "0.1.0" };
+                    },
+                    async installFromCatalog(id: string, options: unknown) {
+                        catalogCalls.push({ id, options });
+                        return {
+                            extension: { enabled: true, id, retired: [], state: "installed", version: "0.1.0" },
+                            runtimeInstall: {
+                                hint: 'Run "devshell extension install web --version 1.4.0 --instance pc" once the target instance is ready.',
+                                instance: "pc",
+                                reason: "worker offline",
+                                status: "skipped",
+                            },
+                            version: "1.4.0",
+                        };
+                    },
+                    async list() {
+                        return [
+                            { enabled: true, id: "web", retired: [], state: "installed", version: "0.1.0" },
+                        ];
+                    },
                 },
             },
+        });
+
+        // Bare "web" resolves to official catalog, NOT ./web.
+        await executeExtensionCommand(
+            parseExtensionCommand(["install", "web", "--version", "1.4.0", "--instance", "pc"]),
+            mock.context as never,
+        );
+        assert.deepEqual(localCalls, []);
+        assert.deepEqual(catalogCalls, [
+            { id: "web", options: { instance: "pc", version: "1.4.0" } },
+        ]);
+        // Retry hint uses official re-runnable command, never a deleted temp file.
+        assert.match(
+            mock.writtenValues[0]!.text,
+            /devshell extension install web --version 1\.4\.0 --instance pc/u,
+        );
+        assert.doesNotMatch(mock.writtenValues[0]!.text, /\/tmp\//u);
+
+        // Batch update also installs directly from catalog without touching CWD ./web.
+        await executeExtensionCommand(
+            parseExtensionCommand(["update"]),
+            mock.context as never,
+        );
+        assert.deepEqual(localCalls, []);
+        assert.equal(catalogCalls.length, 2);
+        assert.equal(catalogCalls[1]!.id, "web");
+
+        // Explicit "./web" installs from local directory.
+        await executeExtensionCommand(
+            parseExtensionCommand(["install", "./web"]),
+            mock.context as never,
+        );
+        assert.deepEqual(localCalls, [localWebDir]);
+    } finally {
+        process.chdir(previousCwd);
+        await rm(tempDir, { force: true, recursive: true });
+    }
+});
+
+test("batch update strictly matches canonical official extension IDs and ignores third-party alias collisions", async () => {
+    const catalogCalls: string[] = [];
+    const mock = createMockContext({
+        clients: {
             extension: {
-                async install(source: string) {
-                    installedPaths.push(source);
-                    return { enabled: true, id: "web", retired: [], state: "installed", version: "0.1.0" };
+                async installFromCatalog(id: string) {
+                    catalogCalls.push(id);
+                    return {
+                        extension: { enabled: true, id, retired: [], state: "installed", version: "0.1.0" },
+                        version: "1.4.0",
+                    };
+                },
+                async list() {
+                    return [
+                        { enabled: true, id: "playwright", retired: [], state: "installed", version: "9.9.9" },
+                        { enabled: true, id: "web-research", retired: [], state: "installed", version: "9.9.9" },
+                        { enabled: true, id: "computer-use", retired: [], state: "installed", version: "9.9.9" },
+                    ];
                 },
             },
         },
     });
 
     await executeExtensionCommand(
-        parseExtensionCommand(["install", "web", "--version", "1.4.0"]),
+        parseExtensionCommand(["update"]),
         mock.context as never,
-        { fetchImpl },
     );
-
-    assert.equal(installedPaths.length, 1);
-    assert.match(installedPaths[0]!, /portable-devshell-web\.dsext$/u);
-    assert.equal(cliCalls.length, 1);
-    assert.equal(cliCalls[0]!.commandId, "web");
-    assert.equal(cliCalls[0]!.argv[0], "runtime");
-    assert.equal(cliCalls[0]!.argv[1], "install");
-    assert.ok(cliCalls[0]!.argv[2]!.endsWith(runtimeAsset));
-
-    // Checksum mismatch fails closed before install is called.
-    const badFetch = fakeFetchFromFiles({
-        "portable-devshell-web.dsext": Buffer.from("tampered", "utf8"),
-        "portable-devshell-web.dsext.sha256": sha256Doc("portable-devshell-web.dsext", bundleBytes),
-    });
-    await assert.rejects(
-        executeExtensionCommand(
-            parseExtensionCommand(["install", "web", "--version", "1.4.0"]),
-            mock.context as never,
-            { fetchImpl: badFetch },
-        ),
-        /SHA-256 checksum mismatch/u,
+    assert.deepEqual(catalogCalls, []);
+    assert.match(
+        mock.writtenValues[0]!.text,
+        /No optional official extensions are installed/u,
     );
 });
 
 test("extension install browser reports on-demand runtime hint and supports browser runtime prepare", async () => {
-    const bundleBytes = Buffer.from("fake-browser-dsext", "utf8");
-    const fetchImpl = fakeFetchFromFiles({
-        "portable-devshell-browser.dsext": bundleBytes,
-        "portable-devshell-browser.dsext.sha256": sha256Doc("portable-devshell-browser.dsext", bundleBytes),
-    });
-
     const cliCalls: Array<{ argv: readonly string[]; commandId: string }> = [];
     const mock = createMockContext({
         clients: {
@@ -292,14 +328,21 @@ test("extension install browser reports on-demand runtime hint and supports brow
                         version: "0.1.0",
                     };
                 },
-                async install() {
+                async installFromCatalog() {
                     return {
-                        enabled: true,
-                        id: "browser",
-                        retired: [],
-                        selectedGeneration: "gen-browser-1",
-                        state: "installed",
-                        version: "0.1.0",
+                        extension: {
+                            enabled: true,
+                            id: "browser",
+                            retired: [],
+                            selectedGeneration: "gen-browser-1",
+                            state: "installed",
+                            version: "0.1.0",
+                        },
+                        runtimeInstall: {
+                            hint: 'Run "devshell browser runtime prepare" to download Playwright + Chromium on demand.',
+                            status: "on-demand" as const,
+                        },
+                        version: "1.4.0",
                     };
                 },
             },
@@ -309,7 +352,6 @@ test("extension install browser reports on-demand runtime hint and supports brow
     await executeExtensionCommand(
         parseExtensionCommand(["install", "browser", "--version", "1.4.0"]),
         mock.context as never,
-        { fetchImpl },
     );
     assert.match(mock.writtenValues[0]!.text, /devshell browser runtime prepare/u);
     assert.equal(cliCalls.length, 0);

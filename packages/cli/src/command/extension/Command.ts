@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 
 import {
     findOfficialExtension,
+    findOfficialExtensionById,
     OFFICIAL_EXTENSION_CATALOG,
     type ExtensionRuntimeRecord,
     type OfficialExtensionCatalogEntry,
@@ -14,11 +15,8 @@ import type { CliDispatchContext } from "../Dispatch.js";
 import { readCommandLine } from "../Input.js";
 import type { CliParsedCommand } from "../Parse.js";
 import {
-    downloadOfficialExtensionArtifacts,
     prepareBrowserRuntimeStage,
-    releaseUrlOptionsFromEnv,
     resolveInstalledExtensionCodeDirectory,
-    type ReleaseFetchLike,
 } from "./Download.js";
 import {
     buildExtensionCatalogRows,
@@ -228,7 +226,6 @@ export function parseExtensionCliCommand(
 }
 
 export interface ExecuteExtensionCommandOptions {
-    readonly fetchImpl?: ReleaseFetchLike;
     readonly prepareBrowserRuntime?: typeof prepareBrowserRuntimeStage;
 }
 
@@ -282,7 +279,7 @@ export async function executeExtensionCommand(
         case "extension.updateAll": {
             const installed = await context.clients.extension.list();
             const officialInstalled = installed
-                .map((record) => findOfficialExtension(record.id))
+                .map((record) => findOfficialExtensionById(record.id))
                 .filter(
                     (entry): entry is OfficialExtensionCatalogEntry =>
                         entry !== undefined,
@@ -297,12 +294,12 @@ export async function executeExtensionCommand(
             const outcomes: ExtensionInstallOutcome[] = [];
             for (const entry of officialInstalled) {
                 outcomes.push(
-                    await performExtensionInstall(
+                    await performOfficialExtensionInstall(
+                        entry,
                         {
                             instance: command.instance,
                             noRuntime: command.noRuntime,
                             prepareRuntime: command.prepareRuntime,
-                            source: entry.id,
                             version: command.version,
                         },
                         context,
@@ -469,6 +466,83 @@ export async function executeExtensionCommand(
     }
 }
 
+async function performOfficialExtensionInstall(
+    catalogEntry: OfficialExtensionCatalogEntry,
+    input: {
+        readonly instance?: string;
+        readonly noRuntime?: boolean;
+        readonly prepareRuntime?: boolean;
+        readonly version?: string;
+    },
+    context: CliDispatchContext,
+    options: ExecuteExtensionCommandOptions,
+): Promise<ExtensionInstallOutcome> {
+    const installFromCatalog = context.clients.extension.installFromCatalog;
+    if (installFromCatalog === undefined) {
+        throw CliRenderError.usage(
+            "Control does not support official catalog installation. Upgrade Control or pass a local .dsext / product path.",
+        );
+    }
+    const envDefaultInstance = process.env.DEVSHELL_INSTANCE?.trim();
+    const targetInstance = input.instance ?? (envDefaultInstance || undefined);
+    const result = await withTtySpinner(
+        context.stderr,
+        `Installing official extension "${catalogEntry.id}"`,
+        async () =>
+            await installFromCatalog(catalogEntry.id, {
+                ...(targetInstance === undefined ? {} : { instance: targetInstance }),
+                ...(input.noRuntime === true ? { noRuntime: true } : {}),
+                ...(input.version === undefined ? {} : { version: input.version }),
+            }),
+    );
+
+    if (
+        catalogEntry.id === "browser" &&
+        input.prepareRuntime === true &&
+        input.noRuntime !== true &&
+        result.extension.enabled
+    ) {
+        try {
+            const prepared = await executeBrowserRuntimePrepare(
+                targetInstance,
+                context,
+                options,
+                result.extension,
+            );
+            return {
+                record: result.extension,
+                runtimeInstall: {
+                    ...(targetInstance === undefined
+                        ? {}
+                        : { instance: targetInstance }),
+                    result: prepared.result,
+                    status: "installed",
+                },
+            };
+        } catch (error) {
+            return {
+                record: result.extension,
+                runtimeInstall: {
+                    hint:
+                        catalogEntry.runtime.kind === "on-demand"
+                            ? `Run "${catalogEntry.runtime.prepareCommand}" to download Playwright + Chromium on demand.`
+                            : undefined,
+                    reason:
+                        error instanceof Error ? error.message : String(error),
+                    status: "skipped",
+                },
+            };
+        }
+    }
+
+    return {
+        record: result.extension,
+        ...(result.runtimeInstall === undefined
+            ? {}
+            : { runtimeInstall: result.runtimeInstall }),
+    };
+}
+
 async function performExtensionInstall(
     input: {
         readonly instance?: string;
@@ -480,125 +554,29 @@ async function performExtensionInstall(
     context: CliDispatchContext,
     options: ExecuteExtensionCommandOptions,
 ): Promise<ExtensionInstallOutcome> {
-    const localCandidate = resolve(input.source);
-    const existsLocally = await pathExists(localCandidate);
-    const catalogEntry =
-        !existsLocally && !looksLikeFilesystemPath(input.source)
-            ? findOfficialExtension(input.source)
-            : undefined;
-
-    if (!existsLocally && catalogEntry === undefined) {
-        if (!looksLikeFilesystemPath(input.source)) {
-            const names = OFFICIAL_EXTENSION_CATALOG.map((entry) => entry.id).join(
-                ", ",
-            );
-            throw CliRenderError.usage(
-                `Unknown official extension "${input.source}" and no local path exists at ${localCandidate}. Official extensions: ${names}. Run "devshell extension catalog" for details.`,
-            );
-        }
+    // Official catalog names take priority over bare directory names in CWD;
+    // pass an explicit path (e.g. ./web) to install a local directory instead.
+    const catalogEntry = !looksLikeFilesystemPath(input.source)
+        ? findOfficialExtension(input.source)
+        : undefined;
+    if (catalogEntry !== undefined) {
+        return await performOfficialExtensionInstall(
+            catalogEntry,
+            input,
+            context,
+            options,
+        );
     }
 
-    if (catalogEntry !== undefined) {
-        const version =
-            input.version ??
-            (typeof context.version === "function"
-                ? context.version()
-                : undefined);
-        const releaseOptions = releaseUrlOptionsFromEnv(version);
-        const downloaded = await withTtySpinner(
-            context.stderr,
-            `Downloading official extension "${catalogEntry.id}" (${releaseOptions.version ?? "latest"})`,
-            async () =>
-                await downloadOfficialExtensionArtifacts(catalogEntry, {
-                    ...releaseOptions,
-                    fetchImpl: options.fetchImpl,
-                    noRuntime: input.noRuntime,
-                }),
+    const localCandidate = resolve(input.source);
+    const existsLocally = await pathExists(localCandidate);
+    if (!existsLocally && !looksLikeFilesystemPath(input.source)) {
+        const names = OFFICIAL_EXTENSION_CATALOG.map((entry) => entry.id).join(
+            ", ",
         );
-        try {
-            const record = await withTtySpinner(
-                context.stderr,
-                `Installing extension "${catalogEntry.id}"`,
-                async () =>
-                    await context.clients.extension.install(
-                        downloaded.bundlePath,
-                    ),
-            );
-            if (
-                downloaded.runtimePath !== undefined &&
-                input.noRuntime !== true &&
-                record.enabled
-            ) {
-                const runtimeInstall = await installRuntimeIntoControl(
-                    record.id,
-                    downloaded.runtimePath,
-                    input.instance,
-                    context,
-                );
-                return { record, runtimeInstall };
-            }
-            if (
-                catalogEntry.runtime.kind === "on-demand" &&
-                input.noRuntime !== true &&
-                record.enabled
-            ) {
-                if (
-                    input.prepareRuntime === true &&
-                    catalogEntry.id === "browser"
-                ) {
-                    try {
-                        const prepared = await executeBrowserRuntimePrepare(
-                            input.instance,
-                            context,
-                            options,
-                            record,
-                        );
-                        return {
-                            record,
-                            runtimeInstall: {
-                                ...(input.instance === undefined
-                                    ? {}
-                                    : { instance: input.instance }),
-                                result: prepared.result,
-                                status: "installed",
-                            },
-                        };
-                    } catch (error) {
-                        return {
-                            record,
-                            runtimeInstall: {
-                                hint: catalogEntry.runtime.prepareCommand,
-                                reason:
-                                    error instanceof Error
-                                        ? error.message
-                                        : String(error),
-                                status: "skipped",
-                            },
-                        };
-                    }
-                }
-                return {
-                    record,
-                    runtimeInstall: {
-                        hint: `Run "${catalogEntry.runtime.prepareCommand}" to download Playwright + Chromium on demand.`,
-                        status: "on-demand",
-                    },
-                };
-            }
-            if (downloaded.runtimeWarning !== undefined) {
-                return {
-                    record,
-                    runtimeInstall: {
-                        hint: `Run "devshell ${record.id} runtime install ${input.instance ?? "<instance>"} <runtime-dir-or-tar.gz>" to install the runtime manually.`,
-                        reason: downloaded.runtimeWarning,
-                        status: "skipped",
-                    },
-                };
-            }
-            return { record };
-        } finally {
-            await downloaded.cleanup();
-        }
+        throw CliRenderError.usage(
+            `Unknown official extension "${input.source}" and no local path exists at ${localCandidate}. Official extensions: ${names}. Run "devshell extension catalog" for details, or pass an explicit path such as ./${input.source}.`,
+        );
     }
 
     const resolvedSource = await resolveExtensionInstallSource(input.source);
