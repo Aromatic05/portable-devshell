@@ -102,6 +102,10 @@ export interface TuiCommandDispatcherOptions {
     onConfigUpdate?(request: ConfigBatchUpdateRequest): Promise<JsonValue>;
     onInstanceDangerAction?(action: "delete", instance: string): Promise<void>;
     onInstanceEnabledChange?(instance: string, enabled: boolean): Promise<void>;
+    onExtensionManage?(
+        action: "disable" | "enable" | "install" | "purge" | "reload" | "remove",
+        extensionId: string,
+    ): Promise<string | void>;
     onExtensionPageAction?(
         pageId: string,
         actionId: string,
@@ -336,6 +340,24 @@ export class TuiCommandDispatcher {
                     intent.instance,
                 );
                 return true;
+            case "extension.manage": {
+                const customStatus = await (
+                    this.#options.onExtensionManage ?? unavailable
+                )(intent.action, intent.extensionId);
+                const verb =
+                    intent.action === "purge"
+                        ? "removed and purged"
+                        : intent.action === "install"
+                          ? "installed"
+                          : `${intent.action}d`;
+                this.#store.setScreenStatus(
+                    "extensions",
+                    typeof customStatus === "string" && customStatus.length > 0
+                        ? customStatus
+                        : `Extension "${intent.extensionId}" ${verb}.`,
+                );
+                return true;
+            }
             case "extensionPage.action":
                 await (this.#options.onExtensionPageAction ?? unavailable)(
                     intent.pageId,

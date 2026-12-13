@@ -1,3 +1,8 @@
+import {
+    findOfficialExtension,
+    isBuiltinExtensionId,
+    OFFICIAL_EXTENSION_CATALOG,
+} from "@portable-devshell/shared";
 import type { BoxModel } from "../../layout/Box.js";
 import type { TuiDomainReader } from "../../app/control/Reader.js";
 import type { TuiPageId } from "../../state/Ui.js";
@@ -91,7 +96,7 @@ function buildExtensionPageBoxes(
     const route = currentTuiRoute(state);
     if (route.page !== "extensions") return [];
     if (route.view === "list") {
-        return reader.extension.tuiPages.map((page) =>
+        const boxes: BoxModel[] = reader.extension.tuiPages.map((page) =>
             makeBox(state, "extensions", undefined, {
                 detailLines: [],
                 id: `extension:${page.id}`,
@@ -101,10 +106,152 @@ function buildExtensionPageBoxes(
                     view: "page",
                 },
                 searchText: `${page.extensionId} ${page.id} ${page.title}`,
-                summaryLines: [`extension ${page.extensionId}`],
+                summaryLines: [`extension page · ${page.extensionId}`],
                 title: page.title,
             }),
         );
+
+        const installedIds = new Set(
+            reader.extension.extensions.map((record) => record.id),
+        );
+        const sortedInstalled = [...reader.extension.extensions].sort(
+            (left, right) => {
+                const leftBuiltin = isBuiltinExtensionId(left.id) ? 1 : 0;
+                const rightBuiltin = isBuiltinExtensionId(right.id) ? 1 : 0;
+                if (leftBuiltin !== rightBuiltin) return leftBuiltin - rightBuiltin;
+                return left.id.localeCompare(right.id);
+            },
+        );
+
+        for (const record of sortedInstalled) {
+            const builtin = isBuiltinExtensionId(record.id);
+            const catalog = findOfficialExtension(record.id);
+            const statusLabel = !record.enabled
+                ? "disabled"
+                : record.state === "installed"
+                  ? "ready (lazy)"
+                  : record.state;
+            const boxStatus =
+                record.failure !== undefined || record.state === "failed"
+                    ? ("failed" as const)
+                    : !record.enabled
+                      ? ("disabled" as const)
+                      : ("ready" as const);
+            const detailLines: Array<
+                | string
+                | {
+                      id: string;
+                      text: string;
+                      tone?: "accent" | "danger" | "muted" | "normal" | "success" | "warning";
+                  }
+            > = [
+                `Type               ${builtin ? "built-in" : "optional"}`,
+                `Version            ${record.version ?? "-"}`,
+                `Status             ${statusLabel}`,
+                ...(record.selectedGeneration === undefined
+                    ? []
+                    : [`Generation         ${record.selectedGeneration}`]),
+                ...(record.lastKnownGoodGeneration === undefined
+                    ? []
+                    : [`Last Good          ${record.lastKnownGoodGeneration}`]),
+                ...(catalog?.runtime.kind === "on-demand"
+                    ? [`Runtime            on-demand (${catalog.runtime.prepareCommand})`]
+                    : catalog?.runtime.kind === "release-tarball"
+                      ? ["Runtime            auto (release tarball)"]
+                      : []),
+                ...(record.failure === undefined
+                    ? []
+                    : [
+                          {
+                              id: `failure:${record.id}`,
+                              text: `Failure            ${record.failure.message}`,
+                              tone: "danger" as const,
+                          },
+                      ]),
+            ];
+            if (record.enabled) {
+                detailLines.push(
+                    buttonLine(`ext.manage:reload:${record.id}`, "Reload"),
+                );
+                if (record.id !== "comment") {
+                    detailLines.push(
+                        buttonLine(`ext.manage:disable:${record.id}`, "Disable"),
+                    );
+                }
+            } else {
+                detailLines.push(
+                    buttonLine(`ext.manage:enable:${record.id}`, "Enable"),
+                );
+            }
+            if (!builtin) {
+                detailLines.push({
+                    id: `button:ext.manage:remove:${record.id}`,
+                    text: "[ Remove ]",
+                    tone: "danger" as const,
+                });
+                detailLines.push({
+                    id: `button:ext.manage:purge:${record.id}`,
+                    text: "[ Remove + Purge Data ]",
+                    tone: "danger" as const,
+                });
+            }
+
+            boxes.push(
+                makeBox(state, "extensions", undefined, {
+                    detailLines,
+                    id: `ext-manage:${record.id}`,
+                    searchText: [
+                        record.id,
+                        record.name ?? "",
+                        catalog?.name ?? "",
+                        catalog?.description ?? "",
+                        builtin ? "builtin built-in" : "optional",
+                        statusLabel,
+                        record.failure?.message ?? "",
+                    ].join(" "),
+                    status: boxStatus,
+                    summaryLines: [
+                        `${builtin ? "built-in" : "optional"}  v${record.version ?? "-"}  ${statusLabel}${
+                            record.failure === undefined
+                                ? ""
+                                : `  ERR: ${record.failure.message}`
+                        }`,
+                    ],
+                    title: `${record.name ?? catalog?.name ?? record.id} (${record.id})`,
+                }),
+            );
+        }
+
+        for (const entry of OFFICIAL_EXTENSION_CATALOG) {
+            if (installedIds.has(entry.id)) continue;
+            const runtimeDesc =
+                entry.runtime.kind === "release-tarball"
+                    ? "auto (release tarball)"
+                    : entry.runtime.kind === "on-demand"
+                      ? `on-demand (${entry.runtime.prepareCommand})`
+                      : "none";
+            boxes.push(
+                makeBox(state, "extensions", undefined, {
+                    detailLines: [
+                        `Category           ${entry.category}`,
+                        `Surfaces           ${entry.surfaces.join(", ")}`,
+                        `Runtime            ${runtimeDesc}`,
+                        `Summary            ${entry.description}`,
+                        buttonLine(
+                            `ext.manage:install:${entry.id}`,
+                            "Install from Release",
+                        ),
+                    ],
+                    id: `ext-catalog:${entry.id}`,
+                    searchText: `${entry.id} ${entry.name} ${entry.description} available catalog`,
+                    status: "normal",
+                    summaryLines: [`available  ${entry.description}`],
+                    title: `${entry.name} (${entry.id})`,
+                }),
+            );
+        }
+
+        return boxes;
     }
     const snapshot = reader.extension.tuiSnapshots.get(route.pageId);
     if (snapshot === undefined) return [];
