@@ -150,3 +150,17 @@ test("TUI extensions page shows installed and official catalog items and routes 
     assert.equal(actions.length, 2);
     domains.dispose();
 });
+
+test("TUI keeps an installed alias separate from the official Browser catalog entry", () => {
+    const domains = new TuiTestDomains();
+    domains.setExtension({
+        extensions: [{ enabled: true, id: "playwright", name: "Local package", state: "installed" }],
+    });
+    const store = new TuiAppStore();
+    store.setSelectedPage("extensions");
+    const { boxes } = selectMainScreenModel(store.getState(), domains.reader);
+    const local = boxes.find((box) => box.id === "ext-manage:playwright");
+    assert.ok(local);
+    assert.doesNotMatch(local.expandedLines.map((line) => line.text).join("\n"), /browser runtime prepare/u);
+    assert.ok(boxes.some((box) => box.id === "ext-catalog:browser"));
+});

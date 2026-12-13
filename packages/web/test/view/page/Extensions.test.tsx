@@ -169,3 +169,21 @@ it("displays installed optional extensions, failure banners, available official 
     );
     expect(navigated).toEqual([{ id: "access", page: "extension" }]);
 });
+
+it("keeps a third-party alias out of Browser metadata, search and removal labels", () => {
+    const domains = new WebTestDomains();
+    domains.extension.patch({
+        extensions: [{ enabled: true, id: "playwright", state: "installed" }],
+    });
+    render(withWebDomains(domains, <ExtensionsManagerPage navigate={() => {}} />));
+    const local = document.querySelector<HTMLElement>('[data-extension-id="playwright"]')!;
+    expect(within(local).getByRole("heading")).toHaveTextContent("playwright");
+    expect(local).not.toHaveTextContent(/browser runtime prepare|persistent profiles/iu);
+    fireEvent.click(within(local).getByRole("button", { name: "Remove" }));
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent('Remove "playwright" (playwright)');
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "browser" } });
+    expect(document.querySelector('[data-extension-id="playwright"]')).toBeNull();
+    expect(document.querySelector('[data-extension-catalog="browser"]')).toBeInTheDocument();
+});
