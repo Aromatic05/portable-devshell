@@ -19,5 +19,34 @@ export function isCliEntrypoint(
 }
 
 if (isCliEntrypoint(import.meta.url, process.argv[1])) {
-    process.exit(await new CliMain().run(process.argv.slice(2)));
+    const exitCode = await new CliMain().run(process.argv.slice(2));
+    // process.exit() terminates immediately and drops stdout/stderr data
+    // Node has buffered but not yet flushed to a pipe, silently truncating
+    // large output (observed at exactly 64KiB). Flush first, then exit.
+    await flushStandardStreams();
+    process.exit(exitCode);
+}
+
+/**
+ * Queues an empty sentinel write behind everything already written to the
+ * stream. Writable callbacks run in FIFO order, so the sentinel callback
+ * fires only after every earlier chunk has been flushed.
+ */
+export function flushWritableStream(stream: {
+    write(chunk: string, callback?: (error?: Error | null) => void): unknown;
+}): Promise<void> {
+    return new Promise((resolve) => {
+        try {
+            stream.write("", () => resolve());
+        } catch {
+            resolve();
+        }
+    });
+}
+
+async function flushStandardStreams(): Promise<void> {
+    await Promise.all([
+        flushWritableStream(process.stdout),
+        flushWritableStream(process.stderr),
+    ]);
 }

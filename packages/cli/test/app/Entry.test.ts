@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { rm, symlink } from "node:fs/promises";
 import { resolve } from "node:path";
+import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
 
-import { isCliEntrypoint } from "../../src/app/Entry.js";
+import {
+    flushWritableStream,
+    isCliEntrypoint,
+} from "../../src/app/Entry.js";
 import { createTestTempDirectory } from "../../../../test/TestTempDirectory.js";
 
 test("isCliEntrypoint compares the module URL with the platform-native argv path", () => {
@@ -41,6 +45,38 @@ test(
         }
     },
 );
+
+test("flushWritableStream resolves only after queued chunks are flushed", async () => {
+    const flushed: string[] = [];
+    const stream = new Writable({
+        write(chunk, _encoding, callback) {
+            setTimeout(() => {
+                flushed.push(chunk.toString());
+                callback();
+            }, 5);
+        },
+    });
+    const payload = "x".repeat(200_000);
+
+    stream.write(payload);
+    await flushWritableStream(stream);
+
+    assert.equal(flushed.join(""), payload);
+});
+
+test("flushWritableStream resolves instead of hanging when a write fails", async () => {
+    const stream = new Writable({
+        write(_chunk, _encoding, callback) {
+            callback(new Error("broken pipe"));
+        },
+    });
+    // Consumers of the real stdout/stderr streams see write failures through
+    // the write callback; swallow the stream-level error event for this test.
+    stream.on("error", () => {});
+
+    stream.write("payload");
+    await flushWritableStream(stream);
+});
 
 test("CLI version and topic help do not load Control or bundled extensions", () => {
     const loader = new URL(
