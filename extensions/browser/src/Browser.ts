@@ -148,7 +148,9 @@ export class BrowserRuntime {
             }
         }
 
-        throw new Error("Install a Browser runtime for this instance first.");
+        throw new Error(
+            'Install a Browser runtime for this instance first. Run "devshell browser runtime prepare" to download Playwright + Chromium on demand, or "devshell browser runtime install <dir-or-tar.gz>".',
+        );
     }
 
     async #helper(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {

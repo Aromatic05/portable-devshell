@@ -152,6 +152,14 @@ test("CliParser treats unknown top-level namespaces as cli.commands local ids", 
         kind: "cli.command",
     });
     assert.deepEqual(parser.parse(["extension"]), { kind: "extension.help" });
+    assert.deepEqual(parser.parse(["extension", "catalog"]), {
+        json: false,
+        kind: "extension.catalog",
+    });
+    assert.deepEqual(parser.parse(["extension", "catalog", "--json"]), {
+        json: true,
+        kind: "extension.catalog",
+    });
     assert.deepEqual(parser.parse(["extension", "list"]), {
         json: false,
         kind: "extension.list",
@@ -167,9 +175,29 @@ test("CliParser treats unknown top-level namespaces as cli.commands local ids", 
             source: "./example.dsext",
         },
     );
+    assert.deepEqual(
+        parser.parse([
+            "extension",
+            "install",
+            "web",
+            "--version",
+            "1.4.0",
+            "--instance",
+            "local",
+        ]),
+        {
+            instance: "local",
+            kind: "extension.install",
+            source: "web",
+            version: "1.4.0",
+        },
+    );
     assert.deepEqual(parser.parse(["extension", "update", "./example.dsext"]), {
         kind: "extension.install",
         source: "./example.dsext",
+    });
+    assert.deepEqual(parser.parse(["extension", "update"]), {
+        kind: "extension.updateAll",
     });
     assert.deepEqual(parser.parse(["extension", "remove", "agent"]), {
         extensionId: "agent",
@@ -182,6 +210,15 @@ test("CliParser treats unknown top-level namespaces as cli.commands local ids", 
             extensionId: "agent",
             kind: "extension.remove",
             purge: true,
+        },
+    );
+    assert.deepEqual(
+        parser.parse(["extension", "remove", "agent", "--purge", "--yes"]),
+        {
+            extensionId: "agent",
+            kind: "extension.remove",
+            purge: true,
+            yes: true,
         },
     );
     assert.deepEqual(parser.parse(["extension", "inspect", "agent"]), {

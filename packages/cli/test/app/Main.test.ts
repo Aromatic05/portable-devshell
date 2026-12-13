@@ -711,7 +711,7 @@ test("CliMain keeps Extension management separate from cli.commands dispatch", a
     });
 
     assert.equal(await cli.run(["extension", "list"]), 0);
-    assert.equal(stdout.flush(), "agent\t0.1.0\tactive\n");
+    assert.equal(stdout.flush(), "Installed Extensions:\n  agent  0.1.0  active\n");
     assert.equal(await cli.run(["extension", "list", "--json"]), 0);
     assert.match(stdout.flush(), /"id": "agent"/u);
     assert.equal(await cli.run(["extension", "install", "./bundle.dsext"]), 0);
