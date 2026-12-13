@@ -217,6 +217,34 @@ test("runtime transport requests the extension snapshot and decodes change/gap f
     assert.deepEqual(requests, [{ name: "subscribe", payload: { fromRevision: 5 } }]);
 });
 
+test("a late catalog install response cannot undo lazy activation observed by subscription", async (context) => {
+    context.mock.timers.enable({ apis: ["setTimeout"] });
+    const feed = new Feed();
+    let current = snapshot(0);
+    const transport = runtime(async () => current, async () => feed);
+    const finish = deferred<void>();
+    transport.installFromCatalog = async () => {
+        await finish.promise;
+        return { extension: { id: "web", enabled: true, state: "installed", retired: [] }, version: "1.4.0" };
+    };
+    const model = new ExtensionViewModel(transport, tui, web);
+    context.after(() => model.close());
+    await model.refreshCatalogs();
+    const installing = model.installFromCatalog("web");
+    current = { ...snapshot(2), extensions: [{ id: "web", enabled: true, state: "active" }] };
+    feed.push({ kind: "event", event: { extensionIds: ["web"], revision: 1 } });
+    feed.push({ kind: "event", event: { extensionIds: ["web"], revision: 2 } });
+    await tick();
+    context.mock.timers.tick(100);
+    await tick();
+    assert.equal(model.state.revision, 2);
+    assert.equal(model.state.extensions[0]?.state, "active");
+    finish.resolve();
+    assert.equal((await installing).extension.state, "installed");
+    assert.equal(model.state.revision, 2);
+    assert.equal(model.state.extensions[0]?.state, "active");
+});
+
 test("mutation result survives an older in-flight snapshot and keeps retirement data out of the projection", async () => {
     const stale = deferred<ExtensionSnapshot>();
     const feed = new Feed();
