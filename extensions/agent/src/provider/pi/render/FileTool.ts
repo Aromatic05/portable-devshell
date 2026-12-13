@@ -61,6 +61,7 @@ export function formatGrepCall(
     const pattern = stringField(record, "pattern");
     const paths = stringArrayField(record, "paths");
     const syntax = stringField(record, "syntax");
+    const outputMode = stringField(record, "outputMode");
     const patternDisplay =
         pattern === undefined
             ? undefined
@@ -72,6 +73,9 @@ export function formatGrepCall(
         [
             patternDisplay,
             paths.length === 0 ? "in ." : `in ${paths.join(", ")}`,
+            outputMode === undefined || outputMode === "content"
+                ? undefined
+                : `mode ${outputMode}`,
             numberField(record, "context") === undefined
                 ? undefined
                 : `context ${numberField(record, "context")}`,
@@ -225,7 +229,14 @@ export function renderFileGrep(
         if (file === undefined) continue;
         const path = stringField(file, "path");
         const content = stringField(file, "content");
-        if (path !== undefined) lines.push(path);
+        const matchCount = numberField(file, "matchCount");
+        if (path !== undefined) {
+            lines.push(
+                content === undefined && matchCount !== undefined
+                    ? `${path} (${matchCount})`
+                    : path,
+            );
+        }
         if (content !== undefined)
             lines.push(...content.split("\n").map((line) => `  ${line}`));
         if (file.truncated === true) {

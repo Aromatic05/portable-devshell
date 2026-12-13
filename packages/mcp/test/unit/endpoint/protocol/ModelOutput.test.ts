@@ -653,3 +653,24 @@ test("code_eval lets logs absorb unused value budget when return value is tiny",
     assert.equal(keptLogs.length, 30);
     assert.deepEqual(output.value, { ok: true });
 });
+
+test("file_grep summary modes shed tail files cleanly without fabricating content fields", () => {
+    const original = {
+        files: Array.from({ length: 80 }, (_, index) => ({
+            matchCount: index + 1,
+            path: `/workspace/packages/module-${index}/src/very-long-component-name-${index}.ts`,
+        })),
+        outputMode: "count",
+    };
+    const projected = projectMcpModelOutput("file_grep", original, { defaultTokens: 300 });
+    const output = data(projected);
+    const files = output.files as Array<Record<string, JsonValue>>;
+    assert.ok(size(projected) <= 900);
+    assert.equal(output.outputMode, "count");
+    assert.equal(output.truncated, true);
+    assert.ok(typeof output.omittedFiles === "number" && output.omittedFiles > 0);
+    assert.ok(files.length > 0 && files.length < 80);
+    assert.equal(files[0]?.content, undefined);
+    assert.equal(files[0]?.nextLine, undefined);
+    assert.equal(files[0]?.matchCount, 1);
+});

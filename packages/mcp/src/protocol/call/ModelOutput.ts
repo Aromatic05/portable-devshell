@@ -185,6 +185,8 @@ function modelRecoveryHint(toolName: string, output: RecordValue): string | unde
         return "Continue file_read with the file path and its nextSelector as selector.";
     if (toolName === "file_glob" && output.truncated === true && typeof output.omittedEntries === "number")
         return "Result truncated: rerun file_glob with narrower patterns or maxDepth to inspect omitted entries.";
+    if (toolName === "file_grep" && output.truncated === true && typeof output.omittedFiles === "number")
+        return "Result truncated: rerun file_grep with narrower paths to inspect omitted files.";
     if (toolName === "file_grep" && Array.isArray(output.files) &&
         output.files.some((file) => isRecord(file) && typeof file.nextLine === "number"))
         return "Continue file_grep for that exact file using its nextLine as startLine; use nextCursor alone for more files.";
@@ -339,6 +341,32 @@ function projectFileRead(value: RecordValue, budget: number, content: CallToolRe
 function projectFileGrep(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
     if (!Array.isArray(value.files)) return value;
     const files = value.files.filter(isRecord);
+    const summaryMode =
+        value.outputMode === "files" ||
+        value.outputMode === "count" ||
+        files.every((file) => typeof file.content !== "string");
+    if (summaryMode) {
+        if (typeof value.nextCursor === "string") {
+            return value;
+        }
+        const originalCount = files.length;
+        const kept = [...files];
+        const project = (): RecordValue => {
+            const omitted = originalCount - kept.length;
+            return {
+                ...value,
+                files: kept,
+                ...(omitted > 0 ? { omittedFiles: omitted, truncated: true } : {}),
+            };
+        };
+        let projected = project();
+        while (resultBytes(projected, content) > budget && kept.length > 0) {
+            const step = Math.max(1, Math.floor(kept.length / 4));
+            kept.splice(Math.max(0, kept.length - step), step);
+            projected = project();
+        }
+        return projected;
+    }
     const demands = files.map((file) =>
         typeof file.content === "string" ? Buffer.byteLength(file.content, "utf8") : 0,
     );

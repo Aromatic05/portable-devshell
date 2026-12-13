@@ -205,6 +205,8 @@ export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<
                     cursor: "Next page cursor (omit other fields).",
                     gitignore: "Default true.",
                     hidden: "Default true.",
+                    maxMatchesPerFile: "1-500.",
+                    outputMode: "",
                     paths: "Default ['./'].",
                     pattern: "Required without cursor.",
                     startLine: "Single exact file only.",
