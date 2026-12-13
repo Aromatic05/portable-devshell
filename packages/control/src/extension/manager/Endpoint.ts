@@ -51,19 +51,19 @@ export function createExtensionRouteModule(
                 readExtensionId(request.payload),
             )) as unknown as JsonValue,
         reload: async (request, context) => {
-            requireLocalManagement(context);
+            requireLifecycleManagement(context);
             const id = readExtensionId(request.payload);
             await port.reload(id);
             return (await requireRecord(port, id)) as unknown as JsonValue;
         },
         enable: async (request, context) => {
-            requireLocalManagement(context);
+            requireLifecycleManagement(context);
             const id = readExtensionId(request.payload);
             await port.enable(id);
             return (await requireRecord(port, id)) as unknown as JsonValue;
         },
         disable: async (request, context) => {
-            requireLocalManagement(context);
+            requireLifecycleManagement(context);
             const input = readDisable(request.payload);
             await port.disable(
                 input.extensionId,
@@ -75,7 +75,7 @@ export function createExtensionRouteModule(
             )) as unknown as JsonValue;
         },
         install: async (request, context) => {
-            requireLocalManagement(context);
+            requireLocalInstallManagement(context);
             const input = readInstallSource(request.payload);
             return (await port.install(
                 input.sourcePath,
@@ -85,7 +85,7 @@ export function createExtensionRouteModule(
             )) as unknown as JsonValue;
         },
         installFromCatalog: async (request, context) => {
-            requireLocalManagement(context);
+            requireLifecycleManagement(context);
             const input = readInstallFromCatalog(request.payload);
             return (await installOfficialExtensionInControl({
                 cliCommands: control?.cliCommands,
@@ -102,7 +102,7 @@ export function createExtensionRouteModule(
             })) as unknown as JsonValue;
         },
         remove: async (request, context) => {
-            requireLocalManagement(context);
+            requireLifecycleManagement(context);
             const input = readRemove(request.payload);
             return (await port.remove(
                 input.extensionId,
@@ -188,18 +188,31 @@ async function requireRecord(
     });
 }
 
-function requireLocalManagement(context: ControlPortContext): void {
-    if (isLocalOwnerCli(context)) return;
+function requireLifecycleManagement(context: ControlPortContext): void {
+    if (isLocalOwnerInteractive(context) || context.peer === "web") return;
     throw createRemoteError({
         code: controlErrorCodes.extensionAccessDenied,
         message:
-            "Extension lifecycle mutations are restricted to the local owner CLI.",
+            "Extension lifecycle mutations are restricted to the local owner (CLI/TUI) or authenticated WebUI.",
         retryable: false,
     });
 }
 
-function isLocalOwnerCli(context: ControlPortContext): boolean {
-    return context.peer === "cli" && context.subject?.kind === "local-owner";
+function requireLocalInstallManagement(context: ControlPortContext): void {
+    if (isLocalOwnerInteractive(context)) return;
+    throw createRemoteError({
+        code: controlErrorCodes.extensionAccessDenied,
+        message:
+            "Installing extensions from local host paths is restricted to the local owner CLI or TUI.",
+        retryable: false,
+    });
+}
+
+function isLocalOwnerInteractive(context: ControlPortContext): boolean {
+    return (
+        (context.peer === "cli" || context.peer === "tui") &&
+        context.subject?.kind === "local-owner"
+    );
 }
 
 function readExtensionId(payload: JsonValue | undefined): string {

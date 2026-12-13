@@ -259,7 +259,7 @@ test("Extension routes expose management reads without command or generic RPC su
     assert.deepEqual(events, ["list", "list"]);
 });
 
-test("Extension lifecycle mutations require local-owner CLI", async () => {
+test("Extension lifecycle mutations allow local-owner CLI/TUI and authenticated WebUI while local-path install stays local-owner only", async () => {
     const events: string[] = [];
     const module = createExtensionRouteModule(port(events));
     const install = operation(module, "install");
@@ -276,19 +276,31 @@ test("Extension lifecycle mutations require local-owner CLI", async () => {
                 },
                 context("cli", "bearer"),
             ),
-        /restricted to the local owner CLI/iu,
+        /restricted to the local owner/iu,
     );
     await assert.rejects(
         async () =>
             await reload.handle(
                 {
-                    id: "2",
+                    id: "1b",
                     name: "reload",
                     payload: { extensionId: "example" },
                 },
-                context("web", "local-owner"),
+                context("tui", "bearer"),
             ),
-        /restricted to the local owner CLI/iu,
+        /restricted to the local owner/iu,
+    );
+    await assert.rejects(
+        async () =>
+            await install.handle(
+                {
+                    id: "2",
+                    name: "install",
+                    payload: { sourcePath: "/tmp/example.dsext" },
+                },
+                context("web", "bearer"),
+            ),
+        /local host paths is restricted to the local owner/iu,
     );
     await assert.rejects(
         async () =>
@@ -300,12 +312,26 @@ test("Extension lifecycle mutations require local-owner CLI", async () => {
                 },
                 context("cli", "bearer"),
             ),
-        /restricted to the local owner CLI/iu,
+        /local host paths is restricted to the local owner/iu,
     );
     assert.deepEqual(
         await reload.handle(
             { id: "4", name: "reload", payload: { extensionId: "example" } },
             context("cli", "local-owner"),
+        ),
+        record(),
+    );
+    assert.deepEqual(
+        await reload.handle(
+            { id: "4b", name: "reload", payload: { extensionId: "example" } },
+            context("tui", "local-owner"),
+        ),
+        record(),
+    );
+    assert.deepEqual(
+        await reload.handle(
+            { id: "4c", name: "reload", payload: { extensionId: "example" } },
+            context("web", "bearer"),
         ),
         record(),
     );
@@ -321,19 +347,35 @@ test("Extension lifecycle mutations require local-owner CLI", async () => {
         record(),
     );
     assert.deepEqual(
+        await install.handle(
+            {
+                id: "5b",
+                name: "install",
+                payload: { sourcePath: "/tmp/example.dsext" },
+            },
+            context("tui", "local-owner"),
+        ),
+        record(),
+    );
+    assert.deepEqual(
         await remove.handle(
             {
                 id: "6",
                 name: "remove",
                 payload: { extensionId: "example", purge: true },
             },
-            context("cli", "local-owner"),
+            context("web", "bearer"),
         ),
         { id: "example", purged: true, removed: true },
     );
     assert.deepEqual(events, [
         "reload:example",
         "list",
+        "reload:example",
+        "list",
+        "reload:example",
+        "list",
+        "install:/tmp/example.dsext",
         "install:/tmp/example.dsext",
         "remove:example:true",
     ]);
@@ -435,7 +477,7 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
             name: "installFromCatalog",
             payload: { extensionId: "web", instance: "pc", version: "1.4.0" },
         },
-        context("cli", "local-owner"),
+        context("web", "bearer"),
     )) as unknown as {
         extension: ExtensionRuntimeRecord;
         runtimeInstall?: { hint?: string; reason?: string; status: string };
