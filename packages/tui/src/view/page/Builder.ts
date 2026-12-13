@@ -1,5 +1,5 @@
 import {
-    findOfficialExtension,
+    findOfficialExtensionById,
     isBuiltinExtensionId,
     OFFICIAL_EXTENSION_CATALOG,
 } from "@portable-devshell/shared";
@@ -125,7 +125,7 @@ function buildExtensionPageBoxes(
 
         for (const record of sortedInstalled) {
             const builtin = isBuiltinExtensionId(record.id);
-            const catalog = findOfficialExtension(record.id);
+            const catalog = findOfficialExtensionById(record.id);
             const statusLabel = !record.enabled
                 ? "disabled"
                 : record.state === "installed"

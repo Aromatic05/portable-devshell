@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import {
-    findOfficialExtension,
+    findOfficialExtensionById,
     isBuiltinExtensionId,
     OFFICIAL_EXTENSION_CATALOG,
     type ExtensionPublicRuntimeRecord,
@@ -225,7 +225,7 @@ export function ExtensionsManagerPage({
                                         extensionId: record.id,
                                         name:
                                             record.name ??
-                                            findOfficialExtension(record.id)
+                                            findOfficialExtensionById(record.id)
                                                 ?.name ??
                                             record.id,
                                         purge,
@@ -478,7 +478,7 @@ function InstalledExtensionCard({
     webApps: readonly { id: string; title: string }[];
     webPages: readonly { id: string; title: string }[];
 }) {
-    const catalog = findOfficialExtension(record.id);
+    const catalog = findOfficialExtensionById(record.id);
     const status = statusPresentation(record);
     const isBusy = busyId !== undefined;
 
@@ -630,7 +630,7 @@ function matchesInstalledQuery(
     query: string,
 ): boolean {
     if (!query) return true;
-    const catalog = findOfficialExtension(record.id);
+    const catalog = findOfficialExtensionById(record.id);
     return [
         record.id,
         record.name ?? "",
