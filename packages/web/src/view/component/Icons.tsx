@@ -116,6 +116,8 @@ export function PageIcon({ page, size = 17 }: IconProps & { page: WebPage }) {
                     <circle cx="12" cy="12" fill="currentColor" r="1.4" stroke="none" />
                 </SvgIcon>
             );
+        case "extensions":
+            return <ExtensionIcon size={size} />;
         case "device":
             return (
                 <SvgIcon size={size}>

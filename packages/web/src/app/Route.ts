@@ -10,6 +10,7 @@ export const webPages = [
     "messages",
     "audit",
     "goals",
+    "extensions",
     "device",
 ] as const;
 
@@ -25,6 +26,7 @@ export type AuditScope =
 export type WebRoute =
     | { page: "overview" }
     | { page: "device" }
+    | { page: "extensions" }
     | { page: "extension"; id: string }
     | {
           page: "instances";
