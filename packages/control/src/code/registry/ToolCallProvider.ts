@@ -201,8 +201,13 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
         const entry = this.#collectObjects(context.instance).get(objectId);
         const toolName = entry?.toolNames.get(method) ?? `${objectId}_${method}`;
         const effectiveCtxId = context.toolCtxId ?? context.ctxId;
+        const clampedInput = clampToolWaitInputForDeadline(
+            toolName,
+            input,
+            context.deadlineMs,
+        );
         const transport = createToolTransport(this.#endpoint, context.instance);
-        const rawOutput = await transport.callStreaming(toolName, input, context.workspace, {
+        const rawOutput = await transport.callStreaming(toolName, clampedInput, context.workspace, {
             ...(context.autoRemote === true ? { autoRemote: true } : {}),
             ...(effectiveCtxId === undefined ? {} : { ctxId: effectiveCtxId }),
             operationId: context.parentCallId,
@@ -329,6 +334,40 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
         }
         return [];
     }
+}
+
+function clampToolWaitInputForDeadline(
+    toolName: string,
+    input: JsonValue,
+    deadlineMs: number | undefined,
+): JsonValue {
+    if (
+        deadlineMs === undefined ||
+        (toolName !== "bash_run" && toolName !== "task_input") ||
+        typeof input !== "object" ||
+        input === null ||
+        Array.isArray(input)
+    ) {
+        return input;
+    }
+    const remainingMs = Math.max(0, deadlineMs - Date.now());
+    const reserveMs =
+        remainingMs <= 2_000
+            ? Math.min(250, Math.floor(remainingMs / 4))
+            : 2_000;
+    const maxWaitMs = Math.max(0, Math.floor(remainingMs - reserveMs));
+    const defaultWaitMs = toolName === "bash_run" ? 10_000 : 5_000;
+    const requestedWaitMs =
+        typeof input.waitMs === "number" && Number.isFinite(input.waitMs)
+            ? input.waitMs
+            : defaultWaitMs;
+    if (requestedWaitMs <= maxWaitMs) {
+        return input;
+    }
+    return {
+        ...input,
+        waitMs: maxWaitMs,
+    };
 }
 
 function splitToolName(

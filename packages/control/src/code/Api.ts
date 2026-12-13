@@ -65,6 +65,7 @@ export interface CodeMethodInvocationContext {
     readonly audience: CodeAudience;
     readonly autoRemote?: boolean;
     readonly ctxId?: string;
+    readonly deadlineMs?: number;
     readonly instance?: string;
     readonly localOwner: boolean;
     readonly parentCallId: string;
@@ -167,6 +168,7 @@ export interface QuickJsEngineLimits {
     readonly maxMemoryBytes: number;
     readonly maxQueuedCalls: number;
     readonly maxStackBytes: number;
+    readonly maxSyncCpuMs?: number;
     readonly maxTimeoutMs: number;
     readonly maxValueBytes: number;
     readonly defaultTimeoutMs: number;

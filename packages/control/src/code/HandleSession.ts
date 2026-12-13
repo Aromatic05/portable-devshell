@@ -17,6 +17,7 @@ interface OpenedHandleEntry {
 export interface HandleSessionOptions {
     readonly activeInstance?: string;
     readonly activeWorkspace?: string;
+    readonly deadlineMs?: number;
     readonly parentCallId: string;
     readonly principal: CodeExecutionPrincipal;
     readonly remoteAccess?: boolean;
@@ -52,6 +53,9 @@ export class HandleSession {
             audience: principal.audience,
             ...(principal.autoRemote === true ? { autoRemote: true } : {}),
             ...(principal.ctxId === undefined ? {} : { ctxId: principal.ctxId }),
+            ...(this.#options.deadlineMs === undefined
+                ? {}
+                : { deadlineMs: this.#options.deadlineMs }),
             ...(options.instance === undefined
                 ? {}
                 : { instance: options.instance }),

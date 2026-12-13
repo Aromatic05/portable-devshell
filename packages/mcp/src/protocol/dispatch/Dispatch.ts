@@ -23,7 +23,11 @@ import {
     stripMcpContextId,
     type McpContextSelector,
 } from "../context/Selector.js";
-import { getMcpModePolicy, type McpModePolicy } from "../ModePolicy.js";
+import {
+    getMcpModePolicy,
+    resolveMcpMaxSyncWaitMs,
+    type McpModePolicy,
+} from "../ModePolicy.js";
 import {
     presentMcpEndpointResult,
     throwIfMcpEndpointAborted,
@@ -45,6 +49,7 @@ export interface McpEndpointDispatchOptions {
     context: Pick<ContextTransport, "resolve">;
     contextSelector?: McpContextSelector;
     instanceName: string;
+    maxSyncWaitMs?: number;
     remoteAcl?: readonly string[] | (() => readonly string[] | undefined);
     toolProvenance?: McpToolProvenanceRecorder;
     tools: ToolCallApi;
@@ -61,6 +66,8 @@ export class McpEndpointDispatch {
     readonly #contextSelector: McpContextSelector;
     readonly #policy: McpModePolicy;
     readonly #instanceName: string;
+    readonly #maxSyncWaitMs?: number;
+    readonly #explicitMaxSyncWaitMs: boolean;
     readonly #remoteAcl: () => readonly string[] | undefined;
     readonly #toolProvenance?: McpToolProvenanceRecorder;
     readonly #tools: ToolCallApi;
@@ -72,6 +79,13 @@ export class McpEndpointDispatch {
             options.contextSelector ?? createMcpContextSelector("explicit");
         this.#policy = getMcpModePolicy(this.#contextSelector.id);
         this.#instanceName = options.instanceName;
+        this.#explicitMaxSyncWaitMs =
+            options.maxSyncWaitMs !== undefined ||
+            (process.env.DEVSHELL_MCP_MAX_SYNC_WAIT_MS?.trim().length ?? 0) > 0;
+        this.#maxSyncWaitMs = resolveMcpMaxSyncWaitMs(
+            this.#contextSelector.id,
+            options.maxSyncWaitMs,
+        );
         const acl = options.remoteAcl;
         this.#remoteAcl = typeof acl === "function" ? acl : () => acl;
         this.#toolProvenance = options.toolProvenance;
@@ -198,7 +212,7 @@ export class McpEndpointDispatch {
             );
             return accepted;
         };
-        const callInput =
+        const baseCallInput =
             this.#policy.defaultFileEditResultDetail !== undefined &&
             toolName === "file_edit" &&
             isRecord(routed.input) &&
@@ -208,6 +222,14 @@ export class McpEndpointDispatch {
                       resultDetail: this.#policy.defaultFileEditResultDetail,
                   }
                 : routed.input;
+        const syncCap = clampMcpSyncWaitInput(
+            toolName,
+            baseCallInput,
+            this.#maxSyncWaitMs,
+            this.#policy.stateless,
+            this.#explicitMaxSyncWaitMs,
+        );
+        const callInput = syncCap.input;
         const result = await this.#tools.call(
                 routed.instance,
                 toolName,
@@ -225,10 +247,17 @@ export class McpEndpointDispatch {
                 },
                 onProgress,
             );
-        return appendWorkspaceAdvice(
-            presentMcpEndpointResult(result, nativeResult),
-            accepted?.workspaceAdvice ?? [],
-        );
+        const presented = presentMcpEndpointResult(result, nativeResult);
+        const advice = [...(accepted?.workspaceAdvice ?? [])];
+        if (
+            syncCap.clampedWaitMs !== undefined &&
+            isRunningTimeoutResult(presented)
+        ) {
+            advice.push(
+                `Sync wait capped at ${syncCap.clampedWaitMs}ms to stay within MCP client timeouts; task is still running—poll with task_input using the returned cursor.`,
+            );
+        }
+        return appendWorkspaceAdvice(presented, advice);
     }
 
     async #prepareCall(
@@ -370,6 +399,81 @@ function appendStructuredComments(
         ...value,
         comment: [...new Set([...existing, ...comments])],
     };
+}
+
+const DEFAULT_BASH_WAIT_MS = 10_000;
+const DEFAULT_TASK_INPUT_WAIT_MS = 5_000;
+const DEFAULT_CODE_EVAL_TIMEOUT_MS = 120_000;
+const CONTEXT_BASH_HANDOFF_MS = 180_000;
+const CONTEXT_TASK_INPUT_HANDOFF_MS = 120_000;
+
+function clampMcpSyncWaitInput(
+    toolName: string,
+    input: JsonValue,
+    maxSyncWaitMs: number | undefined,
+    stateless: boolean,
+    explicitCap: boolean,
+): { input: JsonValue; clampedWaitMs?: number } {
+    if (maxSyncWaitMs === undefined || !isRecord(input)) {
+        return { input };
+    }
+    if (toolName === "bash_run" || toolName === "task_input") {
+        const defaultWait =
+            toolName === "bash_run"
+                ? DEFAULT_BASH_WAIT_MS
+                : DEFAULT_TASK_INPUT_WAIT_MS;
+        const requestedWait =
+            typeof input.waitMs === "number" && Number.isSafeInteger(input.waitMs)
+                ? input.waitMs
+                : defaultWait;
+        if (requestedWait <= maxSyncWaitMs) {
+            return { input };
+        }
+        // Preserve explicit durable Wait handoff requests in context-bound modes
+        // unless the operator explicitly configured a lower sync wait cap.
+        if (!stateless && !explicitCap) {
+            const isDurableHandoff =
+                toolName === "bash_run"
+                    ? requestedWait >= CONTEXT_BASH_HANDOFF_MS
+                    : input.untilExit === true &&
+                      requestedWait >= CONTEXT_TASK_INPUT_HANDOFF_MS;
+            if (isDurableHandoff) {
+                return { input };
+            }
+        }
+        return {
+            input: { ...input, waitMs: maxSyncWaitMs },
+            clampedWaitMs: maxSyncWaitMs,
+        };
+    }
+    if (
+        toolName === "code_eval" &&
+        typeof input.source === "string" &&
+        input.source.trim().length > 0
+    ) {
+        const requestedTimeout =
+            typeof input.timeoutMs === "number" &&
+            Number.isSafeInteger(input.timeoutMs)
+                ? input.timeoutMs
+                : DEFAULT_CODE_EVAL_TIMEOUT_MS;
+        if (requestedTimeout <= maxSyncWaitMs) {
+            return { input };
+        }
+        return {
+            input: { ...input, timeoutMs: maxSyncWaitMs },
+        };
+    }
+    return { input };
+}
+
+function isRunningTimeoutResult(result: McpEndpointResult): boolean {
+    const value =
+        result instanceof McpNativeToolResult ? result.structuredContent : result;
+    return (
+        isRecord(value) &&
+        value.termination === "running" &&
+        value.waitReason === "timeout"
+    );
 }
 
 function isRecord(
