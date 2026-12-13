@@ -3,7 +3,6 @@ import {
     routeModule,
     createRemoteError,
     controlErrorCodes,
-    type ExtensionRuntimeRecord,
     type JsonValue,
     type ControlPortContext,
     type ControlPortDefinition,
@@ -12,6 +11,7 @@ import {
     type MessageStream,
 } from "@portable-devshell/shared";
 
+import { requireRecord } from "./Record.js";
 import { ExtensionChangeHub } from "./Change.js";
 import { installOfficialExtensionInControl } from "./CatalogInstall.js";
 import type { CliCommandPort, ExtensionControlPort } from "../Api.js";
@@ -172,20 +172,6 @@ class ExtensionChangeStream {
         this.#unsubscribe();
         void this.#stream.close().catch((error: unknown) => console.warn(error));
     }
-}
-
-async function requireRecord(
-    port: ExtensionControlPort,
-    id: string,
-): Promise<ExtensionRuntimeRecord> {
-    const record = (await port.list()).find((candidate) => candidate.id === id);
-    if (record !== undefined) return record;
-    throw createRemoteError({
-        code: controlErrorCodes.extensionNotFound,
-        details: { extensionId: id },
-        message: `Extension ${id} is not installed.`,
-        retryable: false,
-    });
 }
 
 function requireLocalManagement(context: ControlPortContext): void {

@@ -21,6 +21,8 @@ import {
     type OfficialReleaseUrlOptions,
 } from "@portable-devshell/shared";
 
+import { requireRecord } from "./Record.js";
+import { resolveInstanceDefaults } from "../InstanceDefaults.js";
 import type { CliCommandPort, ExtensionControlPort } from "../Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
 
@@ -153,7 +155,7 @@ export async function installOfficialExtensionInControl(
         });
 
         return {
-            extension: record,
+            extension: await requireRecord(options.port, entry.id),
             runtimeInstall,
             version: resolvedVersion,
         };
@@ -191,12 +193,31 @@ async function installReleaseRuntime(input: {
     readonly stagingRoot: string;
 }): Promise<ExtensionCatalogRuntimeInstallResult> {
     input.signal?.throwIfAborted();
-    const target = resolveOfficialReleaseTarget();
+    const defaults = resolveInstanceDefaults(input.instance, input.instances);
+    const instance = defaults.defaultInstance;
+    if (instance === undefined) {
+        return {
+            hint: input.retryHint,
+            reason: "No default instance is available. Specify --instance <name>.",
+            status: "skipped",
+        };
+    }
+    const worker = input.instances?.get(instance);
+    const platform = worker?.config.enabled ? worker.supervision.handshake?.platform : undefined;
+    if (platform === undefined) {
+        return {
+            hint: input.retryHint,
+            instance,
+            reason: `Worker platform is unavailable for instance "${instance}".`,
+            status: "skipped",
+        };
+    }
+    const target = resolveOfficialReleaseTarget(platform.os, platform.arch);
     if (target === undefined) {
         return {
             hint: input.retryHint,
-            ...(input.instance === undefined ? {} : { instance: input.instance }),
-            reason: `No prebuilt ${input.entry.id} runtime is published for ${process.platform}-${process.arch}.`,
+            instance,
+            reason: `No prebuilt ${input.entry.id} runtime is published for ${platform.os}-${platform.arch}.`,
             status: "skipped",
         };
     }
@@ -208,7 +229,7 @@ async function installReleaseRuntime(input: {
     if (runtimeSpec === undefined) {
         return {
             hint: input.retryHint,
-            ...(input.instance === undefined ? {} : { instance: input.instance }),
+            instance,
             reason: `No prebuilt ${input.entry.id} runtime asset exists for target ${target}.`,
             status: "skipped",
         };
@@ -228,39 +249,24 @@ async function installReleaseRuntime(input: {
         if (input.signal?.aborted === true) throw error;
         return {
             hint: input.retryHint,
-            ...(input.instance === undefined ? {} : { instance: input.instance }),
+            instance,
             reason: error instanceof Error ? error.message : String(error),
             status: "skipped",
         };
     }
 
     input.signal?.throwIfAborted();
-    const instanceInfo = resolveDefaultControlInstance(
-        input.instance,
-        input.instances,
-    );
-    const effectiveInstance = input.instance ?? instanceInfo.defaultInstance;
-    const argv =
-        effectiveInstance !== undefined
-            ? ["runtime", "install", effectiveInstance, runtimePath]
-            : ["runtime", "install", runtimePath];
+    const argv = ["runtime", "install", instance, runtimePath];
     try {
         const result = await input.cliCommands.command(input.entry.id, argv, {
-            ...(instanceInfo.availableInstances.length === 0
-                ? {}
-                : { availableInstances: instanceInfo.availableInstances }),
-            ...(effectiveInstance === undefined
-                ? {}
-                : { defaultInstance: effectiveInstance }),
+            ...defaults,
             localOwner: true,
             requestId: input.requestId ?? "catalog-runtime-install",
             signal: input.signal ?? new AbortController().signal,
             workingDirectory: input.stagingRoot,
         });
         return {
-            ...(effectiveInstance === undefined
-                ? {}
-                : { instance: effectiveInstance }),
+            instance,
             result:
                 result.kind === "json"
                     ? ((result.value ?? null) as JsonValue)
@@ -271,43 +277,11 @@ async function installReleaseRuntime(input: {
         if (input.signal?.aborted === true) throw error;
         return {
             hint: input.retryHint,
-            ...(effectiveInstance === undefined
-                ? {}
-                : { instance: effectiveInstance }),
+            instance,
             reason: error instanceof Error ? error.message : String(error),
             status: "skipped",
         };
     }
-}
-
-function resolveDefaultControlInstance(
-    explicitInstance: string | undefined,
-    instances?: InstanceRegistry,
-): {
-    availableInstances: readonly string[];
-    defaultInstance?: string;
-} {
-    if (instances === undefined) {
-        return {
-            availableInstances: [],
-            ...(explicitInstance === undefined
-                ? {}
-                : { defaultInstance: explicitInstance }),
-        };
-    }
-    const enabled = instances.list().filter((entry) => entry.config.enabled);
-    const availableInstances = enabled.map((entry) => entry.config.name);
-    if (explicitInstance !== undefined) {
-        return { availableInstances, defaultInstance: explicitInstance };
-    }
-    if (enabled.length === 1) {
-        return { availableInstances, defaultInstance: enabled[0]!.config.name };
-    }
-    const locals = enabled.filter((entry) => entry.config.provider === "local");
-    if (locals.length === 1) {
-        return { availableInstances, defaultInstance: locals[0]!.config.name };
-    }
-    return { availableInstances };
 }
 
 async function downloadVerifiedAsset(input: {

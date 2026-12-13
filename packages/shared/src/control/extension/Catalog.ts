@@ -153,19 +153,23 @@ export function findOfficialExtension(
 }
 
 export function resolveOfficialReleaseTarget(
-    platform: string = process.platform,
-    arch: string = process.arch,
+    platform: string,
+    arch: string,
 ): OfficialReleaseTarget | undefined {
     const os =
-        platform === "win32"
+        platform === "win32" || platform === "windows"
             ? "windows"
-            : platform === "darwin"
+            : platform === "darwin" || platform === "macos"
               ? "darwin"
               : platform === "linux"
                 ? "linux"
                 : undefined;
     const cpu =
-        arch === "x64" ? "x64" : arch === "arm64" ? "arm64" : undefined;
+        arch === "x64" || arch === "x86_64"
+            ? "x64"
+            : arch === "arm64" || arch === "aarch64"
+              ? "arm64"
+              : undefined;
     if (os === undefined || cpu === undefined) return undefined;
     return `${os}-${cpu}`;
 }

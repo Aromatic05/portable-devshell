@@ -1,5 +1,5 @@
 import {
-    findOfficialExtension,
+    findOfficialExtensionById,
     isBuiltinExtensionId,
     OFFICIAL_EXTENSION_CATALOG,
     type CliCommandDescriptor,
@@ -156,7 +156,7 @@ export function renderExtensionCatalog(
 }
 
 export function renderExtensionInspect(record: ExtensionRuntimeRecord): string {
-    const catalog = findOfficialExtension(record.id);
+    const catalog = findOfficialExtensionById(record.id);
     const kind = isBuiltinExtensionId(record.id) ? "built-in" : "optional";
     const lines: string[] = [
         `${record.name ?? catalog?.name ?? record.id} (${record.id})`,

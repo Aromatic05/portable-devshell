@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname } from "node:path";
@@ -26,6 +27,9 @@ import { createControlExtensionPointRegistry } from "../../../../../src/extensio
 import { resolveExecutionDrivers } from "../../../../../src/extension/api/point/execution/index.ts";
 import { createArtifactDirectoryArchive } from "../../../../../src/artifact/Archive.ts";
 import { ExtensionHost } from "../../../../../src/extension/host/index.ts";
+import { CliExtensionCommandService } from "../../../../../src/extension/api/point/cli/command/Service.ts";
+import { installOfficialExtensionInControl } from "../../../../../src/extension/manager/CatalogInstall.ts";
+import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
 import { ExtensionControlService } from "../../../../../src/extension/manager/index.ts";
 import { ExtensionInstallService } from "../../../../../src/extension/install/index.ts";
 import { ExtensionLoader } from "../../../../../src/extension/discovery/Loader.ts";
@@ -525,6 +529,39 @@ test("builtin Extension generation resolves host runtime dependencies without co
         ),
         false,
     );
+});
+
+test("catalog install returns the active generation after a lazy runtime command", async (t) => {
+    const h = await harness(t);
+    const bundle = join(h.root, "web.dsext");
+    await createArtifactDirectoryArchive(await h.source("web", { id: "web" }), bundle);
+    const assets = new Map([
+        ["portable-devshell-web.dsext", await readFile(bundle)],
+        ["portable-devshell-web-runtime-darwin-x64.tar.gz", Buffer.from("runtime")],
+    ]);
+    const port = new ExtensionControlService({ host: h.host, installer: h.service });
+    const result = await installOfficialExtensionInControl({
+        cliCommands: new CliExtensionCommandService(h.host, { surface: "native" }),
+        extensionId: "web",
+        fetchImpl: async (input) => {
+            const name = String(input).split("/").pop()!;
+            const bytes = assets.get(name.replace(/\.sha256$/u, ""));
+            assert.ok(bytes, name);
+            return new Response(name.endsWith(".sha256")
+                ? createHash("sha256").update(bytes).digest("hex")
+                : new Uint8Array(bytes));
+        },
+        instances: new InstanceRegistry([{
+            config: { enabled: true, name: "remote", provider: "ssh" },
+            supervision: { handshake: { platform: { os: "macos", arch: "x86_64" } } },
+        } as never]),
+        port,
+        version: "1.4.0",
+    });
+    assert.equal(result.runtimeInstall?.status, "installed", result.runtimeInstall?.reason);
+    assert.equal(result.runtimeInstall?.instance, "remote");
+    assert.equal(result.extension.state, "active");
+    assert.deepEqual(result.extension, (await port.list())[0]);
 });
 
 test("Extension install accepts the hardened .dsext archive and ignores mtime in generation identity", async (t) => {
