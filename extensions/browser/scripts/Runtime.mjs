@@ -2,7 +2,13 @@ import { copyFile, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 export const playwrightCliVersion = "0.1.25";
-const playwrightCoreVersion = "1.66.0-alpha-2026-11-18";
+export const playwrightCoreVersion = "1.66.0-alpha-2026-11-18";
+export const runtimeHelperFiles = [
+    "helper.mjs",
+    "Browser.mjs",
+    "Attached.mjs",
+    "Files.mjs",
+];
 
 /** Temporary upstream compatibility fix for fractional CDP device dimensions.
  * The pinned Playwright frame protocol accepts only integer viewport sizes.
