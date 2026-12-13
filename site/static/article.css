@@ -1,0 +1,331 @@
+/* Article navigation, reading column and embedded examples. */
+@media screen {
+    /* Folio includes 16px of clearance in --header-height. Match the
+       sticky offset to the gutter above the article. */
+    .article-grid :is(.site-sidebar, .page-toc) {
+        --rail-top: calc(var(--header-height) - 16px + var(--layout-gap, 1.5rem));
+        top: var(--rail-top);
+        max-height: calc(100svh - var(--rail-top) - 1.5rem - var(--rail-clearance, 0px));
+        padding: 0;
+        background: color-mix(in srgb, var(--md-surface-lowest) 80%, var(--md-surface));
+        border: 2px solid var(--inner-edge);
+        border-radius: var(--shape-lg);
+        box-shadow: 0 2px 0 var(--panel-base);
+    }
+
+    :is(.site-sidebar, .page-toc) h2 {
+        gap: .55rem;
+        min-height: 2.75rem;
+        margin: 0;
+        padding-inline: 1rem;
+        background: var(--md-surface-low);
+        border-bottom: 1px solid var(--md-outline-variant);
+        color: var(--md-on-surface);
+        font-size: .88rem;
+    }
+
+    :is(.site-sidebar, .page-toc) h2::before, .mobile-toc summary::before {
+        content: "#" / "";
+        color: var(--md-primary);
+        font: 700 .95rem var(--font-mono);
+    }
+
+    .site-sidebar h2::before {
+        content: "./" / "";
+    }
+
+    .site-sidebar {
+        scroll-padding-top: 3rem;
+    }
+
+    .site-sidebar h2 {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+    }
+
+    .site-sidebar nav, nav[data-toc] {
+        padding: .5rem;
+    }
+
+    [data-toc] a {
+        border-radius: var(--shape-sm);
+        opacity: 1;
+        padding-right: .55rem;
+    }
+
+    .site-sidebar .sidebar-category a[aria-current="page"],
+    [data-toc] a[aria-current="location"] {
+        color: var(--md-primary);
+        background: color-mix(in srgb, var(--md-primary-container) 65%, var(--md-surface-lowest));
+        box-shadow: inset 3px 0 var(--md-primary);
+    }
+
+    /* Only emphasize the shortcut when the current category is folded. */
+    .site-sidebar nav:has(.sidebar-category[open] [aria-current]) .sidebar-shortcuts a[aria-current]:not(:hover) {
+        background: transparent;
+        color: var(--md-on-surface-variant);
+        font-weight: 400;
+    }
+
+    /* The same guides are already listed under their topics. */
+    .sidebar-navigation:has(.sidebar-category) .sidebar-starred {
+        display: none;
+    }
+
+    .article-surface {
+        --article-padding: 1.25rem clamp(1.25rem, 2.5vw, 2.5rem) 2.5rem;
+    }
+
+    .article-body :not(pre) > code {
+        color: var(--md-on-surface);
+        background: var(--md-surface-container);
+        padding: .12em .32em;
+        border-radius: 4px;
+    }
+
+    /* Match the home terminal, keeping the prompt outside the copied text. */
+    .article-body .code-block {
+        --code-background: light-dark(#0e1117, #090e16);
+        --code-toolbar: #1a2233;
+        --code-border: #384966;
+        --code-muted: #aabbd5;
+        border-width: 2px;
+        box-shadow: none;
+    }
+
+    .code-block > pre {
+        padding-inline: 1rem;
+        scrollbar-color: #7286a6 var(--code-toolbar);
+    }
+
+    .code-toolbar {
+        padding: .4rem 1rem;
+    }
+
+    .code-language {
+        color: #c5d7fb;
+        font-size: .82rem;
+        font-weight: 600;
+    }
+
+    :is([data-language="bash"], [data-language="sh"], [data-language="powershell"]) .code-language::before {
+        content: "❯" / "";
+        margin-right: .55rem;
+        color: #9ece6a;
+    }
+
+    .code-copy-controls {
+        font-family: var(--font-body);
+    }
+
+    .code-copy-controls button {
+        border: 1px solid #455775;
+        border-radius: var(--shape-sm);
+        background: #243049;
+        color: #e3ebfc;
+    }
+
+    .code-copy-controls button:is(:hover, :focus-visible) {
+        background: #314363;
+        border-color: #7aa2f7;
+    }
+
+    .article-body .code-block > pre:focus-visible {
+        outline-color: var(--code-number);
+        outline-offset: -3px;
+    }
+
+    .article-body :is(table, .mermaid-diagram) {
+        border: 2px solid var(--inner-edge);
+        border-radius: var(--shape-md);
+    }
+
+    .article-body :is(table, .mermaid-viewport) {
+        scrollbar-color: var(--md-outline) var(--md-surface-low);
+    }
+
+    /* The table itself is Folio's horizontal scroll container. */
+    .article-body table {
+        width: fit-content;
+        border-collapse: separate;
+        border-spacing: 0;
+    }
+
+    .article-body :is(th, td) {
+        padding-inline: .65rem;
+        border: 0;
+        vertical-align: top;
+    }
+
+    /* Keep prose columns readable even when the entire table cannot fit. */
+    .article-body table:has(th:nth-child(3)) tr > :not(:first-child) {
+        min-width: 13rem;
+    }
+
+    .article-body :is(td, th) code {
+        display: inline-block;
+        max-width: 100%;
+        line-height: 1.45;
+        overflow-wrap: break-word;
+    }
+
+    .article-body tr > :not(:first-child) {
+        border-inline-start: 1px solid var(--md-outline-variant);
+    }
+
+    .article-body tr + tr > td {
+        border-top: 1px solid var(--md-outline-variant);
+    }
+
+    .article-body th {
+        background: var(--md-secondary-container);
+        color: var(--md-on-secondary-container);
+        border-bottom: 2px solid var(--inner-edge);
+    }
+
+    .mermaid-viewport {
+        border-radius: var(--shape-sm) var(--shape-sm) 0 0;
+        background-image: radial-gradient(color-mix(in srgb, var(--md-primary) 18%, transparent) 1px, transparent 1px);
+        background-size: 18px 18px;
+    }
+
+    /* Fit the architecture diagram on desktop, keeping it scrollable on phones. */
+    .mermaid-viewport svg {
+        max-width: max(100%, 42rem);
+    }
+
+    .mermaid-source {
+        background: var(--md-surface-low);
+        border-radius: 0 0 var(--shape-md) var(--shape-md);
+    }
+
+    .mermaid-source summary {
+        color: var(--md-primary);
+        font-weight: 600;
+    }
+
+    .article-body :is(blockquote, .custom-container.warning) {
+        border: 1px solid var(--inner-edge);
+        border-inline-start: 4px solid var(--md-primary);
+        border-radius: var(--shape-sm);
+        background: var(--md-surface-low);
+        color: var(--md-on-surface);
+    }
+
+    .article-body .custom-container.warning {
+        border-color: light-dark(#e0bf87, #795e34);
+        border-inline-start-color: light-dark(#93601a, #e7b666);
+        background: light-dark(#fff7e9, #2a2117);
+        color: light-dark(#613f10, #ffdfa8);
+    }
+
+    .article-body .custom-container-title {
+        margin: 0;
+    }
+
+    .article-body .custom-container-title + p {
+        margin-top: .35rem;
+    }
+}
+
+@media screen and (width < 1120px) {
+    .mobile-sidebar:not([open]) {
+        float: left;
+        margin-bottom: 0;
+    }
+    .mobile-sidebar > summary {
+        min-height: 36px;
+        border-radius: var(--shape-sm);
+    }
+    .article-tools { justify-content: flex-end; }
+    .breadcrumb { display: none; }
+}
+
+@media screen and (width >= 960px) {
+    /* Keep the heading in place. Folio scrolls the nav to the active section. */
+    .page-toc {
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+
+    .page-toc nav {
+        max-height: none;
+        scroll-padding-block: .5rem;
+    }
+
+    /* Reserve room below long lists for Folio's floating back-to-top button. */
+    .article-page:has(+ .back-to-top) .page-toc {
+        --rail-clearance: calc(52px + 1rem);
+    }
+}
+
+@media screen and (width >= 1120px) {
+    .article-grid:not(.without-sidebar) {
+        --sidebar-track: 236px;
+        column-gap: 1rem;
+    }
+}
+
+@media screen and (width < 960px) {
+    .mobile-toc {
+        top: calc(var(--header-height) - 16px);
+    }
+    .mobile-toc[open] {
+        background: var(--md-surface-low);
+        border-bottom-left-radius: 0;
+        border-bottom-right-radius: 0;
+    }
+    .mobile-toc nav {
+        top: 100%;
+        border-color: var(--inner-edge);
+        border-radius: 0 0 var(--shape-sm) var(--shape-sm);
+        box-shadow: 0 2px 0 var(--panel-base), var(--elev-2);
+    }
+}
+
+@media screen and (width < 450px) {
+    .article-grid {
+        padding: 0;
+    }
+    .article-grid .article-surface {
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+        padding-inline: 1rem;
+    }
+    .mobile-toc {
+        margin-inline: -1rem;
+        border-inline: 0;
+        border-radius: 0;
+        box-shadow: none;
+    }
+    .mobile-toc nav {
+        inset-inline: 0;
+        padding-inline: 1rem;
+        border-inline: 0;
+        border-radius: 0;
+    }
+}
+
+.article-body img {
+    border: 1px solid var(--md-outline-variant);
+    border-radius: var(--shape-sm);
+    box-shadow: var(--elev-1);
+    background: var(--md-surface-lowest);
+}
+
+.article-body img[src$="favicon.svg"],
+.article-body img[src$="avatar.svg"] {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent;
+}
+
+.article-body a:has(> img) {
+    display: inline-block;
+    text-decoration: none;
+    border-radius: var(--shape-sm);
+}

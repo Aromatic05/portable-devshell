@@ -28,7 +28,7 @@ on:
         type: string
 
 env:
-  FOLIO_DEFAULT_VERSION: '1.0.1'
+  FOLIO_DEFAULT_VERSION: '2.0.0'
 
 permissions:
   contents: read
@@ -92,6 +92,19 @@ jobs:
           test -s custom.css
           test -s categories.html
           test -s tags.html
+          # Folio checks document paths but not the fragments in theme links.
+          python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+
+          theme = tomllib.loads(Path("../theme.toml").read_text(encoding="utf-8"))
+          for entry in theme["profile"]["links"] + theme["sidebar"]:
+              path, _, anchor = entry["link"].partition("#")
+              if anchor and path.endswith(".md"):
+                  page = Path(path).with_suffix(".html")
+                  if f'id="{anchor}"' not in page.read_text(encoding="utf-8"):
+                      raise SystemExit(f"Missing documentation anchor: {page}#{anchor}")
+          PY
           grep -Fq "rel=\"canonical\" href=\"${base}docs/getting-started/quickstart.html\"" docs/getting-started/quickstart.html
           path=$(python3 -c 'import sys; from urllib.parse import urlsplit; print(urlsplit(sys.argv[1]).path)' "$base")
           grep -Fq "href=\"${path}index.html\"" 404.html
