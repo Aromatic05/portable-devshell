@@ -72,7 +72,9 @@ test("bootstrap tools enter the shared Control ingress with the current instance
     });
 });
 
-test("workspace calls pass through Control callbacks and preserve worker presentation", async () => {
+test("workspace calls pass through Control callbacks and preserve worker presentation", async (t) => {
+    const startedAt = Date.parse(contextRecord.createdAt);
+    t.mock.timers.enable({ apis: ["Date"], now: startedAt });
     const registry = new TestToolSource();
     registry.register("alpha", [workerTool]);
     const contextLookups: unknown[] = [];
@@ -91,6 +93,7 @@ test("workspace calls pass through Control callbacks and preserve worker present
                 ctxId: "ctx-alpha",
                 requestId: "request-1",
                 source: "mcp",
+                syncDeadlineMs: startedAt + 45_000,
                 workspace: "/work/alpha",
             });
             const hookValue: ToolCallHookValue = {
