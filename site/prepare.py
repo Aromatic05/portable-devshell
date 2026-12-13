@@ -210,7 +210,7 @@ ARTICLE_METADATA = {
     },
     "docs/releases/v1.3.0.md": {
         "title": "portable-devshell v1.3.0",
-        "description": "查看最新正式版 v1.3.0 的核心变更、能力增强与升级注意事项。",
+        "description": "查看 v1.3.0 的 Android 客户端、多模态文件读取、pi-web 与远程 Worker 更新。",
         "category": ["版本与开发"],
         "tags": ["Release", "v1.3.0"],
         "star": False,
