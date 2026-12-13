@@ -29,6 +29,7 @@ import {
     createTestIpcPath,
     installUniqueWindowsTestIdentity,
     resolveTestWorkerBinary,
+    retireTestWorkerInstance,
     workerPathEnvironmentName,
 } from "../../../../../test/TestPlatformSupport.ts";
 import {
@@ -859,6 +860,10 @@ test("Control daemon started from a deleted ephemeral directory keeps a valid cw
 
     t.after(async () => {
         await manager.stop().catch(() => undefined);
+        retireTestWorkerInstance(workerBinaryPath, "ephemeral-local", {
+            homeDirectory,
+            xdgRuntimeDir,
+        });
         restoreWindowsIdentity();
         await rm(ephemeralCwd, { force: true, recursive: true });
         await rm(homeDirectory, { force: true, recursive: true });

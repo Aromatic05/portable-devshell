@@ -2116,3 +2116,60 @@ fn pipe_tasks_expose_observe_and_kill_via_terminal_rpc_and_open_accepts_shell() 
     );
     assert_eq!(killed_shell["type"], "reply", "{killed_shell}");
 }
+
+#[test]
+fn process_host_self_retires_when_socket_or_lock_is_deleted() {
+    for delete_lock in [false, true] {
+        let mut fixture = Fixture::start();
+        let pid_file = fixture.env.workspace().join("child.pid");
+        let _task_id = fixture.spawn(
+            &format!("echo $$ > '{}' && sleep 60", pid_file.display()),
+            false,
+            None,
+            false,
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let child_pid: i32 = loop {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file)
+                && let Ok(pid) = raw.trim().parse::<i32>()
+            {
+                break pid;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "managed child did not record pid"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+
+        if delete_lock {
+            let lock_file = fixture
+                .env
+                .instance_root(INSTANCE)
+                .join("state")
+                .join("process-host.lock");
+            std::fs::remove_file(&lock_file).unwrap();
+        } else {
+            std::fs::remove_file(&fixture.socket).unwrap();
+        }
+
+        let status = support::wait_child(&mut fixture.child, Duration::from_secs(5))
+            .expect("orphaned process host should self-retire and exit");
+        assert!(status.success(), "expected clean exit, got {status:?}");
+
+        let reap_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            // SAFETY: kill(pid, 0) only probes process existence.
+            let alive = unsafe { libc::kill(child_pid, 0) } == 0;
+            if !alive {
+                break;
+            }
+            assert!(
+                Instant::now() < reap_deadline,
+                "managed child pid {child_pid} survived orphaned process host exit"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}

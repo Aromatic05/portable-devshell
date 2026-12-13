@@ -1,5 +1,6 @@
-use std::io::{Read, Result as IoResult, Write};
+use std::io::{Error, ErrorKind, Read, Result as IoResult, Write};
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::time::Duration;
@@ -33,6 +34,28 @@ impl LocalIpcListener {
     pub fn accept(&self) -> IoResult<LocalIpcStream> {
         let (stream, _) = self.inner.accept()?;
         Ok(LocalIpcStream { inner: stream })
+    }
+
+    pub fn accept_timeout(&self, timeout: Duration) -> IoResult<Option<LocalIpcStream>> {
+        let timeout_ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+        let mut pollfd = libc::pollfd {
+            fd: self.inner.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pollfd` points to a valid single-element stack struct for the duration of the call.
+        let ready = unsafe { libc::poll(&mut pollfd, 1, timeout_ms) };
+        if ready < 0 {
+            return Err(Error::last_os_error());
+        }
+        if ready == 0 {
+            return Ok(None);
+        }
+        match self.inner.accept() {
+            Ok((stream, _)) => Ok(Some(LocalIpcStream { inner: stream })),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 
