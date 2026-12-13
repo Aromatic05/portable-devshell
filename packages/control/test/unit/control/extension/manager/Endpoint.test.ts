@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import type { ControlPortContext, ExtensionRuntimeRecord, MessageStream } from "@portable-devshell/shared";
@@ -355,4 +356,164 @@ test("Extension route parser rejects invalid management ids before dispatch", as
         /extensionId must match/iu,
     );
     assert.deepEqual(events, []);
+});
+
+test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtime failures, and honors AbortSignal", async () => {
+    const bundleBytes = Buffer.from("official-web-dsext", "utf8");
+    const bundleDigest = createHash("sha256").update(bundleBytes).digest("hex");
+    const runtimeBytes = Buffer.from("official-web-runtime", "utf8");
+    const runtimeDigest = createHash("sha256").update(runtimeBytes).digest("hex");
+    const targetOs =
+        process.platform === "win32"
+            ? "windows"
+            : process.platform === "darwin"
+              ? "darwin"
+              : "linux";
+    const targetArch = process.arch === "arm64" ? "arm64" : "x64";
+    const runtimeAsset = `portable-devshell-web-runtime-${targetOs}-${targetArch}.tar.gz`;
+
+    const fetchedUrls: string[] = [];
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+        init?.signal?.throwIfAborted();
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        fetchedUrls.push(url);
+        if (url.endsWith("portable-devshell-web.dsext.sha256")) {
+            return new Response(`${bundleDigest}  portable-devshell-web.dsext\n`, { status: 200 });
+        }
+        if (url.endsWith("portable-devshell-web.dsext")) {
+            return new Response(new Uint8Array(bundleBytes), { status: 200 });
+        }
+        if (url.endsWith(`${runtimeAsset}.sha256`)) {
+            return new Response(`${runtimeDigest}  ${runtimeAsset}\n`, { status: 200 });
+        }
+        if (url.endsWith(runtimeAsset)) {
+            return new Response(new Uint8Array(runtimeBytes), { status: 200 });
+        }
+        return new Response("Not Found", { status: 404 });
+    }) as typeof fetch;
+
+    const installCalls: Array<{ expectedExtensionId?: string; sourcePath: string }> = [];
+    const catalogPort: ExtensionControlPort = {
+        async disable() {},
+        async enable() {},
+        async install(sourcePath, options) {
+            installCalls.push({
+                ...(options?.expectedExtensionId === undefined
+                    ? {}
+                    : { expectedExtensionId: options.expectedExtensionId }),
+                sourcePath,
+            });
+            return {
+                enabled: true,
+                id: options?.expectedExtensionId ?? "web",
+                retired: [],
+                selectedGeneration: "gen-web",
+                state: "installed",
+                version: "0.1.0",
+            };
+        },
+        async list() { return []; },
+        async reload() {},
+        async remove(id, purge) { return { id, purged: purge, removed: true }; },
+    };
+
+    // 1. Runtime install failure is surfaced (never swallowed) with re-runnable official retry hint.
+    const module = createExtensionRouteModule(catalogPort, {
+        cliCommands: {
+            async command() {
+                throw new Error("worker offline");
+            },
+            list: () => [],
+        },
+        fetchImpl,
+        hostVersion: "1.4.0",
+    });
+    const installFromCatalog = operation(module, "installFromCatalog");
+    const result = (await installFromCatalog.handle(
+        {
+            id: "1",
+            name: "installFromCatalog",
+            payload: { extensionId: "web", instance: "pc", version: "1.4.0" },
+        },
+        context("cli", "local-owner"),
+    )) as unknown as {
+        extension: ExtensionRuntimeRecord;
+        runtimeInstall?: { hint?: string; reason?: string; status: string };
+        version: string;
+    };
+    assert.equal(result.extension.id, "web");
+    assert.equal(installCalls.length, 1);
+    assert.equal(installCalls[0]!.expectedExtensionId, "web");
+    assert.equal(result.runtimeInstall?.status, "skipped");
+    assert.equal(result.runtimeInstall?.reason, "worker offline");
+    assert.match(
+        result.runtimeInstall?.hint ?? "",
+        /devshell extension install web --version 1\.4\.0 --instance pc/u,
+    );
+    assert.doesNotMatch(result.runtimeInstall?.hint ?? "", /\/tmp\//u);
+
+    // 2. Aborting context.signal during checksum fetch stops immediately without downloading or installing.
+    const abortController = new AbortController();
+    const abortedUrls: string[] = [];
+    const abortFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        abortedUrls.push(url);
+        abortController.abort(new Error("client disconnected"));
+        init?.signal?.throwIfAborted();
+        return new Response("unreachable", { status: 200 });
+    }) as typeof fetch;
+
+    const abortModule = createExtensionRouteModule(catalogPort, {
+        fetchImpl: abortFetch,
+        hostVersion: "1.4.0",
+    });
+    const abortCtx = {
+        ...context("cli", "local-owner"),
+        signal: abortController.signal,
+    };
+    await assert.rejects(
+        async () =>
+            await operation(abortModule, "installFromCatalog").handle(
+                {
+                    id: "2",
+                    name: "installFromCatalog",
+                    payload: { extensionId: "web" },
+                },
+                abortCtx,
+            ),
+        /client disconnected/u,
+    );
+    assert.equal(abortedUrls.length, 1);
+    assert.match(abortedUrls[0]!, /\.sha256$/u);
+    assert.equal(installCalls.length, 1, "aborted download must never invoke port.install");
+
+    // 3. Mismatched extension id returned by port.install is rejected.
+    const mismatchPort: ExtensionControlPort = {
+        ...catalogPort,
+        async install() {
+            return {
+                enabled: true,
+                id: "browser",
+                retired: [],
+                state: "installed",
+                version: "0.1.0",
+            };
+        },
+    };
+    const mismatchModule = createExtensionRouteModule(mismatchPort, {
+        fetchImpl,
+        hostVersion: "1.4.0",
+    });
+    await assert.rejects(
+        async () =>
+            await operation(mismatchModule, "installFromCatalog").handle(
+                {
+                    id: "3",
+                    name: "installFromCatalog",
+                    payload: { extensionId: "web" },
+                },
+                context("cli", "local-owner"),
+            ),
+        /installed "browser" instead of expected official extension "web"/u,
+    );
 });

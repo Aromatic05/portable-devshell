@@ -267,7 +267,11 @@ export class ControlRouteRegistry {
                         : [
                               createExtensionRouteModule(
                                   this.#options.extension,
-                                  this.#options.extensionState,
+                                  {
+                                      ...this.#options.extensionState,
+                                      cliCommands: this.#options.cliCommands,
+                                      instances: this.#options.instances,
+                                  },
                               ),
                           ]),
                     ...(this.#options.cliCommands === undefined

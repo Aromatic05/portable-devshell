@@ -5,6 +5,7 @@ import {
     BUILTIN_EXTENSION_IDS,
     DEFAULT_OFFICIAL_RELEASE_REPOSITORY,
     findOfficialExtension,
+    findOfficialExtensionById,
     isBuiltinExtensionId,
     normalizeReleaseTag,
     OFFICIAL_EXTENSION_CATALOG,
@@ -25,6 +26,13 @@ test("official extension catalog resolves canonical ids and aliases", () => {
     assert.equal(findOfficialExtension("playwright")?.id, "browser");
     assert.equal(findOfficialExtension("AGENT")?.id, "agent");
     assert.equal(findOfficialExtension("unknown-ext"), undefined);
+
+    // Strict canonical ID lookup never matches aliases or wrong casing.
+    assert.equal(findOfficialExtensionById("browser")?.id, "browser");
+    assert.equal(findOfficialExtensionById("playwright"), undefined);
+    assert.equal(findOfficialExtensionById("web-research"), undefined);
+    assert.equal(findOfficialExtensionById("computer-use"), undefined);
+    assert.equal(findOfficialExtensionById("WEB"), undefined);
 });
 
 test("builtin extension classification matches shipped builtin ids", () => {

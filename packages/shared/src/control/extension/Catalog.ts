@@ -134,6 +134,12 @@ export function isBuiltinExtensionId(id: string): boolean {
     return BUILTIN_EXTENSION_SET.has(id);
 }
 
+export function findOfficialExtensionById(
+    id: string,
+): OfficialExtensionCatalogEntry | undefined {
+    return OFFICIAL_EXTENSION_CATALOG.find((entry) => entry.id === id);
+}
+
 export function findOfficialExtension(
     nameOrAlias: string,
 ): OfficialExtensionCatalogEntry | undefined {

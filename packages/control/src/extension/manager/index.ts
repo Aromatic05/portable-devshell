@@ -49,8 +49,11 @@ export class ExtensionControlService implements ExtensionControlPort {
         await this.#host.enable(id);
     }
 
-    async install(sourcePath: string): Promise<ExtensionRuntimeRecord> {
-        return await this.#installer.install(sourcePath);
+    async install(
+        sourcePath: string,
+        options?: { expectedExtensionId?: string },
+    ): Promise<ExtensionRuntimeRecord> {
+        return await this.#installer.install(sourcePath, options);
     }
 
     async installBuiltin(

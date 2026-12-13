@@ -31,6 +31,7 @@ export {
     BUILTIN_EXTENSION_IDS,
     DEFAULT_OFFICIAL_RELEASE_REPOSITORY,
     findOfficialExtension,
+    findOfficialExtensionById,
     isBuiltinExtensionId,
     normalizeReleaseTag,
     OFFICIAL_EXTENSION_CATALOG,
@@ -46,7 +47,7 @@ export {
     type OfficialReleaseTarget,
     type OfficialReleaseUrlOptions,
 } from "./control/extension/Catalog.js";
-export { type CliCommandDescriptor, type CliCommandWireResult, type ExtensionCatalogSnapshot, type ExtensionChangeEvent, type ExtensionPublicRuntimeRecord, type ExtensionRemoveResult, type ExtensionRuntimeRecord, type ExtensionSnapshot, type TuiPageDescriptor, type TuiPageSnapshot, type WebApplicationDescriptor, type WebPageAction, type WebPageDescriptor, type WebPageSnapshot } from "./control/extension/Model.js";
+export { type CliCommandDescriptor, type CliCommandWireResult, type ExtensionCatalogInstallResult, type ExtensionCatalogRuntimeInstallResult, type ExtensionCatalogSnapshot, type ExtensionChangeEvent, type ExtensionPublicRuntimeRecord, type ExtensionRemoveResult, type ExtensionRuntimeRecord, type ExtensionSnapshot, type TuiPageDescriptor, type TuiPageSnapshot, type WebApplicationDescriptor, type WebPageAction, type WebPageDescriptor, type WebPageSnapshot } from "./control/extension/Model.js";
 export { type CliCommandTransport, createCliCommandTransport, createExtensionRuntimeTransport, createTuiPageTransport, createWebPageTransport, type ExtensionRuntimeTransport } from "./control/extension/Transport.js";
 export { ExtensionViewModel } from "./control/extension/ViewModel.js";
 export { type OperationalHealth, type OperationalOverview, type OperationalOverviewActivity, type OperationalOverviewAlert, type OperationalOverviewInstance, type OperationalOverviewSystem, type OperationalOverviewWorker } from "./control/overview/Model.js";

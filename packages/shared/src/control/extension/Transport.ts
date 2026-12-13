@@ -2,9 +2,11 @@ import { CONTROL_HOST } from "../../client/Control.js";
 import { EventStreamReader, readStreamGapPayload, type EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../../transport/endpoint/PortClient.js";
+import type { OfficialExtensionId } from "./Catalog.js";
 import type {
     CliCommandDescriptor,
     CliCommandWireResult,
+    ExtensionCatalogInstallResult,
     ExtensionRemoveResult,
     ExtensionRuntimeRecord,
     ExtensionChangeEvent,
@@ -25,7 +27,19 @@ export interface ExtensionRuntimeTransport {
     ): Promise<ExtensionRuntimeRecord>;
     enable(extensionId: string): Promise<ExtensionRuntimeRecord>;
     get(extensionId: string): Promise<ExtensionRuntimeRecord>;
-    install(sourcePath: string): Promise<ExtensionRuntimeRecord>;
+    install(
+        sourcePath: string,
+        options?: { expectedExtensionId?: string },
+    ): Promise<ExtensionRuntimeRecord>;
+    installFromCatalog?(
+        extensionId: OfficialExtensionId,
+        options?: {
+            instance?: string;
+            noRuntime?: boolean;
+            signal?: AbortSignal;
+            version?: string;
+        },
+    ): Promise<ExtensionCatalogInstallResult>;
     list(): Promise<ExtensionRuntimeRecord[]>;
     reload(extensionId: string): Promise<ExtensionRuntimeRecord>;
     remove(
@@ -97,8 +111,28 @@ export function createExtensionRuntimeTransport(
             port.request<ExtensionRuntimeRecord>("enable", { extensionId }),
         get: (extensionId) =>
             port.request<ExtensionRuntimeRecord>("get", { extensionId }),
-        install: (sourcePath) =>
-            port.request<ExtensionRuntimeRecord>("install", { sourcePath }),
+        install: (sourcePath, options) =>
+            port.request<ExtensionRuntimeRecord>("install", {
+                ...(options?.expectedExtensionId === undefined
+                    ? {}
+                    : { expectedExtensionId: options.expectedExtensionId }),
+                sourcePath,
+            }),
+        installFromCatalog: (extensionId, options) =>
+            port.request<ExtensionCatalogInstallResult>(
+                "installFromCatalog",
+                {
+                    extensionId,
+                    ...(options?.instance === undefined
+                        ? {}
+                        : { instance: options.instance }),
+                    ...(options?.noRuntime === true ? { noRuntime: true } : {}),
+                    ...(options?.version === undefined
+                        ? {}
+                        : { version: options.version }),
+                },
+                options?.signal,
+            ),
         list: () => port.request<ExtensionRuntimeRecord[]>("list"),
         reload: (extensionId) =>
             port.request<ExtensionRuntimeRecord>("reload", { extensionId }),

@@ -7,7 +7,9 @@
 // Catalogs come from a revisioned authoritative snapshot, followed by a
 // resumable subscription. Page snapshots remain explicit reads/actions.
 
+import type { OfficialExtensionId } from "./Catalog.js";
 import type {
+    ExtensionCatalogInstallResult,
     ExtensionChangeEvent,
     ExtensionPublicRuntimeRecord,
     ExtensionRemoveResult,
@@ -95,6 +97,29 @@ export class ExtensionViewModel {
         return this.#mutateExtensions(
             () => this.#runtime.install(sourcePath),
             (record) => this.#upsertExtension(record),
+        );
+    }
+
+    installFromCatalog(
+        extensionId: OfficialExtensionId,
+        options?: {
+            instance?: string;
+            noRuntime?: boolean;
+            signal?: AbortSignal;
+            version?: string;
+        },
+    ): Promise<ExtensionCatalogInstallResult> {
+        const installFromCatalog = this.#runtime.installFromCatalog;
+        if (installFromCatalog === undefined) {
+            return Promise.reject(
+                new Error(
+                    "Extension catalog installation is unavailable on this transport.",
+                ),
+            );
+        }
+        return this.#mutateExtensions(
+            () => installFromCatalog(extensionId, options),
+            (result) => this.#upsertExtension(result.extension),
         );
     }
 
