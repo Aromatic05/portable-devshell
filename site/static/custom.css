@@ -1,31 +1,389 @@
-/* portable-devshell Docs refinements layered over Formlight Folio's default theme */
+/* Follow Folio's color scheme, including the reader's manual override. */
+@media screen {
+    :root {
+        /* Prefer UI fonts for Chinese comments before Windows maps monospace to NSimSun. */
+        --font-mono-fallback: "GoogleSansCode", "Cascadia Code", "JetBrains Mono",
+            ui-monospace, Consolas, "PingFang SC", "Microsoft YaHei UI",
+            "Microsoft YaHei", "Noto Sans Mono CJK SC", monospace;
+        --panel-edge: color-mix(in srgb, var(--md-primary) 26%, var(--md-outline-variant));
+        --inner-edge: color-mix(in srgb, var(--panel-edge) 65%, var(--md-surface));
+        --panel-base: color-mix(in srgb, var(--panel-edge) 60%, var(--md-surface));
+    }
 
-.article-body img {
-    border: 1px solid var(--md-outline-variant);
-    border-radius: var(--shape-sm);
-    box-shadow: var(--elev-1);
-    background: var(--md-surface-lowest);
+    .card, .archive-group {
+        border: 2px solid var(--panel-edge);
+        box-shadow: 0 3px 0 var(--panel-base);
+    }
+
+    .article-list .post-card.is-featured {
+        background: var(--md-surface-lowest);
+        border-color: var(--panel-edge);
+    }
+
+    .article-list .post-card:is(:hover, :focus-within) {
+        border-color: var(--md-primary);
+        box-shadow: 0 3px 0 var(--md-primary);
+    }
+
+    .post-card:is(:hover, :focus-within) h3 a {
+        color: var(--md-primary);
+    }
+
+    .article-list .article-description {
+        text-wrap: pretty;
+    }
+
+    .article-list .post-card-top {
+        margin-bottom: .6rem;
+    }
+
+    a.tonal-badge {
+        background: transparent;
+        color: var(--md-primary);
+        padding: 0;
+    }
+
+    a.tonal-badge::before {
+        content: "#" / "";
+        font-family: var(--font-mono);
+    }
+
+    a.tonal-badge:hover {
+        text-decoration: underline;
+    }
+
+    .browse-links a, .pagination a, .archive-index a, .tonal-btn, .not-found-home {
+        border-radius: var(--shape-sm);
+    }
+
+    .browse-links a, .archive-index a, .pagination a {
+        border: 2px solid var(--inner-edge);
+        box-shadow: none;
+    }
+
+    .browse-links a {
+        padding: 0 .65rem;
+        color: var(--md-on-surface);
+        box-shadow: 0 2px 0 var(--panel-edge);
+    }
+
+    :is(.browse-links, .pagination, .archive-index) a:is(:hover, :focus-visible) {
+        color: var(--md-primary);
+        border-color: var(--md-primary);
+        background: var(--md-surface-low);
+    }
+
+    .browse-links a:is(:hover, :focus-visible) {
+        box-shadow: 0 2px 0 var(--md-primary);
+    }
+
+    .browse-links a:is(:active, [aria-current="page"]) {
+        border-color: var(--md-primary);
+        background: var(--md-primary);
+        color: var(--md-on-primary);
+        box-shadow: none;
+    }
+
+    .category-archive .archive-index {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+    }
+
+    .archive-group > h2 {
+        padding-bottom: .75rem;
+        margin-bottom: .5rem;
+        border-bottom: 1px solid var(--md-outline-variant);
+    }
+
+    /* The guides have no publication date. Keep real dates in mixed lists. */
+    .year-archive .archive-index:has(> li:only-child a[href="#undated"]),
+    .archive-entries:not(:has(time)) .archive-date {
+        display: none;
+    }
+
+    .archive-entries:not(:has(time)) li {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .archive-entries a::after, .search-results a::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+    }
+
+    /* Include the bottom border and Folio's 16px clearance until theme.js measures the bar. */
+    :root.layout-docs {
+        --bar-height: 64px;
+        --header-height: calc(var(--bar-height) + 1px + 16px);
+    }
+
+    .site-header {
+        top: 0;
+        background: light-dark(#fcfdff, #111722);
+        border-bottom: 1px solid light-dark(#cbd6e8, #29344a);
+    }
+
+    .layout-docs .header-inner {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        min-height: var(--bar-height);
+        padding-inline: 0;
+        border: 0;
+        background: none;
+        box-shadow: none;
+        backdrop-filter: none;
+    }
+
+    .brand {
+        border-radius: var(--shape-sm);
+        font: 600 1rem var(--font-mono);
+        letter-spacing: -.04em;
+        color: light-dark(#182643, #edf2ff);
+        padding: 0;
+    }
+
+    .brand img {
+        border-radius: var(--shape-sm);
+        box-shadow: 0 0 0 1px #37445a;
+    }
+
+    .site-navigation a {
+        color: light-dark(#344465, #c4cee0);
+        border-radius: var(--shape-sm);
+    }
+
+    .desktop-navigation a {
+        padding-inline: clamp(.48rem, 1.1vw, 1rem);
+    }
+
+    .desktop-navigation a[aria-current] {
+        position: relative;
+    }
+
+    .desktop-navigation a[aria-current]::before {
+        content: "";
+        position: absolute;
+        inset: auto 20% calc((var(--ctrl-h) - var(--bar-height)) / 2 - 1px);
+        height: 3px;
+        border-radius: 2px;
+        background: var(--md-primary);
+    }
+
+    .site-navigation a[href^="https://"]::after {
+        content: "↗" / "";
+        margin-left: .32em;
+    }
+
+    .desktop-navigation a:is(:hover, [aria-current="page"]),
+    .header-actions :is(.search-trigger, .icon-circle),
+    .layout-docs .mobile-navigation > summary {
+        color: light-dark(#233656, #e3ebfc);
+        background: light-dark(#e8eef8, #222d42);
+        border-radius: var(--shape-sm);
+    }
+
+    .header-actions :is(.search-trigger, .icon-circle):is(:hover, [aria-expanded="true"]) {
+        background: light-dark(#d8e4f7, #344260);
+    }
+
+    .search-trigger .kbd {
+        color: light-dark(#304464, #c4cee0);
+        background: light-dark(#fcfdff, #111722);
+        border-color: light-dark(#c4d0e5, #37445a);
+        border-radius: 4px;
+    }
+
+    .header-inner :focus-visible {
+        outline-color: light-dark(#305bb2, #9dc0f9);
+    }
+
+    .palette-menu, .layout-docs .mobile-navigation nav, .search-dialog {
+        border: 2px solid var(--panel-edge);
+        border-radius: var(--shape-lg);
+        box-shadow: 0 3px 0 var(--panel-base), var(--elev-3);
+    }
+
+    .search-dialog {
+        --search-inset: clamp(.8rem, 3vw, 1.25rem);
+        --duration-fade: var(--duration-open);
+        --duration-close: 120ms;
+        padding: 0 var(--search-inset) var(--search-inset);
+    }
+
+    .search-heading {
+        padding: .75rem var(--search-inset);
+        margin: 0 calc(-1 * var(--search-inset)) var(--search-inset);
+        border-bottom: 1px solid var(--md-outline-variant);
+        background: var(--md-surface-low);
+    }
+
+    .search-heading h2::before {
+        content: "/" / "";
+        margin-right: .6em;
+        font: 700 1.05rem var(--font-mono);
+        color: var(--md-primary);
+    }
+
+    .search-dialog button, .search-results li {
+        border-radius: var(--shape-sm);
+    }
+
+    .search-close-btn {
+        border-color: var(--panel-edge);
+        box-shadow: 0 2px 0 var(--inner-edge);
+    }
+
+    .search-input-row {
+        border: 2px solid var(--panel-edge);
+        border-radius: var(--shape-md);
+        background: var(--md-surface-low);
+    }
+
+    .search-input-row:focus-within .search-input-icon {
+        color: var(--md-primary);
+    }
+
+    .search-input-row input::placeholder {
+        color: var(--md-on-surface-variant);
+        opacity: 1;
+    }
+
+    .search-input-row button:hover, .not-found-home:hover {
+        background: color-mix(in srgb, var(--md-primary) 88%, var(--md-on-surface));
+    }
+
+    .search-feedback p {
+        margin-bottom: 0;
+    }
+
+    .search-results {
+        margin-top: .7rem;
+        scrollbar-width: thin;
+        scrollbar-color: var(--panel-edge) transparent;
+    }
+
+    .search-results li {
+        position: relative;
+        border-color: var(--inner-edge);
+        padding: .7rem .9rem;
+    }
+
+    .search-results li:is(:hover, :focus-within) {
+        border-color: var(--md-primary);
+        box-shadow: inset 3px 0 var(--md-primary);
+    }
+
+    .search-results li:is(:hover, :focus-within) h3 {
+        color: var(--md-primary);
+    }
+
+    .search-results h3 a:focus-visible {
+        outline: none;
+    }
+
+    .search-results a:focus-visible::after {
+        outline: 2px solid var(--md-primary);
+        border-radius: var(--shape-sm);
+    }
 }
 
-.article-body img[src$="favicon.svg"],
-.article-body img[src$="avatar.svg"] {
-    border: none;
-    border-radius: 0;
-    box-shadow: none;
-    background: transparent;
+/* Folio reveals the three controls in two deferred scripts. Reserve their
+   intrinsic widths from the first layout, even when scripts arrive late. */
+@media screen and (scripting: enabled) {
+    .header-actions > [hidden] {
+        display: inline-flex !important;
+        visibility: hidden;
+    }
+
+    /* Only paint pending buttons if the browser can keep them inert.
+       Fall back to hidden if a script fails to load. */
+    @supports (interactivity: inert) {
+        .header-actions > [hidden] {
+            interactivity: inert;
+            transition: visibility 0s 1s;
+            @starting-style { visibility: visible; }
+        }
+
+        /* Folio's inline placeholder is always a moon. Match the mode
+           already resolved in the head until theme.js replaces it. */
+        :root:not([data-theme]) .theme-toggle[hidden] path {
+            d: path("M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM8 21h8M12 17v4");
+        }
+
+        :root[data-theme="light"] .theme-toggle[hidden] path {
+            d: path("M16 12a4 4 0 1 1-8 0a4 4 0 1 1 8 0ZM12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41");
+        }
+    }
 }
 
-.article-body a:has(> img) {
-    display: inline-block;
-    text-decoration: none;
-    border-radius: var(--shape-sm);
+/* Avoid blending two copies of the header on cross-document navigation. */
+@view-transition {
+    navigation: none;
 }
 
-.article-body table {
-    font-size: 0.94rem;
+@media screen and (prefers-reduced-motion: no-preference) {
+    @keyframes show-content {
+        from { opacity: .62; }
+    }
+
+    @keyframes mark-current {
+        from { scale: .35 1; opacity: .3; }
+    }
+
+    html:not(.motion-off) :is(.article-surface, .archive-shell, .not-found-card, .guide-index) {
+        animation: show-content var(--duration-page) var(--ease-md);
+    }
+
+    html:not(.motion-off) .desktop-navigation a[aria-current]::before {
+        animation: mark-current var(--duration-open) var(--ease-md);
+    }
+
+    html:not(.motion-off) .sidebar-category[open] > ul {
+        animation-name: show-content;
+    }
+
+    :where(html:not(.motion-off)) :is(.site-navigation a, .sidebar-navigation a,
+        .sidebar-category summary, .profile nav a, .post-card h3 a, .seed-option, .site-header,
+        .search-input-row, .search-results li, .search-dialog button, .code-copy-controls button) {
+        transition: color 120ms, background-color 120ms, border-color 120ms, box-shadow 120ms;
+    }
 }
 
-.article-body td code,
-.article-body th code {
-    white-space: nowrap;
+@media screen and (820px < width < 960px) {
+    .header-actions .kbd { display: none; }
+    .desktop-navigation a { padding-inline: .45rem; }
+    .brand { font-size: .88rem; }
+}
+
+@media screen and (width >= 1120px) {
+    .search-trigger-text {
+        display: inline;
+        margin-right: 2rem;
+    }
+}
+
+@media screen and (width <= 820px) {
+    :root { --gutter: min(4vw, 1.5rem); }
+    .layout-docs .brand { font-size: clamp(.75rem, 3vw, 1rem); }
+}
+
+@media screen and (width <= 760px) {
+    .browse-links a {
+        padding-inline: .4rem;
+        font-size: .78rem;
+    }
+}
+
+@media screen and (width < 450px) {
+    .archive-group {
+        padding: 1rem .75rem;
+    }
+    .search-input-row {
+        padding-left: .6rem;
+        gap: .35rem;
+    }
+    .search-input-row button {
+        padding-inline: .7rem;
+    }
+    .search-results li {
+        padding: .65rem .75rem;
+    }
 }

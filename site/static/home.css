@@ -1,0 +1,331 @@
+/* The command links are Folio profile links, so they work on every page
+   of the feed without a second copy of the routes or client-side scripts. */
+@media screen {
+    .home-content {
+        --hero-bg: light-dark(#eef4fc, #111722);
+        display: grid;
+        grid-template-columns: minmax(0, 54fr) minmax(0, 20fr) minmax(16rem, 26fr);
+        grid-template-rows: auto auto 1fr;
+        gap: 1.25rem;
+        align-items: start;
+        padding-top: 0;
+        isolation: isolate;
+        reading-flow: grid-rows;
+    }
+
+    .home-grid, .home-sidebar {
+        display: contents;
+    }
+
+    /* Extend the hero background all the way to the viewport edges. */
+    .home-content::before, .home-content::after {
+        content: "";
+        grid-area: 1 / 1 / 2 / -1;
+        align-self: stretch;
+        z-index: -1;
+    }
+
+    .home-content::before {
+        background: var(--hero-bg);
+        box-shadow: 0 0 0 100vmax var(--hero-bg);
+        clip-path: inset(0 -100vmax);
+    }
+
+    .home-content::after {
+        background:
+            radial-gradient(circle, light-dark(#5278bc50, #7aa2f72b) 1px, transparent 1.2px) center / 18px 18px,
+            radial-gradient(ellipse at 74% 55%, light-dark(#c6d9ff, #233450), var(--hero-bg) 64%);
+        mask-image: linear-gradient(90deg, transparent 20%, black 80%, transparent);
+    }
+
+    .layout-docs .hero-tonal {
+        grid-area: 1 / 1 / 2 / 2;
+        align-self: stretch;
+        margin: 0;
+        padding: 3rem 0;
+        color: light-dark(#152441, #edf2ff);
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+    }
+
+    .layout-docs .hero-tonal::after {
+        content: none;
+    }
+
+    .layout-docs .hero h1 {
+        font: 700 clamp(2rem, 4.35vw, 3.65rem)/1.2 var(--font-mono);
+        letter-spacing: -.045em;
+        margin-bottom: 1.2rem;
+    }
+
+    .hero h1::after {
+        content: "_" / "";
+        color: light-dark(#548633, #9ece6a);
+    }
+
+    .layout-docs .hero-desc {
+        font-size: clamp(1rem, 1.35vw, 1.13rem);
+        line-height: 1.9;
+        color: light-dark(#3c5071, #becae0);
+        opacity: 1;
+    }
+
+    .hero.hero-tonal .hero-cta {
+        margin-top: .5rem;
+        border-radius: var(--shape-sm);
+        color: light-dark(white, #0e2319);
+        background: light-dark(#305bb2, #9ece6a);
+        box-shadow: 0 3px 0 light-dark(#1a3979, transparent);
+        min-height: 44px;
+        gap: .9rem;
+        font-size: .93rem;
+    }
+
+    .layout-docs .hero-tonal .hero-cta:hover {
+        background: light-dark(#234994, #b4e884);
+    }
+
+    .hero-cta::after {
+        content: "→" / "";
+        font: 1.1rem var(--font-mono);
+    }
+
+    /* The command panel stays dark in both modes. */
+    .layout-docs .profile {
+        grid-area: 1 / 2 / 2 / -1;
+        place-self: center end;
+        width: min(100%, 30rem);
+        margin-block: clamp(1.6rem, 3vw, 2.75rem);
+        background: #1a2233;
+        color: #e3e7f0;
+        border-color: #42516d;
+        box-shadow: 0 4px 0 light-dark(#344767, #25334a),
+            0 16px 36px light-dark(#2946792e, #080a1140);
+    }
+
+    .profile a:focus-visible {
+        outline-color: #9dc0f9;
+    }
+
+    .profile-banner {
+        display: none;
+    }
+
+    .profile-body {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+        gap: .25rem .9rem;
+        padding: 1.1rem 0 0;
+        text-align: left;
+    }
+
+    .profile img {
+        grid-row: span 2;
+        width: 60px;
+        height: 60px;
+        margin: 0 0 0 1.25rem;
+        border: 2px solid #7aa2f7;
+        box-shadow: 0 0 0 4px #111722;
+    }
+
+    .profile h2 {
+        display: flex;
+        align-items: center;
+        gap: .75rem;
+        align-self: end;
+        font: 700 1.05rem/1.4 var(--font-mono);
+        letter-spacing: -.035em;
+    }
+
+    .profile h2::after {
+        content: "";
+        margin: 0 1.35rem 0 auto;
+        width: .5rem;
+        height: .5rem;
+        border-radius: 50%;
+        background: #9ece6a;
+        box-shadow: -.9rem 0 #8692ac, -1.8rem 0 #7aa2f7;
+    }
+
+    .profile-desc {
+        align-self: start;
+        margin: 0;
+        padding: 0 .75rem 0 0;
+        background: transparent;
+        color: #afc3e1;
+        font-size: .79rem;
+        line-height: 1.45;
+        text-wrap: balance;
+    }
+
+    .profile nav {
+        grid-column: 1 / -1;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: .12rem .65rem;
+        margin-top: .85rem;
+        padding: .55rem 1.25rem .9rem;
+        background: #0e1117;
+    }
+
+    .layout-docs .profile nav a:any-link {
+        justify-content: center;
+        min-height: 40px;
+        border-radius: var(--shape-sm);
+        background: #1a2233;
+        color: #c5d7fb;
+        font-size: .86rem;
+    }
+
+    /* Commands link into the guides. Keep the project actions on their own row. */
+    .layout-docs .profile nav a[href*="/docs/"] {
+        grid-column: 1 / -1;
+        justify-content: start;
+        gap: .8rem;
+        padding: .4rem .55rem;
+        margin-inline: -.55rem;
+        color: #e3e7f0;
+        font: .95rem/1.5 var(--font-mono);
+        white-space: pre-wrap;
+        background: transparent;
+    }
+
+    .profile nav a[href*="/docs/"]::before {
+        content: "❯" / "";
+        color: #9ece6a;
+    }
+
+    .profile nav a[href*="/docs/"]::after {
+        content: "→" / "";
+        margin-left: auto;
+        color: #7aa2f7;
+    }
+
+    .profile nav a:not([href*="/docs/"]) {
+        margin-top: .65rem;
+    }
+
+    .layout-docs .profile nav a:any-link:is(:hover, :focus-visible) {
+        color: #b6d2ff;
+        background: #26334a;
+        box-shadow: none;
+    }
+
+    .guide-index {
+        grid-area: 2 / 1 / 4 / 3;
+        min-width: 0;
+    }
+
+    .side-panel {
+        grid-column: 3;
+    }
+
+    .home-content .section-heading h2 {
+        font-size: 1.25rem;
+    }
+
+    .home-content .section-heading h2::before {
+        content: "./" / "";
+        color: var(--md-primary);
+        font-family: var(--font-mono);
+        margin-right: .35em;
+    }
+
+    .home-feed :is(.tertiary, .meta) {
+        display: none;
+    }
+}
+
+@media screen and (width < 1000px) {
+    .home-content {
+        grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+        grid-template-rows: auto;
+    }
+
+    .profile-body {
+        column-gap: .7rem;
+    }
+
+    .profile h2 {
+        font-size: .9rem;
+    }
+
+    .profile-desc {
+        font-size: .7rem;
+    }
+
+    .layout-docs .profile nav a[href*="/docs/"] {
+        gap: .5rem;
+        font-size: .83rem;
+    }
+
+    .guide-index {
+        grid-area: 2 / 1 / 3 / -1;
+    }
+
+    .side-panel {
+        grid-column: auto;
+    }
+}
+
+@media screen and (width <= 760px) {
+    .home-content {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .home-content::before, .home-content::after {
+        grid-row: 1 / 3;
+    }
+
+    .layout-docs .hero-tonal {
+        padding: 2.25rem 0 .5rem;
+        min-height: 0;
+    }
+
+    .layout-docs .hero h1 {
+        font-size: clamp(1.42rem, 8.2vw, 3.2rem);
+    }
+
+    .layout-docs .hero-desc {
+        font-size: .95rem;
+        text-wrap: pretty;
+    }
+
+    .layout-docs .profile {
+        grid-area: 2 / 1 / 3 / 2;
+        width: 100%;
+        margin: 0 0 2.25rem;
+    }
+
+    .profile img {
+        margin-left: 1rem;
+    }
+
+    .profile nav {
+        padding-inline: 1rem;
+    }
+
+    .layout-docs .profile nav a[href*="/docs/"] {
+        font-size: clamp(.73rem, 3.5vw, .95rem);
+    }
+
+    .guide-index {
+        grid-row: 3;
+    }
+
+    .home-content .section-heading {
+        column-gap: .5rem;
+    }
+
+    .home-content .section-heading h2 {
+        font-size: 1.05rem;
+    }
+}
+
+@media screen and (width < 380px) {
+    .profile h2::after {
+        content: none;
+    }
+}

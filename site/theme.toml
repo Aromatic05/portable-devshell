@@ -1,24 +1,48 @@
-footer = "portable-devshell 文档站 · Built with Formlight Folio"
+footer = "portable-devshell 文档"
 
 sidebar = [
-    { text = "项目总览", link = "README.md" },
     { text = "文档中心", link = "docs/README.md" },
-    { text = "快速开始", link = "docs/getting-started/quickstart.md" },
     { text = "安装与升级", link = "docs/getting-started/installation.md" },
-    { text = "客户端接入", link = "docs/getting-started/clients.md" },
     { text = "Agent 接入", link = "docs/getting-started/agent.md" },
-    { text = "系统架构", link = "docs/concepts/architecture.md" },
-    { text = "文件工具", link = "docs/tools/file.md" },
-    { text = "进程与终端", link = "docs/tools/process.md" },
-    { text = "Code Mode", link = "docs/tools/code.md" },
-    { text = "Browser Use", link = "docs/tools/browser.md" },
-    { text = "Computer Use", link = "docs/tools/computer.md" },
-    { text = "安全与沙箱", link = "docs/operations/security.md" },
-    { text = "OAuth 与公网暴露", link = "docs/operations/oauth.md" },
+    { text = "Android 客户端", link = "docs/operations/android.md" },
     { text = "故障排查", link = "docs/operations/troubleshooting.md" },
     { text = "开发与架构归档", link = "docs/development/README.md" },
-    { text = "v1.3.0 发布说明", link = "docs/releases/v1.3.0.md" },
+    { text = "发布记录", link = "docs/development/README.md#历史发布与-rc-归档" },
+    { text = "下载稳定版", link = "https://github.com/Aromatic05/portable-devshell/releases/latest" },
 ]
+
+[layout]
+preset = "docs"
+max_width = 1320
+
+[appearance]
+default_palette = "slate"
+
+[[palette]]
+id = "slate"
+name = "Slate"
+hue = 262
+chroma = 0.135
+tertiary_hue = 155
+
+[[palette]]
+id = "sage"
+name = "Sage"
+hue = 156
+chroma = 0.1
+tertiary_hue = 252
+
+[shape]
+small = 8
+medium = 12
+large = 12
+
+[features]
+reading_time = false
+previous_next = false
+
+[assets]
+stylesheets = ["home.css", "article.css"]
 
 [brand]
 text = "portable-devshell"
@@ -26,21 +50,22 @@ image = "avatar.svg"
 
 [hero]
 title = "portable-devshell"
-description = "把本机、SSH 主机、Docker/Podman 容器与反向连接设备统一为可管理的 Instance，为 AI 客户端与开发者提供安全、可审批、可接管的持久化执行环境。"
-image = "favicon.svg"
-full_screen = false
+description = """统一管理本机、SSH 主机、容器和反向连接设备。
+让 AI 执行任务，随时从终端接管。"""
+button = { text = "快速开始", link = "docs/getting-started/quickstart.md" }
 
-[hero.background]
-mode = "none"
+[feed]
+title = "使用指南"
 
 [profile]
 name = "portable-devshell"
 avatar = "avatar.svg"
 description = "TypeScript Control · Rust Worker"
-bio = "多机统一接入、自研持久 PTY 终端、QuickJS Code Mode、Browser / Computer Use、独立审批与 OS 进程沙箱。"
 links = [
-    { text = "快速开始", link = "docs/getting-started/quickstart.md" },
-    { text = "文档中心", link = "docs/README.md" },
-    { text = "GitHub 仓库", link = "https://github.com/Aromatic05/portable-devshell" },
-    { text = "最新稳定版", link = "https://github.com/Aromatic05/portable-devshell/releases/latest" },
+    { text = "devshell init    # 初始化", link = "docs/getting-started/quickstart.md#1-初始化" },
+    { text = "devshell tui     # 打开终端界面", link = "docs/getting-started/quickstart.md#4-打开-tui" },
+    { text = "devshell mobile  # 手机配对", link = "docs/operations/android.md#二维码配对" },
+    { text = "devshell doctor  # 故障排查", link = "docs/operations/troubleshooting.md" },
+    { text = "项目总览", link = "README.md" },
+    { text = "下载稳定版", link = "https://github.com/Aromatic05/portable-devshell/releases/latest" },
 ]
