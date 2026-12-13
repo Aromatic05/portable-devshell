@@ -187,3 +187,24 @@ test("task_manage lightweight projection truncates long commands and drops exite
     assert.ok((parsed.tasks[0]?.command?.length ?? 0) <= 128);
     assert.ok((parsed.omittedTasks ?? 0) > 0);
 });
+
+test("file_grep lightweight projection renders files and count outputMode compactly", () => {
+    const filesRendered = projectAgentModelToolResult("file_grep", {
+        files: [{ path: "src/a.ts" }, { path: "src/b.ts" }],
+        nextCursor: "cur-1",
+        outputMode: "files",
+    });
+    assert.equal(
+        filesRendered,
+        "src/a.ts\nsrc/b.ts\nnextCursor=cur-1; continue with file_grep cursor only",
+    );
+
+    const countRendered = projectAgentModelToolResult("file_grep", {
+        files: [
+            { matchCount: 12, path: "src/a.ts" },
+            { matchCount: 3, path: "src/b.ts" },
+        ],
+        outputMode: "count",
+    });
+    assert.equal(countRendered, "src/a.ts: 12\nsrc/b.ts: 3");
+});

@@ -119,6 +119,8 @@ const FALLBACK_WORKER_OBJECTS: readonly CodeObjectDescriptor[] = [
                         cursor: { type: "string" },
                         gitignore: { type: "boolean" },
                         hidden: { type: "boolean" },
+                        maxMatchesPerFile: { type: "integer" },
+                        outputMode: { enum: ["content", "files", "count"], type: "string" },
                         paths: { items: { type: "string" }, type: "array" },
                         pattern: { type: "string" },
                         startLine: { type: "integer" },

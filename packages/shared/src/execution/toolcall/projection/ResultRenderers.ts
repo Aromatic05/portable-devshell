@@ -626,6 +626,34 @@ function renderFileGrepModelToolResult(
             ? `No matches in this page.\nnextCursor=${value.nextCursor}; continue with file_grep cursor only`
             : "No matches.";
     }
+    const summaryMode =
+        value.outputMode === "files" ||
+        value.outputMode === "count" ||
+        files.every((file) => typeof file.content !== "string");
+    if (summaryMode) {
+        const rendered = files
+            .map((file) => {
+                const path =
+                    typeof file.path === "string" ? file.path : "<unknown>";
+                return typeof file.matchCount === "number"
+                    ? `${path}: ${file.matchCount}`
+                    : path;
+            })
+            .join("\n");
+        const preview = previewText(rendered, semanticBudget);
+        const lines = [preview.text];
+        if (preview.clipped) {
+            lines.push(
+                "projectionClipped=true; rerun file_grep with narrower paths if omitted files are required",
+            );
+        }
+        if (typeof value.nextCursor === "string") {
+            lines.push(
+                `nextCursor=${value.nextCursor}; continue with file_grep cursor only`,
+            );
+        }
+        return lines.filter((line) => line.length > 0).join("\n");
+    }
     const contentBudgets = allocateWaterFillingBudgets(
         files.map((file) =>
             typeof file.content === "string" ? file.content.length : 0,
