@@ -1,17 +1,17 @@
-// Control server session. Owns only the control-plane connection and server
-// handshake lifecycle for one shared Endpoint: connect/hello/status, protocol
-// version verification, connection state publication, transport-open
-// re-handshake, explicit reconnect, and the restart action. It carries no
-// domain projections and no transport bundle.
-
-import type { Endpoint } from "../transport/endpoint/Endpoint.js";
+// One Control session per Endpoint. Every physical link must negotiate before
+// the Endpoint releases any waiting RPC or stream, including implicit reconnects.
+import { Endpoint, type EndpointOptions, type Connection } from "../transport/endpoint/Endpoint.js";
+import { Rpc } from "../transport/packet/Rpc.js";
+import { CONTROL_HOST } from "./Control.js";
 import type { JsonValue } from "../types/Json.js";
 import {
     CONTROL_PROTOCOL_RANGE,
+    type ControlClientKind,
     type ControlProtocolCapability,
+    type ControlProtocolHelloResponse,
     type ControlServerStatus,
 } from "../control/server/Model.js";
-import type { ServerTransport } from "../control/server/Transport.js";
+import { createServerTransport, type ServerTransport } from "../control/server/Transport.js";
 
 const protocolVersionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 
@@ -32,36 +32,31 @@ interface ParsedProtocolVersion {
 }
 
 export class ServerSession {
-    readonly #endpoint: Endpoint;
+    readonly endpoint: Endpoint;
+    readonly transport: ServerTransport;
     readonly #listeners = new Set<() => void>();
-    readonly #offTransportClose: () => void;
-    readonly #offTransportOpen: () => void;
-    readonly #transport: ServerTransport;
     #closed = false;
-    #generation = 0;
-    #handshake?: Promise<void>;
-    #published: ServerSessionSnapshot = emptySnapshot();
-    #reconnect?: Promise<void>;
     #state: ServerSessionSnapshot = emptySnapshot();
-    #suppressTransportOpen = false;
 
-    constructor(endpoint: Endpoint, transport: ServerTransport) {
-        this.#endpoint = endpoint;
-        this.#transport = transport;
-        this.#offTransportClose = endpoint.onTransportClose((error) =>
-            this.#onTransportClose(error),
-        );
-        this.#offTransportOpen = endpoint.onTransportOpen(() =>
-            this.#onTransportOpen(),
-        );
+    constructor(options: {
+        clientKind: ControlClientKind;
+        connectChannel: NonNullable<EndpointOptions["connectChannel"]>;
+    }) {
+        this.endpoint = new Endpoint({
+            connectChannel: options.connectChannel,
+            initializeConnection: (connect) =>
+                this.#initialize(connect(CONTROL_HOST, "server"), options.clientKind),
+        });
+        this.transport = createServerTransport(this.endpoint, options);
+        this.endpoint.onTransportClose((error) => this.#offline(error));
     }
 
     get state(): Readonly<ServerSessionSnapshot> {
-        return this.#published;
+        return this.#state;
     }
 
     getSnapshot(): Readonly<ServerSessionSnapshot> {
-        return this.#published;
+        return this.#state;
     }
 
     subscribe(listener: () => void): () => void {
@@ -69,132 +64,81 @@ export class ServerSession {
         return () => this.#listeners.delete(listener);
     }
 
-    /** Performs the connect/hello/status handshake. */
-    connect(): Promise<void> {
-        if (this.#closed) return Promise.reject(closedError());
-        return this.#handshakeOnce();
+    async connect(): Promise<void> {
+        if (this.#closed) throw closedError();
+        if (this.#state.status === "offline") this.#connecting();
+        try {
+            await this.endpoint.connect(CONTROL_HOST, "server");
+        } catch (error) {
+            this.#offline(toError(error));
+            throw error;
+        }
     }
 
-    /**
-     * Reconnects the shared endpoint and re-runs the handshake. The transport
-     * open event is suppressed during the explicit reconnect so only one
-     * handshake is started.
-     */
     reconnect(): Promise<void> {
-        if (this.#closed) return Promise.reject(closedError());
-        if (this.#reconnect !== undefined) return this.#reconnect;
-        const pending = this.#runReconnect().finally(() => {
-            if (this.#reconnect === pending) this.#reconnect = undefined;
-        });
-        this.#reconnect = pending;
-        return pending;
+        if (this.#state.status === "online") {
+            this.endpoint.disconnect();
+            this.#connecting();
+        }
+        return this.connect();
     }
 
-    /** Delegates the server restart without refreshing any other domain. */
     async restart(signal?: AbortSignal): Promise<Record<string, JsonValue>> {
         if (this.#closed) throw closedError();
-        return await this.#transport.restart(signal);
+        return await this.transport.restart(signal);
     }
 
     close(): void {
         if (this.#closed) return;
         this.#closed = true;
-        this.#generation += 1;
-        this.#handshake = undefined;
-        this.#offTransportClose();
-        this.#offTransportOpen();
-        this.#endpoint.close();
         this.#listeners.clear();
+        this.endpoint.close();
         this.#state = emptySnapshot();
-        this.#published = this.#state;
     }
 
-    async #runReconnect(): Promise<void> {
-        this.#suppressTransportOpen = true;
+    async #initialize(connection: Connection, clientKind: ControlClientKind): Promise<void> {
+        this.#connecting();
+        // Going through the regular port client here would wait on this very initializer.
+        const rpc = new Rpc(connection);
         try {
-            await this.#endpoint.reconnect();
-        } catch (error) {
-            if (!this.#closed) {
-                this.#state = {
-                    capabilities: [],
-                    failure: toError(error),
-                    status: "offline",
-                };
-                this.#emit();
-            }
-            throw error;
-        } finally {
-            this.#suppressTransportOpen = false;
-        }
-        if (this.#closed) throw closedError();
-        await this.#handshakeOnce();
-    }
-
-    #onTransportOpen(): void {
-        if (this.#closed || this.#suppressTransportOpen) return;
-        void this.#handshakeOnce().catch(() => undefined);
-    }
-
-    #onTransportClose(error?: Error): void {
-        if (this.#closed) return;
-        this.#generation += 1;
-        this.#handshake = undefined;
-        this.#state = {
-            capabilities: [],
-            ...(error === undefined ? {} : { failure: error }),
-            status: "offline",
-        };
-        this.#emit();
-    }
-
-    #handshakeOnce(): Promise<void> {
-        const existing = this.#handshake;
-        if (existing !== undefined) return existing;
-        const generation = ++this.#generation;
-        const pending = this.#runHandshake(generation).finally(() => {
-            if (this.#handshake === pending) this.#handshake = undefined;
-        });
-        this.#handshake = pending;
-        return pending;
-    }
-
-    async #runHandshake(generation: number): Promise<void> {
-        this.#state = {
-            ...this.#state,
-            capabilities: [],
-            failure: undefined,
-            status: "connecting",
-        };
-        this.#emit();
-        try {
-            const hello = await this.#transport.hello();
+            const hello = await rpc.request<ControlProtocolHelloResponse>("hello", {
+                clientKind, protocolRange: CONTROL_PROTOCOL_RANGE,
+            });
             if (!isProtocolVersionSupported(hello.protocolVersion)) {
                 throw protocolVersionError(hello.protocolVersion);
             }
-            const server = await this.#transport.status();
-            if (generation !== this.#generation || this.#closed) return;
-            this.#state = {
+            const server = await rpc.request<ControlServerStatus>("status");
+            if (this.#closed || !connection.connected) throw closedError();
+            this.#publish({
                 capabilities: [...hello.capabilities],
                 protocolVersion: hello.protocolVersion,
                 server,
                 status: "online",
-            };
-            this.#emit();
+            });
         } catch (error) {
-            if (generation !== this.#generation || this.#closed) throw error;
-            this.#state = {
-                capabilities: [],
-                failure: toError(error),
-                status: "offline",
-            };
-            this.#emit();
+            this.#offline(toError(error));
             throw error;
+        } finally {
+            rpc.close();
         }
     }
 
-    #emit(): void {
-        this.#published = this.#state;
-        this.#state = { ...this.#state };
+    #connecting(): void {
+        if (this.#state.status !== "connecting")
+            this.#publish({ capabilities: [], status: "connecting" });
+    }
+
+    #offline(error?: Error): void {
+        if (this.#closed || this.#state.status === "offline") return;
+        this.#publish({
+            capabilities: [],
+            ...(error === undefined ? {} : { failure: error }),
+            status: "offline",
+        });
+    }
+
+    #publish(state: ServerSessionSnapshot): void {
+        this.#state = state;
         for (const listener of this.#listeners) listener();
     }
 }

@@ -1,4 +1,4 @@
-import { CONTROL_WEB_BASE_PATH, CONTROL_WEB_RPC_SUBPROTOCOL, Endpoint, ServerSession, connectBrowserControlChannel, createServerTransport, createPortClient, type BrowserTransportLinkInfo, type WebSocketClientLike } from "@portable-devshell/shared";
+import { CONTROL_WEB_BASE_PATH, CONTROL_WEB_RPC_SUBPROTOCOL, ServerSession, connectBrowserControlChannel, createPortClient, type BrowserTransportLinkInfo, type WebSocketClientLike } from "@portable-devshell/shared";
 import { WireDecoder, WireKind, decodeFrame } from "../src/Wire.js";
 
 export interface Target { instance: string; profile: string }
@@ -15,7 +15,8 @@ function rpcUrl(): string {
 export class RemoteBrowser {
     private linkInfo?: BrowserTransportLinkInfo;
     private readonly linkListeners = new Set<(link: BrowserTransportLinkInfo) => void>();
-    private readonly endpoint = new Endpoint({
+    private readonly server = new ServerSession({
+        clientKind: "web",
         connectChannel: signal => connectBrowserControlChannel({
             onLinkChange: link => {
                 this.linkInfo = link;
@@ -26,8 +27,7 @@ export class RemoteBrowser {
             webSocketFactory: (url, protocols) => new WebSocket(url, protocols) as unknown as WebSocketClientLike,
         }, signal),
     });
-    private readonly port = createPortClient(this.endpoint, "@control", "browser");
-    private readonly server = new ServerSession(this.endpoint, createServerTransport(this.endpoint, { clientKind: "web" }));
+    private readonly port = createPortClient(this.server.endpoint, "@control", "browser");
 
     get link(): BrowserTransportLinkInfo | undefined { return this.linkInfo; }
     onLinkChange(listener: (link: BrowserTransportLinkInfo) => void): () => void {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import {
+    CONTROL_PROTOCOL_VERSION,
     Endpoint,
     Rpc,
     Stream,
@@ -29,7 +30,10 @@ function deferred() {
 }
 function harness() {
     const server = new Endpoint({ host: "@control" });
-    const protocols: Array<Rpc | Stream> = [];
+    const protocols: Array<Rpc | Stream> = [new Rpc(server.bind("server"), {
+        hello: () => ({ protocolVersion: CONTROL_PROTOCOL_VERSION, capabilities: ["request", "stream"] }),
+        status: () => ({ instanceCount: 2, ok: true }),
+    })];
     const opens: Array<{
         instance: string;
         port: string;

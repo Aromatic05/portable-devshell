@@ -239,11 +239,6 @@ object TerminalSessionFactory {
                         "connected", "connecting" -> {
                             onStatusChanged(tabId, TerminalTabStatus.RUNNING, null, remoteTid)
                         }
-                        "session_lost" -> {
-                            val detail = error ?: "Previous session expired; starting a new session."
-                            enqueueOutput("\r\n\u001b[33m[devshell] $detail\u001b[0m\r\n".toByteArray(Charsets.UTF_8))
-                            onStatusChanged(tabId, TerminalTabStatus.RUNNING, detail, null)
-                        }
                         "disconnected" -> {
                             val detail = error ?: "Console bridge disconnected"
                             enqueueOutput("\r\n\u001b[33m[devshell] $detail\u001b[0m\r\n".toByteArray(Charsets.UTF_8))

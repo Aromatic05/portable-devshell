@@ -5,7 +5,7 @@ import { type SignedPeerCredential,
     MessagePreferenceViewModel,
     ContextViewModel,
     MessageHistoryViewModel,
-    Endpoint,
+    type Endpoint,
     ExtensionViewModel,
     GoalViewModel,
     InstanceConfigViewModel,
@@ -32,7 +32,6 @@ import { type SignedPeerCredential,
     createOverviewTransport,
     createConnectionTransport,
     createProcessTransport,
-    createServerTransport,
     createSecretTransport,
     createTerminalTransport,
     createToolTransport,
@@ -99,9 +98,12 @@ export class TuiDomainSession {
     #closed = false;
 
     constructor(options: TuiClientOptions = {}) {
-        const endpoint = new Endpoint({
+        this.server = new ServerSession({
+            clientKind: "tui",
             connectChannel: (signal) => connectControlChannel(options, signal),
         });
+        const endpoint = this.server.endpoint;
+        this.serverTransport = this.server.transport;
         this.#endpoint = endpoint;
         const peerControlPort = createPortClient(
             endpoint,
@@ -124,11 +126,7 @@ export class TuiDomainSession {
                     )) as unknown as PeerOfferExchangeResult,
             },
         });
-        this.serverTransport = createServerTransport(endpoint, {
-            clientKind: "tui",
-        });
         this.secretTransport = createSecretTransport(endpoint);
-        this.server = new ServerSession(endpoint, this.serverTransport);
 
         this.configTransport = createConfigTransport(endpoint);
         this.instanceTransport = createInstanceTransport(endpoint);

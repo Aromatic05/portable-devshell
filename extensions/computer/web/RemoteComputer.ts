@@ -1,11 +1,9 @@
 import {
     CONTROL_WEB_BASE_PATH,
     CONTROL_WEB_RPC_SUBPROTOCOL,
-    Endpoint,
     ServerSession,
     connectBrowserControlChannel,
     createPortClient,
-    createServerTransport,
     type WebSocketClientLike,
 } from "@portable-devshell/shared";
 import { WireDecoder, WireKind, decodeFrame, type DecodedFrame } from "../src/Wire.js";
@@ -23,7 +21,8 @@ function rpcUrl(): string {
 }
 
 export class RemoteComputer {
-    private readonly endpoint = new Endpoint({
+    private readonly server = new ServerSession({
+        clientKind: "web",
         connectChannel: (signal) =>
             connectBrowserControlChannel(
                 {
@@ -35,11 +34,7 @@ export class RemoteComputer {
                 signal,
             ),
     });
-    private readonly port = createPortClient(this.endpoint, "@control", "computer");
-    private readonly server = new ServerSession(
-        this.endpoint,
-        createServerTransport(this.endpoint, { clientKind: "web" }),
-    );
+    private readonly port = createPortClient(this.server.endpoint, "@control", "computer");
     private subscription?: AbortController;
     private peerConnection?: RTCPeerConnection;
     private webrtcViewer?: { instance: string; viewerId: string };

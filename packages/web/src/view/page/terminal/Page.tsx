@@ -265,9 +265,7 @@ export function TerminalPage({
                 setConnectionState(next);
             },
             rows: dims.rows,
-            ...(activeTarget.session === undefined
-                ? {}
-                : { session: activeTarget.session }),
+            terminalId: activeTarget.session?.terminalId,
             transport: domains.terminalTransport(activeTarget.instance),
             ...(workspace === undefined ? {} : { workspace }),
         });

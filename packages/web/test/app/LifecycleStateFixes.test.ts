@@ -5,7 +5,7 @@ import { WebDomainProvider } from "../../src/app/domain/Context.js";
 import { Messages } from "../../src/view/page/activity/messages/Page.js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-    Endpoint, Rpc, Stream, type Channel, type MessageStream,
+    CONTROL_PROTOCOL_VERSION, Endpoint, Rpc, Stream, type Channel, type MessageStream,
     MessageViewModel, MessageHistoryViewModel,
 } from "@portable-devshell/shared";
 
@@ -145,6 +145,10 @@ it("a catalog with a new same-name incarnation releases every old domain owner a
 function peer() {
     let connects = 0;
     const server = new Endpoint({ host: "control" });
+    new Rpc(server.bind("server", "@control"), {
+        hello: () => ({ protocolVersion: CONTROL_PROTOCOL_VERSION, capabilities: ["request", "stream"] }),
+        status: () => ({ instanceCount: 1, ok: true }),
+    });
     const session = new WebDomainSession({ connectChannel: async () => {
         connects++;
         const left = new MemoryChannel(), right = new MemoryChannel();

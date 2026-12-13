@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
     CONTROL_PROTOCOL_VERSION,
@@ -476,6 +476,10 @@ describe("web domain transport", () => {
             server: Endpoint;
             service: Rpc;
         }> = [];
+        const hello = vi.fn(() => ({
+            capabilities: ["request", "stream", "streamResume"],
+            protocolVersion: CONTROL_PROTOCOL_VERSION,
+        }));
         const createServerPair = () => {
             const clientChannel = new MemoryChannel();
             const serverChannel = new MemoryChannel();
@@ -484,10 +488,7 @@ describe("web domain transport", () => {
             const server = new Endpoint({ host: "control" });
             void server.accept(serverChannel);
             const service = new Rpc(server.bind("server", "@control"), {
-                hello: () => ({
-                    capabilities: ["request", "stream", "streamResume"],
-                    protocolVersion: CONTROL_PROTOCOL_VERSION,
-                }),
+                hello,
                 status: () => ({ instanceCount: 0, ok: true }),
             });
             activeServers.push({ channel: serverChannel, server, service });
@@ -511,13 +512,14 @@ describe("web domain transport", () => {
 
         // Unexpected mid-session WebRTC drop should trigger cooldown on next automatic connect.
         activeServers[0]!.channel.close(new Error("sctp closed"));
-        await new Promise((resolve) => setTimeout(resolve, 25));
-
+        await vi.waitFor(() => expect(hello).toHaveBeenCalledTimes(2));
+        expect(domains.server.state.status).toBe("online");
         expect(skipWebRtcFlags).toEqual([false, true]);
         expect(domains.transportLink?.mode).toBe("relay");
 
         // Explicit user reconnect clears the cooldown so WebRTC is tried again.
         await domains.reconnect();
+        expect(hello).toHaveBeenCalledTimes(3);
         expect(skipWebRtcFlags).toEqual([false, true, false]);
         expect(domains.transportLink?.mode).toBe("webrtc");
 
