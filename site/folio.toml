@@ -1,11 +1,9 @@
 navigation = [
-    { text = "首页", link = "index.html" },
     { text = "文档中心", link = "docs/README.md" },
-    { text = "快速开始", link = "docs/getting-started/quickstart.md" },
+    { text = "安装与升级", link = "docs/getting-started/installation.md" },
     { text = "客户端接入", link = "docs/getting-started/clients.md" },
-    { text = "核心工具", link = "docs/tools/process.md" },
-    { text = "安全与沙箱", link = "docs/operations/security.md" },
     { text = "故障排查", link = "docs/operations/troubleshooting.md" },
+    { text = "GitHub", link = "https://github.com/Aromatic05/portable-devshell" },
 ]
 
 [site]
