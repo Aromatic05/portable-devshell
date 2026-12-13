@@ -21,7 +21,7 @@ devshell init --preset local-coding --sandbox auto --client claude
 devshell init --preset minimal --yes
 ```
 
-对一个空安装，`devshell init` 会一次完成 first run：启动 Control、启用全局 MCP host、生成 OAuth2 approval token、创建默认 local instance `local-pc`，并在 instance enabled 时立即启动它。新建 instance 使用 OAuth2 与 `openai-session` Context mode；fresh Workspace feature switch 默认关闭。浏览器 OAuth 授权时使用 init 输出的 approval token 确认 registration / authorization，不要求打开 TUI；既有 `approval = "tui"` 配置仍走 TUI/CLI。
+对一个空安装，`devshell init` 会一次完成 first run：启动 Control、启用全局 MCP host、生成 OAuth2 approval token、创建默认 local instance `local-pc`，并在 instance enabled 时立即启动它。新建 instance 使用 OAuth2。Context 模式由请求 URL 决定，默认路径 `/local-pc/mcp` 使用 `openai-session`。fresh Workspace feature switch 默认关闭。浏览器 OAuth 授权时使用 init 输出的 approval token 确认 registration / authorization，不要求打开 TUI；既有 `approval = "tui"` 配置仍走 TUI/CLI。
 
 初始化结束时会自动运行一轮轻量 `devshell doctor --quick` 首跑自检（可通过 `--no-doctor` 跳过）。交互终端中，如果 Access Extension 可用且未传入 `--yes` / `--preset minimal` / `--preset local-coding`，`init` 还会询问公网接入方式：已经有公网入口、Cloudflare Tunnel、SSH reverse，或稍后配置。Access Extension 被移除或不可用时会直接跳过这一步，不把可选插件变成 first run 的失败条件。
 
