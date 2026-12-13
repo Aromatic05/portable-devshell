@@ -698,6 +698,20 @@ test("QuickJsEngine interrupts synchronous CPU loops well before total wall-cloc
     );
 });
 
+test("code_eval enforces CPU and wall deadlines while exporting guest values", async () => {
+    const service = new CodeService({ limits: { maxSyncCpuMs: 100 }, providers: [] });
+    const busy = "const end = Date.now() + 400; while (Date.now() < end) {} return 42;";
+    const evaluate = (source: string, timeoutMs = 2_000) =>
+        service.eval({ source, timeoutMs }, { principal: createTestPrincipal() });
+    const cpuTimeout = { code: "control.codeEvalTimeout", message: /synchronous CPU limit/u };
+    await assert.rejects(evaluate(`({ get value() { ${busy} } })`), cpuTimeout);
+    await assert.rejects(evaluate(`({ toJSON() { ${busy} } })`), cpuTimeout);
+    await assert.rejects(evaluate(`throw { toJSON() { ${busy} } }`), cpuTimeout);
+    await assert.rejects(evaluate(`({ toJSON() { ${busy} } })`, 100), {
+        code: "control.codeEvalTimeout", message: /timed out after 100ms/u,
+    });
+});
+
 test("CodeService propagates deadlineMs to providers and includes logs and observedTasks on timeout", async () => {
     let seenDeadlineMs: number | undefined;
     const provider: CodeObjectProvider = {

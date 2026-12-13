@@ -224,15 +224,20 @@ export class QuickJsEngine {
                     buildTimeoutDetails(logs, input.timeoutDetails?.()),
                 );
 
+            const checkExecution = () => {
+                if (timedOut || syncCpuExceeded || Date.now() >= deadlineMs) throw buildTimeoutError();
+                if (cancelled) throw cancelledError();
+            };
+            // Dumping guest values (including thrown objects) can run getters and toJSON.
+            const dump = (handle: QuickJSHandle) => runSyncSlice(() => vm.dump(handle));
             const evaluated = runSyncSlice(() =>
                 evaluateUserSource(vm, input.source, filename),
             );
             if (evaluated.error !== undefined) {
                 const err = evaluated.error;
-                const message = formatQuickJsError(vm, err);
+                const message = runSyncSlice(() => formatQuickJsError(vm, err));
                 err.dispose();
-                if (timedOut || syncCpuExceeded) throw buildTimeoutError();
-                if (cancelled) throw cancelledError();
+                checkExecution();
                 throw evalFailedError(message);
             }
 
@@ -241,8 +246,7 @@ export class QuickJsEngine {
             try {
                 while (true) {
                     scheduler.drainPendingJobs();
-                    if (timedOut || syncCpuExceeded) throw buildTimeoutError();
-                    if (cancelled) throw cancelledError();
+                    checkExecution();
 
                     const state = vm.getPromiseState(promiseHandle);
                     if (state.type === "fulfilled") {
@@ -250,7 +254,7 @@ export class QuickJsEngine {
                         let raw: unknown;
                         try {
                             if (unwrapValueProp) {
-                                const prop = vm.getProp(state.value, "value");
+                                const prop = runSyncSlice(() => vm.getProp(state.value, "value"));
                                 const inner = vm.getPromiseState(prop);
                                 if (
                                     inner.type === "pending" ||
@@ -274,13 +278,13 @@ export class QuickJsEngine {
                                     nextPromise = prop;
                                 } else {
                                     try {
-                                        raw = vm.dump(prop);
+                                        raw = dump(prop);
                                     } finally {
                                         if (prop.alive) prop.dispose();
                                     }
                                 }
                             } else {
-                                raw = vm.dump(state.value);
+                                raw = dump(state.value);
                             }
                         } finally {
                             if (state.value.alive) state.value.dispose();
@@ -293,6 +297,7 @@ export class QuickJsEngine {
                             continue;
                         }
 
+                        checkExecution();
                         const serialized = serializeFinalValue(
                             raw,
                             limits.maxValueBytes,
@@ -312,12 +317,11 @@ export class QuickJsEngine {
                     if (state.type === "rejected") {
                         let message: string;
                         try {
-                            message = formatQuickJsError(vm, state.error);
+                            message = runSyncSlice(() => formatQuickJsError(vm, state.error));
                         } finally {
                             if (state.error.alive) state.error.dispose();
                         }
-                        if (timedOut || syncCpuExceeded) throw buildTimeoutError();
-                        if (cancelled) throw cancelledError();
+                        checkExecution();
                         throw evalFailedError(message);
                     }
                     if (!scheduler.hasPendingWork()) {
