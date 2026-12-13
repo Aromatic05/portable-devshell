@@ -140,6 +140,11 @@ export type TuiUiIntent =
           pageId: string;
           type: "extensionPage.action";
       }
+    | {
+          action: "disable" | "enable" | "install" | "purge" | "reload" | "remove";
+          extensionId: string;
+          type: "extension.manage";
+      }
     | { ctxId: string; instance: string; type: "context.disable" }
     | { ctxId: string; instance: string; type: "context.renew" }
     | { ctxId: string; instance: string; type: "context.secrets" }

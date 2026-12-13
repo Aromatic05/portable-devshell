@@ -305,10 +305,14 @@ export class TuiTestDomains {
     }
 
     setExtension(input: {
+        extensions?: readonly any[];
         tuiPages?: readonly any[];
         tuiSnapshots?: ReadonlyMap<string, any>;
     }): void {
         this.extension.patch({
+            ...(input.extensions === undefined
+                ? {}
+                : { extensions: [...input.extensions] }),
             ...(input.tuiPages === undefined
                 ? {}
                 : { tuiPages: [...input.tuiPages] }),

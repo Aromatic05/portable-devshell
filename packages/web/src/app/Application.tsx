@@ -21,6 +21,7 @@ import { Messages } from "../view/page/activity/messages/Page.js";
 import { Overview } from "../view/page/Overview.js";
 import { Goals } from "../view/page/Goals.js";
 import { ExtensionPage } from "../view/page/Extension.js";
+import { ExtensionsManagerPage } from "../view/page/Extensions.js";
 import { TerminalPage } from "../view/page/terminal/Page.js";
 import { DevicePage } from "../view/page/Device.js";
 import {
@@ -135,7 +136,11 @@ function ApplicationBody({
     }, [route, routeContext]);
 
     const overview = overviewState.overview;
+    const extensionsFailed = extension.extensions.filter(
+        (record) => record.failure !== undefined || record.state === "failed",
+    ).length;
     const counts = {
+        extensionsFailed,
         instances:
             overview === undefined
                 ? 0
@@ -383,6 +388,12 @@ function ApplicationBody({
                     )}
                 </div>
                 {route.page === "overview" ? <Overview /> : null}
+                {route.page === "extensions" ? (
+                    <ExtensionsManagerPage
+                        disabled={interactionDisabled}
+                        navigate={navigate}
+                    />
+                ) : null}
                 {route.page === "extension" ? (
                     <ExtensionPage
                         descriptor={extension.webPages.find(
@@ -477,6 +488,7 @@ const pageLabels: Record<WebRoute["page"], string> = {
     audit: "Audit",
     device: "Device",
     extension: "Extension",
+    extensions: "Extensions",
     instances: "Instances",
     messages: "Messages",
     overview: "Overview",

@@ -16,6 +16,7 @@ const basePages: Array<{ page: WebPage; label: string }> = [
     { page: "messages", label: "Messages" },
     { page: "audit", label: "Audit" },
     { page: "goals", label: "Goals" },
+    { page: "extensions", label: "Extensions" },
 ];
 
 export function PageSwitcher({
@@ -28,7 +29,7 @@ export function PageSwitcher({
     active: WebRoute;
     applications: readonly WebApplicationDescriptor[];
     extensionPages: readonly WebPageDescriptor[];
-    counts: { instances: number };
+    counts: { extensionsFailed?: number; instances: number };
     navigate(route: WebRoute): void;
 }) {
     const [open, setOpen] = useState(false);
@@ -235,9 +236,10 @@ export function PageSwitcher({
 
 function pageBadge(
     page: WebPage,
-    counts: { instances: number },
+    counts: { extensionsFailed?: number; instances: number },
 ): number | undefined {
     if (page === "instances") return counts.instances;
+    if (page === "extensions") return counts.extensionsFailed;
     return undefined;
 }
 
