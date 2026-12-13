@@ -82,8 +82,11 @@ export class ExtensionInstallService {
         this.#limits = resolveExtensionInstallLimits(options.limits);
     }
 
-    async install(sourcePath: string): Promise<ExtensionRuntimeRecord> {
-        return await this.#install(sourcePath);
+    async install(
+        sourcePath: string,
+        options?: { expectedExtensionId?: string },
+    ): Promise<ExtensionRuntimeRecord> {
+        return await this.#install(sourcePath, undefined, options?.expectedExtensionId);
     }
 
     async installBuiltin(
@@ -105,6 +108,7 @@ export class ExtensionInstallService {
     async #install(
         sourcePath: string,
         builtinId?: string,
+        expectedExtensionId?: string,
     ): Promise<ExtensionRuntimeRecord> {
         if (!isAbsolute(sourcePath)) {
             throw extensionInstallError(
@@ -171,6 +175,14 @@ export class ExtensionInstallService {
             );
             const manifest = await readStagedManifest(stagingDirectory);
             assertInstallableManifest(manifest, builtinId);
+            if (
+                expectedExtensionId !== undefined &&
+                manifest.id !== expectedExtensionId
+            ) {
+                throw extensionInstallError(
+                    `Extension bundle manifest id "${manifest.id}" does not match expected extension "${expectedExtensionId}".`,
+                );
+            }
             releaseOperation = await this.#acquireOperation(manifest.id);
             await this.#host.waitForDrain(manifest.id);
             const digest = await hashExtensionDirectory(

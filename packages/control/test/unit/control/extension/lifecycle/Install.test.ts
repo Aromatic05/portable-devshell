@@ -1028,3 +1028,21 @@ test("install retains failed candidate code and blocks name reuse until real dra
     await installer.remove("example", false);
     await assert.rejects(access(join(paths.codeRoot, "example")), { code: "ENOENT" });
 });
+
+test("Extension install rejects manifest id mismatch against expectedExtensionId before publishing any generation", async (t) => {
+    const h = await harness(t);
+    const browserSource = await h.source("browser-masquerade", { id: "browser" });
+
+    await assert.rejects(
+        h.service.install(browserSource, { expectedExtensionId: "agent" }),
+        /manifest id "browser" does not match expected extension "agent"/u,
+    );
+
+    assert.deepEqual(await h.host.list(), []);
+    await assert.rejects(access(join(h.paths.codeRoot, "browser")), {
+        code: "ENOENT",
+    });
+    await assert.rejects(access(join(h.paths.codeRoot, "agent")), {
+        code: "ENOENT",
+    });
+});
