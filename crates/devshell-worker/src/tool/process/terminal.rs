@@ -428,23 +428,7 @@ fn matches_list_filters(
     let Some(task_cwd) = summary.cwd.as_deref() else {
         return false;
     };
-    let normalized_filter = normalize_dir_prefix(filter);
-    let normalized_cwd = normalize_dir_prefix(task_cwd);
-    if normalized_filter.is_empty() {
-        return true;
-    }
-    normalized_cwd == normalized_filter
-        || normalized_cwd
-            .strip_prefix(normalized_filter)
-            .is_some_and(|rest| rest.starts_with('/') || rest.starts_with('\\'))
-}
-
-fn normalize_dir_prefix(raw: &str) -> &str {
-    let trimmed = raw.trim();
-    if trimmed == "/" || trimmed == "\\" {
-        return trimmed;
-    }
-    trimmed.trim_end_matches(['/', '\\'])
+    std::path::Path::new(task_cwd).starts_with(filter)
 }
 
 fn summarize(descriptor: &Value) -> Result<TaskSummary, ToolError> {
@@ -571,6 +555,7 @@ mod tests {
         let exited = make("t2", "exited", Some("/repo/wt-a"));
         let other_wt = make("t3", "running", Some("/repo/wt-ab"));
 
+        assert!(super::matches_list_filters(&running, super::TaskListState::All, Some("/")));
         assert!(super::matches_list_filters(&running, super::TaskListState::Running, None));
         assert!(!super::matches_list_filters(&exited, super::TaskListState::Running, None));
         assert!(super::matches_list_filters(&exited, super::TaskListState::Exited, None));
