@@ -13,6 +13,7 @@ import type {
 import {
     createArtifactDirectoryArchive,
     extractArtifactDirectoryArchive,
+    extractGzipDirectoryArchive,
 } from "../../../../artifact/Public.js";
 import {
     resolveExtensionInstallLimits,
@@ -146,9 +147,45 @@ export class ExtensionAssetCapabilityControl implements ExtensionAssetCapability
                 { cause: error },
             );
         });
+        if (
+            !source.isSymbolicLink() &&
+            source.isFile() &&
+            isGzipTarballPath(sourcePath)
+        ) {
+            if (source.size > this.#limits.maxCompressedBytes) {
+                throw new TypeError(
+                    "Extension asset archive exceeds the compressed byte limit.",
+                );
+            }
+            await mkdir(this.#dataDirectory, { mode: 0o700, recursive: true });
+            const transactionId = randomUUID();
+            const staging = join(
+                this.#dataDirectory,
+                `.asset-tarball-${transactionId}`,
+            );
+            const archive = join(
+                this.#dataDirectory,
+                `.asset-source-${transactionId}.tar.zst`,
+            );
+            await mkdir(staging, { mode: 0o700 });
+            try {
+                await extractGzipDirectoryArchive(
+                    sourcePath,
+                    staging,
+                    this.#limits,
+                );
+                await createArtifactDirectoryArchive(staging, archive);
+                return await this.installBundle(archive);
+            } finally {
+                await rm(archive, { force: true }).catch(() => undefined);
+                await rm(staging, { force: true, recursive: true }).catch(
+                    () => undefined,
+                );
+            }
+        }
         if (source.isSymbolicLink() || !source.isDirectory()) {
             throw new TypeError(
-                "Extension asset directory source must be a plain directory, not a symlink.",
+                "Extension asset directory source must be a plain directory or .tar.gz archive, not a symlink.",
             );
         }
         await mkdir(this.#dataDirectory, { mode: 0o700, recursive: true });
@@ -377,6 +414,11 @@ function isMissing(error: unknown): boolean {
         "code" in error &&
         (error as NodeJS.ErrnoException).code === "ENOENT"
     );
+}
+
+function isGzipTarballPath(sourcePath: string): boolean {
+    const normalized = sourcePath.toLowerCase();
+    return normalized.endsWith(".tar.gz") || normalized.endsWith(".tgz");
 }
 
 function isAlreadyExists(error: unknown): boolean {

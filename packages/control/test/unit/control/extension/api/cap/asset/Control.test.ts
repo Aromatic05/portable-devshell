@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { createWriteStream } from "node:fs";
 import {
     access,
     mkdir,
@@ -9,7 +10,9 @@ import {
     writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { pipeline } from "node:stream/promises";
 import test from "node:test";
+import { createGzip } from "node:zlib";
 
 import { createArtifactDirectoryArchive } from "../../../../../../../src/artifact/Archive.ts";
 import { ExtensionAssetCapabilityControl } from "../../../../../../../src/extension/api/cap/asset/index.ts";
@@ -166,5 +169,65 @@ test("Extension assets project installed bundles into a named Worker resource co
             },
         }),
         /resource key/u,
+    );
+});
+
+test("Extension assets install .tar.gz archives directly and reject unsafe tar members", async (t) => {
+    const h = await harness(t);
+    const { pack } = await import("tar-stream");
+    const validTarball = join(h.root, "runtime.tar.gz");
+    {
+        const archive = pack();
+        const done = pipeline(
+            archive,
+            createGzip(),
+            createWriteStream(validTarball),
+        );
+        archive.entry({ name: "./", type: "directory" });
+        archive.entry({ name: "./bin/", type: "directory" });
+        archive.entry(
+            { mode: 0o755, name: "./bin/node", type: "file" },
+            "fake-node",
+        );
+        archive.entry(
+            { name: "./runtime.json", type: "file" },
+            JSON.stringify({ executable: "bin/node" }),
+        );
+        archive.finalize();
+        await done;
+    }
+
+    const capability = new ExtensionAssetCapabilityControl({
+        allowed: true,
+        dataDirectory: h.dataDirectory,
+        extensionId: "web",
+    });
+    const installed = await capability.installDirectory(validTarball);
+    assert.equal(
+        await readFile(join(installed.directory, "bin", "node"), "utf8"),
+        "fake-node",
+    );
+    assert.deepEqual(
+        JSON.parse(
+            await readFile(join(installed.directory, "runtime.json"), "utf8"),
+        ),
+        { executable: "bin/node" },
+    );
+
+    const unsafeTarball = join(h.root, "unsafe.tar.gz");
+    {
+        const archive = pack();
+        const done = pipeline(
+            archive,
+            createGzip(),
+            createWriteStream(unsafeTarball),
+        );
+        archive.entry({ name: "../escape.txt", type: "file" }, "bad");
+        archive.finalize();
+        await done;
+    }
+    await assert.rejects(
+        capability.installDirectory(unsafeTarball),
+        /Unsafe archive member path/u,
     );
 });

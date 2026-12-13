@@ -4,7 +4,11 @@ import { chmod, lstat, mkdir, open, readdir, utimes } from "node:fs/promises";
 import { dirname, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform, type Readable } from "node:stream";
-import { createZstdCompress, createZstdDecompress } from "node:zlib";
+import {
+    createGunzip,
+    createZstdCompress,
+    createZstdDecompress,
+} from "node:zlib";
 
 import type { Extract, Headers, Pack } from "tar-stream";
 
@@ -82,6 +86,32 @@ export async function extractArtifactDirectoryArchive(
     targetDirectory: string,
     limits: ArtifactDirectoryArchiveLimits = {},
 ): Promise<ArtifactDirectoryManifestResult> {
+    return await extractDirectoryArchive(archivePath, targetDirectory, limits, {
+        compression: "zstd",
+        stripLeadingDotSlash: false,
+    });
+}
+
+export async function extractGzipDirectoryArchive(
+    archivePath: string,
+    targetDirectory: string,
+    limits: ArtifactDirectoryArchiveLimits = {},
+): Promise<ArtifactDirectoryManifestResult> {
+    return await extractDirectoryArchive(archivePath, targetDirectory, limits, {
+        compression: "gzip",
+        stripLeadingDotSlash: true,
+    });
+}
+
+async function extractDirectoryArchive(
+    archivePath: string,
+    targetDirectory: string,
+    limits: ArtifactDirectoryArchiveLimits,
+    format: {
+        compression: "gzip" | "zstd";
+        stripLeadingDotSlash: boolean;
+    },
+): Promise<ArtifactDirectoryManifestResult> {
     const { extract } = await import("tar-stream");
     const parser = extract();
     const manifestEntries: ManifestEntry[] = [];
@@ -96,6 +126,21 @@ export async function extractArtifactDirectoryArchive(
     let entryFailure: unknown;
 
     parser.on("entry", (header, stream, next) => {
+        if (
+            format.stripLeadingDotSlash &&
+            header.type === "directory" &&
+            (header.name === "." || header.name === "./")
+        ) {
+            void drain(stream)
+                .then(() => next())
+                .catch((error: unknown) => {
+                    entryFailure = error;
+                    parser.destroy(
+                        error instanceof Error ? error : new Error(String(error)),
+                    );
+                });
+            return;
+        }
         const nextEntryCount = manifestEntries.length + 1;
         if (
             limits.maxEntries !== undefined &&
@@ -142,6 +187,7 @@ export async function extractArtifactDirectoryArchive(
             directories,
             limits,
             logicalBytes,
+            format.stripLeadingDotSlash,
         )
             .then((entry) => {
                 manifestEntries.push(entry);
@@ -161,7 +207,9 @@ export async function extractArtifactDirectoryArchive(
     try {
         await pipeline(
             createReadStream(archivePath),
-            createZstdDecompress(),
+            format.compression === "gzip"
+                ? createGunzip()
+                : createZstdDecompress(),
             parser,
         );
     } catch (error) {
@@ -382,11 +430,16 @@ async function extractEntry(
     }>,
     limits: ArtifactDirectoryArchiveLimits,
     logicalBytesBefore: number,
+    stripLeadingDotSlash: boolean,
 ): Promise<ManifestEntry> {
+    let rawName = header.name;
+    if (stripLeadingDotSlash && rawName.startsWith("./")) {
+        rawName = rawName.slice(2);
+    }
     const relativePath =
-        header.type === "directory" && header.name.endsWith("/")
-            ? header.name.slice(0, -1)
-            : header.name;
+        header.type === "directory" && rawName.endsWith("/")
+            ? rawName.slice(0, -1)
+            : rawName;
     validateRelativePath(relativePath);
     if (!seen.add(relativePath)) {
         throw artifactError(
