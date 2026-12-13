@@ -1,4 +1,5 @@
-import { resolve } from "node:path";
+import { access } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { CliRenderError } from "../../app/Failure.js";
@@ -57,14 +58,25 @@ export function parseExtensionCommand(
         case "update": {
             const parsed = parseSubcommandArgs(subcommand, rest, {
                 help: { short: "h", type: "boolean" },
+                instance: { short: "i", type: "string" },
+                "no-runtime": { type: "boolean" },
             });
             if (parsed.values.help === true) return { kind: "extension.help" };
             if (parsed.positionals.length !== 1)
                 throw CliRenderError.usage(
-                    `extension ${subcommand} requires <bundle-or-directory>`,
+                    `extension ${subcommand} requires <bundle-or-product-directory> [--instance <name>] [--no-runtime]`,
                 );
+            const targetInstance =
+                typeof parsed.values.instance === "string"
+                    ? parsed.values.instance.trim()
+                    : undefined;
+            if (parsed.values.instance !== undefined && !targetInstance) {
+                throw CliRenderError.usage("Specify a non-empty value for --instance.");
+            }
             return {
+                ...(targetInstance === undefined ? {} : { instance: targetInstance }),
                 kind: "extension.install",
+                ...(parsed.values["no-runtime"] === true ? { noRuntime: true } : {}),
                 source: required(
                     parsed.positionals[0],
                     `extension ${subcommand} source is required`,
@@ -163,18 +175,77 @@ export async function executeExtensionCommand(
             else context.writeRecords(records, renderExtensionList(records));
             return true;
         }
-        case "extension.install":
-            context.writeJson(
-                await withTtySpinner(
-                    context.stderr,
-                    `Installing extension from ${command.source}`,
-                    async () =>
-                        await context.clients.extension.install(
-                            resolve(command.source),
-                        ),
-                ),
+        case "extension.install": {
+            const resolvedSource = await resolveExtensionInstallSource(command.source);
+            const record = await withTtySpinner(
+                context.stderr,
+                `Installing extension from ${command.source}`,
+                async () =>
+                    await context.clients.extension.install(
+                        resolvedSource.extensionSource,
+                    ),
             );
+            if (
+                resolvedSource.runtimeDirectory !== undefined &&
+                command.noRuntime !== true &&
+                record.enabled
+            ) {
+                const runtimeDirectory = resolvedSource.runtimeDirectory;
+                const envDefaultInstance = process.env.DEVSHELL_INSTANCE?.trim();
+                const runtimeArgv =
+                    command.instance !== undefined
+                        ? ["runtime", "install", command.instance, runtimeDirectory]
+                        : ["runtime", "install", runtimeDirectory];
+                try {
+                    const runtimeResult = await withTtySpinner(
+                        context.stderr,
+                        `Installing ${record.id} runtime from ${runtimeDirectory}`,
+                        async () =>
+                            await context.clients.cli.command(
+                                record.id,
+                                runtimeArgv,
+                                {
+                                    ...(command.instance === undefined &&
+                                    envDefaultInstance
+                                        ? { defaultInstance: envDefaultInstance }
+                                        : {}),
+                                    workingDirectory: process.cwd(),
+                                },
+                            ),
+                    );
+                    context.writeJson({
+                        ...record,
+                        runtimeInstall: {
+                            directory: runtimeDirectory,
+                            ...(command.instance === undefined
+                                ? {}
+                                : { instance: command.instance }),
+                            result:
+                                runtimeResult.kind === "json"
+                                    ? (runtimeResult.value ?? null)
+                                    : (runtimeResult.text ?? ""),
+                            status: "installed",
+                        },
+                    });
+                    return true;
+                } catch (error) {
+                    const reason =
+                        error instanceof Error ? error.message : String(error);
+                    context.writeJson({
+                        ...record,
+                        runtimeInstall: {
+                            directory: runtimeDirectory,
+                            hint: `Run "devshell ${record.id} runtime install ${command.instance ?? "<instance>"} ${runtimeDirectory}" once the target instance is ready.`,
+                            reason,
+                            status: "skipped",
+                        },
+                    });
+                    return true;
+                }
+            }
+            context.writeJson(record);
             return true;
+        }
         case "extension.remove":
             context.writeJson(
                 await context.clients.extension.remove(
@@ -353,4 +424,39 @@ function expectNoExtra<T extends CliParsedCommand>(
     if (argv.length !== 1)
         throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
     return value;
+}
+
+async function pathExists(target: string): Promise<boolean> {
+    try {
+        await access(target);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+export async function resolveExtensionInstallSource(
+    rawSource: string,
+): Promise<{ extensionSource: string; runtimeDirectory?: string }> {
+    const resolved = resolve(rawSource);
+    const nestedExtension = join(resolved, "extension");
+    const nestedRuntime = join(resolved, "runtime");
+    if (await pathExists(join(nestedExtension, "devshell-extension.json"))) {
+        const hasRuntime = await pathExists(join(nestedRuntime, "runtime.json"));
+        return {
+            extensionSource: nestedExtension,
+            ...(hasRuntime ? { runtimeDirectory: nestedRuntime } : {}),
+        };
+    }
+    if (await pathExists(join(resolved, "devshell-extension.json"))) {
+        const siblingRuntime = join(dirname(resolved), "runtime");
+        const hasSiblingRuntime = await pathExists(
+            join(siblingRuntime, "runtime.json"),
+        );
+        return {
+            extensionSource: resolved,
+            ...(hasSiblingRuntime ? { runtimeDirectory: siblingRuntime } : {}),
+        };
+    }
+    return { extensionSource: resolved };
 }

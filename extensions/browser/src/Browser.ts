@@ -35,6 +35,15 @@ export class BrowserRuntime {
     }
 
     async useRuntime(instance: string, generation: string, signal: AbortSignal): Promise<ExtensionJsonValue> {
+        return await this.#projectRuntime(instance, generation, signal, true);
+    }
+
+    async #projectRuntime(
+        instance: string,
+        generation: string,
+        signal: AbortSignal,
+        checkActiveSessions: boolean,
+    ): Promise<ExtensionJsonValue> {
         const assets = requireCapability(this.context.capabilities.assets, "assets");
         const bundle = await assets.resolveBundle(generation);
         if (!bundle) throw new Error("Browser runtime bundle is not installed.");
@@ -47,10 +56,12 @@ export class BrowserRuntime {
             await this.#probe(instance, generation, manifest.executable, signal);
         } catch {
             signal.throwIfAborted();
-            const active = [...this.#sessions.entries()].filter(([key]) => (JSON.parse(key) as string[])[0] === instance);
-            for (const [, pending] of active) {
-                const session = await pending.catch(() => undefined);
-                if (session && !session.closed) throw new Error("Close the instance's browser sessions before repairing its runtime.");
+            if (checkActiveSessions) {
+                const active = [...this.#sessions.entries()].filter(([key]) => (JSON.parse(key) as string[])[0] === instance);
+                for (const [, pending] of active) {
+                    const session = await pending.catch(() => undefined);
+                    if (session && !session.closed) throw new Error("Close the instance's browser sessions before repairing its runtime.");
+                }
             }
             const projected = await assets.projectBundle({
                 generation: bundle.generation, target: { instance, collection: "runtime", key: bundle.generation },
@@ -113,10 +124,36 @@ export class BrowserRuntime {
         return session.closed ? undefined : session;
     }
 
+    async #ensureRuntime(
+        instance: string,
+        signal?: AbortSignal,
+    ): Promise<{ executable: string; generation: string }> {
+        const bound = await this.store.runtime(instance);
+        if (bound !== undefined) return bound;
+
+        const assets = this.context.capabilities.assets;
+        if (assets !== undefined) {
+            const bundles = await assets.listBundles().catch(() => []);
+            const effectiveSignal = signal ?? new AbortController().signal;
+            for (let i = bundles.length - 1; i >= 0; i -= 1) {
+                effectiveSignal.throwIfAborted();
+                const candidate = bundles[i]!;
+                try {
+                    await this.#projectRuntime(instance, candidate.generation, effectiveSignal, false);
+                    const projected = await this.store.runtime(instance);
+                    if (projected !== undefined) return projected;
+                } catch {
+                    // Try any other cached bundle (e.g., different OS/architecture).
+                }
+            }
+        }
+
+        throw new Error("Install a Browser runtime for this instance first.");
+    }
+
     async #helper(target: BrowserTarget, signal?: AbortSignal): Promise<BrowserSession> {
         signal?.throwIfAborted();
-        const runtime = await this.store.runtime(target.instance);
-        if (runtime === undefined) throw new Error("Install a Browser runtime for this instance first.");
+        const runtime = await this.#ensureRuntime(target.instance, signal);
         const root = { collection: "runtime", key: runtime.generation };
         const workerProcesses = requireCapability(this.context.capabilities.workerProcesses, "workerProcesses");
         const process = await workerProcesses.start({

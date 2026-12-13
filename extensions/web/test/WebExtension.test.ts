@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
@@ -500,5 +500,123 @@ describe("Web Extension Control orchestration", () => {
         assert.equal(statusResult.kind, "json");
         assert.equal(statusResult.value.ready, true);
         assert.equal(statusResult.value.instance, "local");
+    });
+
+    it("auto-projects a cached runtime bundle on demand for an unbound instance", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "devshell-web-autoproject-"));
+        tempDirs.push(dir);
+        const bundleDir = join(dir, "bundle");
+        await mkdir(bundleDir, { recursive: true });
+        await writeFile(
+            join(bundleDir, "runtime.json"),
+            JSON.stringify({ executable: "bin/node" }),
+        );
+
+        const db = createSqliteConnection();
+        const projectedTargets: string[] = [];
+        const { context, getBinding } = createMockContext(dir, {
+            artifacts: {
+                async commitDirectory(input: { instance: string; kind: string }) {
+                    return {
+                        artifactId: "art-auto",
+                        blake3: "deadbeef",
+                        bytes: 128,
+                        createdAtMs: Date.now(),
+                        expiresAtMs: Date.now() + 60_000,
+                        fileCount: 2,
+                        instance: input.instance,
+                        kind: input.kind,
+                        path: "/var/devshell/artifacts/bundles/art-auto",
+                    };
+                },
+            } as unknown as ExtensionCapabilities["artifacts"],
+            assets: {
+                async installBundle() {
+                    return { directory: bundleDir, generation: "gen-cached" };
+                },
+                async installDirectory() {
+                    return { directory: bundleDir, generation: "gen-cached" };
+                },
+                async listBundles() {
+                    return [{ directory: bundleDir, generation: "gen-cached" }];
+                },
+                async projectBundle(input) {
+                    projectedTargets.push(input.target.instance);
+                    return { transferredBytes: 4096 };
+                },
+                async removeBundle() {},
+                async resolveBundle(generation: string) {
+                    return generation === "gen-cached"
+                        ? { directory: bundleDir, generation: "gen-cached" }
+                        : undefined;
+                },
+            },
+            database: {
+                async open() {
+                    return db;
+                },
+            },
+            workerProcesses: {
+                async start(input) {
+                    // Fail initial probe before projection so projectBundle runs, then succeed.
+                    const isProbe =
+                        Array.isArray(input.args) &&
+                        JSON.stringify(input.args).includes('"probe"');
+                    if (isProbe && projectedTargets.length === 0) {
+                        throw new Error("not projected yet");
+                    }
+                    return new FakeHelperProcess((msg, reply) => {
+                        if (msg.op === "probe") {
+                            reply({ id: msg.id, result: { ok: true } });
+                            return;
+                        }
+                        if (msg.op === "search") {
+                            reply({
+                                id: msg.id,
+                                result: {
+                                    files: ["index.md"],
+                                    meta: {
+                                        attempts: [{ backend: "exa", count: 1, ok: true }],
+                                        backend: "exa",
+                                        fetchedAt: new Date().toISOString(),
+                                        query: "test",
+                                        resultCount: 1,
+                                    },
+                                    results: [
+                                        {
+                                            domain: "example.com",
+                                            rank: 1,
+                                            snippet: "ok",
+                                            source: "exa",
+                                            title: "Example",
+                                            url: "https://example.com",
+                                        },
+                                    ],
+                                    stagingPath: "/tmp/staging/auto",
+                                },
+                            });
+                            return;
+                        }
+                        reply({ id: msg.id, result: null });
+                    });
+                },
+            },
+        });
+
+        await activate(context);
+        const modelCli = getBinding<CliModelCommandBinding>(modelCommands, "web");
+        const signal = new AbortController().signal;
+
+        const searchResult = (await modelCli(["search", "auto-project"], {
+            context: { instanceReference: async () => undefined },
+            instance: "second-box",
+            requestId: "req-auto-1",
+            signal,
+            workspace: "/repo",
+        })) as { kind: string; value: Record<string, unknown> };
+
+        assert.equal(searchResult.kind, "json");
+        assert.equal(searchResult.value.artifactId, "art-auto");
+        assert.deepEqual(projectedTargets, ["second-box"]);
     });
 });

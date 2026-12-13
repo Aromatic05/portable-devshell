@@ -19,14 +19,14 @@ pnpm --filter @portable-devshell/computer-extension build
 pnpm --filter @portable-devshell/computer-extension prepare-runtime ./dist/runtime
 ```
 
-在 Control 主机安装 Extension，并将匹配的 runtime bundle 部署到目标 Worker：
+在 Control 主机安装 Extension 并部署 runtime（若产品目录同时包含 `extension/` 与 `runtime/`，一步 `devshell extension install <product-dir>` 会自动将匹配 runtime 装到默认/本机实例；也可省略 `<instance>` 使用默认实例）：
 
 ```bash
 devshell extension install ./extensions/computer/dist
-devshell computer runtime install <instance> ./extensions/computer/dist/runtime
+devshell computer runtime install ./extensions/computer/dist/runtime
 ```
 
-如需对模型开放，在目标 Instance 配置中将 `computer` 加入 `[extensions].model` allowlist。Computer Extension 同时通过 `skill.entries` 注册内置 Skill `devshell-computer`，同步至 Control 主机的 `~/.devshell/skills/devshell-computer/`（仅对启用了 `computer` 的实例可见）。
+安装并启用后，`computer` 会自动对模型开放（无需配置 `[extensions].model`），同架构的其他实例首次调用时也会从 Control 已缓存的 runtime 自动按需投影。Computer Extension 同时通过 `skill.entries` 注册内置 Skill `devshell-computer`，同步至 Control 主机的 `~/.devshell/skills/devshell-computer/`。
 
 ## Code Mode：`devshell.computer`
 

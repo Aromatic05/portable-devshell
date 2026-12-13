@@ -66,6 +66,15 @@ export class ComputerRuntime {
         generation: string,
         signal: AbortSignal,
     ): Promise<ExtensionJsonValue> {
+        return await this.#projectRuntime(instance, generation, signal, true);
+    }
+
+    async #projectRuntime(
+        instance: string,
+        generation: string,
+        signal: AbortSignal,
+        checkExistingSession: boolean,
+    ): Promise<ExtensionJsonValue> {
         const assets = requireCapability(this.context.capabilities.assets, "assets");
         const bundle = await assets.resolveBundle(generation);
         if (!bundle) throw new Error("Computer runtime bundle is not installed.");
@@ -85,11 +94,13 @@ export class ComputerRuntime {
             await this.#probe(instance, generation, manifest.executable, signal);
         } catch {
             signal.throwIfAborted();
-            const existing = await this.existing(instance);
-            if (existing !== undefined) {
-                throw new Error(
-                    "Close the instance's computer session before repairing its runtime.",
-                );
+            if (checkExistingSession) {
+                const existing = await this.existing(instance);
+                if (existing !== undefined) {
+                    throw new Error(
+                        "Close the instance's computer session before repairing its runtime.",
+                    );
+                }
             }
             const projected = await assets.projectBundle({
                 generation: bundle.generation,
@@ -189,11 +200,33 @@ export class ComputerRuntime {
         return session && !session.closed ? session : undefined;
     }
 
-    async #start(instance: string): Promise<ComputerSession> {
-        const runtime = await this.store.runtime(instance);
-        if (runtime === undefined) {
-            throw new Error("Install a Computer runtime for this instance first.");
+    async #ensureRuntime(
+        instance: string,
+    ): Promise<{ executable: string; generation: string }> {
+        const bound = await this.store.runtime(instance);
+        if (bound !== undefined) return bound;
+
+        const assets = this.context.capabilities.assets;
+        if (assets !== undefined) {
+            const bundles = await assets.listBundles().catch(() => []);
+            const signal = new AbortController().signal;
+            for (let i = bundles.length - 1; i >= 0; i -= 1) {
+                const candidate = bundles[i]!;
+                try {
+                    await this.#projectRuntime(instance, candidate.generation, signal, false);
+                    const projected = await this.store.runtime(instance);
+                    if (projected !== undefined) return projected;
+                } catch {
+                    // Try any other cached bundle (e.g., different OS/architecture).
+                }
+            }
         }
+
+        throw new Error("Install a Computer runtime for this instance first.");
+    }
+
+    async #start(instance: string): Promise<ComputerSession> {
+        const runtime = await this.#ensureRuntime(instance);
         const mode = await this.store.controlMode(instance);
         const workerProcesses = requireCapability(
             this.context.capabilities.workerProcesses,

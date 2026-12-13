@@ -83,6 +83,8 @@ devshell secret set GITHUB_TOKEN --scope extension:web --visibility model-hidden
 
 ```bash
 pnpm --filter @portable-devshell/web-extension package-product /tmp/web-product
-devshell extension install /tmp/web-product/extension
-devshell web runtime install <instance> /tmp/web-product/runtime
+# 一步安装：自动识别产品目录中的 extension/ 与 runtime/，并默认安装到本机/默认实例
+devshell extension install /tmp/web-product
 ```
+
+若存在多台同架构实例，首次调用时会自动从 Control 已缓存的 runtime generation 按需投影；如需手动指定实例或跳过自动安装 runtime，可使用 `--instance <name>` / `--no-runtime` 或 `devshell web runtime install [instance] <runtime-directory>`。

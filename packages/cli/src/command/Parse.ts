@@ -89,7 +89,12 @@ export type CliParsedCommand =
     | { extensionId: string; kind: "extension.enable" }
     | { cascade?: boolean; extensionId: string; kind: "extension.disable" }
     | { extensionId: string; kind: "extension.reload" }
-    | { kind: "extension.install"; source: string }
+    | {
+          instance?: string;
+          kind: "extension.install";
+          noRuntime?: boolean;
+          source: string;
+      }
     | { extensionId: string; kind: "extension.remove"; purge: boolean }
     | { args: string[]; commandId: string; kind: "cli.command" }
     | {

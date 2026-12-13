@@ -17,14 +17,13 @@ runtime 必须与目标 Worker 的 OS / architecture 匹配，包含 Node、Play
 
 当前 Core Release 固定资产不包含 Browser 产品目录；若从源码准备产品，使用扩展目录中的 `package-product` 构建入口。详细 runtime 准备、打包与验收方式以 [Browser Extension README](../../extensions/browser/README.md) 为准。
 
-取得匹配的产品目录后，在 Control 主机执行：
+取得匹配的产品目录后，在 Control 主机一步安装（会自动识别 `extension/` 与 `runtime/`，并将匹配的 runtime 默认安装到本机/默认实例）：
 
 ```bash
-devshell extension install ./extension
-devshell browser runtime install demo-local ./runtime
+devshell extension install ./product
 ```
 
-通过现有 Instance 配置 UI 将 `browser` 加入目标 Instance 的 `[extensions].model` allowlist。Runtime install 将 bundle 导入 Extension Assets、投影到 Worker 并验证 Chromium 启动。其他 Worker 可通过 Browser 管理页面投影已导入的 bundle。Browser Extension 同时通过 `skill.entries` 注册内置 Skill `devshell-browser`，同步至 Control 主机的 `~/.devshell/skills/devshell-browser/`。
+安装并启用后，`browser` 会自动对模型开放（无需再配置 `[extensions].model`），同架构的其他实例首次调用时也会从 Control 已导入的 runtime bundle 自动按需投影。如需手动指定实例或跳过自动安装 runtime，可使用 `--instance <name>` / `--no-runtime` 或 `devshell browser runtime install [instance] ./runtime`。Browser Extension 同时通过 `skill.entries` 注册内置 Skill `devshell-browser`，同步至 Control 主机的 `~/.devshell/skills/devshell-browser/`。
 
 ## Managed 浏览器
 
