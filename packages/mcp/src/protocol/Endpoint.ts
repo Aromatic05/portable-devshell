@@ -32,6 +32,7 @@ export interface McpEndpointOptions {
     extensions?: McpExtensionRegistry;
     instanceName: string;
     instanceRoutingEnabled?: boolean | (() => boolean);
+    maxSyncWaitMs?: number;
     modelOutput?: McpModelOutputBudget;
     remoteAcl?: readonly string[] | (() => readonly string[] | undefined);
     toolAdapter?: (dispatch: Pick<McpEndpointDispatch, 'callTool'>) => {
@@ -83,6 +84,7 @@ export class McpEndpoint {
             context: options.context,
             contextSelector,
             instanceName: options.instanceName,
+            ...(options.maxSyncWaitMs === undefined ? {} : { maxSyncWaitMs: options.maxSyncWaitMs }),
             ...(options.remoteAcl === undefined ? {} : { remoteAcl: options.remoteAcl }),
             toolProvenance: options.toolProvenance,
             tools: options.tools,

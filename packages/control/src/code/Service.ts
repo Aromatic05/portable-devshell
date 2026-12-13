@@ -7,6 +7,7 @@ import {
     type CodeEvalRequest,
     type CodeEvalResult,
     type Endpoint,
+    type JsonValue,
 } from "@portable-devshell/shared";
 
 import type { InstanceRegistry } from "../instance/Api.js";
@@ -27,6 +28,7 @@ import {
 import { emitCodeModeLarkGrammar } from "./schema/LarkGrammarEmitter.js";
 import { validateMethodInput } from "./schema/Validate.js";
 import { TargetResolver } from "./TargetResolver.js";
+import { resolveCodeEvalTimeoutMs } from "./Timeout.js";
 
 export class CodeService implements CodeRuntime {
     readonly #catalog: DescriptorCatalog;
@@ -96,9 +98,61 @@ export class CodeService implements CodeRuntime {
                 ? this.#targets.hasRemoteAccess(activeInstance)
                 : undefined;
 
+        const effectiveTimeoutMs = resolveCodeEvalTimeoutMs(
+            request.timeoutMs,
+            this.#engine.limits,
+        );
+        const deadlineMs = Date.now() + effectiveTimeoutMs;
+        const observedTasks = new Map<
+            string,
+            { taskId: string; cursor?: string; status?: string }
+        >();
+        const recordObservedTask = (value: JsonValue | undefined) => {
+            if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+            const rawTask = value.task;
+            const taskId =
+                typeof rawTask === "string"
+                    ? rawTask
+                    : typeof rawTask === "object" &&
+                        rawTask !== null &&
+                        !Array.isArray(rawTask) &&
+                        typeof rawTask.id === "string"
+                      ? rawTask.id
+                      : typeof value.taskId === "string"
+                        ? value.taskId
+                        : undefined;
+            if (taskId === undefined || taskId.length === 0) return;
+            const cursor =
+                typeof value.cursor === "string" ? value.cursor : undefined;
+            const status =
+                typeof rawTask === "object" &&
+                rawTask !== null &&
+                !Array.isArray(rawTask) &&
+                typeof rawTask.status === "string"
+                    ? rawTask.status
+                    : typeof value.termination === "string"
+                      ? value.termination
+                      : undefined;
+            const previous = observedTasks.get(taskId);
+            observedTasks.set(taskId, {
+                taskId,
+                ...(cursor !== undefined
+                    ? { cursor }
+                    : previous?.cursor !== undefined
+                      ? { cursor: previous.cursor }
+                      : {}),
+                ...(status !== undefined
+                    ? { status }
+                    : previous?.status !== undefined
+                      ? { status: previous.status }
+                      : {}),
+            });
+        };
+
         const session = new HandleSession({
             ...(activeInstance === undefined ? {} : { activeInstance }),
             ...(activeWorkspace === undefined ? {} : { activeWorkspace }),
+            deadlineMs,
             parentCallId: callId,
             principal,
             ...(remoteAccess === undefined ? {} : { remoteAccess }),
@@ -199,12 +253,14 @@ export class CodeService implements CodeRuntime {
                     signal: call.signal,
                     ...(workspace === undefined ? {} : { workspace }),
                 });
-                return await provider.invoke(
+                const result = await provider.invoke(
                     call.objectId,
                     call.method,
                     validatedInput,
                     invocationContext,
                 );
+                recordObservedTask(result);
+                return result;
             },
             openHandle: async (call) => {
                 const { instance, workspace } = await resolveTarget(
@@ -334,9 +390,13 @@ export class CodeService implements CodeRuntime {
                     ? {}
                     : { signal: options.signal }),
                 source: request.source,
-                ...(request.timeoutMs === undefined
-                    ? {}
-                    : { timeoutMs: request.timeoutMs }),
+                timeoutDetails: () =>
+                    observedTasks.size === 0
+                        ? undefined
+                        : {
+                              observedTasks: [...observedTasks.values()] as unknown as JsonValue,
+                          },
+                timeoutMs: effectiveTimeoutMs,
             });
             return {
                 hasValue: output.hasValue,

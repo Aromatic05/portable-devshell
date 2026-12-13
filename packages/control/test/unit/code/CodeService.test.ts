@@ -670,3 +670,120 @@ test("DtsEmitter relies on explicit callableSignature without hardcoded instance
         /readonly custom: \{ \(target: \{ id: string \}\): CustomHandle;/u,
     );
 });
+
+test("QuickJsEngine interrupts synchronous CPU loops well before total wall-clock timeout", async () => {
+    const service = new CodeService({
+        limits: { defaultTimeoutMs: 10_000, maxSyncCpuMs: 100 },
+        providers: [],
+    });
+    const startedAt = Date.now();
+    await assert.rejects(
+        () =>
+            service.eval(
+                { source: "while (true) {}", timeoutMs: 10_000 },
+                { principal: createTestPrincipal() },
+            ),
+        (error: unknown) => {
+            assert.equal((error as { code?: string }).code, "control.codeEvalTimeout");
+            assert.match(
+                (error as { message?: string }).message ?? "",
+                /synchronous CPU limit/u,
+            );
+            return true;
+        },
+    );
+    assert.ok(
+        Date.now() - startedAt < 2_500,
+        "sync CPU guard must interrupt long before the 10s wall-clock timeout",
+    );
+});
+
+test("CodeService propagates deadlineMs to providers and includes logs and observedTasks on timeout", async () => {
+    let seenDeadlineMs: number | undefined;
+    const provider: CodeObjectProvider = {
+        describe: () => [
+            {
+                id: "bash",
+                methods: [
+                    {
+                        audiences: ["native", "model"],
+                        inputSchema: {
+                            additionalProperties: true,
+                            properties: { command: { type: "string" } },
+                            required: ["command"],
+                            type: "object",
+                        },
+                        name: "run",
+                        summary: "Run shell command.",
+                    },
+                ],
+                scopeLevel: "instance",
+                summary: "Shell",
+            },
+        ],
+        invoke: async (_objectId, _method, _input, context) => {
+            seenDeadlineMs = context.deadlineMs;
+            if ((_input as { command?: string }).command === "hang") {
+                await new Promise((resolve) => setTimeout(resolve, 2_000));
+            }
+            return {
+                cursor: "tc3_cursor_1",
+                task: { id: "process-1", status: "running" },
+                termination: "running",
+            };
+        },
+        owns: (id) => id === "bash",
+    };
+
+    const service = new CodeService({ providers: [provider] });
+    const before = Date.now();
+    await assert.rejects(
+        () =>
+            service.eval(
+                {
+                    source: `
+                        console.log("starting build");
+                        const first = await devshell.bash.run({ command: "start" });
+                        await devshell.bash.run({ command: "hang" });
+                        first;
+                    `,
+                    timeoutMs: 250,
+                },
+                {
+                    principal: createTestPrincipal({
+                        instance: "alpha",
+                        workspace: "/repo",
+                    }),
+                },
+            ),
+        (error: unknown) => {
+            const body = error as {
+                code?: string;
+                details?: {
+                    logs?: Array<{ text?: string }>;
+                    observedTasks?: Array<{
+                        cursor?: string;
+                        status?: string;
+                        taskId?: string;
+                    }>;
+                };
+            };
+            assert.equal(body.code, "control.codeEvalTimeout");
+            assert.equal(body.details?.logs?.[0]?.text, "starting build");
+            assert.deepEqual(body.details?.observedTasks, [
+                {
+                    cursor: "tc3_cursor_1",
+                    status: "running",
+                    taskId: "process-1",
+                },
+            ]);
+            return true;
+        },
+    );
+    assert.ok(
+        seenDeadlineMs !== undefined &&
+            seenDeadlineMs >= before + 200 &&
+            seenDeadlineMs <= before + 2_000,
+        `expected deadlineMs near start+250ms, got ${String(seenDeadlineMs)}`,
+    );
+});
