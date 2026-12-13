@@ -297,12 +297,16 @@ export class ExtensionViewModel {
         apply: (result: Result) => void,
     ): Promise<Result> {
         const epoch = this.#epoch;
+        const revision = this.#state.revision;
         this.#nextVersion("snapshot");
         try {
             const result = await operation();
             if (epoch !== this.#epoch) return result;
-            this.#nextVersion("snapshot");
-            apply(result);
+            // A snapshot accepted during the RPC already owns the projection.
+            if (this.#state.revision === revision) {
+                this.#nextVersion("snapshot");
+                apply(result);
+            }
             this.#state = { ...this.#state, extensionsFailure: undefined };
             this.#emit();
             return result;

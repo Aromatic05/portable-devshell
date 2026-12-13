@@ -394,6 +394,44 @@ test("extension install browser reports on-demand runtime hint and supports brow
     assert.match(mock.writtenValues[1]!.text, /Prepared and installed Browser runtime/u);
 });
 
+test("local Browser bundles prepare on the selected instance and official retries retain it", async () => {
+    const calls: string[][] = [];
+    const mock = createMockContext({
+        clients: {
+            cli: {
+                async command(id: string, argv: string[]) {
+                    calls.push([id, ...argv]);
+                    return { kind: "json", value: {} };
+                },
+            },
+            extension: {
+                async install() { return browser; },
+                async installFromCatalog() { return { extension: browser, version: "1.4.0" }; },
+            },
+        },
+    });
+    const browser = { id: "browser", enabled: true, selectedGeneration: "gen-1", state: "installed", retired: [] };
+    const args = ["--prepare-runtime", "--instance", "pc"];
+    await executeExtensionCommand(
+        parseExtensionCommand(["install", "./portable-devshell-browser.dsext", ...args]),
+        mock.context as never,
+        {
+            prepareBrowserRuntime: async () => ({
+                cleanup: async () => {},
+                playwrightCliVersion: "0.1.25",
+                runtimeDirectory: "/staged",
+            }),
+        },
+    );
+    assert.deepEqual(calls, [["browser", "runtime", "install", "pc", "/staged"]]);
+    await executeExtensionCommand(
+        parseExtensionCommand(["install", "browser", ...args]),
+        mock.context as never,
+        { prepareBrowserRuntime: async () => { throw new Error("download failed"); } },
+    );
+    assert.match(mock.writtenValues[1]!.text, /devshell browser runtime prepare --instance pc/u);
+});
+
 test("extension remove --purge prompts on interactive TTY unless --yes is passed", async () => {
     const removed: Array<{ id: string; purge: boolean }> = [];
     const makeTtyContext = (answer: string) => {
@@ -480,4 +518,12 @@ test("human-readable renderers group installed vs builtin extensions and render 
     assert.match(inspectText, /Type:\s+optional/u);
     assert.match(inspectText, /Status:\s+ready \(lazy\)/u);
     assert.match(inspectText, /Runtime:\s+auto \(release tarball\)/u);
+});
+
+test("inspect does not assign official Browser metadata to a third-party alias", () => {
+    const text = renderExtensionInspect({
+        enabled: true, id: "playwright", name: "Local package", retired: [], state: "installed",
+    });
+    assert.match(text, /Local package \(playwright\)/u);
+    assert.doesNotMatch(text, /Surfaces:|Runtime:|browser runtime prepare/u);
 });

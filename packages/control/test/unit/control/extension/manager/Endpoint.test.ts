@@ -4,6 +4,7 @@ import test from "node:test";
 
 import type { ControlPortContext, ExtensionRuntimeRecord, MessageStream } from "@portable-devshell/shared";
 
+import { InstanceRegistry } from "../../../../../src/instance/Registry.ts";
 import { ExtensionChangeHub } from "../../../../../src/extension/manager/Change.ts";
 import {
     createExtensionRouteModule,
@@ -363,14 +364,14 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
     const bundleDigest = createHash("sha256").update(bundleBytes).digest("hex");
     const runtimeBytes = Buffer.from("official-web-runtime", "utf8");
     const runtimeDigest = createHash("sha256").update(runtimeBytes).digest("hex");
-    const targetOs =
-        process.platform === "win32"
-            ? "windows"
-            : process.platform === "darwin"
-              ? "darwin"
-              : "linux";
-    const targetArch = process.arch === "arm64" ? "arm64" : "x64";
-    const runtimeAsset = `portable-devshell-web-runtime-${targetOs}-${targetArch}.tar.gz`;
+    const runtimeAsset = "portable-devshell-web-runtime-linux-arm64.tar.gz";
+    const instances = new InstanceRegistry([
+        {
+            config: { enabled: true, name: "pc", provider: "ssh" },
+            supervision: { handshake: { platform: { os: "linux", arch: "aarch64" } } },
+        } as never,
+        { config: { enabled: true, name: "offline", provider: "ssh" }, supervision: {} } as never,
+    ]);
 
     const fetchedUrls: string[] = [];
     const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -412,13 +413,14 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
                 version: "0.1.0",
             };
         },
-        async list() { return []; },
+        async list() { return [{ ...record(), id: "web" }]; },
         async reload() {},
         async remove(id, purge) { return { id, purged: purge, removed: true }; },
     };
 
     // 1. Runtime install failure is surfaced (never swallowed) with re-runnable official retry hint.
     const module = createExtensionRouteModule(catalogPort, {
+        instances,
         cliCommands: {
             async command() {
                 throw new Error("worker offline");
@@ -442,6 +444,8 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
         version: string;
     };
     assert.equal(result.extension.id, "web");
+    assert.equal(result.extension.state, "active");
+    assert.equal(fetchedUrls.at(-1)?.split("/").pop(), runtimeAsset);
     assert.equal(installCalls.length, 1);
     assert.equal(installCalls[0]!.expectedExtensionId, "web");
     assert.equal(result.runtimeInstall?.status, "skipped");
@@ -516,4 +520,15 @@ test("Extension installFromCatalog enforces expectedExtensionId, surfaces runtim
             ),
         /installed "browser" instead of expected official extension "web"/u,
     );
+
+    fetchedUrls.length = 0;
+    const offline = await installFromCatalog.handle(
+        { id: "4", name: "installFromCatalog", payload: { extensionId: "web", instance: "offline" } },
+        context("cli", "local-owner"),
+    ) as unknown as typeof result;
+    assert.equal(offline.runtimeInstall?.status, "skipped");
+    assert.match(offline.runtimeInstall?.reason ?? "", /Worker platform.*offline/u);
+    assert.deepEqual(fetchedUrls.map((url) => url.split("/").pop()), [
+        "portable-devshell-web.dsext.sha256", "portable-devshell-web.dsext",
+    ]);
 });
