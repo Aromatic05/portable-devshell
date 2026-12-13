@@ -27,7 +27,27 @@ export { isReverseInviteCode, reverseInviteCommands } from "./execution/reverse/
 export { type ConnectionTransport, createConnectionTransport } from "./execution/reverse/Transport.js";
 export { type DebugInvocationSummary, type DebugPatchLoadRequest, type DebugPatchScope, type DebugPatchSummary, type DebugTargetSummary } from "./control/debug/Model.js";
 export { createDebugTransport, type DebugTransport } from "./control/debug/Transport.js";
-export { type CliCommandDescriptor, type CliCommandWireResult, type ExtensionCatalogSnapshot, type ExtensionChangeEvent, type ExtensionPublicRuntimeRecord, type ExtensionRemoveResult, type ExtensionRuntimeRecord, type ExtensionSnapshot, type TuiPageDescriptor, type TuiPageSnapshot, type WebApplicationDescriptor, type WebPageAction, type WebPageDescriptor, type WebPageSnapshot } from "./control/extension/Model.js";
+export {
+    BUILTIN_EXTENSION_IDS,
+    DEFAULT_OFFICIAL_RELEASE_REPOSITORY,
+    findOfficialExtension,
+    findOfficialExtensionById,
+    isBuiltinExtensionId,
+    normalizeReleaseTag,
+    OFFICIAL_EXTENSION_CATALOG,
+    OFFICIAL_RELEASE_TARGETS,
+    officialExtensionBundleAssetUrl,
+    officialExtensionRuntimeAssetUrl,
+    resolveOfficialReleaseBaseUrl,
+    resolveOfficialReleaseTarget,
+    type OfficialExtensionCatalogEntry,
+    type OfficialExtensionId,
+    type OfficialExtensionRuntimeDelivery,
+    type OfficialExtensionSurface,
+    type OfficialReleaseTarget,
+    type OfficialReleaseUrlOptions,
+} from "./control/extension/Catalog.js";
+export { type CliCommandDescriptor, type CliCommandWireResult, type ExtensionCatalogInstallResult, type ExtensionCatalogRuntimeInstallResult, type ExtensionCatalogSnapshot, type ExtensionChangeEvent, type ExtensionPublicRuntimeRecord, type ExtensionRemoveResult, type ExtensionRuntimeRecord, type ExtensionSnapshot, type TuiPageDescriptor, type TuiPageSnapshot, type WebApplicationDescriptor, type WebPageAction, type WebPageDescriptor, type WebPageSnapshot } from "./control/extension/Model.js";
 export { type CliCommandTransport, createCliCommandTransport, createExtensionRuntimeTransport, createTuiPageTransport, createWebPageTransport, type ExtensionRuntimeTransport } from "./control/extension/Transport.js";
 export { ExtensionViewModel } from "./control/extension/ViewModel.js";
 export { type OperationalHealth, type OperationalOverview, type OperationalOverviewActivity, type OperationalOverviewAlert, type OperationalOverviewInstance, type OperationalOverviewSystem, type OperationalOverviewWorker } from "./control/overview/Model.js";

@@ -72,6 +72,7 @@ test("Core release assets include the platform-neutral Agent Extension and no Pr
     ]) {
         const application = `portable-devshell-app-${target}.tar.gz`;
         const computerRuntime = `portable-devshell-computer-runtime-${target}.tar.gz`;
+        const webRuntime = `portable-devshell-web-runtime-${target}.tar.gz`;
         const worker = target.startsWith("windows-")
             ? `devshell-worker-${target}.exe`
             : `devshell-worker-${target}`;
@@ -87,6 +88,12 @@ test("Core release assets include the platform-neutral Agent Extension and no Pr
             true,
             `${computerRuntime}.sha256`,
         );
+        assert.equal(names.includes(webRuntime), true, webRuntime);
+        assert.equal(
+            names.includes(`${webRuntime}.sha256`),
+            true,
+            `${webRuntime}.sha256`,
+        );
         assert.equal(names.includes(worker), true, worker);
         assert.equal(names.includes(`${worker}.sha256`), true, `${worker}.sha256`);
     }
@@ -99,11 +106,19 @@ test("Core release assets include the platform-neutral Agent Extension and no Pr
         assert.equal(names.includes(`${apk}.sha256`), true, `${apk}.sha256`);
     }
     assert.equal(names.includes("portable-devshell-android.apk"), false);
-    assert.equal(names.includes("portable-devshell-agent.dsext"), true);
-    assert.equal(
-        names.includes("portable-devshell-agent.dsext.sha256"),
-        true,
-    );
+    for (const extensionAsset of [
+        "portable-devshell-agent.dsext",
+        "portable-devshell-browser.dsext",
+        "portable-devshell-computer.dsext",
+        "portable-devshell-web.dsext",
+    ]) {
+        assert.equal(names.includes(extensionAsset), true, extensionAsset);
+        assert.equal(
+            names.includes(`${extensionAsset}.sha256`),
+            true,
+            `${extensionAsset}.sha256`,
+        );
+    }
     assert.equal(names.some((name) => name.endsWith(".dsprovider")), false);
 });
 

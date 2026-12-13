@@ -3,7 +3,6 @@ import {
     routeModule,
     createRemoteError,
     controlErrorCodes,
-    type ExtensionRuntimeRecord,
     type JsonValue,
     type ControlPortContext,
     type ControlPortDefinition,
@@ -12,17 +11,36 @@ import {
     type MessageStream,
 } from "@portable-devshell/shared";
 
+import { requireRecord } from "./Record.js";
 import { ExtensionChangeHub } from "./Change.js";
-import type { ExtensionControlPort } from "../Api.js";
+import { installOfficialExtensionInControl } from "./CatalogInstall.js";
+import type { CliCommandPort, ExtensionControlPort } from "../Api.js";
+import type { InstanceRegistry } from "../../instance/Api.js";
+
+export interface ExtensionRouteControlOptions {
+    changes?: ExtensionChangeHub;
+    cliCommands?: CliCommandPort;
+    fetchImpl?: typeof fetch;
+    hostVersion?: string;
+    instances?: InstanceRegistry;
+    snapshot?: (context: ControlPortContext) => Promise<ExtensionSnapshot>;
+}
 
 export function createExtensionRouteModule(
     port: ExtensionControlPort,
-    control?: {
-        changes: ExtensionChangeHub;
-        snapshot(context: ControlPortContext): Promise<ExtensionSnapshot>;
-    },
+    control?: ExtensionRouteControlOptions,
 ): ControlPortDefinition {
-    const revisioned = () => requirePort(control, "Extension change stream is not configured.");
+    const revisioned = () => {
+        const changes = requirePort(
+            control?.changes,
+            "Extension change stream is not configured.",
+        );
+        const snapshot = requirePort(
+            control?.snapshot,
+            "Extension change stream is not configured.",
+        );
+        return { changes, snapshot };
+    };
     return routeModule("extension", {
         snapshot: async (_request, context) =>
             await revisioned().snapshot(context) as unknown as JsonValue,
@@ -58,9 +76,30 @@ export function createExtensionRouteModule(
         },
         install: async (request, context) => {
             requireLocalManagement(context);
+            const input = readInstallSource(request.payload);
             return (await port.install(
-                readInstallSource(request.payload),
+                input.sourcePath,
+                input.expectedExtensionId === undefined
+                    ? undefined
+                    : { expectedExtensionId: input.expectedExtensionId },
             )) as unknown as JsonValue;
+        },
+        installFromCatalog: async (request, context) => {
+            requireLocalManagement(context);
+            const input = readInstallFromCatalog(request.payload);
+            return (await installOfficialExtensionInControl({
+                cliCommands: control?.cliCommands,
+                extensionId: input.extensionId,
+                fetchImpl: control?.fetchImpl,
+                hostVersion: control?.hostVersion,
+                ...(input.instance === undefined ? {} : { instance: input.instance }),
+                instances: control?.instances,
+                ...(input.noRuntime === true ? { noRuntime: true } : {}),
+                port,
+                requestId: context.requestId,
+                signal: context.signal,
+                ...(input.version === undefined ? {} : { version: input.version }),
+            })) as unknown as JsonValue;
         },
         remove: async (request, context) => {
             requireLocalManagement(context);
@@ -135,20 +174,6 @@ class ExtensionChangeStream {
     }
 }
 
-async function requireRecord(
-    port: ExtensionControlPort,
-    id: string,
-): Promise<ExtensionRuntimeRecord> {
-    const record = (await port.list()).find((candidate) => candidate.id === id);
-    if (record !== undefined) return record;
-    throw createRemoteError({
-        code: controlErrorCodes.extensionNotFound,
-        details: { extensionId: id },
-        message: `Extension ${id} is not installed.`,
-        retryable: false,
-    });
-}
-
 function requireLocalManagement(context: ControlPortContext): void {
     if (isLocalOwnerCli(context)) return;
     throw createRemoteError({
@@ -169,12 +194,74 @@ function readExtensionId(payload: JsonValue | undefined): string {
     return readExtensionIdValue(value.extensionId);
 }
 
-function readInstallSource(payload: JsonValue | undefined): string {
+function readInstallSource(payload: JsonValue | undefined): {
+    expectedExtensionId?: string;
+    sourcePath: string;
+} {
     const value = readRecord(payload, "extension.install");
-    assertOnlyKeys(value, ["sourcePath"], "extension.install");
-    if (typeof value.sourcePath === "string" && value.sourcePath.length > 0)
-        return value.sourcePath;
-    throw invalid("extension.install sourcePath must be a non-empty string.");
+    assertOnlyKeys(
+        value,
+        ["expectedExtensionId", "sourcePath"],
+        "extension.install",
+    );
+    if (typeof value.sourcePath !== "string" || value.sourcePath.length === 0) {
+        throw invalid("extension.install sourcePath must be a non-empty string.");
+    }
+    const expectedExtensionId =
+        value.expectedExtensionId === undefined
+            ? undefined
+            : readExtensionIdValue(value.expectedExtensionId);
+    return {
+        ...(expectedExtensionId === undefined ? {} : { expectedExtensionId }),
+        sourcePath: value.sourcePath,
+    };
+}
+
+function readInstallFromCatalog(payload: JsonValue | undefined): {
+    extensionId: string;
+    instance?: string;
+    noRuntime?: boolean;
+    version?: string;
+} {
+    const value = readRecord(payload, "extension.installFromCatalog");
+    assertOnlyKeys(
+        value,
+        ["extensionId", "instance", "noRuntime", "version"],
+        "extension.installFromCatalog",
+    );
+    const extensionId = readExtensionIdValue(value.extensionId);
+    if (
+        value.version !== undefined &&
+        (typeof value.version !== "string" || value.version.trim().length === 0)
+    ) {
+        throw invalid(
+            "extension.installFromCatalog version must be a non-empty string.",
+        );
+    }
+    if (
+        value.instance !== undefined &&
+        (typeof value.instance !== "string" || value.instance.trim().length === 0)
+    ) {
+        throw invalid(
+            "extension.installFromCatalog instance must be a non-empty string.",
+        );
+    }
+    if (
+        value.noRuntime !== undefined &&
+        typeof value.noRuntime !== "boolean"
+    ) {
+        throw invalid(
+            "extension.installFromCatalog noRuntime must be boolean.",
+        );
+    }
+    return {
+        extensionId,
+        ...(value.instance === undefined
+            ? {}
+            : { instance: value.instance.trim() }),
+        ...(value.noRuntime === true ? { noRuntime: true } : {}),
+        ...(value.version === undefined ? {} : { version: value.version.trim() }),
+    };
 }
 
 function readDisable(payload: JsonValue | undefined): {

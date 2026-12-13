@@ -7,31 +7,38 @@
 - Once installed and enabled, an extension's model CLI commands (`cli.model-commands`), Code Mode objects (`code.objects`), and bundled skills (`skill.entries`) are **immediately available to models** with no Control restart and no `[extensions].model` allowlist step.
 - Extension skills sync automatically to `~/.devshell/skills/<name>/` (user-modified files are preserved; hashes tracked in `~/.devshell/control/skills/builtin-manifest.json`).
 
-## 2. One-Step Product Install & Runtime Auto-Projection
+## 2. Official Catalog Install, One-Step Product Install & Runtime Auto-Projection
 
-Extensions that run a Worker-side helper (`web`, `browser`, `computer`) use a product layout:
+Browse and install official extensions directly by short name (fetches the matching Release tag, verifies `.sha256`, installs `.dsext`, and automatically installs matching release runtimes):
 
-```text
-<product-dir>/
-  extension/    # devshell-extension.json + JS bundle
-  runtime/      # runtime.json + platform binary / portable Node helper
+```bash
+devshell extension catalog
+devshell extension install web        # installs web.dsext + matching web-runtime .tar.gz
+devshell extension install computer   # installs computer.dsext + matching computer-runtime .tar.gz
+devshell extension install agent      # installs agent.dsext
+devshell extension install browser    # installs browser.dsext (runtime is on-demand)
+devshell browser runtime prepare      # downloads pinned @playwright/cli + Chromium headless shell on demand
+devshell extension update             # updates all installed official extensions
 ```
 
-Install both in one command:
+Download source overrides reuse `PORTABLE_DEVSHELL_RELEASE_REPOSITORY` and `PORTABLE_DEVSHELL_RELEASE_BASE_URL` (or `--version <tag>`).
+
+Local product directories (`extension/` + `runtime/`) and `.tar.gz` runtime archives also work directly:
 
 ```bash
 devshell extension install /path/to/product-dir
+devshell web runtime install /path/to/portable-devshell-web-runtime-linux-x64.tar.gz
 ```
 
 Behavior:
 - Automatically detects `extension/` and `runtime/` (also works if you pass `/path/to/product-dir/extension` when a sibling `../runtime/runtime.json` exists).
 - Automatically installs the runtime onto the default/local instance (override with `--instance <name>`, or skip with `--no-runtime`).
 - **Auto-projection**: When another enabled instance with the same OS/architecture invokes `web`, `browser`, or `computer` for the first time, the extension automatically projects the cached Control asset generation and probes it — no manual `runtime use` required.
-- For cross-OS/cross-arch remote Workers, install a platform-matching runtime bundle onto that instance:
+- For cross-OS/cross-arch remote Workers, install a platform-matching runtime directory or `.tar.gz` tarball onto that instance:
   ```bash
-  devshell web runtime install <remote-instance> /path/to/matching-runtime
-  devshell browser runtime install <remote-instance> /path/to/matching-runtime
-  devshell computer runtime install <remote-instance> /path/to/matching-runtime
+  devshell web runtime install <remote-instance> /path/to/matching-runtime-or-tar.gz
+  devshell browser runtime install <remote-instance> /path/to/matching-runtime-or-tar.gz
+  devshell computer runtime install <remote-instance> /path/to/matching-runtime-or-tar.gz
   ```
 - Omit `<instance>` on `runtime install` / `runtime use` when targeting the default/local instance.
 

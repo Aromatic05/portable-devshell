@@ -125,10 +125,13 @@ jobs:
                   pnpm build:worker "${{ matrix.target }}" --output-dir ./release-assets
                   pnpm package:app -- --target "${{ matrix.target }}" --output-dir ./release-assets
                   pnpm package:computer-runtime -- --target "${{ matrix.target }}" --output-dir ./release-assets
+                  pnpm package:web-runtime -- --target "${{ matrix.target }}" --output-dir ./release-assets
 
-            - name: 构建 Agent Extension 发布资产
+            - name: 构建官方 Extension 发布资产
               if: matrix.target == 'linux-x64'
-              run: pnpm package:agent -- --output-dir ./release-assets
+              run: |
+                  pnpm package:agent -- --output-dir ./release-assets
+                  pnpm package:extensions -- --extension all --no-build --output-dir ./release-assets
 
             - name: 验证 Windows 安装/回滚契约
               if: matrix.target == 'windows-x64'

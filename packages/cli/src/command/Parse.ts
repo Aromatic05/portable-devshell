@@ -84,6 +84,7 @@ export type CliParsedCommand =
     | { kind: "control.stop" }
     | { kind: "tui" }
     | { kind: "extension.help" }
+    | { json: boolean; kind: "extension.catalog" }
     | { json: boolean; kind: "extension.list" }
     | { extensionId: string; kind: "extension.inspect" }
     | { extensionId: string; kind: "extension.enable" }
@@ -93,9 +94,18 @@ export type CliParsedCommand =
           instance?: string;
           kind: "extension.install";
           noRuntime?: boolean;
+          prepareRuntime?: boolean;
           source: string;
+          version?: string;
       }
-    | { extensionId: string; kind: "extension.remove"; purge: boolean }
+    | {
+          instance?: string;
+          kind: "extension.updateAll";
+          noRuntime?: boolean;
+          prepareRuntime?: boolean;
+          version?: string;
+      }
+    | { extensionId: string; kind: "extension.remove"; purge: boolean; yes?: boolean }
     | { args: string[]; commandId: string; kind: "cli.command" }
     | {
           inputSource: string;

@@ -7,7 +7,9 @@
 // Catalogs come from a revisioned authoritative snapshot, followed by a
 // resumable subscription. Page snapshots remain explicit reads/actions.
 
+import type { OfficialExtensionId } from "./Catalog.js";
 import type {
+    ExtensionCatalogInstallResult,
     ExtensionChangeEvent,
     ExtensionPublicRuntimeRecord,
     ExtensionRemoveResult,
@@ -95,6 +97,29 @@ export class ExtensionViewModel {
         return this.#mutateExtensions(
             () => this.#runtime.install(sourcePath),
             (record) => this.#upsertExtension(record),
+        );
+    }
+
+    installFromCatalog(
+        extensionId: OfficialExtensionId,
+        options?: {
+            instance?: string;
+            noRuntime?: boolean;
+            signal?: AbortSignal;
+            version?: string;
+        },
+    ): Promise<ExtensionCatalogInstallResult> {
+        const installFromCatalog = this.#runtime.installFromCatalog;
+        if (installFromCatalog === undefined) {
+            return Promise.reject(
+                new Error(
+                    "Extension catalog installation is unavailable on this transport.",
+                ),
+            );
+        }
+        return this.#mutateExtensions(
+            () => installFromCatalog(extensionId, options),
+            (result) => this.#upsertExtension(result.extension),
         );
     }
 
@@ -272,12 +297,16 @@ export class ExtensionViewModel {
         apply: (result: Result) => void,
     ): Promise<Result> {
         const epoch = this.#epoch;
+        const revision = this.#state.revision;
         this.#nextVersion("snapshot");
         try {
             const result = await operation();
             if (epoch !== this.#epoch) return result;
-            this.#nextVersion("snapshot");
-            apply(result);
+            // A snapshot accepted during the RPC already owns the projection.
+            if (this.#state.revision === revision) {
+                this.#nextVersion("snapshot");
+                apply(result);
+            }
             this.#state = { ...this.#state, extensionsFailure: undefined };
             this.#emit();
             return result;

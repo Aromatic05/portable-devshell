@@ -35,6 +35,20 @@ export interface ExtensionRemoveResult {
     removed: true;
 }
 
+export interface ExtensionCatalogRuntimeInstallResult {
+    readonly hint?: string;
+    readonly instance?: string;
+    readonly reason?: string;
+    readonly result?: JsonValue;
+    readonly status: "installed" | "on-demand" | "skipped";
+}
+
+export interface ExtensionCatalogInstallResult {
+    readonly extension: ExtensionRuntimeRecord;
+    readonly runtimeInstall?: ExtensionCatalogRuntimeInstallResult;
+    readonly version: string;
+}
+
 export type ExtensionPublicRuntimeRecord = Omit<ExtensionRuntimeRecord, "retired">;
 
 export interface ExtensionChangeEvent {
