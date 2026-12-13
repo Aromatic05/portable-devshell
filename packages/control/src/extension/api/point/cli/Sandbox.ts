@@ -49,6 +49,24 @@ export const cliNativeCommandsSandboxCodec: ExtensionSandboxPointCodec =
             return await (binding as CliNativeCommandBinding)(
                 argv,
                 Object.freeze({
+                    ...(invocation.availableInstances === undefined
+                        ? {}
+                        : {
+                              availableInstances: Object.freeze(
+                                  readStringArray(
+                                      invocation.availableInstances,
+                                      "availableInstances",
+                                  ),
+                              ),
+                          }),
+                    ...(invocation.defaultInstance === undefined
+                        ? {}
+                        : {
+                              defaultInstance: readString(
+                                  invocation.defaultInstance,
+                                  "defaultInstance",
+                              ),
+                          }),
                     ...(invocation.io === true
                         ? { io: createCliSandboxIo(context) }
                         : {}),
@@ -159,6 +177,12 @@ export function createCliNativeSandboxBinding(
             {
                 argv: [...argv],
                 context: {
+                    ...(invocation.availableInstances === undefined
+                        ? {}
+                        : { availableInstances: [...invocation.availableInstances] }),
+                    ...(invocation.defaultInstance === undefined
+                        ? {}
+                        : { defaultInstance: invocation.defaultInstance }),
                     io: invocation.io !== undefined,
                     localOwner: invocation.localOwner,
                     requestId: invocation.requestId,

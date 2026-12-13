@@ -18,6 +18,7 @@ import {
     type ControlStreamMessage,
 } from "@portable-devshell/shared";
 
+import type { InstanceRegistry } from "../../../../instance/Api.js";
 import { CliCommandStreamIo } from "./command/Io.js";
 
 export interface CliCommandPort {
@@ -30,8 +31,13 @@ export interface CliCommandPort {
     list(): readonly CliCommandDescriptor[];
 }
 
+export interface CliRouteModuleOptions {
+    readonly instances?: Pick<InstanceRegistry, "list">;
+}
+
 export function createCliRouteModule(
     port: CliCommandPort,
+    options: CliRouteModuleOptions = {},
 ): ControlPortDefinition {
     return routeModule(
         "extension",
@@ -47,7 +53,7 @@ export function createCliRouteModule(
                     await port.command(
                         input.commandId,
                         input.argv,
-                        invocationContext(input, context),
+                        invocationContext(input, context, options.instances),
                     ),
                     input.commandId,
                 ) as unknown as JsonValue;
@@ -69,7 +75,7 @@ export function createCliRouteModule(
                         await port.command(
                             input.commandId,
                             input.argv,
-                            invocationContext(input, context),
+                            invocationContext(input, context, options.instances),
                             io,
                         ),
                         input.commandId,
@@ -113,12 +119,47 @@ function readAuthorizedCommand(
     return input;
 }
 
+function resolveInstanceDefaults(
+    explicitDefault: string | undefined,
+    instances: Pick<InstanceRegistry, "list"> | undefined,
+): { availableInstances?: readonly string[]; defaultInstance?: string } {
+    const enabled = (instances?.list() ?? []).filter((entry) => entry.config.enabled);
+    const availableInstances = enabled
+        .map((entry) => entry.config.name)
+        .sort((left, right) => left.localeCompare(right));
+    let defaultInstance = explicitDefault?.trim() || undefined;
+    if (defaultInstance === undefined) {
+        if (enabled.length === 1) {
+            defaultInstance = enabled[0]!.config.name;
+        } else {
+            const localEnabled = enabled.filter(
+                (entry) => entry.config.provider === "local",
+            );
+            if (localEnabled.length === 1) {
+                defaultInstance = localEnabled[0]!.config.name;
+            }
+        }
+    }
+    return {
+        ...(availableInstances.length === 0 ? {} : { availableInstances }),
+        ...(defaultInstance === undefined ? {} : { defaultInstance }),
+    };
+}
+
 function invocationContext(
     input: ReturnType<typeof readCommand>,
     context: ControlPortContext,
+    instances?: Pick<InstanceRegistry, "list">,
     streamSignal?: AbortSignal,
 ): CliNativeCommandInvocationContext {
+    const resolved = resolveInstanceDefaults(input.defaultInstance, instances);
     return Object.freeze({
+        ...(resolved.availableInstances === undefined
+            ? {}
+            : { availableInstances: Object.freeze([...resolved.availableInstances]) }),
+        ...(resolved.defaultInstance === undefined
+            ? {}
+            : { defaultInstance: resolved.defaultInstance }),
         localOwner: isLocalOwnerCli(context),
         requestId: context.requestId,
         signal:
@@ -149,12 +190,13 @@ function isLocalOwnerCli(context: ControlPortContext): boolean {
 function readCommand(payload: JsonValue | undefined): {
     argv: string[];
     commandId: string;
+    defaultInstance?: string;
     workingDirectory?: string;
 } {
     const value = readRecord(payload, "cli.command");
     assertOnlyKeys(
         value,
-        ["argv", "commandId", "workingDirectory"],
+        ["argv", "commandId", "defaultInstance", "workingDirectory"],
         "cli.command",
     );
     if (
@@ -162,6 +204,13 @@ function readCommand(payload: JsonValue | undefined): {
         value.argv.some((candidate) => typeof candidate !== "string")
     ) {
         throw invalid("cli.command argv must be an array of strings.");
+    }
+    if (
+        value.defaultInstance !== undefined &&
+        (typeof value.defaultInstance !== "string" ||
+            value.defaultInstance.trim().length === 0)
+    ) {
+        throw invalid("cli.command defaultInstance must be a non-empty string.");
     }
     if (
         value.workingDirectory !== undefined &&
@@ -173,6 +222,9 @@ function readCommand(payload: JsonValue | undefined): {
     return {
         argv: [...value.argv] as string[],
         commandId: readCommandId(value.commandId),
+        ...(value.defaultInstance === undefined
+            ? {}
+            : { defaultInstance: value.defaultInstance.trim() }),
         ...(value.workingDirectory === undefined
             ? {}
             : { workingDirectory: value.workingDirectory }),

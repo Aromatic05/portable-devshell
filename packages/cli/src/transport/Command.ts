@@ -15,6 +15,7 @@ export interface CliCommandTerminalRelay {
 }
 
 export interface CliClientCommandOptions {
+    defaultInstance?: string;
     relay?: CliCommandTerminalRelay;
     signal?: AbortSignal;
     workingDirectory?: string;
@@ -49,6 +50,9 @@ async function runCommandStream(
     const stream = await protocol.open("cliCommandStream", {
         argv: [...argv],
         commandId,
+        ...(options.defaultInstance === undefined
+            ? {}
+            : { defaultInstance: options.defaultInstance }),
         ...(options.workingDirectory === undefined
             ? {}
             : { workingDirectory: options.workingDirectory }),

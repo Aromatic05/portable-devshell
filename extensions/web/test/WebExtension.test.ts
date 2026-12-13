@@ -450,5 +450,55 @@ describe("Web Extension Control orchestration", () => {
             signal,
         });
         assert.equal(runtimes.kind, "json");
+
+        // 5. GNU-style --instance works before or after subcommands, and omits when defaultInstance is provided.
+        const filteredLeading = await nativeCli(["--instance", "local", "runtime", "list"], {
+            localOwner: true,
+            requestId: "req-6",
+            signal,
+        });
+        assert.equal(filteredLeading.kind, "json");
+        assert.equal(Array.isArray(filteredLeading.value) && filteredLeading.value.length, 1);
+
+        const filteredTrailing = await nativeCli(["runtime", "list", "--instance", "other"], {
+            localOwner: true,
+            requestId: "req-7",
+            signal,
+        });
+        assert.equal(filteredTrailing.kind, "json");
+        assert.deepEqual(filteredTrailing.value, []);
+
+        // 6. Global config rejects --instance with an explicit message instead of unknown subcommand.
+        await assert.rejects(
+            async () =>
+                await nativeCli(["--instance", "local", "config", "list"], {
+                    localOwner: true,
+                    requestId: "req-8",
+                    signal,
+                }),
+            /global across instances/u,
+        );
+
+        // 7. web doctor and web status work with defaultInstance (omitting --instance) and never leak secret values.
+        const doctorResult = (await nativeCli(["doctor"], {
+            defaultInstance: "local",
+            localOwner: true,
+            requestId: "req-9",
+            signal,
+        })) as { kind: string; value: Record<string, unknown> };
+        assert.equal(doctorResult.kind, "json");
+        assert.equal(doctorResult.value.ready, true);
+        assert.equal(doctorResult.value.instance, "local");
+        assert.equal(JSON.stringify(doctorResult.value).includes("brave-secret-123"), false);
+        assert.equal((doctorResult.value.secrets as Record<string, boolean>).BRAVE_API_KEY, true);
+
+        const statusResult = (await nativeCli(["status", "--instance", "local"], {
+            localOwner: true,
+            requestId: "req-10",
+            signal,
+        })) as { kind: string; value: Record<string, unknown> };
+        assert.equal(statusResult.kind, "json");
+        assert.equal(statusResult.value.ready, true);
+        assert.equal(statusResult.value.instance, "local");
     });
 });

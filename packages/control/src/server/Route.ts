@@ -272,7 +272,11 @@ export class ControlRouteRegistry {
                           ]),
                     ...(this.#options.cliCommands === undefined
                         ? []
-                        : [createCliRouteModule(this.#options.cliCommands)]),
+                        : [
+                              createCliRouteModule(this.#options.cliCommands, {
+                                  instances: this.#options.instances,
+                              }),
+                          ]),
                     ...(this.#options.tuiPages === undefined
                         ? []
                         : [createTuiPageRouteModule(this.#options.tuiPages)]),

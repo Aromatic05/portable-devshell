@@ -507,4 +507,47 @@ describe("Browser extension index.ts handlers", () => {
             /http\(s\) URL/u,
         );
     });
+
+    it("supports GNU-style --instance ordering for runtime list and omits --instance via defaultInstance", async () => {
+        const dir = await mkdtemp(join(tmpdir(), "devshell-browser-cli-"));
+        tempDirs.push(dir);
+        const conn = createSqliteConnection();
+        const store = new BrowserStore(conn);
+        await store.initialize();
+        await store.setRuntime({ executable: "bin/node", generation: "gen-1", instance: "local" });
+        const { context, getBinding } = createMockContext(dir, {
+            database: { async open() { return conn; } },
+        });
+        await activate(context);
+
+        const nativeCli = getBinding<
+            (argv: readonly string[], ctx: Record<string, unknown>) => Promise<{ kind: string; value?: unknown }>
+        >(nativeCommands, "browser");
+        const signal = new AbortController().signal;
+
+        // Leading --instance before runtime list must route to runtime list (not "Open the browser first.")
+        const leading = await nativeCli(["--instance", "local", "runtime", "list"], {
+            localOwner: true,
+            requestId: "req-1",
+            signal,
+        });
+        assert.equal(leading.kind, "json");
+        assert.equal(Array.isArray(leading.value) && leading.value.length, 1);
+
+        const filteredEmpty = await nativeCli(["runtime", "list", "--instance", "other"], {
+            localOwner: true,
+            requestId: "req-2",
+            signal,
+        });
+        assert.deepEqual(filteredEmpty.value, []);
+
+        // Profile list without --instance works when defaultInstance is resolved
+        const profiles = await nativeCli(["profile", "list"], {
+            defaultInstance: "local",
+            localOwner: true,
+            requestId: "req-3",
+            signal,
+        });
+        assert.equal(profiles.kind, "json");
+    });
 });

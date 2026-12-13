@@ -3,6 +3,18 @@ import {
     type ExtensionJsonValue,
     type ExtensionPointDeclaration,
 } from "../ExtensionCore.js";
+export {
+    extractGnuOptions,
+    parseGnuArgs,
+    resolveCliInstance,
+    type CliOptionMap,
+    type CliOptionSpec,
+    type CliOptionValue,
+    type ExtractedGnuOptions,
+    type ParsedCliOptionValues,
+    type ParsedGnuArgs,
+    type ResolveCliInstanceOptions,
+} from "../CliArgs.js";
 
 export interface CliCommandDeclaration extends ExtensionPointDeclaration {
     readonly id: string;
@@ -50,6 +62,10 @@ export interface CliModelCommandContext {
 
 /** Invocation state for a human/native CLI command. */
 export interface CliNativeCommandInvocationContext {
+    /** Enabled instance names on Control, for actionable disambiguation messages. */
+    readonly availableInstances?: readonly string[];
+    /** Default target instance resolved by Control (from DEVSHELL_INSTANCE, single enabled instance, or single local instance). */
+    readonly defaultInstance?: string;
     readonly io?: CliCommandIo;
     /** True only for a request authenticated as the local Control owner. */
     readonly localOwner: boolean;

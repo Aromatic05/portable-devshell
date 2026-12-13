@@ -33,15 +33,18 @@ const r = await devshell.web.repo({ repo: "owner/repo", question: "How does rout
 ### CLI（Native 与 Model 同核）
 
 ```bash
-# Native CLI（需指定 --instance）
-devshell web --instance local search "linux landlock" --limit 8
-devshell web --instance local fetch https://example.com
-devshell web --instance local repo owner/repo "How does routing work?"
+# Native CLI（单机或存在默认本机实例时可省略 --instance；选项支持 GNU getopt 风格任意位置）
+devshell web search "linux landlock" --limit 8
+devshell web fetch https://example.com --instance remote-box
+devshell web repo owner/repo "How does routing work?"
+devshell web doctor
+devshell web status
 
 # Model CLI（自动绑定当前 instance）
 devshell web search "linux landlock"
 devshell web fetch https://arxiv.org/abs/2301.00001
 devshell web repo owner/repo "How does routing work?"
+devshell web doctor
 ```
 
 ## 确定性搜索降级链

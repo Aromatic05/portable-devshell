@@ -38,7 +38,11 @@ export interface CliCommandTransport {
     command(
         commandId: string,
         argv: readonly string[],
-        options?: { signal?: AbortSignal; workingDirectory?: string },
+        options?: {
+            defaultInstance?: string;
+            signal?: AbortSignal;
+            workingDirectory?: string;
+        },
     ): Promise<CliCommandWireResult>;
     commands(): Promise<CliCommandDescriptor[]>;
 }
@@ -117,6 +121,9 @@ export function createCliCommandTransport(
                 {
                     argv: [...argv],
                     commandId,
+                    ...(options.defaultInstance === undefined
+                        ? {}
+                        : { defaultInstance: options.defaultInstance }),
                     ...(options.workingDirectory === undefined
                         ? {}
                         : { workingDirectory: options.workingDirectory }),

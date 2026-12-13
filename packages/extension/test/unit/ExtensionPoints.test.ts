@@ -37,7 +37,13 @@ test("domain Extension Point descriptors use stable string identity", () => {
 });
 
 test("domain leaf runtime exports contain only author-facing point descriptors", () => {
-    assert.deepEqual(Object.keys(cliApi), ["modelCommands", "nativeCommands"]);
+    assert.deepEqual(Object.keys(cliApi).sort(), [
+        "extractGnuOptions",
+        "modelCommands",
+        "nativeCommands",
+        "parseGnuArgs",
+        "resolveCliInstance",
+    ]);
     assert.deepEqual(Object.keys(serviceApi), ["provides"]);
     assert.deepEqual(Object.keys(toolcallApi), ["review", "rewrite"]);
     assert.deepEqual(Object.keys(tuiApi), ["pages"]);
