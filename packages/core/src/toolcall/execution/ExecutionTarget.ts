@@ -2,6 +2,7 @@ import {
     createRemoteError,
     errorMessage,
     runtimeErrorCodes,
+    statelessMcpContextId,
     toRemoteErrorBody,
     type ArtifactImageMediaType,
     type CommandResult,
@@ -19,6 +20,8 @@ import type {
     ToolCallPresentedResult,
 } from "../Api.js";
 import {
+    isOrchestrationTool,
+    isReadOnlyTool,
     isUrgentTool,
     type WorkerToolCallScheduler,
     type WorkerToolSchedulerCallClass,
@@ -223,6 +226,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                     callId,
                     instanceName: this.#instanceName,
                     ctxId: hookValue.context.ctxId,
+                    fairnessKey: resolveSchedulerFairnessKey(hookValue.context),
                     source: hookValue.context.source,
                     toolName: hookValue.toolName,
                     toolCallClass: classifyToolCall(hookValue.toolName, innerInput),
@@ -305,6 +309,7 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                 // Goal control and UI/report calls are not evidence of work.
                 const shouldTrack = ctxId !== undefined && recordActivity !== undefined &&
                     hookValue.context.contextMode !== "stateless" &&
+                    ctxId !== statelessMcpContextId &&
                     hookValue.context.source !== "extension" &&
                     !["workspace_goal", "progress_report", "environ_info"].includes(hookValue.toolName) &&
                     !hookValue.toolName.startsWith("mcpapp_");
@@ -1064,6 +1069,23 @@ function outboundHookFailure(executionCompleted: boolean, callId: string): Error
 
 const DEFAULT_TASK_INPUT_WAIT_MS = 5_000;
 
+export function resolveSchedulerFairnessKey(
+    context: Pick<ToolCallContext, "contextMode" | "ctxId" | "operationId">,
+): string | null | undefined {
+    const isStateless =
+        context.contextMode === "stateless" ||
+        context.ctxId === statelessMcpContextId;
+    if (!isStateless) {
+        return context.ctxId;
+    }
+    // Bound concurrent child calls inside a single code_eval without collapsing
+    // independent stateless clients/worktrees into one global session bucket.
+    if (context.operationId?.startsWith("code_") === true) {
+        return context.operationId;
+    }
+    return null;
+}
+
 function isTaskWaitObservation(toolName: string, input: JsonValue): boolean {
     if (toolName !== "task_input") return false;
     if (input === null || typeof input !== "object" || Array.isArray(input)) {
@@ -1097,5 +1119,8 @@ export function classifyToolCall(
     input: JsonValue,
 ): WorkerToolSchedulerCallClass {
     if (isTaskWaitObservation(toolName, input)) return "observation";
-    return isUrgentTool(toolName) ? "urgent" : "standard";
+    if (isOrchestrationTool(toolName)) return "orchestration";
+    if (isReadOnlyTool(toolName)) return "readonly";
+    if (isUrgentTool(toolName)) return "urgent";
+    return "standard";
 }
