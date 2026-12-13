@@ -2,6 +2,7 @@ import {
     createRemoteError,
     errorMessage,
     runtimeErrorCodes,
+    statelessMcpContextId,
     toRemoteErrorBody,
     type ArtifactImageMediaType,
     type CommandResult,
@@ -19,7 +20,10 @@ import type {
     ToolCallPresentedResult,
 } from "../Api.js";
 import {
+    isOrchestrationTool,
+    isReadOnlyTool,
     isUrgentTool,
+    WorkerToolQueueTimeoutError,
     type WorkerToolCallScheduler,
     type WorkerToolSchedulerCallClass,
     type WorkerToolSchedulerReservation,
@@ -223,6 +227,8 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
                     callId,
                     instanceName: this.#instanceName,
                     ctxId: hookValue.context.ctxId,
+                    fairnessKey: resolveSchedulerFairnessKey(hookValue.context),
+                    syncDeadlineMs: hookValue.context.syncDeadlineMs,
                     source: hookValue.context.source,
                     toolName: hookValue.toolName,
                     toolCallClass: classifyToolCall(hookValue.toolName, innerInput),
@@ -295,16 +301,25 @@ export class ToolCallExecutionTarget implements ToolCallTarget {
 
         try {
             const executed = await reservation.run(async () => {
-                executionStarted = true;
                 if (hostRecorded)
                     await recordAudit(() => this.#audit.running(scope, runningContext));
                 else if (ephemeralProvenance)
                     this.#audit.trackEphemeralRunning(this.#instanceName, scope);
+                const deadline = hookValue.context.syncDeadlineMs;
+                if (deadline !== undefined) {
+                    const remaining = deadline - Date.now();
+                    if (remaining <= 0) {
+                        throw new WorkerToolQueueTimeoutError({ callId, toolName: hookValue.toolName });
+                    }
+                    innerInput = limitRemainingWait(hookValue.toolName, innerInput, remaining);
+                }
+                executionStarted = true;
                 const ctxId = hookValue.context.ctxId;
                 const recordActivity = this.#onExecutionActivity;
                 // Goal control and UI/report calls are not evidence of work.
                 const shouldTrack = ctxId !== undefined && recordActivity !== undefined &&
                     hookValue.context.contextMode !== "stateless" &&
+                    ctxId !== statelessMcpContextId &&
                     hookValue.context.source !== "extension" &&
                     !["workspace_goal", "progress_report", "environ_info"].includes(hookValue.toolName) &&
                     !hookValue.toolName.startsWith("mcpapp_");
@@ -1045,7 +1060,7 @@ async function rewriteToolCallError(
 }
 
 function executionContext(context: ToolCallHookContext): ToolCallContext {
-    const { instance: _instance, ...execution } = context;
+    const { instance: _instance, syncDeadlineMs: _deadline, ...execution } = context;
     return execution;
 }
 
@@ -1063,6 +1078,37 @@ function outboundHookFailure(executionCompleted: boolean, callId: string): Error
 }
 
 const DEFAULT_TASK_INPUT_WAIT_MS = 5_000;
+
+function limitRemainingWait(toolName: string, input: JsonValue, remainingMs: number): JsonValue {
+    const args = record(input);
+    if (args === undefined) return input;
+    if (toolName === "code_eval" && typeof args.source === "string") {
+        const timeout = args.timeoutMs ?? 120_000;
+        return typeof timeout === "number" && timeout > remainingMs
+            ? { ...args, timeoutMs: remainingMs } : input;
+    }
+    if (toolName !== "bash_run" && toolName !== "task_input") return input;
+    const wait = args.waitMs ?? (toolName === "bash_run" ? 10_000 : DEFAULT_TASK_INPUT_WAIT_MS);
+    return typeof wait === "number" && wait > remainingMs
+        ? { ...args, waitMs: remainingMs } : input;
+}
+
+export function resolveSchedulerFairnessKey(
+    context: Pick<ToolCallContext, "contextMode" | "ctxId" | "operationId">,
+): string | null | undefined {
+    const isStateless =
+        context.contextMode === "stateless" ||
+        context.ctxId === statelessMcpContextId;
+    if (!isStateless) {
+        return context.ctxId;
+    }
+    // Bound concurrent child calls inside a single code_eval without collapsing
+    // independent stateless clients/worktrees into one global session bucket.
+    if (context.operationId?.startsWith("code_") === true) {
+        return context.operationId;
+    }
+    return null;
+}
 
 function isTaskWaitObservation(toolName: string, input: JsonValue): boolean {
     if (toolName !== "task_input") return false;
@@ -1097,5 +1143,8 @@ export function classifyToolCall(
     input: JsonValue,
 ): WorkerToolSchedulerCallClass {
     if (isTaskWaitObservation(toolName, input)) return "observation";
-    return isUrgentTool(toolName) ? "urgent" : "standard";
+    if (isOrchestrationTool(toolName)) return "orchestration";
+    if (isReadOnlyTool(toolName)) return "readonly";
+    if (isUrgentTool(toolName)) return "urgent";
+    return "standard";
 }

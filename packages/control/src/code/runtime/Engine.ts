@@ -31,6 +31,8 @@ import { formatQuickJsError, serializeFinalValue } from "./ValueCodec.js";
 
 export type { QuickJsHostBridge } from "./HostPrimitives.js";
 
+export const DEFAULT_QUICKJS_SYNC_CPU_MS = 5_000;
+
 export const DEFAULT_QUICKJS_LIMITS: QuickJsEngineLimits = Object.freeze({
     defaultTimeoutMs: CODE_EVAL_DEFAULT_TIMEOUT_MS,
     maxConcurrentCalls: 16,
@@ -38,6 +40,7 @@ export const DEFAULT_QUICKJS_LIMITS: QuickJsEngineLimits = Object.freeze({
     maxMemoryBytes: 64 * 1024 * 1024,
     maxQueuedCalls: 128,
     maxStackBytes: 512 * 1024,
+    maxSyncCpuMs: DEFAULT_QUICKJS_SYNC_CPU_MS,
     maxTimeoutMs: CODE_EVAL_MAX_TIMEOUT_MS,
     maxValueBytes: 256 * 1024,
 });
@@ -49,6 +52,7 @@ export interface QuickJsEvalInput {
     readonly onLog?: (entry: CodeLogEntry) => void;
     readonly signal?: AbortSignal;
     readonly source: string;
+    readonly timeoutDetails?: () => Record<string, JsonValue> | undefined;
     readonly timeoutMs?: number;
 }
 
@@ -76,6 +80,10 @@ export class QuickJsEngine {
         });
     }
 
+    get limits(): QuickJsEngineLimits {
+        return this.#limits;
+    }
+
     async evaluate(input: QuickJsEvalInput): Promise<QuickJsEvalOutput> {
         const startedAt = Date.now();
         const limits: QuickJsEngineLimits = {
@@ -83,11 +91,27 @@ export class QuickJsEngine {
             ...input.limits,
         };
         const timeoutMs = resolveCodeEvalTimeoutMs(input.timeoutMs, limits);
+        const maxSyncCpuMs = Math.min(
+            timeoutMs,
+            limits.maxSyncCpuMs ?? DEFAULT_QUICKJS_SYNC_CPU_MS,
+        );
         const filename = input.filename ?? "<eval>.js";
 
         const executionController = new AbortController();
         let timedOut = false;
+        let syncCpuExceeded = false;
         let cancelled = false;
+        let syncSliceDeadlineMs = Number.POSITIVE_INFINITY;
+        const runSyncSlice = <T>(work: () => T): T => {
+            const previous = syncSliceDeadlineMs;
+            const nextDeadline = Math.min(deadlineMs, Date.now() + maxSyncCpuMs);
+            syncSliceDeadlineMs = Math.min(previous, nextDeadline);
+            try {
+                return work();
+            } finally {
+                syncSliceDeadlineMs = previous;
+            }
+        };
         const onOuterAbort = () => {
             cancelled = true;
             executionController.abort(
@@ -140,11 +164,16 @@ export class QuickJsEngine {
             runtime.setMemoryLimit(limits.maxMemoryBytes);
             runtime.setMaxStackSize(limits.maxStackBytes);
             runtime.setInterruptHandler(() => {
-                if (Date.now() >= deadlineMs) {
+                const now = Date.now();
+                if (now >= deadlineMs) {
                     timedOut = true;
                     return true;
                 }
-                return timedOut || cancelled;
+                if (now >= syncSliceDeadlineMs) {
+                    syncCpuExceeded = true;
+                    return true;
+                }
+                return timedOut || syncCpuExceeded || cancelled;
             });
             const vm = contextForCleanup = runtime.newContext();
             const jsonGlobal = vm.getProp(vm.global, "JSON");
@@ -157,6 +186,7 @@ export class QuickJsEngine {
             scheduler = new AsyncScheduler({
                 jsonParseHandle,
                 limits,
+                runSyncSlice,
                 runtime,
                 signal: executionController.signal,
                 vm,
@@ -171,10 +201,12 @@ export class QuickJsEngine {
             });
 
             const bootstrap = buildBootstrapScript(input.bridge.catalog);
-            const bootResult = vm.evalCode(
-                bootstrap,
-                "<devshell-bootstrap>.js",
-                JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT,
+            const bootResult = runSyncSlice(() =>
+                vm.evalCode(
+                    bootstrap,
+                    "<devshell-bootstrap>.js",
+                    JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_STRICT,
+                ),
             );
             if (bootResult.error !== undefined) {
                 const detail = formatQuickJsError(vm, bootResult.error);
@@ -185,13 +217,27 @@ export class QuickJsEngine {
             }
             bootResult.value.dispose();
 
-            const evaluated = evaluateUserSource(vm, input.source, filename);
+            const buildTimeoutError = () =>
+                timeoutError(
+                    syncCpuExceeded ? maxSyncCpuMs : timeoutMs,
+                    syncCpuExceeded,
+                    buildTimeoutDetails(logs, input.timeoutDetails?.()),
+                );
+
+            const checkExecution = () => {
+                if (timedOut || syncCpuExceeded || Date.now() >= deadlineMs) throw buildTimeoutError();
+                if (cancelled) throw cancelledError();
+            };
+            // Dumping guest values (including thrown objects) can run getters and toJSON.
+            const dump = (handle: QuickJSHandle) => runSyncSlice(() => vm.dump(handle));
+            const evaluated = runSyncSlice(() =>
+                evaluateUserSource(vm, input.source, filename),
+            );
             if (evaluated.error !== undefined) {
                 const err = evaluated.error;
-                const message = formatQuickJsError(vm, err);
+                const message = runSyncSlice(() => formatQuickJsError(vm, err));
                 err.dispose();
-                if (timedOut) throw timeoutError(timeoutMs);
-                if (cancelled) throw cancelledError();
+                checkExecution();
                 throw evalFailedError(message);
             }
 
@@ -200,8 +246,7 @@ export class QuickJsEngine {
             try {
                 while (true) {
                     scheduler.drainPendingJobs();
-                    if (timedOut) throw timeoutError(timeoutMs);
-                    if (cancelled) throw cancelledError();
+                    checkExecution();
 
                     const state = vm.getPromiseState(promiseHandle);
                     if (state.type === "fulfilled") {
@@ -209,7 +254,7 @@ export class QuickJsEngine {
                         let raw: unknown;
                         try {
                             if (unwrapValueProp) {
-                                const prop = vm.getProp(state.value, "value");
+                                const prop = runSyncSlice(() => vm.getProp(state.value, "value"));
                                 const inner = vm.getPromiseState(prop);
                                 if (
                                     inner.type === "pending" ||
@@ -233,13 +278,13 @@ export class QuickJsEngine {
                                     nextPromise = prop;
                                 } else {
                                     try {
-                                        raw = vm.dump(prop);
+                                        raw = dump(prop);
                                     } finally {
                                         if (prop.alive) prop.dispose();
                                     }
                                 }
                             } else {
-                                raw = vm.dump(state.value);
+                                raw = dump(state.value);
                             }
                         } finally {
                             if (state.value.alive) state.value.dispose();
@@ -252,6 +297,7 @@ export class QuickJsEngine {
                             continue;
                         }
 
+                        checkExecution();
                         const serialized = serializeFinalValue(
                             raw,
                             limits.maxValueBytes,
@@ -271,12 +317,11 @@ export class QuickJsEngine {
                     if (state.type === "rejected") {
                         let message: string;
                         try {
-                            message = formatQuickJsError(vm, state.error);
+                            message = runSyncSlice(() => formatQuickJsError(vm, state.error));
                         } finally {
                             if (state.error.alive) state.error.dispose();
                         }
-                        if (timedOut) throw timeoutError(timeoutMs);
-                        if (cancelled) throw cancelledError();
+                        checkExecution();
                         throw evalFailedError(message);
                     }
                     if (!scheduler.hasPendingWork()) {
@@ -320,10 +365,30 @@ export class QuickJsEngine {
     }
 }
 
-function timeoutError(timeoutMs: number): Error {
+function buildTimeoutDetails(
+    logs: readonly CodeLogEntry[],
+    extra?: Record<string, JsonValue>,
+): Record<string, JsonValue> | undefined {
+    const details: Record<string, JsonValue> = {
+        ...(extra ?? {}),
+    };
+    if (logs.length > 0) {
+        details.logs = logs.slice(-20) as unknown as JsonValue;
+    }
+    return Object.keys(details).length === 0 ? undefined : details;
+}
+
+function timeoutError(
+    timeoutMs: number,
+    syncCpuExceeded = false,
+    details?: Record<string, JsonValue>,
+): Error {
     return createRemoteError({
         code: controlErrorCodes.codeEvalTimeout,
-        message: `Code execution timed out after ${timeoutMs}ms.`,
+        ...(details === undefined ? {} : { details }),
+        message: syncCpuExceeded
+            ? `Code execution exceeded synchronous CPU limit (${timeoutMs}ms).`
+            : `Code execution timed out after ${timeoutMs}ms.`,
         retryable: false,
     });
 }

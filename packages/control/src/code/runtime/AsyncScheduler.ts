@@ -15,6 +15,7 @@ export interface AsyncSchedulerOptions {
         QuickJsEngineLimits,
         "maxConcurrentCalls" | "maxQueuedCalls"
     >;
+    readonly runSyncSlice: <T>(work: () => T) => T;
     readonly runtime: QuickJSRuntime;
     readonly signal: AbortSignal;
     readonly vm: QuickJSContext;
@@ -30,6 +31,7 @@ export class AsyncScheduler {
     >;
     readonly #onAbort: () => void;
     readonly #pendingQueue: Array<() => void> = [];
+    readonly #runSyncSlice: <T>(work: () => T) => T;
     readonly #runtime: QuickJSRuntime;
     readonly #signal: AbortSignal;
     readonly #vm: QuickJSContext;
@@ -42,6 +44,7 @@ export class AsyncScheduler {
     constructor(options: AsyncSchedulerOptions) {
         this.#jsonParseHandle = options.jsonParseHandle;
         this.#limits = options.limits;
+        this.#runSyncSlice = options.runSyncSlice;
         this.#runtime = options.runtime;
         this.#signal = options.signal;
         this.#vm = options.vm;
@@ -70,14 +73,16 @@ export class AsyncScheduler {
     }
 
     drainPendingJobs(): void {
-        while (true) {
-            const pending = this.#runtime.executePendingJobs();
-            if (pending.error !== undefined) {
-                pending.error.dispose();
-                return;
+        this.#runSyncSlice(() => {
+            while (true) {
+                const pending = this.#runtime.executePendingJobs();
+                if (pending.error !== undefined) {
+                    pending.error.dispose();
+                    return;
+                }
+                if (pending.value === 0) return;
             }
-            if (pending.value === 0) return;
-        }
+        });
     }
 
     waitForEvent(): Promise<void> {
@@ -124,13 +129,19 @@ export class AsyncScheduler {
                             return;
                         }
                         try {
-                            const handle = toQuickJsHandle(
-                                this.#vm,
-                                this.#jsonParseHandle,
-                                result,
-                            );
-                            deferred.resolve(handle);
-                            handle.dispose();
+                            this.#runSyncSlice(() => {
+                                const handle = toQuickJsHandle(
+                                    this.#vm,
+                                    this.#jsonParseHandle,
+                                    result,
+                                );
+                                try {
+                                    // Promise resolution can invoke a guest-defined `then` getter.
+                                    deferred.resolve(handle);
+                                } finally {
+                                    handle.dispose();
+                                }
+                            });
                         } catch (error) {
                             const errHandle = this.#vm.newError(
                                 toErrorMessage(error),

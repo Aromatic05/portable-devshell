@@ -369,6 +369,15 @@ pub struct FileGlobEntry {
     pub entry_type: FileEntryType,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GrepOutputMode {
+    #[default]
+    Content,
+    Files,
+    Count,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileGrepInput {
@@ -388,6 +397,11 @@ pub struct FileGrepInput {
     pub gitignore: Option<bool>,
     #[schemars(range(min = 0, max = 20))]
     pub context: Option<usize>,
+    /// Output mode: content (matching lines with context, default), files (matched file paths only), or count (matched file paths with match counts).
+    pub output_mode: Option<GrepOutputMode>,
+    /// Maximum matching lines rendered per file in content mode (default 20 across directories/globs, 200 for a single exact file; max 500).
+    #[schemars(range(min = 1, max = 500))]
+    pub max_matches_per_file: Option<usize>,
     /// First source line eligible to match. Only valid for one exact file and defaults to 1.
     #[schemars(range(min = 1))]
     pub start_line: Option<usize>,
@@ -406,13 +420,19 @@ pub enum SearchSyntax {
 pub struct FileGrepOutput {
     pub files: Vec<FileGrepFile>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_mode: Option<GrepOutputMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileGrepFile {
     pub path: String,
-    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Total matching lines in this file (present when outputMode="count").
+    pub match_count: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Present and true when additional matches existed in this file but were not rendered.
     pub truncated: Option<bool>,

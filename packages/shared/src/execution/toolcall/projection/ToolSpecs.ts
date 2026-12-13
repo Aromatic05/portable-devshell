@@ -205,6 +205,8 @@ export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<
                     cursor: "Next page cursor (omit other fields).",
                     gitignore: "Default true.",
                     hidden: "Default true.",
+                    maxMatchesPerFile: "1-500.",
+                    outputMode: "",
                     paths: "Default ['./'].",
                     pattern: "Required without cursor.",
                     startLine: "Single exact file only.",
@@ -283,11 +285,12 @@ export const AGENT_TOOL_SPECS: ReadonlyMap<string, AgentToolSpec> = new Map<
         {
             compact: {
                 description:
-                    "Manage tasks and persistent login shells (use bash_run for one-shot/services). Fields: list={}, create={name?,cwd?}, close={task} (async; re-check via list if still running).",
+                    "Manage tasks & persistent login shells (use bash_run for one-shot/services). list={state?,cwd?}, create={name?,cwd?}, close={task} (async; re-check via list).",
                 properties: {
                     command: "",
-                    cwd: "Working dir for create.",
+                    cwd: "Dir (create) or prefix (list).",
                     name: "Terminal name (alnum/._-).",
+                    state: "",
                     task: "ID for close.",
                 },
                 taskHandleProperties: {

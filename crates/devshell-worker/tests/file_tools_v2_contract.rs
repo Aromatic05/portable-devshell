@@ -4027,3 +4027,166 @@ fn file_edit_noop_patch_and_rewrite_do_not_rewrite_file_on_disk() {
 
     env.json_command(&["stop", "--instance", instance]);
 }
+
+#[test]
+fn file_grep_summary_cursor_delivers_every_path_within_the_model_budget() {
+    let env = TestEnv::new();
+    let instance = "file-grep-summary-budget";
+    let mut expected = Vec::new();
+    for i in 0..200 {
+        let name = format!("feature-{i:03}-{}.txt", "x".repeat(80));
+        fs::write(env.workspace().join(&name), "hit\nhit\n").unwrap();
+        expected.push(format!("./{name}"));
+    }
+    start(&env, instance);
+    for mode in ["files", "count"] {
+        let mut input = json!({ "pattern": "hit", "paths": ["./"], "outputMode": mode });
+        let mut paths = Vec::new();
+        loop {
+            let reply = env.rpc(instance, "tool", &json!({
+                "protocol": "rpc", "type": "request", "id": format!("{mode}-{}", paths.len()),
+                "method": "file_grep", "message": {
+                    "input": input,
+                    "context": { "ctxId": "ctx-a", "source": "mcp", "workspace": env.workspace(), "grepPageBytes": 3000 }
+                }
+            }));
+            assert_eq!(reply["type"], "reply", "{reply}");
+            let page = &reply["message"];
+            assert_eq!(page["outputMode"], mode);
+            assert!(serde_json::to_vec(page).unwrap().len() <= 3000);
+            let files = page["files"].as_array().unwrap();
+            assert!(!files.is_empty());
+            for file in files {
+                assert_eq!(file["matchCount"].as_u64(), (mode == "count").then_some(2));
+                paths.push(file["path"].as_str().unwrap().to_string());
+            }
+            assert!(paths.len() <= expected.len());
+            let Some(cursor) = page["nextCursor"].as_str() else { break };
+            input = json!({ "cursor": cursor });
+        }
+        paths.sort();
+        assert_eq!(paths, expected);
+    }
+    env.json_command(&["stop", "--instance", instance]);
+}
+
+#[test]
+fn file_grep_supports_output_modes_and_max_matches_per_file() {
+    let env = TestEnv::new();
+    let instance = "aromatic-file-grep-output-modes";
+    fs::write(
+        env.workspace().join("alpha.txt"),
+        "hit one\nmiss\nhit two\nhit three\n",
+    )
+    .unwrap();
+    fs::write(env.workspace().join("beta.txt"), "miss\nhit only\n").unwrap();
+    fs::write(env.workspace().join("gamma.txt"), "no match here\n").unwrap();
+    start(&env, instance);
+
+    let files_only = call(
+        &env,
+        instance,
+        "1",
+        "ctx-a",
+        "file_grep",
+        json!({
+            "pattern": "hit",
+            "paths": ["./"],
+            "outputMode": "files"
+        }),
+    );
+    assert_eq!(files_only["type"], "reply", "{files_only}");
+    assert_eq!(files_only["message"]["outputMode"], "files", "{files_only}");
+    let mut file_entries = files_only["message"]["files"]
+        .as_array()
+        .unwrap()
+        .clone();
+    file_entries.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    assert_eq!(file_entries.len(), 2, "{files_only}");
+    assert_eq!(file_entries[0]["path"], "./alpha.txt");
+    assert!(file_entries[0].get("content").is_none(), "{files_only}");
+    assert!(file_entries[0].get("matchCount").is_none(), "{files_only}");
+    assert_eq!(file_entries[1]["path"], "./beta.txt");
+    assert!(file_entries[1].get("content").is_none(), "{files_only}");
+
+    let counts = call(
+        &env,
+        instance,
+        "2",
+        "ctx-a",
+        "file_grep",
+        json!({
+            "pattern": "hit",
+            "paths": ["./"],
+            "outputMode": "count"
+        }),
+    );
+    assert_eq!(counts["type"], "reply", "{counts}");
+    assert_eq!(counts["message"]["outputMode"], "count", "{counts}");
+    let mut count_entries = counts["message"]["files"].as_array().unwrap().clone();
+    count_entries.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    assert_eq!(count_entries.len(), 2, "{counts}");
+    assert_eq!(count_entries[0]["path"], "./alpha.txt");
+    assert_eq!(count_entries[0]["matchCount"], 3);
+    assert!(count_entries[0].get("content").is_none(), "{counts}");
+    assert_eq!(count_entries[1]["path"], "./beta.txt");
+    assert_eq!(count_entries[1]["matchCount"], 1);
+
+    let limited = call(
+        &env,
+        instance,
+        "3",
+        "ctx-a",
+        "file_grep",
+        json!({
+            "pattern": "hit",
+            "paths": ["./alpha.txt"],
+            "context": 0,
+            "maxMatchesPerFile": 1
+        }),
+    );
+    assert_eq!(limited["type"], "reply", "{limited}");
+    assert!(limited["message"].get("outputMode").is_none(), "{limited}");
+    assert_eq!(limited["message"]["files"][0]["content"], "*1:hit one");
+    assert_eq!(limited["message"]["files"][0]["truncated"], true);
+    assert_eq!(limited["message"]["files"][0]["nextLine"], 3);
+
+    for (id, bad_limit) in [("4", 0), ("5", 501)] {
+        let rejected = call(
+            &env,
+            instance,
+            id,
+            "ctx-a",
+            "file_grep",
+            json!({
+                "pattern": "hit",
+                "paths": ["./alpha.txt"],
+                "maxMatchesPerFile": bad_limit
+            }),
+        );
+        assert_eq!(rejected["type"], "error", "{rejected}");
+        assert_eq!(
+            rejected["error"]["code"], "tool.invalidArguments",
+            "{rejected}"
+        );
+    }
+
+    let cursor_combo = call(
+        &env,
+        instance,
+        "6",
+        "ctx-a",
+        "file_grep",
+        json!({
+            "cursor": "dummy-cursor",
+            "outputMode": "files"
+        }),
+    );
+    assert_eq!(cursor_combo["type"], "error", "{cursor_combo}");
+    assert_eq!(
+        cursor_combo["error"]["code"], "tool.invalidArguments",
+        "{cursor_combo}"
+    );
+
+    env.json_command(&["stop", "--instance", instance]);
+}

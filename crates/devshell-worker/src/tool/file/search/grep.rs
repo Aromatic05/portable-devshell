@@ -8,15 +8,20 @@ use regex::RegexBuilder;
 
 use crate::instance::sandbox::path::ResolvedPath;
 use crate::tool::file::FileToolState;
-use crate::tool::file::model::{FileGrepFile, FileGrepInput, FileGrepOutput, SearchSyntax};
+use crate::tool::file::model::{
+    FileGrepFile, FileGrepInput, FileGrepOutput, GrepOutputMode, SearchSyntax,
+};
 use crate::tool::file::resolve_existing;
 use crate::tool::file::search::DiscoveryCursor;
 use crate::tool::file::state::{FULL_SNAPSHOT_LIMIT, TextFile, TextMetadata};
 use crate::tool::{ToolCall, ToolCapability, ToolCatalogEntry, ToolError, ToolHandler, ToolName};
 
 const FILES_PER_PAGE: usize = 20;
+const SUMMARY_FILES_PER_PAGE: usize = 200;
+const DEFAULT_SUMMARY_PAGE_BYTES: usize = 5 * 1024;
 const MATCHES_PER_FILE: usize = 20;
 const SINGLE_FILE_MATCHES: usize = 200;
+const MAX_MATCHES_PER_FILE: usize = 500;
 const MAX_RENDERED_LINE_BYTES: usize = 4096;
 const MAX_SERIALIZED_OUTPUT_BYTES: usize = 1024 * 1024;
 
@@ -29,7 +34,7 @@ pub struct FileGrepTool {
 struct MatchedFile {
     output: FileGrepFile,
     resolved: ResolvedPath,
-    metadata: TextMetadata,
+    metadata: Option<TextMetadata>,
     seen: Vec<usize>,
     ordinal: u64,
 }
@@ -53,6 +58,7 @@ pub(crate) struct GrepContinuation {
     seen_candidates: HashSet<PathBuf>,
     pending: Option<PendingFile>,
     strict_single_file: bool,
+    output_mode: GrepOutputMode,
     per_file: usize,
     matcher: regex::Regex,
     context: Option<usize>,
@@ -104,6 +110,8 @@ impl ToolHandler for FileGrepTool {
                         "cursor": "Continuation cursor; when set, omit query fields.",
                         "gitignore": "Respect .gitignore/.ignore rules (defaults to true).",
                         "hidden": "Include hidden files (defaults to true).",
+                        "maxMatchesPerFile": "Max matches per file in content mode (1-500).",
+                        "outputMode": "content (default, matching lines), files (file paths only), or count (file paths with match counts).",
                         "pattern": "Required without cursor.",
                         "startLine": "Single exact file only.",
                         "syntax": "Defaults to regex."
@@ -132,6 +140,8 @@ impl ToolHandler for FileGrepTool {
                     || input.hidden.is_some()
                     || input.gitignore.is_some()
                     || input.context.is_some()
+                    || input.output_mode.is_some()
+                    || input.max_matches_per_file.is_some()
                     || input.start_line.is_some()
                 {
                     return Err(ToolError::new(
@@ -208,6 +218,15 @@ impl ToolHandler for FileGrepTool {
                         "startLine is only valid when paths contains one exact file",
                     ));
                 }
+                let output_mode = input.output_mode.unwrap_or_default();
+                if let Some(max_matches) = input.max_matches_per_file
+                    && (max_matches == 0 || max_matches > MAX_MATCHES_PER_FILE)
+                {
+                    return Err(ToolError::new(
+                        "tool.invalidArguments",
+                        "maxMatchesPerFile must be between 1 and 500",
+                    ));
+                }
                 let groups = paths
                     .iter()
                     .map(|path| {
@@ -218,11 +237,11 @@ impl ToolHandler for FileGrepTool {
                             })
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let per_file = if single_exact_file {
+                let per_file = input.max_matches_per_file.unwrap_or(if single_exact_file {
                     SINGLE_FILE_MATCHES
                 } else {
                     MATCHES_PER_FILE
-                };
+                });
                 (
                     GrepContinuation {
                         groups,
@@ -230,6 +249,7 @@ impl ToolHandler for FileGrepTool {
                         seen_candidates: HashSet::new(),
                         pending: None,
                         strict_single_file: single_exact_file,
+                        output_mode,
                         per_file,
                         matcher,
                         context,
@@ -239,16 +259,28 @@ impl ToolHandler for FileGrepTool {
                 )
             };
 
+        // Apply the model budget before advancing the cursor past a summary entry.
+        let (files_per_page, page_limit) = match continuation.output_mode {
+            GrepOutputMode::Content => (FILES_PER_PAGE, MAX_SERIALIZED_OUTPUT_BYTES),
+            GrepOutputMode::Files | GrepOutputMode::Count => (
+                SUMMARY_FILES_PER_PAGE,
+                call.grep_page_bytes.unwrap_or(DEFAULT_SUMMARY_PAGE_BYTES).min(MAX_SERIALIZED_OUTPUT_BYTES),
+            ),
+        };
+        let output_mode_field =
+            (continuation.output_mode != GrepOutputMode::Content).then_some(continuation.output_mode);
+
         // Reserve a UUID for the continuation cursor even on the final page.
         let empty_page = FileGrepOutput {
             files: Vec::new(),
+            output_mode: output_mode_field,
             next_cursor: Some(uuid::Uuid::nil().to_string()),
         };
         let mut page_bytes = serde_json::to_vec(&empty_page)
             .map_err(|error| ToolError::new("tool.internalError", error.to_string()))?
             .len();
         let mut page = Vec::<MatchedFile>::new();
-        while page.len() < FILES_PER_PAGE {
+        while page.len() < files_per_page {
             call.check_cancelled()?;
             let matched = next_page_file(&call, &mut continuation, &self.state)?;
             let Some(file) = matched else {
@@ -258,7 +290,7 @@ impl ToolHandler for FileGrepTool {
                 .map_err(|error| ToolError::new("tool.internalError", error.to_string()))?
                 .len();
             let candidate_bytes = page_bytes + usize::from(!page.is_empty()) + item_bytes;
-            if candidate_bytes > MAX_SERIALIZED_OUTPUT_BYTES {
+            if candidate_bytes > page_limit {
                 if page.is_empty() {
                     return Err(ToolError::new(
                         "file.outputTooLarge",
@@ -272,7 +304,7 @@ impl ToolHandler for FileGrepTool {
             page.push(file);
         }
 
-        if page.len() == FILES_PER_PAGE && continuation.pending.is_none() {
+        if page.len() == files_per_page && continuation.pending.is_none() {
             continuation.pending =
                 next_matched_file(&call, &mut continuation, &self.state)?.map(pending_file);
         }
@@ -283,11 +315,15 @@ impl ToolHandler for FileGrepTool {
         let mut prepared_snapshots = Vec::with_capacity(page.len());
         for matched in page {
             call.check_cancelled()?;
+            let Some(matched_metadata) = matched.metadata else {
+                returned.push(matched.output);
+                continue;
+            };
             if call.stateless {
                 returned.push(matched.output);
                 continue;
             }
-            if matched.metadata.total_bytes <= FULL_SNAPSHOT_LIMIT {
+            if matched_metadata.total_bytes <= FULL_SNAPSHOT_LIMIT {
                 let text = TextFile::read_file(
                     matched
                         .resolved
@@ -295,7 +331,7 @@ impl ToolHandler for FileGrepTool {
                         .map_err(|error| ToolError::new("file.notFound", error.to_string()))?,
                     &call.cancellation,
                 )?;
-                if text.revision != matched.metadata.revision {
+                if text.revision != matched_metadata.revision {
                     return Err(ToolError::retryable(
                         "file.revisionMismatch",
                         "file changed while search results were being prepared",
@@ -315,7 +351,7 @@ impl ToolHandler for FileGrepTool {
                         .map_err(|error| ToolError::new("file.notFound", error.to_string()))?,
                     &call.cancellation,
                 )?;
-                if metadata.revision != matched.metadata.revision {
+                if metadata.revision != matched_metadata.revision {
                     return Err(ToolError::retryable(
                         "file.revisionMismatch",
                         "file changed while search results were being prepared",
@@ -330,7 +366,7 @@ impl ToolHandler for FileGrepTool {
             }
             returned.push(matched.output);
         }
-        if !call.stateless {
+        if !call.stateless && !prepared_snapshots.is_empty() {
             let mut snapshots = self.state.context_snapshots.lock().unwrap();
             for snapshot in prepared_snapshots {
                 match snapshot {
@@ -358,6 +394,7 @@ impl ToolHandler for FileGrepTool {
         });
         crate::tool::contract::serialize(FileGrepOutput {
             files: returned,
+            output_mode: output_mode_field,
             next_cursor,
         })
     }
@@ -376,50 +413,103 @@ fn next_page_file(
     next_matched_file(call, continuation, state)
 }
 
+fn match_file_entry(
+    call: &ToolCall,
+    continuation: &GrepContinuation,
+    path: String,
+    resolved: ResolvedPath,
+    state: &FileToolState,
+) -> Result<Option<MatchedFile>, ToolError> {
+    let opened = resolved
+        .open_file()
+        .map_err(|error| ToolError::new("file.notFound", error.to_string()))?;
+    match continuation.output_mode {
+        GrepOutputMode::Files | GrepOutputMode::Count => {
+            let stop_after_first = continuation.output_mode == GrepOutputMode::Files;
+            let count = match search_stream_count(
+                opened,
+                &continuation.matcher,
+                continuation.start_line,
+                stop_after_first,
+                &call.cancellation,
+            ) {
+                Ok(count) => count,
+                Err(error)
+                    if !continuation.strict_single_file && skippable_search_error(&error) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            if count == 0 {
+                return Ok(None);
+            }
+            Ok(Some(MatchedFile {
+                output: FileGrepFile {
+                    path,
+                    content: None,
+                    match_count: (continuation.output_mode == GrepOutputMode::Count)
+                        .then_some(count),
+                    truncated: None,
+                    next_line: None,
+                },
+                resolved,
+                metadata: None,
+                seen: Vec::new(),
+                ordinal: 0,
+            }))
+        }
+        GrepOutputMode::Content => {
+            let ordinal = if call.stateless {
+                0
+            } else {
+                state.next_snapshot_ordinal()
+            };
+            let searched = search_stream(
+                opened,
+                &continuation.matcher,
+                continuation.per_file,
+                continuation.context,
+                continuation.start_line,
+                &call.cancellation,
+            );
+            let (metadata, matches, shown, next_line) = match searched {
+                Ok(result) => result,
+                Err(error)
+                    if !continuation.strict_single_file && skippable_search_error(&error) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            if matches.is_empty() {
+                return Ok(None);
+            }
+            let (body, seen) = format_streamed_content(&matches, &shown);
+            Ok(Some(MatchedFile {
+                output: FileGrepFile {
+                    path,
+                    content: Some(body),
+                    match_count: None,
+                    truncated: next_line.is_some().then_some(true),
+                    next_line,
+                },
+                resolved,
+                metadata: Some(metadata),
+                seen,
+                ordinal,
+            }))
+        }
+    }
+}
+
 fn refresh_pending_file(
     call: &ToolCall,
     continuation: &GrepContinuation,
     pending: PendingFile,
     state: &FileToolState,
 ) -> Result<Option<MatchedFile>, ToolError> {
-    let searched = search_stream(
-        pending
-            .resolved
-            .open_file()
-            .map_err(|error| ToolError::new("file.notFound", error.to_string()))?,
-        &continuation.matcher,
-        continuation.per_file,
-        continuation.context,
-        continuation.start_line,
-        &call.cancellation,
-    );
-    let (metadata, matches, shown, next_line) = match searched {
-        Ok(result) => result,
-        Err(error) if !continuation.strict_single_file && skippable_search_error(&error) => {
-            return Ok(None);
-        }
-        Err(error) => return Err(error),
-    };
-    if matches.is_empty() {
-        return Ok(None);
-    }
-    let (body, seen) = format_streamed_content(&matches, &shown);
-    Ok(Some(MatchedFile {
-        output: FileGrepFile {
-            path: pending.path,
-            content: body,
-            truncated: next_line.is_some().then_some(true),
-            next_line,
-        },
-        resolved: pending.resolved,
-        metadata,
-        seen,
-        ordinal: if call.stateless {
-            0
-        } else {
-            state.next_snapshot_ordinal()
-        },
-    }))
+    match_file_entry(call, continuation, pending.path, pending.resolved, state)
 }
 
 fn pending_file(file: MatchedFile) -> PendingFile {
@@ -452,9 +542,6 @@ fn next_matched_file(
     if continuation.groups.is_empty() {
         return Ok(None);
     }
-    let matcher = continuation.matcher.clone();
-    let context = continuation.context;
-    let start_line = continuation.start_line;
     loop {
         let mut progressed = false;
         for _ in 0..continuation.groups.len() {
@@ -484,48 +571,63 @@ fn next_matched_file(
                 continue;
             }
             call.check_cancelled()?;
-            let ordinal = state.next_snapshot_ordinal();
-            let searched = search_stream(
-                entry
-                    .resolved
-                    .open_file()
-                    .map_err(|error| ToolError::new("file.notFound", error.to_string()))?,
-                &matcher,
-                continuation.per_file,
-                context,
-                start_line,
-                &call.cancellation,
-            );
-            let (metadata, matches, shown, next_line) = match searched {
-                Ok(result) => result,
-                Err(error)
-                    if !continuation.strict_single_file && skippable_search_error(&error) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error),
-            };
-            if matches.is_empty() {
-                continue;
+            if let Some(matched) =
+                match_file_entry(call, continuation, entry.display, entry.resolved, state)?
+            {
+                return Ok(Some(matched));
             }
-            let (body, seen) = format_streamed_content(&matches, &shown);
-            return Ok(Some(MatchedFile {
-                output: FileGrepFile {
-                    path: entry.display,
-                    content: body,
-                    truncated: next_line.is_some().then_some(true),
-                    next_line,
-                },
-                resolved: entry.resolved,
-                metadata,
-                seen,
-                ordinal,
-            }));
         }
         if !progressed {
             return Ok(None);
         }
     }
+}
+
+fn search_stream_count(
+    file: File,
+    matcher: &regex::Regex,
+    start_line: usize,
+    stop_after_first: bool,
+    cancellation: &crate::tool::ToolCancellation,
+) -> Result<usize, ToolError> {
+    let mut reader = BufReader::new(file);
+    let mut buffer = Vec::new();
+    let mut line_no = 0usize;
+    let mut match_count = 0usize;
+    let mut first = true;
+    loop {
+        cancellation.check()?;
+        buffer.clear();
+        let count = reader
+            .read_until(b'\n', &mut buffer)
+            .map_err(|error| ToolError::new("file.readFailed", error.to_string()))?;
+        if count == 0 {
+            break;
+        }
+        if buffer.contains(&0) {
+            return Err(ToolError::new("file.notText", "file contains NUL bytes"));
+        }
+        let mut content = buffer.as_slice();
+        if first && content.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            content = &content[3..];
+        }
+        first = false;
+        if content.is_empty() {
+            continue;
+        }
+        line_no += 1;
+        let without_lf = content.strip_suffix(b"\n").unwrap_or(content);
+        let without_eol = without_lf.strip_suffix(b"\r").unwrap_or(without_lf);
+        let line = std::str::from_utf8(without_eol)
+            .map_err(|_| ToolError::new("file.notText", "file is not valid UTF-8"))?;
+        if line_no >= start_line && matcher.is_match(line) {
+            match_count += 1;
+            if stop_after_first {
+                break;
+            }
+        }
+    }
+    Ok(match_count)
 }
 
 type SearchStreamResult = (

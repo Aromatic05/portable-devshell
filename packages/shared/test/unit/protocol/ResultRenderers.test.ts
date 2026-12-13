@@ -143,3 +143,68 @@ test("file_grep, bash_run, and code_eval projections use water-filling budgets t
     assert.doesNotMatch(evalRendered, /logsProjectionClipped=true/u);
     assert.match(evalRendered, /step 39:/u);
 });
+
+test("task_manage lightweight projection truncates long commands and drops exited tasks before running ones", () => {
+    const longCommand = `cargo test --workspace ${"--filter long-arg ".repeat(30)}`;
+    const rendered = projectAgentModelToolResult(
+        "task_manage",
+        {
+            tasks: [
+                {
+                    command: longCommand,
+                    createdAtMs: 20,
+                    cwd: "/repo/wt-current",
+                    humanControl: false,
+                    id: "process-running-1",
+                    kind: "task",
+                    persistent: false,
+                    pty: false,
+                    state: "running",
+                },
+                ...Array.from({ length: 10 }, (_, index) => ({
+                    command: `exited-${index} ${"x".repeat(400)}`,
+                    createdAtMs: 10 - index,
+                    cwd: `/repo/wt-old-${index}`,
+                    exitCode: 0,
+                    humanControl: false,
+                    id: `process-exited-${index}`,
+                    kind: "task",
+                    persistent: false,
+                    pty: false,
+                    state: "exited",
+                })),
+            ],
+        },
+        { maxCharacters: 1500 },
+    );
+    assert.ok(rendered.length <= 1500, `expected <= 1500 chars, got ${rendered.length}`);
+    const parsed = JSON.parse(rendered) as {
+        omittedTasks?: number;
+        tasks: Array<{ command?: string; id: string; state: string }>;
+    };
+    assert.equal(parsed.tasks[0]?.id, "process-running-1");
+    assert.equal(parsed.tasks[0]?.state, "running");
+    assert.ok((parsed.tasks[0]?.command?.length ?? 0) <= 128);
+    assert.ok((parsed.omittedTasks ?? 0) > 0);
+});
+
+test("file_grep lightweight projection renders files and count outputMode compactly", () => {
+    const filesRendered = projectAgentModelToolResult("file_grep", {
+        files: [{ path: "src/a.ts" }, { path: "src/b.ts" }],
+        nextCursor: "cur-1",
+        outputMode: "files",
+    });
+    assert.equal(
+        filesRendered,
+        "src/a.ts\nsrc/b.ts\nnextCursor=cur-1; continue with file_grep cursor only",
+    );
+
+    const countRendered = projectAgentModelToolResult("file_grep", {
+        files: [
+            { matchCount: 12, path: "src/a.ts" },
+            { matchCount: 3, path: "src/b.ts" },
+        ],
+        outputMode: "count",
+    });
+    assert.equal(countRendered, "src/a.ts: 12\nsrc/b.ts: 3");
+});

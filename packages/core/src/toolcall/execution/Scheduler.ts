@@ -13,9 +13,42 @@ export interface WorkerToolSchedulerToolLimit {
     queueDepth?: number;
 }
 
-export type WorkerToolSchedulerCallClass = "standard" | "urgent" | "observation";
+export interface WorkerToolSchedulerPoolLimits {
+    maxRunning: number;
+    queueDepth: number;
+    maxRunningPerSession: number;
+    queueDepthPerSession: number;
+}
+
+export type WorkerToolSchedulerCallClass =
+    | "standard"
+    | "readonly"
+    | "orchestration"
+    | "urgent"
+    | "observation";
 
 export const DEFAULT_MAX_OBSERVATIONS = 16;
+
+export const DEFAULT_READONLY_POOL_LIMITS: WorkerToolSchedulerPoolLimits = {
+    maxRunning: 16,
+    maxRunningPerSession: 8,
+    queueDepth: 64,
+    queueDepthPerSession: 32,
+};
+
+export const DEFAULT_ORCHESTRATION_POOL_LIMITS: WorkerToolSchedulerPoolLimits = {
+    maxRunning: 8,
+    maxRunningPerSession: 4,
+    queueDepth: 16,
+    queueDepthPerSession: 8,
+};
+
+export const DEFAULT_URGENT_POOL_LIMITS: WorkerToolSchedulerPoolLimits = {
+    maxRunning: 8,
+    maxRunningPerSession: 4,
+    queueDepth: 32,
+    queueDepthPerSession: 16,
+};
 
 export interface WorkerToolSchedulerLimits {
     maxRunning: number;
@@ -24,6 +57,9 @@ export interface WorkerToolSchedulerLimits {
     maxRunningPerSession: number;
     queueDepthPerSession: number;
     maxObservations?: number;
+    readonlyPool?: Partial<WorkerToolSchedulerPoolLimits>;
+    orchestrationPool?: Partial<WorkerToolSchedulerPoolLimits>;
+    urgentPool?: Partial<WorkerToolSchedulerPoolLimits>;
     byTool: Record<string, WorkerToolSchedulerToolLimit>;
 }
 
@@ -31,6 +67,14 @@ export interface WorkerToolSchedulerRequest {
     callId: string;
     instanceName: InstanceName;
     ctxId?: string;
+    /**
+     * Explicit fairness bucket for per-session accounting.
+     * - `string`: account against that bucket (e.g. `ctxId` or `code_eval` parentCallId).
+     * - `null`: bypass per-session bucketing (top-level stateless calls, bounded by pool/tool limits).
+     * - `undefined`: defaults to `ctxId` for backwards compatibility.
+     */
+    fairnessKey?: string | null;
+    syncDeadlineMs?: number;
     source: ToolCallContext["source"];
     toolName: string;
     toolCallClass?: WorkerToolSchedulerCallClass;
@@ -73,9 +117,19 @@ const terminalStates = new Set<ToolSchedulerEntryState>([
 ]);
 
 const urgentToolNames = new Set(["task_input", "task_inspect", "task_manage"]);
+const readOnlyToolNames = new Set(["file_read", "file_glob", "file_grep"]);
+const orchestrationToolNames = new Set(["code_eval"]);
 
 export function isUrgentTool(toolName: string): boolean {
     return urgentToolNames.has(toolName);
+}
+
+export function isReadOnlyTool(toolName: string): boolean {
+    return readOnlyToolNames.has(toolName);
+}
+
+export function isOrchestrationTool(toolName: string): boolean {
+    return orchestrationToolNames.has(toolName);
 }
 
 function resolveCallClass(
@@ -84,22 +138,43 @@ function resolveCallClass(
     if (request.toolCallClass !== undefined) {
         return request.toolCallClass;
     }
-    return isUrgentTool(request.toolName) ? "urgent" : "standard";
+    if (isOrchestrationTool(request.toolName)) return "orchestration";
+    if (isReadOnlyTool(request.toolName)) return "readonly";
+    if (isUrgentTool(request.toolName)) return "urgent";
+    return "standard";
+}
+
+function resolveFairnessKey(
+    request: WorkerToolSchedulerRequest,
+): string | undefined {
+    if (request.fairnessKey === null) return undefined;
+    return request.fairnessKey ?? request.ctxId;
 }
 
 export const defaultWorkerToolSchedulerLimits: WorkerToolSchedulerLimits = {
     byTool: {
         bash_run: {
-            maxRunning: 4,
-            queueDepth: 16,
+            maxRunning: 8,
+            queueDepth: 32,
+        },
+        file_grep: {
+            maxRunning: 8,
+            queueDepth: 32,
+        },
+        file_glob: {
+            maxRunning: 8,
+            queueDepth: 32,
         },
     },
     maxObservations: DEFAULT_MAX_OBSERVATIONS,
-    maxRunning: 4,
-    maxRunningPerSession: 2,
-    queueDepth: 16,
-    queueDepthPerSession: 4,
+    maxRunning: 8,
+    maxRunningPerSession: 4,
+    orchestrationPool: DEFAULT_ORCHESTRATION_POOL_LIMITS,
+    queueDepth: 32,
+    queueDepthPerSession: 8,
     queueTimeoutMs: 30_000,
+    readonlyPool: DEFAULT_READONLY_POOL_LIMITS,
+    urgentPool: DEFAULT_URGENT_POOL_LIMITS,
 };
 
 export class WorkerToolSchedulerFullError extends Error {
@@ -201,14 +276,14 @@ export class WorkerToolCallScheduler {
     }
 
     #assertCapacity(request: WorkerToolSchedulerRequest): void {
-        const snapshot = this.#snapshot(request);
-        const toolLimit = this.#toolLimit(request.toolName);
         const callClass = resolveCallClass(request);
+        const snapshot = this.#snapshot(request, callClass);
 
         if (callClass === "observation") {
             if (snapshot.observationsAccepted < this.#maxObservations) {
                 return;
             }
+            const standardToolLimit = this.#toolLimit(request.toolName, this.#poolLimits("standard"));
             throw new WorkerToolSchedulerFullError({
                 fullReasons: ["observation"],
                 instance: request.instanceName,
@@ -227,33 +302,27 @@ export class WorkerToolCallScheduler {
                 contextRunning: snapshot.contextRunning,
                 toolAccepted: snapshot.toolAccepted,
                 toolName: request.toolName,
-                toolQueueDepth: toolLimit.queueDepth,
+                toolQueueDepth: standardToolLimit.queueDepth,
                 toolQueued: snapshot.toolQueued,
-                toolMaxRunning: toolLimit.maxRunning,
+                toolMaxRunning: standardToolLimit.maxRunning,
                 toolRunning: snapshot.toolRunning,
             });
         }
 
+        const poolLimits = this.#poolLimits(callClass);
+        const toolLimit = this.#toolLimit(request.toolName, poolLimits);
+        const fairnessKey = resolveFairnessKey(request);
         const fullReasons: string[] = [];
-        const urgentAllowance = callClass === "urgent" ? 1 : 0;
-        if (
-            snapshot.accepted >=
-            this.#limits.maxRunning + this.#limits.queueDepth + urgentAllowance
-        ) {
+        if (snapshot.accepted >= poolLimits.maxRunning + poolLimits.queueDepth) {
             fullReasons.push("instance");
         }
-        if (
-            snapshot.toolAccepted >=
-            toolLimit.maxRunning + toolLimit.queueDepth
-        ) {
+        if (snapshot.toolAccepted >= toolLimit.maxRunning + toolLimit.queueDepth) {
             fullReasons.push("tool");
         }
         if (
-            request.ctxId !== undefined &&
+            fairnessKey !== undefined &&
             snapshot.contextAccepted >=
-                this.#limits.maxRunningPerSession +
-                    this.#limits.queueDepthPerSession +
-                    urgentAllowance
+                poolLimits.maxRunningPerSession + poolLimits.queueDepthPerSession
         ) {
             fullReasons.push("context");
         }
@@ -262,12 +331,13 @@ export class WorkerToolCallScheduler {
         }
 
         throw new WorkerToolSchedulerFullError({
+            callClass,
             fullReasons,
             instance: request.instanceName,
-            maxRunning: this.#limits.maxRunning,
-            maxRunningPerSession: this.#limits.maxRunningPerSession,
-            queueDepth: this.#limits.queueDepth,
-            queueDepthPerSession: this.#limits.queueDepthPerSession,
+            maxRunning: poolLimits.maxRunning,
+            maxRunningPerSession: poolLimits.maxRunningPerSession,
+            queueDepth: poolLimits.queueDepth,
+            queueDepthPerSession: poolLimits.queueDepthPerSession,
             queued: snapshot.queued,
             running: snapshot.running,
             contextAccepted: snapshot.contextAccepted,
@@ -302,6 +372,9 @@ export class WorkerToolCallScheduler {
             entry.reject = reject;
             entry.run = work;
             entry.state = "queued";
+            const deadline = entry.request.syncDeadlineMs;
+            const queueTimeoutMs = deadline === undefined ? this.#limits.queueTimeoutMs
+                : Math.max(0, Math.min(this.#limits.queueTimeoutMs, deadline - entry.queuedAt));
             entry.timeout = setTimeout(() => {
                 if (entry.state !== "queued") {
                     return;
@@ -313,7 +386,7 @@ export class WorkerToolCallScheduler {
                     new WorkerToolQueueTimeoutError({
                         callId: entry.request.callId,
                         instance: entry.request.instanceName,
-                        queueTimeoutMs: this.#limits.queueTimeoutMs,
+                        queueTimeoutMs,
                         queuedForMs:
                             entry.queuedAt === undefined
                                 ? 0
@@ -323,7 +396,7 @@ export class WorkerToolCallScheduler {
                     }),
                 );
                 this.#drain();
-            }, this.#limits.queueTimeoutMs);
+            }, queueTimeoutMs);
             this.#waiting.push(entry);
             this.#drain();
         });
@@ -335,7 +408,7 @@ export class WorkerToolCallScheduler {
             let index = this.#waiting.findIndex(
                 (entry) =>
                     entry.state === "queued" &&
-                    resolveCallClass(entry.request) !== "standard" &&
+                    resolveCallClass(entry.request) === "urgent" &&
                     this.#canRun(entry.request),
             );
             if (index === -1) {
@@ -468,30 +541,33 @@ export class WorkerToolCallScheduler {
     }
 
     #canRun(request: WorkerToolSchedulerRequest): boolean {
-        const snapshot = this.#snapshot(request);
         const callClass = resolveCallClass(request);
+        const snapshot = this.#snapshot(request, callClass);
         if (callClass === "observation") {
             return snapshot.observationsRunning < this.#maxObservations;
         }
-        const toolLimit = this.#toolLimit(request.toolName);
-        const urgentAllowance = callClass === "urgent" ? 1 : 0;
-        if (snapshot.running >= this.#limits.maxRunning + urgentAllowance) {
+        const poolLimits = this.#poolLimits(callClass);
+        const toolLimit = this.#toolLimit(request.toolName, poolLimits);
+        const fairnessKey = resolveFairnessKey(request);
+        if (snapshot.running >= poolLimits.maxRunning) {
             return false;
         }
         if (snapshot.toolRunning >= toolLimit.maxRunning) {
             return false;
         }
         if (
-            request.ctxId !== undefined &&
-            snapshot.contextRunning >=
-                this.#limits.maxRunningPerSession + urgentAllowance
+            fairnessKey !== undefined &&
+            snapshot.contextRunning >= poolLimits.maxRunningPerSession
         ) {
             return false;
         }
         return true;
     }
 
-    #snapshot(request: WorkerToolSchedulerRequest): {
+    #snapshot(
+        request: WorkerToolSchedulerRequest,
+        callClass: WorkerToolSchedulerCallClass,
+    ): {
         accepted: number;
         queued: number;
         running: number;
@@ -511,7 +587,7 @@ export class WorkerToolCallScheduler {
             (entry) => resolveCallClass(entry.request) === "observation",
         );
         const entries = activeEntries.filter(
-            (entry) => resolveCallClass(entry.request) !== "observation",
+            (entry) => resolveCallClass(entry.request) === callClass,
         );
         const queuedEntries = entries.filter(
             (entry) =>
@@ -530,23 +606,24 @@ export class WorkerToolCallScheduler {
         const toolRunningEntries = runningEntries.filter(
             (entry) => entry.request.toolName === request.toolName,
         );
+        const fairnessKey = resolveFairnessKey(request);
         const contextEntries =
-            request.ctxId === undefined
+            fairnessKey === undefined
                 ? []
                 : entries.filter(
-                      (entry) => entry.request.ctxId === request.ctxId,
+                      (entry) => resolveFairnessKey(entry.request) === fairnessKey,
                   );
         const contextQueuedEntries =
-            request.ctxId === undefined
+            fairnessKey === undefined
                 ? []
                 : queuedEntries.filter(
-                      (entry) => entry.request.ctxId === request.ctxId,
+                      (entry) => resolveFairnessKey(entry.request) === fairnessKey,
                   );
         const contextRunningEntries =
-            request.ctxId === undefined
+            fairnessKey === undefined
                 ? []
                 : runningEntries.filter(
-                      (entry) => entry.request.ctxId === request.ctxId,
+                      (entry) => resolveFairnessKey(entry.request) === fairnessKey,
                   );
 
         return {
@@ -566,11 +643,43 @@ export class WorkerToolCallScheduler {
         };
     }
 
-    #toolLimit(toolName: string): Required<WorkerToolSchedulerToolLimit> {
+    #poolLimits(
+        callClass: Exclude<WorkerToolSchedulerCallClass, "observation">,
+    ): WorkerToolSchedulerPoolLimits {
+        if (callClass === "readonly") {
+            return {
+                ...DEFAULT_READONLY_POOL_LIMITS,
+                ...(this.#limits.readonlyPool ?? {}),
+            };
+        }
+        if (callClass === "orchestration") {
+            return {
+                ...DEFAULT_ORCHESTRATION_POOL_LIMITS,
+                ...(this.#limits.orchestrationPool ?? {}),
+            };
+        }
+        if (callClass === "urgent") {
+            return {
+                ...DEFAULT_URGENT_POOL_LIMITS,
+                ...(this.#limits.urgentPool ?? {}),
+            };
+        }
+        return {
+            maxRunning: this.#limits.maxRunning,
+            maxRunningPerSession: this.#limits.maxRunningPerSession,
+            queueDepth: this.#limits.queueDepth,
+            queueDepthPerSession: this.#limits.queueDepthPerSession,
+        };
+    }
+
+    #toolLimit(
+        toolName: string,
+        poolLimits: WorkerToolSchedulerPoolLimits,
+    ): Required<WorkerToolSchedulerToolLimit> {
         const override = this.#limits.byTool[toolName] ?? {};
         return {
-            maxRunning: override.maxRunning ?? this.#limits.maxRunning,
-            queueDepth: override.queueDepth ?? this.#limits.queueDepth,
+            maxRunning: override.maxRunning ?? poolLimits.maxRunning,
+            queueDepth: override.queueDepth ?? poolLimits.queueDepth,
         };
     }
 }
@@ -591,6 +700,10 @@ export function resolveWorkerToolSchedulerLimits(
         maxRunningPerSession:
             input?.maxRunningPerSession ??
             defaultWorkerToolSchedulerLimits.maxRunningPerSession,
+        orchestrationPool: {
+            ...DEFAULT_ORCHESTRATION_POOL_LIMITS,
+            ...(input?.orchestrationPool ?? {}),
+        },
         queueDepth:
             input?.queueDepth ?? defaultWorkerToolSchedulerLimits.queueDepth,
         queueDepthPerSession:
@@ -599,5 +712,13 @@ export function resolveWorkerToolSchedulerLimits(
         queueTimeoutMs:
             input?.queueTimeoutMs ??
             defaultWorkerToolSchedulerLimits.queueTimeoutMs,
+        readonlyPool: {
+            ...DEFAULT_READONLY_POOL_LIMITS,
+            ...(input?.readonlyPool ?? {}),
+        },
+        urgentPool: {
+            ...DEFAULT_URGENT_POOL_LIMITS,
+            ...(input?.urgentPool ?? {}),
+        },
     };
 }

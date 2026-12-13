@@ -55,7 +55,9 @@ export function projectAgentModelToolResult(
     const advice = renderModelToolAdvice(projectionName, value);
     const rendered = projectionName === "file_read" && isRecord(value) && !isRecord(value.error)
         ? renderFileReadModelToolResult(value, semanticBudget, maxCharacters - advice.length)
-        : renderAgentModelToolResult(projectionName, value, semanticBudget, options);
+        : projectionName === "task_manage" && isRecord(value) && !isRecord(value.error)
+          ? renderTaskManageModelToolResult(value, Math.max(0, maxCharacters - advice.length), options)
+          : renderAgentModelToolResult(projectionName, value, semanticBudget, options);
     return frameModelToolResult(
         projectionName,
         value,
@@ -315,60 +317,103 @@ function renderTaskInspectModelToolResult(
     });
 }
 
+const MAX_TASK_MANAGE_COMMAND_CHARS = 128;
+
+function truncateTaskCommand(command: string): string {
+    const singleLine = command.replace(/\s+/gu, " ").trim();
+    if (singleLine.length <= MAX_TASK_MANAGE_COMMAND_CHARS) return singleLine;
+    return `${singleLine.slice(0, MAX_TASK_MANAGE_COMMAND_CHARS - 3)}...`;
+}
+
 function renderTaskManageModelToolResult(
     value: Record<string, JsonValue>,
-    _semanticBudget: number,
+    maxCharacters = MAX_SEMANTIC_CONTENT_CHARACTERS,
     options: AgentModelToolResultProjectionOptions = {},
 ): string {
-    if (options.taskHandles === undefined) {
-        return renderProcessModelToolResult(value);
-    }
-    const handleInstance = normalizeRemoteHandleInstance(
-        options.instance,
-        options.defaultInstance,
-    );
     const projected: Record<string, JsonValue> = { ...value };
-    if (Array.isArray(value.tasks)) {
-        projected.tasks = value.tasks.map((entry) => {
-            if (!isRecord(entry) || typeof entry.id !== "string") return entry;
+    if (options.taskHandles !== undefined) {
+        const handleInstance = normalizeRemoteHandleInstance(
+            options.instance,
+            options.defaultInstance,
+        );
+        if (Array.isArray(value.tasks)) {
+            projected.tasks = value.tasks.map((entry) => {
+                if (!isRecord(entry) || typeof entry.id !== "string") return entry;
+                const registered = registerTaskHandleDisplay(
+                    entry.id,
+                    undefined,
+                    options,
+                    false,
+                );
+                return { ...entry, id: registered.handleId ?? entry.id };
+            });
+        }
+        if (isRecord(value.task) && typeof value.task.id === "string") {
+            const rawCursor =
+                typeof value.cursor === "string" ? value.cursor : undefined;
             const registered = registerTaskHandleDisplay(
-                entry.id,
+                value.task.id,
+                rawCursor,
+                options,
+            );
+            projected.task = {
+                ...value.task,
+                id: registered.handleId ?? value.task.id,
+            };
+            if (rawCursor !== undefined) {
+                delete projected.cursor;
+            }
+        }
+        if (typeof value.taskId === "string") {
+            const registered = registerTaskHandleDisplay(
+                value.taskId,
                 undefined,
                 options,
                 false,
             );
-            return { ...entry, id: registered.handleId ?? entry.id };
-        });
-    }
-    if (isRecord(value.task) && typeof value.task.id === "string") {
-        const rawCursor =
-            typeof value.cursor === "string" ? value.cursor : undefined;
-        const registered = registerTaskHandleDisplay(
-            value.task.id,
-            rawCursor,
-            options,
-        );
-        projected.task = {
-            ...value.task,
-            id: registered.handleId ?? value.task.id,
-        };
-        if (rawCursor !== undefined) {
-            delete projected.cursor;
+            projected.taskId = registered.handleId ?? value.taskId;
+        }
+        if (handleInstance !== undefined) {
+            projected.instance = handleInstance;
         }
     }
-    if (typeof value.taskId === "string") {
-        const registered = registerTaskHandleDisplay(
-            value.taskId,
-            undefined,
-            options,
-            false,
-        );
-        projected.taskId = registered.handleId ?? value.taskId;
+
+    if (!Array.isArray(projected.tasks)) {
+        return renderProcessModelToolResult(projected);
     }
-    if (handleInstance !== undefined) {
-        projected.instance = handleInstance;
+
+    const originalCount = projected.tasks.length;
+    const tasks: Record<string, JsonValue>[] = projected.tasks
+        .filter(isRecord)
+        .map((entry) => ({
+            ...entry,
+            ...(typeof entry.command === "string"
+                ? { command: truncateTaskCommand(entry.command) }
+                : {}),
+        }));
+    const build = (): string => {
+        const omitted = originalCount - tasks.length;
+        return renderProcessModelToolResult({
+            ...projected,
+            tasks,
+            ...(omitted > 0 ? { omittedTasks: omitted } : {}),
+        });
+    };
+    let rendered = build();
+    while (rendered.length > maxCharacters && tasks.length > 0) {
+        // Drop exited non-persistent tasks from the tail before running/persistent ones.
+        let remove = tasks.length - 1;
+        for (let index = tasks.length - 1; index >= 0; index -= 1) {
+            const candidate = tasks[index]!;
+            if (candidate.state !== "running" && candidate.persistent !== true) {
+                remove = index;
+                break;
+            }
+        }
+        tasks.splice(remove, 1);
+        rendered = build();
     }
-    return renderProcessModelToolResult(projected);
+    return rendered;
 }
 
 function renderFileReadModelToolResult(
@@ -580,6 +625,25 @@ function renderFileGrepModelToolResult(
         return typeof value.nextCursor === "string"
             ? `No matches in this page.\nnextCursor=${value.nextCursor}; continue with file_grep cursor only`
             : "No matches.";
+    }
+    const summaryMode =
+        value.outputMode === "files" ||
+        value.outputMode === "count" ||
+        files.every((file) => typeof file.content !== "string");
+    if (summaryMode) {
+        const rendered = files
+            .map((file) => {
+                const path =
+                    typeof file.path === "string" ? file.path : "<unknown>";
+                return typeof file.matchCount === "number"
+                    ? `${path}: ${file.matchCount}`
+                    : path;
+            })
+            .join("\n");
+        // The worker already paged these entries against the full output budget.
+        return typeof value.nextCursor === "string"
+            ? `${rendered}\nnextCursor=${value.nextCursor}; continue with file_grep cursor only`
+            : rendered;
     }
     const contentBudgets = allocateWaterFillingBudgets(
         files.map((file) =>
