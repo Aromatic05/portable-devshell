@@ -10,6 +10,7 @@ import type {
     CodeObjectProvider,
 } from "../../../src/code/Api.js";
 import { CodeService } from "../../../src/code/Service.js";
+import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.js";
 import { validateMethodInput } from "../../../src/code/schema/Validate.js";
 
 function createTestPrincipal(
@@ -819,4 +820,66 @@ test("CodeService propagates deadlineMs to providers and includes logs and obser
             seenDeadlineMs <= before + 2_000,
         `expected deadlineMs near start+250ms, got ${String(seenDeadlineMs)}`,
     );
+});
+
+test("cancellation while opening an extension handle closes the late handle and releases its lease", async () => {
+    const opening = Promise.withResolvers<void>();
+    const handle = Promise.withResolvers<string>();
+    const closed: string[] = [];
+    let releases = 0;
+    const extension = new CodeExtensionObjectService({
+        listDeclarations: () => [{
+            extensionId: "sessions",
+            declaration: { id: "session", callable: true, methods: [], scopeLevel: "control" },
+        }],
+        acquireRegistration: async () => ({
+            lease: { release: () => { releases += 1; } },
+            registration: { binding: {
+                openHandle: () => { opening.resolve(); return handle.promise; },
+                closeHandle: (id: string) => { closed.push(id); },
+            } },
+        }),
+    } as unknown as ConstructorParameters<typeof CodeExtensionObjectService>[0]);
+    const controller = new AbortController();
+    const result = new CodeService({ providers: [extension] }).eval(
+        { source: 'await devshell.session("ops").read()' },
+        { principal: createTestPrincipal(), signal: controller.signal },
+    );
+    await opening.promise;
+    controller.abort();
+    await assert.rejects(result, /cancelled/u);
+    handle.resolve("late");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(closed, ["late"]);
+    assert.equal(releases, 1);
+});
+
+function startBlockedCleanup(timeoutMs: number) {
+    const closing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    const service = new CodeService({ providers: [{
+        ...createMockProviders().provider,
+        closeHandle: () => { closing.resolve(); return finish.promise; },
+    }] });
+    const result = service.eval(
+        { source: 'await devshell.session("ops").read()', timeoutMs },
+        { principal: createTestPrincipal(), signal: controller.signal },
+    );
+    return { closing, finish, controller, result };
+}
+
+test("the evaluation deadline covers blocked handle cleanup", { timeout: 3000 }, async () => {
+    const { closing, finish, result } = startBlockedCleanup(250);
+    await closing.promise;
+    await assert.rejects(result, /timed out after 250ms/u);
+    finish.resolve();
+});
+
+test("cancelling during handle cleanup interrupts the wait", { timeout: 3000 }, async () => {
+    const { closing, finish, controller, result } = startBlockedCleanup(5000);
+    await closing.promise;
+    controller.abort();
+    await assert.rejects(result, /cancelled/u);
+    finish.resolve();
 });
