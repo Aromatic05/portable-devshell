@@ -12,6 +12,7 @@ import type {
 import { ControlNativeCodeObjectProvider } from "../../../src/code/registry/ControlNativeProvider.js";
 import { CodeService } from "../../../src/code/Service.js";
 import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.js";
+import { schemaToTsType } from "../../../src/code/schema/DtsEmitter.js";
 import { validateMethodInput } from "../../../src/code/schema/Validate.js";
 
 function createTestPrincipal(
@@ -453,13 +454,13 @@ test("DtsEmitter and Validate expand JSON Schema $ref/$defs and support method-l
 
     // Namespace .d.ts expands $ref into structured object fields instead of unknown[]
     const nsDts = service.describe({ target: "file" }, principal).dts;
-    assert.match(nsDts, /files: \{ path: string; selector\?: string; view\?: "auto" \| "content" \| "metadata" \| "outline" \}\[\]/u);
+    assert.match(nsDts, /files: \(\{ path: string; selector\?: string; view\?: "auto" \| "content" \| "metadata" \| "outline" \}\)\[\]/u);
 
     // Exact method drill-down renders full untruncated description + field docs
     const methodDts = service.describe({ target: "file.read" }, principal).dts;
     assert.match(methodDts, /Content lines include `N:` prefixes/u);
     assert.match(methodDts, /files\[\]\.selector: Optional line selector/u);
-    assert.match(methodDts, /declare function devshell\.file\.read\(/u);
+    assert.match(methodDts, /declare namespace devshell\.file \{[\s\S]*function read\(/u);
 
     // Nested validation resolves $ref and rejects string elements with full expanded signature
     await assert.rejects(
@@ -1073,4 +1074,10 @@ test("Code Mode validates boolean, combined and recursive schemas before provide
     }
     assert.equal((await run("choose({tag:'ok'})")).value, "choose");
     assert.deepEqual(calls, ["choose"]);
+});
+
+test("arrays of object unions retain the union as their element type", () => {
+    const object = { type: "object", properties: { id: { type: "string" } }, required: ["id"] };
+    assert.equal(schemaToTsType({ type: "array", items: { anyOf: [object, { type: "string" }] } }),
+        "({ id: string } | string)[]");
 });

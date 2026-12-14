@@ -324,6 +324,10 @@ test("code.objects supports instance-scoped callable handles, typed handleMethod
     const detail = code.describe({ target: "desktop" }, principal).dts;
     assert.match(detail, /click\(input: \{ ref: string \}\): Promise<unknown>/u);
 
+    const clickDts = code.describe({ target: "desktop.click" }, principal).dts;
+    assert.match(clickDts, /interface DesktopHandle \{[\s\S]*click\(input:/u);
+    assert.doesNotMatch(clickDts, /function devshell/u);
+
     // Instance-bound execution WITHOUT workspace succeeds on both root and devshell.instance("remote")
     const result = await code.eval(
         {

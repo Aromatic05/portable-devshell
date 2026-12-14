@@ -78,8 +78,7 @@ export function schemaToTsType(
     if (type === "array") {
         const itemType = schemaToTsType(schema.items, depth + 1, rootSchema, seenRefs);
         const needsParens =
-            !itemType.startsWith("{") &&
-            (itemType.includes(" | ") || itemType.includes(" & "));
+            itemType.includes(" | ") || itemType.includes(" & ");
         return needsParens ? `(${itemType})[]` : `${itemType}[]`;
     }
     if (type === "object" || isRecord(schema.properties)) {
@@ -126,14 +125,17 @@ export function emitMethodDts(
     descriptor: CodeObjectDescriptor,
     method: CodeMethodDescriptor,
 ): string {
-    const lines: string[] = [];
+    const onHandle = descriptor.handleMethods?.includes(method) === true;
+    const lines = [onHandle
+        ? `interface ${handleInterfaceName(descriptor.id)} {`
+        : `declare namespace devshell.${descriptor.id} {`];
     const doc = method.description ?? method.summary;
     if (doc.length > 0) {
         for (const commentLine of formatJsDocLines(doc)) {
-            lines.push(commentLine);
+            lines.push(`  ${commentLine}`);
         }
     }
-    lines.push(`declare function ${formatMethodSignature(method, `devshell.${descriptor.id}`)};`);
+    lines.push(`  ${onHandle ? "" : "function "}${formatMethodSignature(method)};`, "}");
     if (method.example !== undefined && method.example.length > 0) {
         lines.push(`// Example: ${method.example}`);
     }
