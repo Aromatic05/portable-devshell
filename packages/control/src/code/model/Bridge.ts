@@ -141,6 +141,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         ...targetFields(boundTarget),
       });
       let openedPromise;
+      let openedId;
       const ensureOpen = () => {
         if (openedPromise === undefined) {
           assertBoundTarget(obj, boundTarget, "devshell." + obj.id + "()");
@@ -155,7 +156,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           if (typeof methodProp === "symbol") return undefined;
           if (typedHandle && !handleMethodMap.has(methodProp)) {
             if (methodProp === "help") {
-              return (filter) => host.help(obj.id, filter, boundTarget && (boundTarget.handle || boundTarget.instance));
+              return (filter) => host.help(obj.id, filter, boundTarget && (boundTarget.handle || boundTarget.instance), openedId);
             }
             throw new _TypeError(
               "Unknown method on devshell." + obj.id + "(...) handle: " + _String(methodProp) +
@@ -168,7 +169,8 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
               method: _String(methodProp),
               input: input === undefined ? {} : input,
             });
-            return await host.invokeHandle(request, await ensureOpen());
+            openedId = await ensureOpen();
+            return await host.invokeHandle(request, openedId);
           };
         },
         ownKeys() {

@@ -438,12 +438,14 @@ test("overlapping generations keep their own handle IDs, schemas and leases", as
     });
     const code = new CodeService({ providers: [provider] });
     const principal = { audience: "native" as const, localOwner: true, requestId: "test" };
-    const old = code.eval({ source: `const s = devshell.session(); await s.pause(); s.read({id: "old"})` }, { principal });
+    const old = code.eval({ source: `const s = devshell.session(); await s.pause(); return { help: s.help(), data: await s.read({id: "old"}) }` }, { principal });
     await paused;
     active = generation("new", "number");
     const current = await code.eval({ source: "devshell.session().read({id: 2})" }, { principal });
     assert.deepEqual(current.value, { id: 2 });
     resume();
-    assert.deepEqual((await old).value, { id: "old" });
+    const result = (await old).value as { help: string; data: { id: string } };
+    assert.deepEqual(result.data, { id: "old" });
+    assert.match(result.help, /read\(input: \{ id: string \}/u);
     assert.deepEqual(events, ["old:1:pause", "new:1:read", "close new:1", "release new", "old:1:read", "close old:1", "release old"]);
 });
