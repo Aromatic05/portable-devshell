@@ -1086,3 +1086,10 @@ test("arrays of object unions retain the union as their element type", () => {
     assert.equal(schemaToTsType({ type: "array", items: { anyOf: [object, { type: "string" }] } }),
         "({ id: string } | string)[]");
 });
+
+test("a string returned by a host method retains embedded NULs in QuickJS", async () => {
+    const { provider } = createMockProviders();
+    const service = new CodeService({ providers: [{ ...provider, invoke: async () => "left\0right" }] });
+    const result = await service.eval({ source: "devshell.session.list()" }, { principal: createTestPrincipal() });
+    assert.equal(result.value, "left\0right");
+});
