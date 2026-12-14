@@ -43,7 +43,7 @@ AI Clients (MCP / Agent) · CLI · TUI · WebUI
 请下载并阅读 https://raw.githubusercontent.com/Aromatic05/portable-devshell/main/.agents/skills/devshell-admin/SKILL.md 及其同目录 references/ 文档，协助我安装并配置好 portable-devshell，用于接入 Gemini Web（或 ChatGPT Web / Claude Code / Cursor / Codex）。
 ```
 
-> 这份统一的 [`devshell-admin`](.agents/skills/devshell-admin/SKILL.md) Skill 同时面向外部宿主 Agent 与 DevShell 内部 Agent（覆盖安装、客户端接入、运维排障、自定义扩展开发与源码贡献）；DevShell 安装启动后会自动同步到 `~/.devshell/skills/devshell-admin/`。
+> 这份统一的 [`devshell-admin`](https://github.com/Aromatic05/portable-devshell/blob/main/.agents/skills/devshell-admin/SKILL.md) Skill 同时面向外部宿主 Agent 与 DevShell 内部 Agent（覆盖安装、客户端接入、运维排障、自定义扩展开发与源码贡献）；DevShell 安装启动后会自动同步到 `~/.devshell/skills/devshell-admin/`。
 
 ## 3 分钟快速开始
 
