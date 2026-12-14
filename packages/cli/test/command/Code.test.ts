@@ -576,6 +576,22 @@ test("executeCodeCommand executes -f files, positional .js/.mjs/.cjs files, inli
     assert.equal(requests[3]?.source, "const a = 2;\na * 3\n");
 });
 
+test("code stdin preserves UTF-8 characters split across pipe chunks", async () => {
+    const source = 'return "中文😀"';
+    const bytes = Buffer.from(source);
+    const { context } = makeContext({
+        stdin: Readable.from([bytes.subarray(0, 9), bytes.subarray(9, 16), bytes.subarray(16)]),
+        code: {
+            describe: async () => { throw new Error("unexpected describe"); },
+            eval: async (request) => {
+                assert.equal(request.source, source);
+                return makeEvalResult();
+            },
+        },
+    });
+    await executeCodeCommand({ input: { kind: "stdin" }, kind: "code.eval" }, context);
+});
+
 test("executeCodeCommand executes --dts in text and json modes", async () => {
     const describeRequests: CodeDescribeRequest[] = [];
     const describeResult: CodeDescribeResult = {
