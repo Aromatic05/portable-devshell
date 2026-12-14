@@ -12,7 +12,6 @@ export function toQuickJsHandle(
     if (value === null) return vm.null;
     if (typeof value === "boolean") return value ? vm.true : vm.false;
     if (typeof value === "number") return vm.newNumber(value);
-    if (typeof value === "string") return vm.newString(value);
     const json = JSON.stringify(value);
     const jsonHandle = vm.newString(json);
     try {
