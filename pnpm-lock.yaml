@@ -275,6 +275,9 @@ importers:
       '@portable-devshell/web':
         specifier: workspace:*
         version: link:../web
+      acorn:
+        specifier: 8.18.0
+        version: 8.18.0
       hash-wasm:
         specifier: ^4.12.0
         version: 4.12.0

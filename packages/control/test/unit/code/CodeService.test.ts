@@ -198,6 +198,16 @@ test("trailing line comments preserve object literal completion values", async (
     assert.deepEqual((await evaluate('{message:"ok", code:1} // note')).value, { message: "ok", code: 1 });
 });
 
+test("object completion ignores trailing semicolons and comments without dropping later statements", async () => {
+    const service = new CodeService();
+    const run = (source: string) => service.eval({ source }, { principal: createTestPrincipal() });
+    assert.deepEqual((await run("{ok:true};")).value, { ok: true });
+    assert.deepEqual((await run('/* start */ {ok:true, text:";"}; // end;')).value, { ok: true, text: ";" });
+    assert.deepEqual((await run("{value: await Promise.resolve(1)} /* end */; ; /* ; */")).value, { value: 1 });
+    assert.equal((await run("{ok:true}; 42;")).value, 42);
+    assert.equal((await run("{ console.log('once'); } ; 7;")).logs.length, 1);
+});
+
 test("CodeService evaluates completion values, top-level return, and console logs", async () => {
     const { provider } = createMockProviders();
     const service = new CodeService({ providers: [provider] });

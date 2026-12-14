@@ -1,3 +1,4 @@
+import { tokenizer, tokTypes } from "acorn";
 import type {
     QuickJSContext,
     QuickJSHandle,
@@ -11,6 +12,25 @@ const JS_EVAL_FLAG_ASYNC = 1 << 7; // QuickJS-NG native top-level await + comple
 export type SourceEvaluationResult =
     | { error: QuickJSHandle; unwrapValueProp?: undefined; value?: undefined }
     | { error?: undefined; unwrapValueProp: boolean; value: QuickJSHandle };
+
+// Only strip statement terminators from the object expression probe. QuickJS
+// still compiles the original source for scripts, including labeled blocks.
+function objectExpressionSource(source: string): string {
+    if (!source.includes(";") || !source.includes("{")) return source;
+    const tokens = tokenizer(source, { ecmaVersion: "latest", allowAwaitOutsideFunction: true });
+    try {
+        if (tokens.getToken().type !== tokTypes.braceL) return source;
+        let end = 0;
+        for (const token of tokens) {
+            if (token.type !== tokTypes.semi) end = token.type === tokTypes.braceR ? token.end : 0;
+        }
+        return end === 0 ? source : source.slice(0, end);
+    } catch (error) {
+        // Leave syntax diagnostics to QuickJS, which owns the script grammar.
+        if (error instanceof SyntaxError) return source;
+        throw error;
+    }
+}
 
 export function evaluateUserSource(
     vm: QuickJSContext,
@@ -35,7 +55,7 @@ export function evaluateUserSource(
         JS_EVAL_FLAG_ASYNC;
 
     // 1. Single object/expression literal (e.g. `{ ok: true }` or `await devshell.instance.list()`)
-    const expression = `(${source}\n)`; // A trailing // comment must not consume the closing parenthesis.
+    const expression = `(${objectExpressionSource(source)}\n)`; // A trailing // comment must not consume the closing parenthesis.
     const exprCheck = vm.evalCode(
         expression,
         filename,
