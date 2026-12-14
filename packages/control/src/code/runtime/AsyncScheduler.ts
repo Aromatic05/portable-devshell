@@ -118,7 +118,11 @@ export class AsyncScheduler {
             }
             this.#inFlight += 1;
             void Promise.resolve()
-                .then(operation)
+                .then(() => {
+                    // The script may have ended before this microtask runs.
+                    this.#signal.throwIfAborted();
+                    return operation();
+                })
                 .then(
                     (result) => {
                         this.#inFlight = Math.max(0, this.#inFlight - 1);
