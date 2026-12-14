@@ -10,6 +10,7 @@ import { validateMethodInput } from "./schema/Validate.js";
 
 interface OpenedHandleEntry {
     readonly descriptor: CodeObjectDescriptor;
+    readonly pending: Set<Promise<JsonValue | undefined>>;
     readonly handleId: string;
     readonly instance?: string;
     readonly objectId: string;
@@ -119,6 +120,7 @@ export class HandleSession {
         }
         this.#openedHandles.push({
             descriptor: options.descriptor,
+            pending: new Set(),
             handleId,
             ...(options.instance === undefined
                 ? {}
@@ -162,13 +164,20 @@ export class HandleSession {
             signal: options.signal,
             ...(workspace === undefined ? {} : { workspace }),
         });
-        return await entry.provider.invokeHandle(
+        options.signal.throwIfAborted();
+        const pending = entry.provider.invokeHandle(
             options.objectId,
             options.handleId,
             options.method,
             options.input,
             invocationContext,
         );
+        entry.pending.add(pending);
+        try {
+            return await pending;
+        } finally {
+            entry.pending.delete(pending);
+        }
     }
 
     async closeAll(): Promise<void> {
@@ -176,6 +185,8 @@ export class HandleSession {
         const handles = this.#openedHandles.splice(0);
         await Promise.allSettled(
             handles.map(async (entry) => {
+                // Cancellation stops the caller waiting, but the binding is still in use.
+                await Promise.allSettled(entry.pending);
                 await entry.provider.closeHandle?.(
                     entry.objectId,
                     entry.handleId,
