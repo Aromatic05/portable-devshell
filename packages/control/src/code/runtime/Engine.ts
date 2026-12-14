@@ -49,6 +49,7 @@ export interface QuickJsEvalInput {
     readonly bridge: QuickJsHostBridge;
     readonly filename?: string;
     readonly limits?: Partial<QuickJsEngineLimits>;
+    readonly onClose?: () => Promise<void>;
     readonly onLog?: (entry: CodeLogEntry) => void;
     readonly signal?: AbortSignal;
     readonly source: string;
@@ -112,7 +113,10 @@ export class QuickJsEngine {
                 syncSliceDeadlineMs = previous;
             }
         };
+        let interrupt!: () => void;
+        const interrupted = new Promise<void>((resolve) => { interrupt = resolve; });
         const onOuterAbort = () => {
+            interrupt();
             cancelled = true;
             executionController.abort(
                 input.signal?.reason ??
@@ -126,6 +130,7 @@ export class QuickJsEngine {
 
         const deadlineMs = Date.now() + timeoutMs;
         const timer = setTimeout(() => {
+            interrupt();
             timedOut = true;
             executionController.abort(
                 new Error(`Code execution timed out after ${timeoutMs}ms.`),
@@ -136,28 +141,43 @@ export class QuickJsEngine {
         let lease: QuickJsModuleLease | undefined;
         let runtimeForCleanup: QuickJSRuntime | undefined;
         let contextForCleanup: QuickJSContext | undefined;
+        let serializeHandle: QuickJSHandle | undefined;
         let jsonParseHandle: QuickJSHandle | undefined;
         let scheduler: AsyncScheduler | undefined;
         const logs: CodeLogEntry[] = [];
-        let logBytes = 0;
+        let logBytes = 2; // JSON array brackets
         let truncatedLogs = false;
 
         const emitLog = (level: CodeLogLevel, text: string) => {
-            const bytes = Buffer.byteLength(text, "utf8");
+            if (truncatedLogs) return;
+            const entry: CodeLogEntry = { level, text, timestampMs: Date.now() };
+            const bytes = Buffer.byteLength(JSON.stringify(entry)) + (logs.length === 0 ? 0 : 1);
             if (logBytes + bytes > limits.maxLogBytes) {
                 truncatedLogs = true;
                 return;
             }
             logBytes += bytes;
-            const entry: CodeLogEntry = {
-                level,
-                text,
-                timestampMs: Date.now(),
-            };
             logs.push(entry);
             input.onLog?.(entry);
         };
 
+        const evalFailedError = (message: string) => createRemoteError({
+            code: controlErrorCodes.codeEvalFailed,
+            details: buildErrorDetails(logs, input.timeoutDetails?.()),
+            message,
+            retryable: false,
+        });
+        const buildTimeoutError = () =>
+            timeoutError(
+                syncCpuExceeded ? maxSyncCpuMs : timeoutMs,
+                syncCpuExceeded,
+                buildErrorDetails(logs, input.timeoutDetails?.()),
+            );
+
+        const checkExecution = () => {
+            if (timedOut || syncCpuExceeded || Date.now() >= deadlineMs) throw buildTimeoutError();
+            if (cancelled) throw cancelledError();
+        };
         try {
             lease = await moduleCache.acquire();
             const runtime = runtimeForCleanup = lease.module.newRuntime();
@@ -215,21 +235,25 @@ export class QuickJsEngine {
                     `DevShell runtime bootstrap failed: ${detail}`,
                 );
             }
-            bootResult.value.dispose();
-
-            const buildTimeoutError = () =>
-                timeoutError(
-                    syncCpuExceeded ? maxSyncCpuMs : timeoutMs,
-                    syncCpuExceeded,
-                    buildTimeoutDetails(logs, input.timeoutDetails?.()),
-                );
-
-            const checkExecution = () => {
-                if (timedOut || syncCpuExceeded || Date.now() >= deadlineMs) throw buildTimeoutError();
-                if (cancelled) throw cancelledError();
-            };
-            // Dumping guest values (including thrown objects) can run getters and toJSON.
-            const dump = (handle: QuickJSHandle) => runSyncSlice(() => vm.dump(handle));
+            const serializer = serializeHandle = bootResult.value;
+            const dump = (handle: QuickJSHandle) => runSyncSlice(() => {
+                if (vm.typeof(handle) === "undefined") return undefined;
+                const result = vm.callFunction(serializer, vm.undefined, handle);
+                if (result.error !== undefined) {
+                    try {
+                        const message = formatQuickJsError(vm, result.error);
+                        checkExecution();
+                        throw evalFailedError(message);
+                    } finally {
+                        result.error.dispose();
+                    }
+                }
+                try {
+                    return vm.getString(result.value);
+                } finally {
+                    result.value.dispose();
+                }
+            });
             const evaluated = runSyncSlice(() =>
                 evaluateUserSource(vm, input.source, filename),
             );
@@ -251,7 +275,7 @@ export class QuickJsEngine {
                     const state = vm.getPromiseState(promiseHandle);
                     if (state.type === "fulfilled") {
                         let nextPromise: QuickJSHandle | undefined;
-                        let raw: unknown;
+                        let raw: string | undefined;
                         try {
                             if (unwrapValueProp) {
                                 const prop = runSyncSlice(() => vm.getProp(state.value, "value"));
@@ -335,8 +359,6 @@ export class QuickJsEngine {
                 if (promiseHandle.alive) promiseHandle.dispose();
             }
         } finally {
-            clearTimeout(timer);
-            input.signal?.removeEventListener("abort", onOuterAbort);
             if (!executionController.signal.aborted) {
                 executionController.abort(
                     new Error("Code execution finished."),
@@ -348,6 +370,7 @@ export class QuickJsEngine {
                     scheduler?.dispose();
                 } finally {
                     try {
+                        if (serializeHandle?.alive) serializeHandle.dispose();
                         if (jsonParseHandle?.alive) jsonParseHandle.dispose();
                     } finally {
                         try {
@@ -359,13 +382,25 @@ export class QuickJsEngine {
                 }
                 clean = true;
             } finally {
-                lease?.release(!clean);
+                try {
+                    lease?.release(!clean);
+                    // Stop waiting at the same deadline, even if an extension ignores cancellation.
+                    timer.ref();
+                    const cleanup = input.onClose?.();
+                    if (cleanup !== undefined && !syncCpuExceeded) {
+                        await Promise.race([cleanup, interrupted]);
+                        checkExecution();
+                    }
+                } finally {
+                    clearTimeout(timer);
+                    input.signal?.removeEventListener("abort", onOuterAbort);
+                }
             }
         }
     }
 }
 
-function buildTimeoutDetails(
+function buildErrorDetails(
     logs: readonly CodeLogEntry[],
     extra?: Record<string, JsonValue>,
 ): Record<string, JsonValue> | undefined {
@@ -397,14 +432,6 @@ function cancelledError(): Error {
     return createRemoteError({
         code: controlErrorCodes.codeEvalCancelled,
         message: "Code execution was cancelled.",
-        retryable: false,
-    });
-}
-
-function evalFailedError(message: string): Error {
-    return createRemoteError({
-        code: controlErrorCodes.codeEvalFailed,
-        message,
         retryable: false,
     });
 }

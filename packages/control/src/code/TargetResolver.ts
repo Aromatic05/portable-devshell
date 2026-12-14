@@ -82,6 +82,29 @@ export class TargetResolver {
         });
     }
 
+    resolveCatalogInstance(
+        principal: CodeExecutionPrincipal,
+        activeInstance: string | undefined,
+        label: string | undefined,
+    ): string | undefined {
+        if (label === undefined) return activeInstance;
+        if (principal.audience === "native") return label;
+        if (label === "current" || label === activeInstance) return activeInstance;
+        const ctxId = principal.ctxId;
+        if (principal.autoRemote === true && this.#hasInstance(label)) {
+            this.assertRemoteAllowed(activeInstance, label);
+            if (ctxId !== undefined) this.#contexts?.registry.visibleInstance(ctxId, { name: label });
+            return label;
+        }
+        if (ctxId === undefined || this.#contexts === undefined) {
+            this.assertRemoteAllowed(activeInstance, label);
+            throw new Error(`Instance ${label} is unavailable.`);
+        }
+        const instance = this.#contexts.registry.visibleInstance(ctxId, { handle: label });
+        this.assertRemoteAllowed(activeInstance, instance);
+        return instance;
+    }
+
     async resolveTargetInstance(
         principal: CodeExecutionPrincipal,
         activeInstance: string | undefined,

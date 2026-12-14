@@ -1,5 +1,3 @@
-import { inspect } from "node:util";
-
 import type { JsonValue } from "@portable-devshell/shared";
 import type { QuickJSContext, QuickJSHandle } from "quickjs-emscripten";
 
@@ -29,16 +27,9 @@ export function toQuickJsHandle(
 }
 
 export function serializeFinalValue(
-    raw: unknown,
+    text: string | undefined,
     maxBytes: number,
 ): { hasValue: boolean; truncated: boolean; value?: JsonValue } {
-    if (raw === undefined) return { hasValue: false, truncated: false };
-    let text: string;
-    try {
-        text = JSON.stringify(raw);
-    } catch {
-        text = JSON.stringify(inspect(raw, { colors: false, depth: 6 }));
-    }
     if (text === undefined) return { hasValue: false, truncated: false };
     const byteLength = Buffer.byteLength(text, "utf8");
     if (byteLength <= maxBytes) {
@@ -48,17 +39,19 @@ export function serializeFinalValue(
             value: JSON.parse(text) as JsonValue,
         };
     }
-    const preview = text.slice(0, Math.max(256, Math.floor(maxBytes / 2)));
-    return {
-        hasValue: true,
-        truncated: true,
-        value: {
-            byteLength,
-            maxBytes,
-            preview,
-            truncated: true,
-        },
-    };
+    const value = { byteLength, maxBytes, preview: "", truncated: true };
+    const available = maxBytes - Buffer.byteLength(JSON.stringify(value));
+    if (available < 0) return { hasValue: false, truncated: true };
+    // The preview is embedded as a JSON string, so quotes and backslashes cost extra.
+    let end = 0;
+    let bytes = 0;
+    for (const char of text) {
+        bytes += char === '"' || char === "\\" ? 2 : Buffer.byteLength(char);
+        if (bytes > available) break;
+        end += char.length;
+    }
+    value.preview = text.slice(0, end);
+    return { hasValue: true, truncated: true, value };
 }
 
 export function formatQuickJsError(

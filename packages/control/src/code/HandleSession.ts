@@ -29,6 +29,7 @@ export interface HandleSessionOptions {
 
 export class HandleSession {
     readonly #options: HandleSessionOptions;
+    #closed = false;
     readonly #openedHandles: OpenedHandleEntry[] = [];
 
     constructor(options: HandleSessionOptions) {
@@ -103,11 +104,17 @@ export class HandleSession {
                 ? {}
                 : { workspace: options.workspace }),
         });
+        options.signal.throwIfAborted();
         const handleId = await options.provider.openHandle(
             options.objectId,
             options.target,
             invocationContext,
         );
+        // An extension may finish opening after the evaluation has already drained.
+        if (this.#closed) {
+            await options.provider.closeHandle?.(options.objectId, handleId);
+            throw new Error("Code handle session is closed.");
+        }
         this.#openedHandles.push({
             handleId,
             ...(options.instance === undefined
@@ -174,6 +181,7 @@ export class HandleSession {
     }
 
     async closeAll(): Promise<void> {
+        this.#closed = true;
         const handles = this.#openedHandles.splice(0);
         await Promise.allSettled(
             handles.map(async (entry) => {

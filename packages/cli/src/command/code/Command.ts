@@ -1,5 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
+import { text } from "node:stream/consumers";
 
 import type {
     CodeLogEntry,
@@ -115,7 +116,7 @@ async function resolveCodeSource(
     stdin: NodeJS.ReadableStream,
 ): Promise<{ filename?: string; source: string }> {
     if (input.kind === "stdin") {
-        return { source: await readStreamText(stdin) };
+        return { source: await text(stdin) };
     }
     if (input.kind === "file") {
         const resolvedPath = resolve(process.cwd(), input.path);
@@ -147,14 +148,6 @@ async function resolveCodeSource(
     }
 
     return { source: input.value };
-}
-
-async function readStreamText(stdin: NodeJS.ReadableStream): Promise<string> {
-    let text = "";
-    for await (const chunk of stdin as AsyncIterable<string | Buffer>) {
-        text += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    }
-    return text;
 }
 
 export function formatCodeValue(value: JsonValue | undefined): string {
