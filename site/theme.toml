@@ -1,4 +1,4 @@
-footer = "portable-devshell 文档 · 本站使用 HarmonyOS Sans SC 和 JetBrains Mono"
+footer = "portable-devshell 文档"
 
 sidebar = [
     { text = "文档中心", link = "docs/README.md" },
