@@ -37,6 +37,7 @@ devshell --version
 
 Optional overrides:
 - Pin version: `PORTABLE_DEVSHELL_VERSION=v1.3.1 sh install-release.sh`
+- Custom repo: `PORTABLE_DEVSHELL_RELEASE_REPOSITORY=owner/repo sh install-release.sh`
 - Custom mirror: `PORTABLE_DEVSHELL_RELEASE_BASE_URL=https://mirror.example.com/portable-devshell/v1.3.1 sh install-release.sh`
 
 ### Windows (PowerShell)
@@ -50,12 +51,18 @@ if ($actual -ne $expected) { throw "SHA-256 verification failed" }
 powershell -ExecutionPolicy Bypass -File .\install-release.ps1
 ```
 
-## 3. First-Run Initialization & MCP Client Setup
+## 3. First-Run Initialization
 
 ```bash
-# Recommended for local coding agents (prints client config snippet + runs quick doctor)
+# Interactive setup (starts Control, creates local-pc, enables MCP, prints OAuth approval token, offers public access setup)
+devshell init
+
+# Recommended for local coding agents (prints client config snippet + runs quick doctor; sandbox stays off by default)
 devshell init --preset local-coding --client claude
 # Supported --client values: claude | cursor | codex | gemini | openai
+
+# Remote MCP preset (for Gemini Web / ChatGPT Web behind HTTPS + OAuth2)
+devshell init --preset remote-mcp --client gemini
 
 # Non-interactive minimal bootstrap
 devshell init --preset minimal --yes
@@ -72,32 +79,36 @@ devshell status
 devshell instance status local-pc
 ```
 
-MCP endpoint selection (default instance `local-pc`):
-- **Local IDE/CLI agents (Claude Code / Cursor / Codex)**: MCP Shim (via Agent Extension) or `http://127.0.0.1:17890/local-pc/mcp/stateless`.
-- **Stateless remote MCP clients**: `/local-pc/mcp/stateless` (supports 8 base tools + `code_eval` without `ctxId`).
-- **Stateful remote MCP with Context/Workspace**: `/local-pc/mcp/explicit`.
+After initialization, follow [clients.md](clients.md) to finish wiring up Gemini Web, ChatGPT Web, Claude Code, Cursor, Codex, agy, MCP Shim, `pi-web`, or Android.
 
-## 4. Install Optional Agent Extension (from Release)
+## 4. Install Optional Official Extensions (Agent / Web / Browser / Computer)
+
+Once Control is running (`devshell start`), install official extensions directly by short name (downloads the matching Release tag, verifies `.sha256`, and installs matching runtimes):
 
 ```bash
-base=https://github.com/Aromatic05/portable-devshell/releases/latest/download
-curl -fLO "$base/portable-devshell-agent.dsext"
-curl -fLO "$base/portable-devshell-agent.dsext.sha256"
-sha256sum -c portable-devshell-agent.dsext.sha256 || shasum -a 256 -c portable-devshell-agent.dsext.sha256
+devshell extension catalog
+devshell extension install agent       # Agent Extension (MCP Shim + pi-web)
+devshell extension install web         # Web Research (+ matching web-runtime)
+devshell extension install computer    # Computer Use (+ matching computer-runtime)
+devshell extension install browser     # Browser Use (runtime installed on demand)
+devshell browser runtime prepare       # Downloads pinned @playwright/cli + Chromium headless shell
+```
 
-devshell start
-devshell extension install "$PWD/portable-devshell-agent.dsext"
+To enable `pi` / `pi-web` after installing `agent`:
+
+```bash
 devshell agent provider install pi
 devshell agent provider default pi
 ```
 
 ## 5. Install from Source (Developers / Unreleased Features)
 
-Requires Node.js >= 24.12.0, `pnpm` 10.13.1, and stable Rust (`rustup`):
+Requires Node.js >= 24.12.0, `pnpm` (via `corepack enable`), and stable Rust (`rustup`):
 
 ```bash
 corepack enable
 pnpm install --frozen-lockfile
+pnpm build:worker
 pnpm install:local
 ```
 
@@ -108,6 +119,7 @@ pnpm install:local
   devshell update              # Latest release
   devshell update v1.3.1       # Specific tag
   ```
+  Upgrading preserves Control running state and restores non-reverse running instances automatically; if activation fails it rolls back.
 - **Uninstall main app** (keeps `~/.devshell` data unless explicitly deleted):
   ```bash
   devshell stop

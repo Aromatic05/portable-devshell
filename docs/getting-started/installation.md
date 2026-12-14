@@ -13,7 +13,13 @@ Windows arm64
 
 主程序需要 Node.js 24.12.0 或更高版本（Extension Database capability 需要该版本的 SQLite enforcement API）。发布包已经包含 TypeScript 应用依赖；主安装器会预装当前主机对应的 worker，并安装 `devshell`；`pi` launcher 由另行安装的 Agent Extension 发布。使用发布包时不需要 pnpm 或 Rust。
 
-> **让外部 AI Agent 自动安装与运维**：仓库提供开箱即用的合体 Skill [`.agents/skills/devshell-admin/SKILL.md`](https://github.com/Aromatic05/portable-devshell/blob/main/.agents/skills/devshell-admin/SKILL.md)（含未安装前的全流程引导与已安装后的体检、扩展/runtime 管理及排障），可直接复制到 `~/.config/agents/skills/devshell-admin/`（或 `~/.claude/skills/devshell-admin/`）供 Claude Code / Codex / OpenCode 等宿主侧 Agent 使用。
+> **让外部 AI Agent 自动安装与配置**：把下面这行 Prompt 发给本机 AI Agent（Claude Code / Codex / Cursor / OpenCode 等），即可自动完成安装、客户端接入、公网隧道/OAuth、扩展安装与排障：
+>
+> ```text
+> 请下载并阅读 https://raw.githubusercontent.com/Aromatic05/portable-devshell/main/.agents/skills/devshell-admin/SKILL.md 及其同目录 references/ 文档，协助我安装并配置好 portable-devshell，用于接入 Gemini Web（或 ChatGPT Web / Claude Code / Cursor / Codex）。
+> ```
+>
+> Skill 源码位于 [`.agents/skills/devshell-admin/SKILL.md`](https://github.com/Aromatic05/portable-devshell/blob/main/.agents/skills/devshell-admin/SKILL.md)（同时涵盖安装、客户端接入、自维护排障、拓展开发与源码贡献），可保存到 `~/.config/agents/skills/devshell-admin/` 供外部 Agent 复用；DevShell 启动后也会自动把同一份 Skill 同步到 `~/.devshell/skills/devshell-admin/` 供内部 Agent 使用。
 
 移动端客户端提供独立的分架构 Android APK（`portable-devshell-android-arm64.apk` / `portable-devshell-android-x64.apk`），含内嵌 Web、原生终端、轻量 Android Worker 与本地 Arch Linux 运行环境；安装与二维码配对见 [Android 客户端说明](../operations/android.md)。
 

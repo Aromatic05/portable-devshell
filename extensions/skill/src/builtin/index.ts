@@ -4,6 +4,7 @@ import {
     nativeCommands,
 } from "@portable-devshell/extension/cli";
 import { objects } from "@portable-devshell/extension/code";
+import { entries as skillEntries } from "@portable-devshell/extension/skill";
 
 import { createSkillCodeObject } from "./SkillCodeObject.js";
 import { executeSkillCommand } from "./SkillCommand.js";
@@ -30,4 +31,7 @@ export function activate(context: ExtensionContext): void {
             await executeSkillModelCommand(context, argv, invocation),
     );
     context.register(objects, "skill", createSkillCodeObject(context));
+    context.register(skillEntries, "devshell-admin", {
+        directory: "skills/devshell-admin",
+    });
 }

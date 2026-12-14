@@ -3,9 +3,9 @@
 ## 1. Install = Trust Model
 
 - Builtin extensions (`access`, `artifact`, `comment`, `direnv`, `instance`, `mcp`, `recall`, `secret`, `skill`, `storage`) cannot be removed via `extension remove`; `comment` cannot be disabled.
-- Optional extensions (`agent`, `web`, `browser`, `computer`, or custom `.dsext`) are installed explicitly via `devshell extension install`.
+- Optional extensions (`agent`, `web`, `browser`, `computer`, or custom `.dsext`) are installed explicitly via `devshell extension install`, the TUI Extensions page (`devshell tui`), or the WebUI Extensions page (`/web`).
 - Once installed and enabled, an extension's model CLI commands (`cli.model-commands`), Code Mode objects (`code.objects`), and bundled skills (`skill.entries`) are **immediately available to models** with no Control restart and no `[extensions].model` allowlist step.
-- Extension skills sync automatically to `~/.devshell/skills/<name>/` (user-modified files are preserved; hashes tracked in `~/.devshell/control/skills/builtin-manifest.json`).
+- Extension skills (including built-in `devshell-admin`, `devshell-remote`, `devshell-secret`, and optional `devshell-web` / `devshell-browser` / `devshell-computer`) sync automatically to `~/.devshell/skills/<name>/` (user-modified files are preserved; hashes tracked in `~/.devshell/control/skills/builtin-manifest.json`).
 
 ## 2. Official Catalog Install, One-Step Product Install & Runtime Auto-Projection
 
@@ -79,7 +79,7 @@ devshell computer doctor
   ```bash
   devshell secret slots --extension web
   devshell secret set BRAVE_API_KEY --scope extension:web --visibility model-hidden
-  devshell secret set GITHUB_TOKEN --scope extension:web --visibility model-hidden
+  devshell secret set GITHUB_TOKEN  --scope extension:web --visibility model-hidden
   ```
 - Configure `web` global settings (e.g., private hosts allowlist or SearXNG URL):
   ```bash

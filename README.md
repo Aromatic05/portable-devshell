@@ -35,6 +35,16 @@ AI Clients (MCP / Agent) · CLI · TUI · WebUI
 | **可选 Browser & Computer Use** | 按需安装真实浏览器控制（含 Screencast）和跨平台桌面操作（Linux / macOS / Windows），均支持 WebUI 人机接管。 |
 | **分层安全与可观测性** | 独立的工具审批（Approval）、OAuth2、加密 Secret Vault、可选 OS 进程沙箱（Linux Landlock / macOS Seatbelt）以及 `devshell doctor` 自诊断。 |
 
+## 让 AI Agent 帮你安装与配置（推荐入口）
+
+把下面这行 Prompt 直接发给你的本机 AI Agent（Claude Code、Codex、Cursor、OpenCode 等），按需替换目标客户端即可完成安装、初始化、公网隧道/OAuth 与排障：
+
+```text
+请下载并阅读 https://raw.githubusercontent.com/Aromatic05/portable-devshell/main/.agents/skills/devshell-admin/SKILL.md 及其同目录 references/ 文档，协助我安装并配置好 portable-devshell，用于接入 Gemini Web（或 ChatGPT Web / Claude Code / Cursor / Codex）。
+```
+
+> 这份统一的 [`devshell-admin`](.agents/skills/devshell-admin/SKILL.md) Skill 同时面向外部宿主 Agent 与 DevShell 内部 Agent（覆盖安装、客户端接入、运维排障、自定义扩展开发与源码贡献）；DevShell 安装启动后会自动同步到 `~/.devshell/skills/devshell-admin/`。
+
 ## 3 分钟快速开始
 
 ### 1. 安装
@@ -108,7 +118,7 @@ devshell tui       # 打开全屏终端管理界面
 
 ## 文档导航
 
-- **入门**：[安装与升级](docs/getting-started/installation.md) · [快速开始](docs/getting-started/quickstart.md) · [客户端接入](docs/getting-started/clients.md) · [Agent 接入](docs/getting-started/agent.md) · [外部 Agent 安装与运维 Skill (`devshell-admin`)](https://github.com/Aromatic05/portable-devshell/blob/main/.agents/skills/devshell-admin/SKILL.md)
+- **入门**：[安装与升级](docs/getting-started/installation.md) · [快速开始](docs/getting-started/quickstart.md) · [客户端接入](docs/getting-started/clients.md) · [Agent 接入](docs/getting-started/agent.md) · [统一安装/自维护/拓展 Skill (`devshell-admin`)](https://github.com/Aromatic05/portable-devshell/blob/main/.agents/skills/devshell-admin/SKILL.md)
 - **核心工具**：[文件工具](docs/tools/file.md) · [终端与进程](docs/tools/process.md) · [Code Mode](docs/tools/code.md) · [Browser Use](docs/tools/browser.md) · [Computer Use](docs/tools/computer.md) · [Web Research](docs/tools/web.md) · [Agent Skills](docs/tools/skills.md)
 - **运维与排障**：[故障排查 (`devshell doctor`)](docs/operations/troubleshooting.md) · [安全与沙箱](docs/operations/security.md) · [OAuth 与公网隧道](docs/operations/oauth.md) · [Reverse Worker](docs/operations/reverse-connections.md) · [Android 客户端](docs/operations/android.md)
 - **全部索引与架构设计**：[docs/README.md](docs/README.md) · [贡献指南](CONTRIBUTING.md)

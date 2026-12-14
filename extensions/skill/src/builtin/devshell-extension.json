@@ -87,6 +87,12 @@
                     }
                 ]
             }
+        ],
+        "skill.entries": [
+            {
+                "id": "devshell-admin",
+                "directory": "skills/devshell-admin"
+            }
         ]
     }
 }

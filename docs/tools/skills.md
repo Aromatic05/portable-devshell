@@ -2,7 +2,7 @@
 
 portable-devshell 的 Skill 功能由 builtin **Skill Extension** 提供。Extension 运行在 Control：负责 native 本机 discovery、model Worker workspace discovery、catalog、内容快照与显式传输；Worker 不实现 Skill 协议，也不会在 provider 生命周期里自动同步 Skill。
 
-各 Extension 可通过静态扩展点 `skill.entries` 声明内置 Skill（例如 `instance` 提供 `devshell-remote`，`browser` 提供 `devshell-browser`，`computer` 提供 `devshell-computer`）。Control 启动或扩展变更时，会在不激活 lazy Extension 的前提下把内置 Skill 同步到 Control 主机的 `~/.devshell/skills/<name>/`，并在 `~/.devshell/control/skills/builtin-manifest.json` 记录内容哈希与访问策略（用户未修改的内置 Skill 随扩展升级自动更新，用户自定义修改过的 Skill 不会被覆盖）。
+各 Extension 可通过静态扩展点 `skill.entries` 声明内置 Skill（例如 `skill` 提供统一的运维/自维护/拓展指南 `devshell-admin`，`instance` 提供 `devshell-remote`，`secret` 提供 `devshell-secret`，`browser` 提供 `devshell-browser`，`computer` 提供 `devshell-computer`，`web` 提供 `devshell-web`）。Control 启动或扩展变更时，会在不激活 lazy Extension 的前提下把内置 Skill 同步到 Control 主机的 `~/.devshell/skills/<name>/`，并在 `~/.devshell/control/skills/builtin-manifest.json` 记录内容哈希与访问策略（用户未修改的内置 Skill 随扩展升级自动更新，用户自定义修改过的 Skill 不会被覆盖）。
 
 Skill 到达目标 Worker 后只是普通文件（位于目标机的 `~/.devshell/skills/<name>/`）。Agent 可直接用 `file_read` / `file_grep` / `bash_run` 读取或调用已到达目标机的 Skill，也可通过 model `devshell skill load/read` 或 Code Mode `devshell.skill.load/read` 按需读取 Control catalog 内容。
 
