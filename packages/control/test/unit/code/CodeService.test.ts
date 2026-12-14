@@ -1046,3 +1046,31 @@ test("cancellation defers closing a handle until its in-flight method settles", 
     await closed.promise;
     assert.deepEqual(events, ["settled", "closed"]);
 });
+
+test("Code Mode validates boolean, combined and recursive schemas before provider dispatch", async () => {
+    const calls: string[] = [];
+    const schemas: Record<string, JsonValue> = {
+        deny: false,
+        search: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 20 } } },
+        either: { type: "object", required: ["tag"], anyOf: [{ type: "object" }] },
+        both: { type: "object", required: ["tag"], allOf: [{ type: "object" }] },
+        choose: { type: "object", oneOf: [{ required: ["tag"] }, { required: ["id"] }] },
+        tree: { $ref: "#/$defs/node", $defs: { node: { type: "object", required: ["tag"],
+            properties: { tag: { type: "string" }, child: { $ref: "#/$defs/node" } } } } },
+    };
+    const service = new CodeService({ providers: [{
+        describe: () => [{ id: "probe", scopeLevel: "control", summary: "Probe",
+            methods: Object.entries(schemas).map(([name, inputSchema]) => ({
+                name, inputSchema, audiences: ["native"], summary: name,
+            })),
+        }],
+        owns: (id) => id === "probe",
+        invoke: async (_, method) => { calls.push(method); return method; },
+    }] });
+    const run = (source: string) => service.eval({ source: `devshell.probe.${source}` }, { principal: createTestPrincipal() });
+    for (const source of ["deny()", "search({limit: 21})", "either()", "both()", "tree({tag:'ok',child:{tag:1}})"]) {
+        await assert.rejects(run(source), /Invalid arguments/u);
+    }
+    assert.equal((await run("choose({tag:'ok'})")).value, "choose");
+    assert.deepEqual(calls, ["choose"]);
+});
