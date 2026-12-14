@@ -484,6 +484,10 @@ export class ContextRegistry implements ContextRegistryPort {
         return this.#remoteHandles.referenceInstance(ctxId, instance);
     }
 
+    visibleInstance(ctxId: string, target: { name: string } | { handle: string }): string {
+        return this.#remoteHandles.visibleInstance(ctxId, target);
+    }
+
     resolveRemoteInstanceHandle(
         ctxId: string,
         handle: string,

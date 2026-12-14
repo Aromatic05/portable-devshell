@@ -229,7 +229,11 @@ test("collected Context preserves masks and removes archived remote handles on I
         assert.equal((await registry.lookupContextByRemoteHandle(deleted.handle, { principal: "owner" }, "alpha"))?.ctxId, ctx.ctxId);
         assert.equal(await registry.lookupContextByRemoteHandle(deleted.handle, { principal: "other" }, "alpha"), undefined);
         assert.equal(await registry.lookupContextByRemoteHandle(deleted.handle, { principal: "owner" }, "beta"), undefined);
+        assert.equal(registry.visibleInstance(ctx.ctxId, { handle: masked.handle }), "masked");
         await registry.maskRemoteInstance(ctx.ctxId, masked.handle);
+        assert.throws(() => registry.visibleInstance(ctx.ctxId, { name: "masked" }), {
+            code: "mcp.contextInstanceMasked",
+        });
         now = 1_101;
         await registry.listCleanupPending();
         await registry.settleCleanup(ctx.ctxId);

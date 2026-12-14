@@ -9,7 +9,8 @@ import type { AsyncScheduler } from "./AsyncScheduler.js";
 
 export interface QuickJsHostBridge {
     readonly catalog: CodeBootstrapCatalog;
-    help(target?: string, filter?: string): string;
+    instanceObjects(label: string): CodeBootstrapCatalog["objects"];
+    help(target?: string, filter?: string, label?: string): string;
     invoke(request: {
         input: JsonValue;
         instance?: string;
@@ -73,7 +74,13 @@ export function installHostPrimitives(
     vm.setProp(hostObj, "log", logFn);
     logFn.dispose();
 
-    const helpFn = vm.newFunction("help", (targetHandle, filterHandle) => {
+    const objectsFn = vm.newFunction("instanceObjects", (label) =>
+        vm.newString(JSON.stringify(options.bridge.instanceObjects(vm.getString(label)))),
+    );
+    vm.setProp(hostObj, "instanceObjects", objectsFn);
+    objectsFn.dispose();
+
+    const helpFn = vm.newFunction("help", (targetHandle, filterHandle, labelHandle) => {
         const target =
             targetHandle === undefined ||
             vm.typeof(targetHandle) === "undefined"
@@ -84,7 +91,9 @@ export function installHostPrimitives(
             vm.typeof(filterHandle) === "undefined"
                 ? undefined
                 : vm.getString(filterHandle);
-        return vm.newString(options.bridge.help(target, filter));
+        const label = labelHandle === undefined || vm.typeof(labelHandle) === "undefined"
+            ? undefined : vm.getString(labelHandle);
+        return vm.newString(options.bridge.help(target, filter, label));
     });
     vm.setProp(hostObj, "help", helpFn);
     helpFn.dispose();

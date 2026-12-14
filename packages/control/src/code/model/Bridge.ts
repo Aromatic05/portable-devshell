@@ -75,6 +75,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   const _Error = Error;
   const _IsArray = Array.isArray;
   const _Map = Map;
+  const _parse = JSON.parse;
   const _Number = Number;
   const _ObjectFreeze = Object.freeze;
   const _Proxy = Proxy;
@@ -155,7 +156,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
               };
             }
             if (methodProp === "help") {
-              return (filter) => host.help(obj.id, filter);
+              return (filter) => host.help(obj.id, filter, boundTarget && (boundTarget.handle || boundTarget.instance));
             }
             throw new _TypeError(
               "Unknown method on devshell." + obj.id + "(...) handle: " + _String(methodProp) +
@@ -195,7 +196,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         if (prop === "then") return undefined;
         if (typeof prop === "symbol") return undefined;
         if (prop === "help") {
-          return (filter) => host.help(obj.id, filter);
+          return (filter) => host.help(obj.id, filter, target && (target.handle || target.instance));
         }
         if (methodMap.has(prop)) {
           return (input) => {
@@ -204,7 +205,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
               objectId: obj.id,
               method: prop,
               input: input === undefined ? {} : input,
-              instance: target && (target.instance || target.handle),
+              instance: target && (target.handle || target.instance),
               workspace: target && target.workspace,
             });
           };
@@ -228,18 +229,24 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     });
   }
 
-  function createInstanceHandle(target) {
+  function createInstanceHandle(target, requireWorkspace = false) {
     const bound = _ObjectFreeze({
       instance: target.instance,
       handle: target.handle,
       workspace: target.workspace,
     });
+    const label = bound.handle || bound.instance;
+    const objects = _parse(host.instanceObjects(label));
+    if (requireWorkspace && !objects.some((obj) => obj.requiresWorkspace === false)) {
+      throw new _TypeError("devshell.instance(target) requires a non-empty workspace path.");
+    }
     const namespaces = new _Map();
-    for (const [id, obj] of instanceObjects.entries()) {
+    for (const obj of objects) {
+      const id = obj.id;
       const callableFn = obj.callable ? makeHandleFactory(obj, bound) : undefined;
       namespaces.set(id, makeNamespaceProxy(obj, bound, callableFn));
     }
-    const availableNames = [...instanceObjects.keys(), "name", "workspace", "withWorkspace", "ready"];
+    const availableNames = [...namespaces.keys(), "name", "workspace", "withWorkspace", "ready"];
     return new _Proxy({}, {
       get(_t, prop) {
         if (prop === Symbol.toStringTag) return "DevShellInstanceHandle";
@@ -284,10 +291,8 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     workspace: catalog.activeWorkspace,
   };
 
-  let hasWorkspaceOptionalObject = false;
   const rootNamespaces = new _Map();
   for (const [id, obj] of instanceObjects.entries()) {
-    if (obj.requiresWorkspace === false) hasWorkspaceOptionalObject = true;
     const callableFn = obj.callable ? makeHandleFactory(obj, rootTarget) : undefined;
     rootNamespaces.set(id, makeNamespaceProxy(obj, rootTarget, callableFn));
   }
@@ -323,20 +328,11 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
             "devshell.instance(target) requires \\"name\\" (or \\"handle\\" in model mode) when no active instance is bound."
           );
         }
-        if (
-          !resolvedWorkspace &&
-          !(catalog.autoRemote === true && isRemoteTarget) &&
-          !hasWorkspaceOptionalObject
-        ) {
-          throw new _TypeError(
-            "devshell.instance(target) requires a non-empty \\"workspace\\" path."
-          );
-        }
         return createInstanceHandle({
           instance: resolvedName,
           handle,
           workspace: resolvedWorkspace,
-        });
+        }, !resolvedWorkspace && !(catalog.autoRemote === true && isRemoteTarget));
       };
       rootNamespaces.set(id, makeNamespaceProxy(obj, undefined, instanceFactory));
     } else if (obj.callable) {

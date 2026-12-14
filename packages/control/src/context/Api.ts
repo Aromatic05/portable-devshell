@@ -98,7 +98,9 @@ export interface ContextRecordPort {
 
 export interface ContextRegistryPort extends
     ContextRecordPort,
-    ContextCleanupLedgerPort {}
+    ContextCleanupLedgerPort {
+    visibleInstance(ctxId: string, target: { name: string } | { handle: string }): string;
+}
 
 export interface ContextCleanupPort {
     reconcile(ctxId?: string): Promise<void>;

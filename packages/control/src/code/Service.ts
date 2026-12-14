@@ -197,6 +197,9 @@ export class CodeService implements CodeRuntime {
                   ? "current"
                   : activeInstance;
 
+        const objectsFor = (label?: string) => this.#catalog.collect(
+            principal, this.#targets.resolveCatalogInstance(principal, activeInstance, label),
+        );
         const bridge: QuickJsHostBridge = {
             catalog: buildBootstrapCatalog({
                 ...(activeInstanceLabel === undefined
@@ -207,12 +210,12 @@ export class CodeService implements CodeRuntime {
                 ...(principal.autoRemote === true ? { autoRemote: true } : {}),
                 objects: descriptors,
             }),
-            help: (target, filter) =>
-                this.#catalog.renderDts(
-                    this.#catalog.collect(principal, activeInstance),
-                    target,
-                    filter,
-                ),
+            instanceObjects: (label) => buildBootstrapCatalog({
+                audience: principal.audience,
+                objects: objectsFor(label).filter((obj) => obj.scopeLevel === "instance"),
+            }).objects,
+            help: (target, filter, label) =>
+                this.#catalog.renderDts(objectsFor(label), target, filter),
             invoke: async (call) => {
                 const { instance, workspace } = await resolveTarget(
                     call.instance,

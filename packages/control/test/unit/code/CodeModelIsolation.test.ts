@@ -35,6 +35,10 @@ test("model Code Mode hides native-only namespaces, masks hidden instances, and 
                     return { current: false, handle: "inst_remote_opaque" };
                 return undefined; // masked-prod is masked!
             },
+            visibleInstance: (_ctxId: string, target: { handle: string }) => {
+                if (target.handle === "inst_remote_opaque") return "remote-ssh";
+                throw new Error(`Invalid opaque handle: ${target.handle}`);
+            },
             resolveRemoteInstanceHandle: async (_ctxId: string, handle: string) => {
                 if (handle === "inst_remote_opaque") return "remote-ssh";
                 throw new Error(`Invalid opaque handle: ${handle}`);
@@ -44,7 +48,7 @@ test("model Code Mode hides native-only namespaces, masks hidden instances, and 
 
     const routedCalls: Array<{ instance?: string; workspace?: string }> = [];
     const bashProvider: CodeObjectProvider = {
-        describe: () => [
+        describe: (_principal, instance) => [
             {
                 id: "bash",
                 methods: [
@@ -56,7 +60,7 @@ test("model Code Mode hides native-only namespaces, masks hidden instances, and 
                             required: ["command"],
                             type: "object",
                         },
-                        name: "run",
+                        name: instance === "remote-ssh" ? "remoteRun" : "run",
                         summary: "Run shell command.",
                     },
                 ],
@@ -155,7 +159,7 @@ test("model Code Mode hides native-only namespaces, masks hidden instances, and 
         {
             source: `
                 const r = devshell.instance({ handle: "inst_remote_opaque", workspace: "/srv/remote" });
-                return await r.bash.run({ command: "uname" });
+                return await r.bash.remoteRun({ command: "uname" });
             `,
         },
         { principal: modelPrincipal },
@@ -229,6 +233,7 @@ test("model Code Mode enforces security.remote ACL and supports autoRemote homeD
                 instance === "entry-local"
                     ? { current: true }
                     : { current: false, handle: `h-${instance}` },
+            visibleInstance: (_ctxId: string, target: { name: string }) => target.name,
             resolveRemoteInstanceHandle: async (_ctxId: string, handle: string) =>
                 handle.replace(/^h-/u, ""),
         },
@@ -381,6 +386,8 @@ test("manual model Code Mode requires remote attachment and enforces security.mo
                     ? undefined
                     : { instance, workspace };
             },
+            visibleInstance: (_ctxId: string, target: { handle: string } | { name: string }) =>
+                "name" in target ? target.name : target.handle.replace(/^ih-/u, ""),
             resolveRemoteInstanceHandle: async (_ctxId: string, handle: string) =>
                 handle.replace(/^ih-/u, ""),
         },
