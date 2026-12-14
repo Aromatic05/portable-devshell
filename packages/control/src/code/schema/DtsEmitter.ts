@@ -1,4 +1,5 @@
 import type { JsonValue } from "@portable-devshell/shared";
+import { Check, type XSchema } from "typebox/schema";
 
 import type {
     CodeMethodDescriptor,
@@ -338,18 +339,9 @@ export function emitOverviewDts(
 }
 
 function formatInputParam(schema: JsonValue): string {
-    if (!isRecord(schema)) return "input?: unknown";
-    const resolved =
-        typeof schema.$ref === "string"
-            ? (resolveJsonPointer(schema, schema.$ref) ?? schema)
-            : schema;
-    if (!isRecord(resolved)) return "input?: unknown";
-    const properties = isRecord(resolved.properties) ? resolved.properties : {};
-    const required = Array.isArray(resolved.required) ? resolved.required : [];
-    const propCount = Object.keys(properties).length;
-    if (propCount === 0 && required.length === 0) return "input?: Record<string, unknown>";
-    const optional = required.length === 0 ? "?" : "";
-    return `input${optional}: ${schemaToTsType(resolved, 0, schema)}`;
+    // Omitting the argument dispatches an empty object, even for non-object schemas.
+    const optional = Check(schema as XSchema, {}) ? "?" : "";
+    return `input${optional}: ${schemaToTsType(schema)}`;
 }
 
 export function resolveJsonPointer(

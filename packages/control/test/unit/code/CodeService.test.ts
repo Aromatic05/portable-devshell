@@ -1104,3 +1104,34 @@ test("a string returned by a host method retains embedded NULs in QuickJS", asyn
     const result = await service.eval({ source: "devshell.session.list()" }, { principal: createTestPrincipal() });
     assert.equal(result.value, "left\0right");
 });
+
+test("help matches non-object inputs and only allows omission when the schema accepts {}", async () => {
+    const schemas: Record<string, JsonValue> = {
+        flag: { type: "boolean" },
+        choice: { oneOf: [{ type: "string" }, { type: "number" }] },
+        nullable: { type: ["object", "null"] },
+        tags: { type: "array", items: { type: "string" } },
+        label: { $ref: "#/$defs/name", $defs: { name: { type: "string" } } },
+    };
+    const service = new CodeService({ providers: [{
+        describe: () => [{ id: "probe", scopeLevel: "control", summary: "Probe",
+            methods: Object.entries(schemas).map(([name, inputSchema]) => ({
+                name, inputSchema, audiences: ["native"], summary: name,
+            })),
+        }],
+        owns: (id) => id === "probe",
+        invoke: async (_, _method, input) => input,
+    }] });
+    const run = (source: string) => service.eval({ source: `devshell.probe.${source}` }, { principal: createTestPrincipal() });
+    const help = (await run("help()")).value;
+    assert.equal(typeof help, "string");
+    assert.match(String(help), /flag\(input: boolean\)/u);
+    assert.match(String(help), /choice\(input: string \| number\)/u);
+    assert.match(String(help), /nullable\(input\?: Record<string, unknown> \| null\)/u);
+    assert.match(String(help), /tags\(input: string\[\]\)/u);
+    assert.match(String(help), /label\(input: string\)/u);
+    await assert.rejects(run("flag()"), /flag\(input: boolean\)/u);
+    assert.equal((await run("flag(false)")).value, false);
+    assert.deepEqual((await run("nullable()")).value, {});
+    assert.equal((await run("nullable(null)")).value, null);
+});
