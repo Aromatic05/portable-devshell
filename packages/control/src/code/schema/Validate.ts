@@ -1,218 +1,48 @@
 import type { JsonValue } from "@portable-devshell/shared";
+import { Errors, type XSchema } from "typebox/schema";
+import { Pointer } from "typebox/value";
 
 import type { CodeMethodDescriptor } from "../Api.js";
-import { formatMethodSignature, resolveJsonPointer } from "./DtsEmitter.js";
+import { formatMethodSignature } from "./DtsEmitter.js";
 
 export function validateMethodInput(
     namespaceId: string,
     method: CodeMethodDescriptor,
     rawInput: JsonValue | undefined,
 ): JsonValue {
-    const schema = method.inputSchema;
     const input = rawInput === undefined ? {} : rawInput;
-    const issues = checkSchema(schema, input, "$", schema, new Set());
-    if (issues.length === 0) return input;
+    const [valid, errors] = Errors(method.inputSchema as XSchema, input);
+    if (valid) return input;
+    const issues: string[] = [];
+    for (const error of errors) {
+        const path = error.instancePath.replace(/\/(\d+)(?=\/|$)/gu, "[$1]").replaceAll("/", ".").replace(/^\./u, "") || "$";
+        switch (error.keyword) {
+            case "required":
+                for (const key of error.params.requiredProperties) issues.push(`${path} missing required "${key}"`);
+                break;
+            case "additionalProperties":
+                for (const key of error.params.additionalProperties) issues.push(`${path} unexpected key "${key}"`);
+                break;
+            case "oneOf":
+                issues.unshift(error.params.passingSchemas.length === 0
+                    ? `${path} does not match any allowed schema variant`
+                    : `${path} must match exactly one allowed schema variant`);
+                break;
+            case "type": {
+                const value = Pointer.Get(input, error.instancePath);
+                const actual = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+                const expected = error.params.type;
+                issues.push(Array.isArray(expected)
+                    ? `${path} must be of type ${expected.join(" | ")} (got ${actual})`
+                    : `${path} must be ${/^[aeiou]/u.test(expected) ? "an" : "a"} ${expected} (got ${actual})`);
+                break;
+            }
+            default:
+                issues.push(`${path} ${error.message}`);
+        }
+    }
     const signature = formatMethodSignature(method, `devshell.${namespaceId}`);
     throw new TypeError(
-        `Invalid arguments for devshell.${namespaceId}.${method.name}: ${issues.join("; ")}\nSignature:\n  ${signature}`,
+        `Invalid arguments for devshell.${namespaceId}.${method.name}: ${issues.slice(0, 4).join("; ")}\nSignature:\n  ${signature}`,
     );
-}
-
-function checkSchema(
-    schema: JsonValue | undefined,
-    value: JsonValue,
-    path: string,
-    rootSchema: JsonValue | undefined,
-    seenRefs: ReadonlySet<string>,
-): string[] {
-    if (schema === undefined || schema === null || typeof schema !== "object" || Array.isArray(schema))
-        return [];
-
-    if (typeof schema.$ref === "string") {
-        const ref = schema.$ref;
-        if (seenRefs.has(ref)) return [];
-        const resolved = resolveJsonPointer(rootSchema, ref);
-        if (resolved === undefined) return [];
-        const nextSeen = new Set(seenRefs);
-        nextSeen.add(ref);
-        return checkSchema(resolved, value, path, rootSchema, nextSeen);
-    }
-
-    if (Array.isArray(schema.allOf) && schema.allOf.length > 0) {
-        const issues: string[] = [];
-        for (const branch of schema.allOf) {
-            issues.push(...checkSchema(branch, value, path, rootSchema, seenRefs));
-            if (issues.length >= 4) break;
-        }
-        return issues;
-    }
-
-    if (Array.isArray(schema.enum) && schema.enum.length > 0) {
-        const matched = schema.enum.some((candidate) => deepEqual(candidate, value));
-        if (!matched) {
-            return [
-                `${path} must be one of ${schema.enum.map((c) => JSON.stringify(c)).join(", ")}`,
-            ];
-        }
-    }
-    if ("const" in schema && schema.const !== undefined && !deepEqual(schema.const, value)) {
-        return [`${path} must equal ${JSON.stringify(schema.const)}`];
-    }
-
-    if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-        const ok = schema.anyOf.some(
-            (branch) => checkSchema(branch, value, path, rootSchema, seenRefs).length === 0,
-        );
-        if (!ok) return [`${path} does not match any allowed schema variant`];
-        return [];
-    }
-    if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
-        let matches = 0;
-        for (const branch of schema.oneOf) {
-            if (checkSchema(branch, value, path, rootSchema, seenRefs).length === 0) {
-                matches += 1;
-                if (matches > 1) break;
-            }
-        }
-        if (matches === 0) return [`${path} does not match any allowed schema variant`];
-        if (matches > 1) return [`${path} must match exactly one allowed schema variant`];
-        return [];
-    }
-
-    const type = schema.type;
-    if (typeof type === "string") {
-        const typeIssue = checkPrimitiveType(type, value, path);
-        if (typeIssue !== undefined) return [typeIssue];
-    } else if (Array.isArray(type)) {
-        const ok = type.some(
-            (candidate) =>
-                typeof candidate === "string" &&
-                checkPrimitiveType(candidate, value, path) === undefined,
-        );
-        if (!ok) {
-            return [`${path} must be of type ${type.join(" | ")}`];
-        }
-    }
-
-    if (type === "array" && Array.isArray(value) && schema.items !== undefined) {
-        const issues: string[] = [];
-        for (let index = 0; index < value.length; index += 1) {
-            issues.push(
-                ...checkSchema(
-                    schema.items,
-                    value[index]!,
-                    `${path}[${index}]`,
-                    rootSchema,
-                    seenRefs,
-                ),
-            );
-            if (issues.length >= 4) break;
-        }
-        return issues;
-    }
-
-    if (
-        (type === "object" || isRecord(schema.properties)) &&
-        isRecord(value)
-    ) {
-        const issues: string[] = [];
-        const properties = isRecord(schema.properties) ? schema.properties : {};
-        const required = Array.isArray(schema.required)
-            ? schema.required.filter((entry): entry is string => typeof entry === "string")
-            : [];
-        for (const key of required) {
-            if (!(key in value) || value[key] === undefined) {
-                issues.push(`missing required "${key}"`);
-            }
-        }
-        if (schema.additionalProperties === false) {
-            for (const key of Object.keys(value)) {
-                if (!(key in properties)) {
-                    issues.push(`unexpected key "${key}"`);
-                }
-            }
-        }
-        for (const [key, propSchema] of Object.entries(properties)) {
-            if (!(key in value) || value[key] === undefined) continue;
-            issues.push(
-                ...checkSchema(
-                    propSchema,
-                    value[key]!,
-                    path === "$" ? key : `${path}.${key}`,
-                    rootSchema,
-                    seenRefs,
-                ),
-            );
-            if (issues.length >= 4) break;
-        }
-        return issues;
-    }
-
-    return [];
-}
-
-function checkPrimitiveType(
-    expected: string,
-    value: JsonValue,
-    path: string,
-): string | undefined {
-    switch (expected) {
-        case "string":
-            return typeof value === "string"
-                ? undefined
-                : `${path} must be a string (got ${describeRuntimeType(value)})`;
-        case "number":
-            return typeof value === "number" && Number.isFinite(value)
-                ? undefined
-                : `${path} must be a number (got ${describeRuntimeType(value)})`;
-        case "integer":
-            return typeof value === "number" && Number.isSafeInteger(value)
-                ? undefined
-                : `${path} must be an integer (got ${describeRuntimeType(value)})`;
-        case "boolean":
-            return typeof value === "boolean"
-                ? undefined
-                : `${path} must be a boolean (got ${describeRuntimeType(value)})`;
-        case "null":
-            return value === null
-                ? undefined
-                : `${path} must be null (got ${describeRuntimeType(value)})`;
-        case "array":
-            return Array.isArray(value)
-                ? undefined
-                : `${path} must be an array (got ${describeRuntimeType(value)})`;
-        case "object":
-            return isRecord(value)
-                ? undefined
-                : `${path} must be an object (got ${describeRuntimeType(value)})`;
-        default:
-            return undefined;
-    }
-}
-
-function describeRuntimeType(value: JsonValue): string {
-    if (value === null) return "null";
-    if (Array.isArray(value)) return "array";
-    return typeof value;
-}
-
-function deepEqual(a: JsonValue, b: JsonValue): boolean {
-    if (a === b) return true;
-    if (typeof a !== typeof b || a === null || b === null) return false;
-    if (Array.isArray(a) || Array.isArray(b)) {
-        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
-            return false;
-        return a.every((item, index) => deepEqual(item, b[index]!));
-    }
-    if (typeof a === "object" && typeof b === "object") {
-        const aKeys = Object.keys(a);
-        const bKeys = Object.keys(b);
-        if (aKeys.length !== bKeys.length) return false;
-        return aKeys.every((key) => key in b && deepEqual(a[key]!, b[key]!));
-    }
-    return false;
-}
-
-function isRecord(value: JsonValue | undefined): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
