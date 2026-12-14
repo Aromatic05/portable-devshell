@@ -1,8 +1,8 @@
 use std::thread;
 use std::time::{Duration, Instant};
 
-use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
+use ureq::Agent;
 use url::Url;
 
 use crate::capability::rpc::path::protocol_path;
@@ -192,12 +192,14 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
     let installed_binary = install_current_binary()?;
 
     eprintln!("[2/5] Enrolling with Control...");
-    let client = Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(30));
-    let client = apply_http_client_proxy(client, options.proxy_url.as_deref())?
+    let client = Agent::config_builder()
+        .tls_config(crate::transport::reverse::proxy::default_tls_config())
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_global(Some(Duration::from_secs(30)))
+        .http_status_as_error(false);
+    let client: Agent = apply_http_client_proxy(client, options.proxy_url.as_deref())?
         .build()
-        .map_err(|error| format!("failed to create enrollment client: {error}"))?;
+        .into();
     let hostname = local_hostname();
     let enrollment = if let Some(saved) = attempt
         .as_ref()
@@ -208,9 +210,9 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
     } else {
         let mut renewed = false;
         loop {
-            let response = client
-            .post(endpoint.clone())
-            .json(&EnrollmentRequest {
+            let mut response = client
+            .post(endpoint.as_str())
+            .send_json(&EnrollmentRequest {
                 arch: std::env::consts::ARCH,
                 attempt_id: attempt.as_ref().map(|entry| entry.id()),
                 device_code,
@@ -221,11 +223,10 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
                 two_phase: invite_code.is_some(),
                 worker_version: env!("CARGO_PKG_VERSION"),
             })
-            .send()
             .map_err(|error| if attempt.is_some() { format!("failed to enroll worker: {error}. The original enrollment attempt was preserved; retry the same enroll command.") } else { format!("failed to enroll worker: {error}") })?;
             let status = response.status();
             if !status.is_success() {
-                let body = response.text().unwrap_or_default();
+                let body = response.body_mut().read_to_string().unwrap_or_default();
                 if !renewed
                     && invite_error_code(&body).as_deref() == Some("reverse.inviteAttemptRetired")
                     && let Some(entry) = attempt.as_mut()
@@ -270,7 +271,8 @@ pub fn run(options: EnrollOptions) -> Result<String, String> {
                 ));
             }
             let enrollment = response
-                .json::<EnrollmentResponse>()
+                .body_mut()
+                .read_json::<EnrollmentResponse>()
                 .map_err(|error| format!("invalid enrollment response: {error}"))?;
             validate_controller_url(&enrollment.controller_url)?;
             if let Some(entry) = attempt.as_mut() {
@@ -538,18 +540,17 @@ fn rollback_invite_runtime(enrollment: &EnrollmentResponse) -> Result<(), String
 }
 
 fn abort_invite(
-    client: &Client,
+    client: &Agent,
     controller: &str,
     enrollment: &EnrollmentResponse,
 ) -> InviteOutcome {
     if let Some(token) = enrollment.commit_token.as_deref()
         && let Ok(url) = reverse_enroll_phase_endpoint(controller, "enroll-abort")
-        && let Ok(response) = client
-            .post(url)
-            .json(&serde_json::json!({ "commitToken": token }))
-            .send()
+        && let Ok(mut response) = client
+            .post(url.as_str())
+            .send_json(&serde_json::json!({ "commitToken": token }))
         && response.status().is_success()
-        && let Ok(result) = response.json::<AbortResponse>()
+        && let Ok(result) = response.body_mut().read_json::<AbortResponse>()
     {
         if result.committed
             && !result.aborted
@@ -565,7 +566,7 @@ fn abort_invite(
 }
 
 fn commit_invite(
-    client: &Client,
+    client: &Agent,
     controller: &str,
     enrollment: &EnrollmentResponse,
 ) -> Result<InviteOutcome, String> {
@@ -580,21 +581,20 @@ fn commit_invite(
             thread::sleep(Duration::from_millis(delay_ms));
         }
         match client
-            .post(url.clone())
-            .json(&serde_json::json!({ "commitToken": token }))
-            .send()
+            .post(url.as_str())
+            .send_json(&serde_json::json!({ "commitToken": token }))
         {
-            Ok(response) if response.status().is_success() => {
-                if let Ok(result) = response.json::<CommitResponse>()
+            Ok(mut response) if response.status().is_success() => {
+                if let Ok(result) = response.body_mut().read_json::<CommitResponse>()
                     && result.committed
                     && result.instance == enrollment.instance
                 {
                     return Ok(InviteOutcome::Committed);
                 }
             }
-            Ok(response) => {
+            Ok(mut response) => {
                 let status = response.status();
-                let body = response.text().unwrap_or_default();
+                let body = response.body_mut().read_to_string().unwrap_or_default();
                 last_error = format!("Control rejected enrollment commit ({status}): {body}");
                 if invite_error_code(&body).as_deref() == Some("reverse.inviteAttemptAborted") {
                     return Ok(InviteOutcome::Aborted);

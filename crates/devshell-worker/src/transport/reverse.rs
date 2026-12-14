@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use reqwest::blocking::Client;
+use ureq::Agent;
 use url::Url;
 
 use crate::capability::rpc::router::RpcRouter;
@@ -512,7 +512,7 @@ impl ReverseConnector {
         }
     }
 
-    fn build_controller_http_client(&self) -> Result<Client, String> {
+    fn build_controller_http_client(&self) -> Result<Agent, String> {
         build_http_client(
             self.config.proxy_url.as_deref(),
             self.config.spki_sha256.as_deref(),
@@ -645,23 +645,27 @@ fn recv_promoted<T>(
     rx.try_recv().ok()
 }
 
-fn build_http_client(proxy_url: Option<&str>, spki_sha256: Option<&str>) -> Result<Client, String> {
-    let mut builder = Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(SSE_READ_TIMEOUT);
+fn build_http_client(proxy_url: Option<&str>, spki_sha256: Option<&str>) -> Result<Agent, String> {
+    let mut builder = Agent::config_builder()
+        .tls_config(proxy::default_tls_config())
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(SSE_READ_TIMEOUT))
+        .timeout_recv_body(Some(SSE_READ_TIMEOUT))
+        .http_status_as_error(false);
     if let Some(pin) = spki_sha256 {
         // A pin authorizes only the configured entrance, not a redirect target
         // or an HTTPS proxy inherited from the environment. Explicit Reverse
         // proxies are applied below and support only HTTP CONNECT and SOCKS.
+        let pinned_tls = build_pinned_tls_config(pin)?;
         builder = builder
-            .use_preconfigured_tls(build_pinned_tls_config(pin)?)
             .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy();
+            .max_redirects(0)
+            .proxy(None);
+        let config = proxy::apply_http_client_proxy(builder, proxy_url)?.build();
+        return Ok(proxy::build_pinned_agent(config, pinned_tls));
     }
-    proxy::apply_http_client_proxy(builder, proxy_url)?
-        .build()
-        .map_err(|error| format!("failed to build reverse HTTP client: {error}"))
+    let config = proxy::apply_http_client_proxy(builder, proxy_url)?.build();
+    Ok(config.into())
 }
 
 pub(crate) fn next_generation_value(configured: u64, persisted: u64, now: u64) -> u64 {
