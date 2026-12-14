@@ -213,8 +213,12 @@ export class CodeService implements CodeRuntime {
                 audience: principal.audience,
                 objects: objectsFor(label).filter((obj) => obj.scopeLevel === "instance"),
             }).objects,
-            help: (target, filter, label) =>
-                this.#catalog.renderDts(objectsFor(label), target, filter),
+            help: (target, filter, label, handleId) => {
+                const objects = handleId !== undefined && target !== undefined
+                    ? [session.handleDescriptor(target, handleId)]
+                    : objectsFor(label);
+                return this.#catalog.renderDts(objects, target, filter);
+            },
             invoke: async (call) => {
                 const { instance, workspace } = await resolveTarget(
                     call.instance,

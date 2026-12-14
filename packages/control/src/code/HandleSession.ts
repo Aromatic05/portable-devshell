@@ -134,6 +134,20 @@ export class HandleSession {
         return handleId;
     }
 
+    #requireHandle(objectId: string, handleId: string): OpenedHandleEntry {
+        const entry = this.#openedHandles.find(
+            (candidate) => candidate.objectId === objectId && candidate.handleId === handleId,
+        );
+        if (entry === undefined) {
+            throw new Error(`Handle ${handleId} on devshell.${objectId} is not active.`);
+        }
+        return entry;
+    }
+
+    handleDescriptor(objectId: string, handleId: string): CodeObjectDescriptor {
+        return this.#requireHandle(objectId, handleId).descriptor;
+    }
+
     async invokeHandle(options: {
         readonly handleId: string;
         readonly input: JsonValue;
@@ -141,15 +155,9 @@ export class HandleSession {
         readonly objectId: string;
         readonly signal: AbortSignal;
     }): Promise<JsonValue | undefined> {
-        const entry = this.#openedHandles.find(
-            (candidate) =>
-                candidate.objectId === options.objectId &&
-                candidate.handleId === options.handleId,
-        );
-        if (entry === undefined || entry.provider.invokeHandle === undefined) {
-            throw new Error(
-                `Handle ${options.handleId} on devshell.${options.objectId} is not active.`,
-            );
+        const entry = this.#requireHandle(options.objectId, options.handleId);
+        if (entry.provider.invokeHandle === undefined) {
+            throw new TypeError(`devshell.${options.objectId} does not support handle methods.`);
         }
         const { descriptor, instance, workspace } = entry;
         if (descriptor.handleMethods !== undefined) {

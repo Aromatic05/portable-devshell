@@ -10,7 +10,7 @@ import type { AsyncScheduler } from "./AsyncScheduler.js";
 export interface QuickJsHostBridge {
     readonly catalog: CodeBootstrapCatalog;
     instanceObjects(label: string): CodeBootstrapCatalog["objects"];
-    help(target?: string, filter?: string, label?: string): string;
+    help(target?: string, filter?: string, label?: string, handleId?: string): string;
     invoke(request: {
         input: JsonValue;
         instance?: string;
@@ -80,7 +80,7 @@ export function installHostPrimitives(
     vm.setProp(hostObj, "instanceObjects", objectsFn);
     objectsFn.dispose();
 
-    const helpFn = vm.newFunction("help", (targetHandle, filterHandle, labelHandle) => {
+    const helpFn = vm.newFunction("help", (targetHandle, filterHandle, labelHandle, idHandle) => {
         const target =
             targetHandle === undefined ||
             vm.typeof(targetHandle) === "undefined"
@@ -93,7 +93,9 @@ export function installHostPrimitives(
                 : vm.getString(filterHandle);
         const label = labelHandle === undefined || vm.typeof(labelHandle) === "undefined"
             ? undefined : vm.getString(labelHandle);
-        return vm.newString(options.bridge.help(target, filter, label));
+        const handleId = idHandle === undefined || vm.typeof(idHandle) === "undefined"
+            ? undefined : vm.getString(idHandle);
+        return vm.newString(options.bridge.help(target, filter, label, handleId));
     });
     vm.setProp(hostObj, "help", helpFn);
     helpFn.dispose();
