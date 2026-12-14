@@ -28,7 +28,7 @@ on:
         type: string
 
 env:
-  FOLIO_DEFAULT_VERSION: '2.0.0'
+  FOLIO_DEFAULT_VERSION: '2.1.1'
 
 permissions:
   contents: read
@@ -89,7 +89,11 @@ jobs:
           cd "$site/public"
           test -s index.html
           test -s favicon.svg
+          test -s avatar.svg
           test -s custom.css
+          test -s home.css
+          test -s article.css
+          test -s site.js
           test -s categories.html
           test -s tags.html
           # Folio checks document paths but not the fragments in theme links.

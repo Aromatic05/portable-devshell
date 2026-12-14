@@ -13,6 +13,7 @@ sidebar = [
 
 [layout]
 preset = "docs"
+profile_position = "intro"
 max_width = 1320
 
 [appearance]
@@ -43,14 +44,16 @@ previous_next = false
 
 [assets]
 stylesheets = ["home.css", "article.css"]
+scripts = ["site.js"]
 
 [brand]
 text = "portable-devshell"
 image = "avatar.svg"
 
 [hero]
-title = "portable-devshell"
-description = """统一管理本机、SSH 主机、容器和反向连接设备。
+title = "Portable DevShell"
+description = """TypeScript Control · Rust Worker
+统一管理本机、SSH 主机、容器和反向连接设备。
 让 AI 执行任务，随时从终端接管。"""
 button = { text = "快速开始", link = "docs/getting-started/quickstart.md" }
 
@@ -58,9 +61,8 @@ button = { text = "快速开始", link = "docs/getting-started/quickstart.md" }
 title = "使用指南"
 
 [profile]
-name = "portable-devshell"
+name = "常用命令"
 avatar = "avatar.svg"
-description = "TypeScript Control · Rust Worker"
 links = [
     { text = "devshell init    # 初始化", link = "docs/getting-started/quickstart.md#1-初始化" },
     { text = "devshell tui     # 打开终端界面", link = "docs/getting-started/quickstart.md#4-打开-tui" },
