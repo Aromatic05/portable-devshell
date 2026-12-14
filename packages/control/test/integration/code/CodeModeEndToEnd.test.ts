@@ -311,6 +311,8 @@ test("Code Mode loads computer and browser extensions, emits dynamic devshell.* 
 
     await assert.rejects(code.eval({ source: 'devshell.browser({ profle: "work" }).source()' }, { principal }),
         /accepts a profile name/u);
+    await assert.rejects(code.eval({ source: 'devshell.computer({ windowId: 42 }).observe()' }, { principal }),
+        /windowId must be a non-empty string/u);
 
     // 5. Native audience can target explicit instances via devshell.instance(...).computer without a workspace
     const nativeResult = await code.eval(

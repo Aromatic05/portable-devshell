@@ -62,31 +62,21 @@ function parseHandleTarget(
     target: ExtensionJsonValue,
     instance: string,
 ): ComputerHandleScope {
-    if (target === undefined || target === null) {
-        return { instance };
+    const options = typeof target === "string" ? { windowId: target } : target;
+    if (typeof options !== "object" || options === null || Array.isArray(options)) {
+        throw new TypeError("devshell.computer(target) accepts a windowId string or { windowId?: string, display?: string }.");
     }
-    if (typeof target === "string") {
-        return target.length > 0 ? { instance, windowId: target } : { instance };
+    const scope: { windowId?: string; display?: string } = {};
+    for (const [key, value] of Object.entries(options)) {
+        if (key !== "windowId" && key !== "display") {
+            throw new TypeError(`Unknown computer target field: ${key}`);
+        }
+        if (typeof value !== "string" || !value.trim() || value.includes("\0")) {
+            throw new TypeError(`Computer target ${key} must be a non-empty string.`);
+        }
+        scope[key] = value;
     }
-    if (typeof target === "object" && !Array.isArray(target)) {
-        const rec = target as Record<string, ExtensionJsonValue>;
-        const windowId =
-            typeof rec.windowId === "string" && rec.windowId.length > 0
-                ? rec.windowId
-                : undefined;
-        const display =
-            typeof rec.display === "string" && rec.display.length > 0
-                ? rec.display
-                : undefined;
-        return {
-            ...(display === undefined ? {} : { display }),
-            instance,
-            ...(windowId === undefined ? {} : { windowId }),
-        };
-    }
-    throw new TypeError(
-        "devshell.computer(target) accepts a windowId string or { windowId?: string, display?: string }.",
-    );
+    return { instance, ...scope };
 }
 
 export function createComputerCodeObject(runtime: ComputerRuntime): CodeObjectBinding {
