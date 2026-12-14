@@ -52,7 +52,7 @@ cat workflow.js | devshell code -i demo-local -w /repo -
 
 Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模型可直接提交原始 JS（JSON function calling 降级路径仍使用 `{"source":"..."}`）。针对支持 Lark CFG 约束解码的 Provider，Control 会按当前实例启用的扩展动态生成 `devshell.*` island Lark 语法。`code_eval` 不在工具外层暴露 `instance` 参数，脚本内跨机操作通过 `devshell.instance(...)` 完成并受入口 `[security].remote` ACL 校验：自动管理端点按 Instance 名直连且省略 `workspace` 时自动附着远程 `homeDirectory`，手动管理端点则继续使用 Context opaque handle 隔离。见 [Agent 接入](../getting-started/agent.md)。
 
-跨实例时不会继承入口实例的工作区。手动模式下省略工作区时使用该目标已附着的工作区。Stateless 模式下，`withWorkspace` 和 `instance` 指定的工作区也必须是绝对路径。`name` 和 `handle` 只能指定一个。
+跨实例时不会继承入口实例的工作区。手动模式下省略工作区时使用该目标已附着的工作区。Stateless 模式下，`withWorkspace` 和 `instance` 指定的工作区也必须是绝对路径。`name` 和 `handle` 只能指定一个。手动模式访问远端时，`handle` 必须来自当前 Context 的 `devshell.instance.list()`。访问本机直接使用 `devshell`。
 
 ## 对象模型
 
@@ -69,6 +69,8 @@ Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模�
 
 方法参数与底层工具契约相对应，例如 `file.glob` 返回 `entries`，`file.read` 返回 `files`，而 `bash.run` 返回执行结果。外部 MCP 方法可返回 content、structuredContent 等 MCP 数据。命名空间是否可用取决于当前 audience、Instance、Context 与 Extension；不能假设管理端全部对象对模型开放。
 
+省略 Browser 或 Computer 目标可以使用默认配置。显式指定 `profile`、`windowId`、`display` 时须传入非空字符串。字段拼写错误或类型不符会终止调用，以免误操作默认浏览器或当前窗口。
+
 外部 MCP 工具名与 `help`、`describe`、`tools`、`listTools`、`then` 冲突时，使用 `await devshell.mcp.call({ name: "ops", tool: "describe", arguments: {} })`。`remote.help()` 会标明这些保留名称。
 
 Worker 方法按目标 Instance 已注册的工具提供。未绑定 Instance 或目标尚未注册工具时，目录不会补入其他实例的方法。跨实例脚本可用 `peer.file.help()` 查看目标端声明。
@@ -81,9 +83,9 @@ Worker 方法按目标 Instance 已注册的工具提供。未绑定 Instance �
 - 模型执行绑定原 Context，原生对象方法仍受对应的 ToolCall、ACL、Review/Rewrite、执行与审计约束；CLI 管理端的权限范围不能等同于模型。
 - 调用有执行时间、内存、结果大小与队列等护栏。Promise 并发不构成跨工具事务，脚本失败不会自动回滚已经完成的操作。
 - 超时和取消覆盖等待句柄关闭的阶段。执行结束后才打开的句柄也会被回收。
-- 方法入参和 Handle 目标必须可无损表示为 JSON。省略参数时传入 `{}`，显式 `null` 由方法 Schema 校验。Handle 目标在创建时固定。
+- 方法入参和 Handle 目标必须可无损表示为 JSON。省略参数时传入 `{}`，显式 `null` 由方法 Schema 校验。Handle 目标在创建时固定。不要传入 `Date`、自定义 `toJSON` 或包含 Symbol 键的对象。Schema 声明为 `integer` 的入参必须在 JavaScript 安全整数范围内。
 - 顶层 `undefined` 表示无返回值。返回对象中含 `undefined`、`BigInt` 或循环引用时执行报错，请在脚本中显式转换为 JSON 值。
 - 返回值与日志数组各有默认 256 KiB 的 UTF-8 JSON 预算，包含预览元数据、转义字符和日志条目结构。CLI 文本模式会在标准错误流提示截断。结构化输出可检查 `meta.truncatedValue` 和 `meta.truncatedLogs` 判断截断。脚本异常和超时的 `details.logs` 最多保留最后 20 条已接收的日志。
-- Extension `code.objects` 使用统一的 generation-scoped 对象及 handle ABI；通过自省查看声明，无需靠猜测方法名。关于 ABI、对象注册和原生方法投影，见 [Code Mode 设计文档](../development/code-mode-design.md) 与 [Extension Code Mode 统一 ABI 设计](../development/extension-code-mode-unified-design.md)。
+- Extension `code.objects` 使用统一的 generation-scoped 对象及 handle ABI；已打开的类型化句柄在扩展热更新后继续使用打开时的调用契约，`handle.help()` 也显示该版本的声明。关于 ABI、对象注册和原生方法投影，见 [Code Mode 设计文档](../development/code-mode-design.md) 与 [Extension Code Mode 统一 ABI 设计](../development/extension-code-mode-unified-design.md)。
 
 运行时的 `.d.ts` 为对象 API 的权威参考；本文不复制完整动态目录。
