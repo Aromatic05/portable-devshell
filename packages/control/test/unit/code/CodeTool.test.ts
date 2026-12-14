@@ -15,12 +15,14 @@ import { ToolCallCodeObjectProvider } from "../../../src/code/registry/ToolCallP
 import { CodeService } from "../../../src/code/Service.js";
 import { codeEvalToolName } from "../../../src/code/tool/Definition.js";
 import { installCodeTools } from "../../../src/code/tool/Installer.js";
+import { ExtensionChangeHub } from "../../../src/extension/manager/Change.js";
 import { InstanceChangeHub } from "../../../src/instance/Change.js";
 import { InstanceRegistry } from "../../../src/instance/Registry.js";
 import { createToolCallRegistry } from "../../../src/toolcall/index.js";
 
 function fakeInstance(name: string, mcpEnabled: boolean, modelExtensions: string[]) {
     const definitions: ToolDefinition[] = [];
+    const listeners = new Set<() => void>();
     const toolRuntime = createToolCallRuntime({
         resolveTarget: () => ({
             dispatch: async (request) => {
@@ -44,17 +46,28 @@ function fakeInstance(name: string, mcpEnabled: boolean, modelExtensions: string
         toolCallHooks: toolRuntime.hooks,
         toolDefinitions: {
             list: () => definitions,
+            onChange: (listener: () => void) => {
+                listeners.add(listener);
+                return () => listeners.delete(listener);
+            },
             register: (next: readonly ToolDefinition[]) => {
                 const slot = [...next];
                 definitions.push(...slot);
+                for (const listener of listeners) listener();
                 return {
                     dispose: () => {
                         for (const item of slot) {
                             const idx = definitions.indexOf(item);
                             if (idx >= 0) definitions.splice(idx, 1);
                         }
+                        for (const listener of listeners) listener();
                     },
-                    replace: () => undefined,
+                    replace: (replacement: readonly ToolDefinition[]) => {
+                        for (const item of slot) definitions.splice(definitions.indexOf(item), 1);
+                        slot.splice(0, slot.length, ...replacement);
+                        definitions.push(...slot);
+                        for (const listener of listeners) listener();
+                    },
                 };
             },
         },
@@ -615,4 +628,55 @@ test("worker discovery uses only the bound instance's registered tools, includin
     } finally {
         endpoint.close();
     }
+});
+
+test("code_eval grammar tracks worker and extension changes without instance events", async () => {
+    const endpoint = new Endpoint({ host: "grammar-test" });
+    const toolRegistry = createToolCallRegistry();
+    const local = fakeInstance("local", true, []);
+    const instances = new InstanceRegistry([local as never]);
+    const changes = new InstanceChangeHub();
+    const extensions = new ExtensionChangeHub();
+    const code = new CodeService({ providers: [new ToolCallCodeObjectProvider({ endpoint, toolRegistry })] });
+    const unbind = toolRegistry.bind({ changes, instances });
+    const uninstall = installCodeTools(code, instances, changes, toolRegistry, undefined, extensions);
+    const grammar = () => {
+        const published = local.toolDefinitions.list().find((tool) => tool.name === codeEvalToolName);
+        assert.deepEqual(published, toolRegistry.get("local", codeEvalToolName)?.definition);
+        const meta = published!._meta as {
+            devshell: { code: { openaiLarkGrammar: string } };
+        };
+        return meta.devshell.code.openaiLarkGrammar;
+    };
+    try {
+        assert.doesNotMatch(grammar(), /"file"/u);
+        const worker = local.toolDefinitions.register([fileTool("file_read")]);
+        await Promise.resolve();
+        assert.match(grammar(), /"file".*"read"/u);
+        worker.replace([fileTool("file_grep")]);
+        await Promise.resolve();
+        assert.match(grammar(), /"file".*"grep"/u);
+        assert.doesNotMatch(grammar(), /"read"/u);
+        worker.dispose();
+        await Promise.resolve();
+        assert.doesNotMatch(grammar(), /"file"/u);
+
+        const remove = code.registerProvider({
+            describe: () => [{ id: "browser", callable: true, scopeLevel: "instance", methods: [], summary: "Browser" }],
+            owns: (id) => id === "browser",
+            invoke: async () => undefined,
+        });
+        extensions.publish(["browser"]);
+        assert.match(grammar(), /"browser"/u);
+        remove();
+        extensions.publish(["browser"]);
+        assert.doesNotMatch(grammar(), /"browser"/u);
+    } finally {
+        uninstall();
+        unbind();
+        local.toolRuntime.close();
+        endpoint.close();
+    }
+    await Promise.resolve();
+    assert.equal(toolRegistry.get("local", codeEvalToolName), undefined);
 });
