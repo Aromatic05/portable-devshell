@@ -3,7 +3,7 @@ use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use ring::digest;
 use uuid::Uuid;
 use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -34,7 +34,7 @@ pub fn install(bytes: &[u8], home: &Path, target: &str, sha: &str) -> Result<Pat
 }
 
 fn verify_payload(bytes: &[u8], expected_sha: &str) -> Result<(), String> {
-    let actual = hex(&Sha256::digest(bytes));
+    let actual = hex(digest::digest(&digest::SHA256, bytes).as_ref());
     if actual != expected_sha {
         return Err(format!(
             "worker bundle checksum mismatch: expected {expected_sha}, got {actual}"
@@ -50,7 +50,7 @@ fn installed_payload_is_valid(binary: &Path, sha_file: &Path, expected_sha: &str
     let Ok(recorded) = fs::read_to_string(sha_file) else {
         return false;
     };
-    recorded.trim() == expected_sha && hex(&Sha256::digest(&bytes)) == expected_sha
+    recorded.trim() == expected_sha && hex(digest::digest(&digest::SHA256, &bytes).as_ref()) == expected_sha
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {

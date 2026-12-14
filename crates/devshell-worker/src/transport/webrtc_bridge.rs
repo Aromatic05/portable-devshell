@@ -592,7 +592,9 @@ fn prepare_rtc_with_candidates(
         udp_port_range,
         needs_ipv6,
     )?;
-    let mut rtc = Rtc::new(Instant::now());
+    let mut rtc = Rtc::builder()
+        .set_crypto_provider(super::webrtc_crypto::default_crypto_provider())
+        .build(Instant::now());
     let mut added_addrs: HashSet<SocketAddr> = HashSet::new();
     for bound in &bound_sockets {
         if let Ok(candidate) = Candidate::host(bound.local_addr, Protocol::Udp) {

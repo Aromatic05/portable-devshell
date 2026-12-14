@@ -155,7 +155,7 @@ fn start_preserves_same_version_daemon_with_different_content_sha() {
 #[cfg(target_os = "linux")]
 #[test]
 fn staged_upgrade_starts_installed_inode_and_rejects_expired_ownership() {
-    use sha2::{Digest, Sha256};
+    use ring::digest;
     use std::os::unix::fs::symlink;
 
     let env = TestEnv::new();
@@ -172,7 +172,11 @@ fn staged_upgrade_starts_installed_inode_and_rejects_expired_ownership() {
     );
     let mut old_bytes = fs::read(&source).unwrap();
     old_bytes.extend_from_slice(b"previous build");
-    let old_sha = format!("{:x}", Sha256::digest(&old_bytes));
+    let old_sha: String = digest::digest(&digest::SHA256, &old_bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     let old_binary = home
         .join("workers")
         .join(&target)
@@ -2814,10 +2818,14 @@ fn wait_until_path_exists(path: &std::path::Path) {
 }
 
 fn worker_binary_sha256() -> &'static str {
-    use sha2::{Digest, Sha256};
+    use ring::digest;
     static SHA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     SHA.get_or_init(|| {
         let bytes = fs::read(assert_cmd::cargo::cargo_bin("devshell-worker")).unwrap();
-        format!("{:x}", Sha256::digest(bytes))
+        digest::digest(&digest::SHA256, &bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     })
 }

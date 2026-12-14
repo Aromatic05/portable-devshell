@@ -2,6 +2,7 @@ mod backend;
 #[cfg(target_os = "linux")]
 mod wayland_vkbd;
 mod webrtc;
+mod webrtc_crypto;
 mod wire;
 #[cfg(target_os = "linux")]
 mod x11_fallback;

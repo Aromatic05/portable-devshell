@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use reqwest::blocking::Client;
-use reqwest::header::{AUTHORIZATION, CACHE_CONTROL};
+use ureq::Agent;
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::log::append_log;
@@ -21,7 +20,7 @@ use super::{ReverseConnector, reverse_endpoint};
 impl ReverseConnector {
     pub(super) fn run_sse(
         &self,
-        client: &Client,
+        client: &Agent,
         generation: u64,
         upgrade: DirectUpgradeChannel<'_>,
         migration: &mut MigrationController,
@@ -29,18 +28,19 @@ impl ReverseConnector {
         let session_started = Instant::now();
         let endpoint = reverse_endpoint(&self.config.controller_url, "/reverse/v1/events", false)?;
         let response = client
-            .get(endpoint)
+            .get(endpoint.as_str())
             .header(
-                AUTHORIZATION,
+                "authorization",
                 format!("Bearer {}", self.config.device_token),
             )
             .header("x-devshell-instance", self.instance.as_str())
             .header("x-devshell-generation", generation.to_string())
-            .header(CACHE_CONTROL, "no-cache")
-            .send()
-            .map_err(|error| format!("failed to connect reverse SSE: {error}"))?
-            .error_for_status()
-            .map_err(|error| format!("reverse SSE rejected: {error}"))?;
+            .header("cache-control", "no-cache")
+            .call()
+            .map_err(|error| format!("failed to connect reverse SSE: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!("reverse SSE rejected: HTTP status {}", response.status()));
+        }
         // HTTP accepted the active event stream; Ready is a separate event.
         let _ = super::state::write_connection(
             &self.paths, generation, "connecting", Some("sse"), None,
@@ -69,7 +69,7 @@ impl ReverseConnector {
         );
         let mut event_name = String::new();
         let mut data = String::new();
-        let reader = BufReader::new(response);
+        let reader = BufReader::new(response.into_body().into_reader());
         let mut controller = DirectUpgradeController::new(upgrade, true);
 
         for line in reader.lines() {
@@ -173,7 +173,7 @@ impl ReverseConnector {
 
     pub(super) fn post_upstream(
         &self,
-        client: &Client,
+        client: &Agent,
         generation: u64,
         seq: u64,
         frame: &[u8],
@@ -186,21 +186,28 @@ impl ReverseConnector {
                 frame: BASE64.encode(frame),
             }],
         };
-        let response = client
-            .post(endpoint)
-            .timeout(Duration::from_secs(30))
+        let mut response = client
+            .post(endpoint.as_str())
+            .config()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build()
             .header(
-                AUTHORIZATION,
+                "authorization",
                 format!("Bearer {}", self.config.device_token),
             )
             .header("x-devshell-instance", self.instance.as_str())
             .header("x-devshell-generation", generation.to_string())
-            .json(&body)
-            .send()
-            .map_err(|error| format!("failed to upload reverse frame: {error}"))?
-            .error_for_status()
-            .map_err(|error| format!("reverse frame upload rejected: {error}"))?
-            .json::<UpstreamAck>()
+            .send_json(&body)
+            .map_err(|error| format!("failed to upload reverse frame: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "reverse frame upload rejected: HTTP status {}",
+                response.status()
+            ));
+        }
+        let response = response
+            .body_mut()
+            .read_json::<UpstreamAck>()
             .map_err(|error| format!("invalid reverse frame acknowledgement: {error}"))?;
         if response.generation != generation || response.accepted_through < seq {
             return Err(
@@ -212,7 +219,7 @@ impl ReverseConnector {
 
     fn spawn_post_diagnostics(
         &self,
-        client: Client,
+        client: Agent,
         generation: u64,
         summary: super::state::DirectProbeSummary,
     ) {
@@ -224,16 +231,17 @@ impl ReverseConnector {
                 return;
             };
             let _ = client
-                .post(endpoint)
-                .timeout(Duration::from_secs(5))
+                .post(endpoint.as_str())
+                .config()
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build()
                 .header(
-                    AUTHORIZATION,
+                    "authorization",
                     format!("Bearer {}", connector.config.device_token),
                 )
                 .header("x-devshell-instance", connector.instance.as_str())
                 .header("x-devshell-generation", generation.to_string())
-                .json(&summary)
-                .send();
+                .send_json(&summary);
         });
     }
 }
@@ -246,7 +254,7 @@ struct SseUploader {
 impl SseUploader {
     fn spawn(
         connector: ReverseConnector,
-        client: Client,
+        client: Agent,
         generation: u64,
         upload_error: Arc<Mutex<Option<String>>>,
     ) -> Self {

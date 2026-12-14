@@ -2,3 +2,9 @@
 members = ["helper", "vendor/computer-use-linux"]
 default-members = ["helper"]
 resolver = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "symbols"
