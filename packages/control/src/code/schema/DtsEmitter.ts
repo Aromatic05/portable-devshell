@@ -21,14 +21,14 @@ export function schemaToTsType(
 
     if (typeof schema.$ref === "string") {
         const ref = schema.$ref;
-        if (seenRefs.has(ref)) return refShortName(ref);
+        if (seenRefs.has(ref)) return "unknown";
         const resolved = resolveJsonPointer(rootSchema, ref);
         if (resolved !== undefined) {
             const nextSeen = new Set(seenRefs);
             nextSeen.add(ref);
             return schemaToTsType(resolved, depth, rootSchema, nextSeen);
         }
-        return refShortName(ref);
+        return "unknown";
     }
 
     const { allOf, anyOf, oneOf, ...base } = schema;
@@ -426,12 +426,6 @@ function collectPropertyDescriptions(
         }
     }
     return results.slice(0, 16);
-}
-
-function refShortName(ref: string): string {
-    const slash = ref.lastIndexOf("/");
-    const name = slash === -1 ? ref : ref.slice(slash + 1);
-    return /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(name) ? name : "unknown";
 }
 
 function sanitizeSingleLineComment(text: string): string {
