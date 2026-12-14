@@ -121,6 +121,20 @@ export function formatMethodSignature(
     return `${name}(${input}): Promise<${output}>`;
 }
 
+// A property can be named `delete`, but a function declaration cannot.
+const reservedNames = new Set((
+    "await break case catch class const continue debugger default delete do else enum export extends " +
+    "false finally for function if implements import in instanceof interface let new null package private " +
+    "protected public return static super switch this throw true try typeof var void while with yield"
+).split(" "));
+
+function namespaceMethod(method: CodeMethodDescriptor, descriptor: CodeObjectDescriptor): string {
+    if (!reservedNames.has(method.name)) return `export function ${formatMethodSignature(method)};`;
+    let name = `_${method.name}`;
+    while (descriptor.methods.some((other) => other.name === name)) name = `_${name}`;
+    return `function ${formatMethodSignature({ ...method, name })};\n  export { ${name} as ${method.name} };`;
+}
+
 export function emitMethodDts(
     descriptor: CodeObjectDescriptor,
     method: CodeMethodDescriptor,
@@ -135,7 +149,7 @@ export function emitMethodDts(
             lines.push(`  ${commentLine}`);
         }
     }
-    lines.push(`  ${onHandle ? "" : "function "}${formatMethodSignature(method)};`, "}");
+    lines.push(`  ${onHandle ? `${formatMethodSignature(method)};` : namespaceMethod(method, descriptor)}`, "}");
     if (method.example !== undefined && method.example.length > 0) {
         lines.push(`// Example: ${method.example}`);
     }
@@ -230,7 +244,7 @@ export function emitObjectDts(
         for (const method of methods) {
             if (method.summary.length > 0)
                 lines.push(`  /** ${sanitizeSingleLineComment(method.summary)} */`);
-            lines.push(`  function ${formatMethodSignature(method)};`);
+            lines.push(`  ${namespaceMethod(method, descriptor)}`);
             if (method.example !== undefined && method.example.length > 0)
                 lines.push(`  // Example: ${method.example}`);
         }

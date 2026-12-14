@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import ts from "typescript";
 import { artifactExtensionDirectory } from "@portable-devshell/artifact-extension";
 import { secretExtensionDirectory } from "@portable-devshell/secret-extension";
 import { skillExtensionDirectory } from "@portable-devshell/skill-extension";
@@ -87,6 +88,15 @@ test("Code Mode natively loads and invokes builtin extension code.objects end-to
             described.namespaces.includes(ns),
             `expected namespace ${ns} in ${JSON.stringify(described.namespaces)}`,
         );
+    }
+    for (const target of ["secret", "secret.delete"]) {
+        const { dts } = code.describe({ target }, principal);
+        const file = ts.createSourceFile("code.d.ts", dts, ts.ScriptTarget.Latest);
+        const program = ts.createProgram([file.fileName], { noLib: true, types: [] }, {
+            ...ts.createCompilerHost({}), getSourceFile: () => file,
+        });
+        assert.deepEqual(program.getSyntacticDiagnostics().map((error) => error.messageText), []);
+        assert.match(dts, /\bdelete\b/u);
     }
     const artifactDts = code.describe({ target: "artifact" }, principal).dts;
     assert.match(artifactDts, /declare namespace devshell\.artifact/u);
