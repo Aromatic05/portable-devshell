@@ -309,6 +309,12 @@ test("McpCodeObject scoped handle connects once, reuses connection across concur
     assert.equal(clients.length, 1);
     assert.equal(clients[0]!.closed, 0);
 
+    await assert.rejects(
+        async () => await binding.invokeHandle!(handleId, "create-pr", null, codeContext()),
+        /must be a JSON object/u,
+    );
+    assert.deepEqual(clients[0]!.calls, []);
+
     // Concurrent calls on the same handle share the exact same McpClientPort connection
     const [first, second, third, listed] = await Promise.all([
         binding.invokeHandle(
