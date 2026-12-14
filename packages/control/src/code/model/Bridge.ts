@@ -422,10 +422,22 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   const finite = Number.isFinite;
   const prototypeOf = Object.getPrototypeOf;
   const plain = Object.prototype;
-  const serialize = (value) => stringify(value, (_key, item) => {
+  const sameValue = Object.is;
+  const keys = Object.keys;
+  const serialize = (value) => stringify(value, function (key, item) {
+    // JSON.stringify calls toJSON before its replacer, and silently skips hidden fields.
+    const original = _ReflectGetOwnPropertyDescriptor(this, key);
+    if (!original || !sameValue(original.value, item)) {
+      throw new _TypeError("Code value contains a non-JSON conversion.");
+    }
     const kind = typeof item;
     if (item === null || kind === "string" || kind === "boolean" || finite(item)) return item;
-    if (kind === "object" && (_IsArray(item) || prototypeOf(item) === plain || prototypeOf(item) === null)) return item;
+    if (kind === "object") {
+      const array = _IsArray(item);
+      const count = _ReflectOwnKeys(item).length;
+      if (array && count === item.length + 1) return item;
+      if (!array && (prototypeOf(item) === plain || prototypeOf(item) === null) && count === keys(item).length) return item;
+    }
     throw new _TypeError("Code value contains a non-JSON value (" + kind + ").");
   });
   return serialize;

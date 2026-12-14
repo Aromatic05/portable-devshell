@@ -1005,6 +1005,11 @@ test("rejects lossy arguments before dispatch or lazy handle creation", async ()
     const service = new CodeService({ providers: [provider] });
     const evaluate = (source: string) => service.eval({ source }, { principal: createTestPrincipal() });
     await assert.rejects(evaluate("devshell.session.list(null)"), /Invalid arguments/u);
+    await assert.rejects(evaluate("devshell.session(new Date(NaN)).close()"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session({profile:'work',toJSON(){return {}}}).close()"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session({[Symbol('profile')]:'work'}).close()"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session.list({toJSON(){return {}}})"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session('work').close({x:new Date()})"), /non-JSON/u);
     await assert.rejects(evaluate("devshell.session.list({ profile: () => 'work' })"), /non-JSON/u);
     await assert.rejects(evaluate("devshell.session(() => 'work').close()"), /non-JSON/u);
     await assert.rejects(evaluate("devshell.session('work').close({ id: 1n })"), /non-JSON/u);
