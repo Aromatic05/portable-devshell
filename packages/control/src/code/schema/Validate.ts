@@ -11,7 +11,18 @@ import { formatMethodSignature } from "./DtsEmitter.js";
 function inputSchema(schema: XSchema): XSchema {
     if (typeof schema === "boolean") return schema;
     const copy = structuredClone(schema);
-    traverse(copy, (node: traverse.SchemaObject) => {
+    traverse(copy, function constrain(node: traverse.SchemaObject) {
+        // json-schema-traverse 1.0 stops at these newer schema keywords.
+        const { prefixItems, dependentSchemas, unevaluatedItems, unevaluatedProperties } = node;
+        const nested: unknown[] = [
+            ...(Array.isArray(prefixItems) ? prefixItems : []),
+            ...Object.values(dependentSchemas ?? {}),
+            unevaluatedItems,
+            unevaluatedProperties,
+        ];
+        for (const child of nested) {
+            if (typeof child === "object" && child !== null) traverse(child, constrain);
+        }
         const type: unknown = node.type;
         if (type !== "integer" && !(Array.isArray(type) && type.includes("integer") && !type.includes("number"))) return;
         node.minimum = Math.max(node.minimum ?? Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER);
