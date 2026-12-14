@@ -61,18 +61,17 @@ function requireInstance(context: CodeObjectInvocationContext): string {
 }
 
 function resolveProfileFromTarget(target: ExtensionJsonValue): string {
-    if (target === undefined || target === null) return "default";
-    if (typeof target === "string") {
-        return target.length > 0 ? target : "default";
+    const options = typeof target === "string" ? { profile: target } : target;
+    if (typeof options !== "object" || options === null || Array.isArray(options) ||
+        Object.keys(options).some((key) => key !== "profile")) {
+        throw new TypeError("devshell.browser(target) accepts a profile name string or { profile?: string }.");
     }
-    if (typeof target === "object" && !Array.isArray(target)) {
-        const record = target as Record<string, ExtensionJsonValue>;
-        const profile = record.profile;
-        if (profile === undefined) return "default";
-        if (typeof profile === "string" && profile.length > 0) return profile;
+    if (!("profile" in options)) return "default";
+    const { profile } = options;
+    if (typeof profile !== "string" || !profile.trim() || profile.includes("\0")) {
         throw new TypeError('devshell.browser(target) option "profile" must be a non-empty string.');
     }
-    throw new TypeError("devshell.browser(target) accepts a profile name string or { profile?: string }.");
+    return profile;
 }
 
 async function dispatchProfileMethod(
