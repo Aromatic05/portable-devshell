@@ -126,6 +126,7 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
         const { lease, registration } =
             await this.#extensions.acquireRegistration(objects.id, objectId);
         try {
+            context.signal.throwIfAborted();
             const binding = registration.binding as CodeObjectBinding;
             const service =
                 objectId === "secret" ? this.#secretService?.() : undefined;
@@ -165,6 +166,7 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
             throw new TypeError(`Code object ${objectId} does not support handles.`);
         }
         try {
+            context.signal.throwIfAborted();
             const handleId = await binding.openHandle(
                 target as ExtensionJsonValue,
                 context,
