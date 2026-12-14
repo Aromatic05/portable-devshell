@@ -414,6 +414,18 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     enumerable: true,
     configurable: false,
   });
+
+  // Keep the serializer private and capture intrinsics before running guest code.
+  const stringify = JSON.stringify;
+  const finite = Number.isFinite;
+  const prototypeOf = Object.getPrototypeOf;
+  const plain = Object.prototype;
+  return (value) => stringify(value, (_key, item) => {
+    const kind = typeof item;
+    if (item === null || kind === "string" || kind === "boolean" || finite(item)) return item;
+    if (kind === "object" && (_IsArray(item) || prototypeOf(item) === plain || prototypeOf(item) === null)) return item;
+    throw new _TypeError("Code result contains a non-JSON value (" + kind + ").");
+  });
 })();
 `;
 }

@@ -143,6 +143,16 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
         assert.match(described.dts, /readonly skill:/u);
         assert.match(described.dts, /readonly secret:/u);
 
+        await assert.rejects(enabled.toolRuntime.api.call(
+            "mcp-on", codeEvalToolName,
+            { source: 'console.log("started"); console.warn("step 2"); throw new Error("failed")' },
+            { ctxId: "ctx-1", source: "mcp", workspace: "/repo" },
+        ), (error: Error & { details: { logs: { text: string }[] } }) => {
+            assert.match(error.message, /failed/u);
+            assert.deepEqual(error.details.logs.map((log) => log.text), ["started", "step 2"]);
+            return true;
+        });
+
         // 2. Eval mode runs with model principal and can invoke installed extensions
         const evaluated = (await enabled.toolRuntime.api.call(
             "mcp-on",

@@ -141,33 +141,37 @@ export class QuickJsEngine {
         let lease: QuickJsModuleLease | undefined;
         let runtimeForCleanup: QuickJSRuntime | undefined;
         let contextForCleanup: QuickJSContext | undefined;
+        let serializeHandle: QuickJSHandle | undefined;
         let jsonParseHandle: QuickJSHandle | undefined;
         let scheduler: AsyncScheduler | undefined;
         const logs: CodeLogEntry[] = [];
-        let logBytes = 0;
+        let logBytes = 2; // JSON array brackets
         let truncatedLogs = false;
 
         const emitLog = (level: CodeLogLevel, text: string) => {
-            const bytes = Buffer.byteLength(text, "utf8");
+            if (truncatedLogs) return;
+            const entry: CodeLogEntry = { level, text, timestampMs: Date.now() };
+            const bytes = Buffer.byteLength(JSON.stringify(entry)) + (logs.length === 0 ? 0 : 1);
             if (logBytes + bytes > limits.maxLogBytes) {
                 truncatedLogs = true;
                 return;
             }
             logBytes += bytes;
-            const entry: CodeLogEntry = {
-                level,
-                text,
-                timestampMs: Date.now(),
-            };
             logs.push(entry);
             input.onLog?.(entry);
         };
 
+        const evalFailedError = (message: string) => createRemoteError({
+            code: controlErrorCodes.codeEvalFailed,
+            details: buildErrorDetails(logs, input.timeoutDetails?.()),
+            message,
+            retryable: false,
+        });
         const buildTimeoutError = () =>
             timeoutError(
                 syncCpuExceeded ? maxSyncCpuMs : timeoutMs,
                 syncCpuExceeded,
-                buildTimeoutDetails(logs, input.timeoutDetails?.()),
+                buildErrorDetails(logs, input.timeoutDetails?.()),
             );
 
         const checkExecution = () => {
@@ -231,10 +235,25 @@ export class QuickJsEngine {
                     `DevShell runtime bootstrap failed: ${detail}`,
                 );
             }
-            bootResult.value.dispose();
-
-            // Dumping guest values (including thrown objects) can run getters and toJSON.
-            const dump = (handle: QuickJSHandle) => runSyncSlice(() => vm.dump(handle));
+            const serializer = serializeHandle = bootResult.value;
+            const dump = (handle: QuickJSHandle) => runSyncSlice(() => {
+                if (vm.typeof(handle) === "undefined") return undefined;
+                const result = vm.callFunction(serializer, vm.undefined, handle);
+                if (result.error !== undefined) {
+                    try {
+                        const message = formatQuickJsError(vm, result.error);
+                        checkExecution();
+                        throw evalFailedError(message);
+                    } finally {
+                        result.error.dispose();
+                    }
+                }
+                try {
+                    return vm.getString(result.value);
+                } finally {
+                    result.value.dispose();
+                }
+            });
             const evaluated = runSyncSlice(() =>
                 evaluateUserSource(vm, input.source, filename),
             );
@@ -256,7 +275,7 @@ export class QuickJsEngine {
                     const state = vm.getPromiseState(promiseHandle);
                     if (state.type === "fulfilled") {
                         let nextPromise: QuickJSHandle | undefined;
-                        let raw: unknown;
+                        let raw: string | undefined;
                         try {
                             if (unwrapValueProp) {
                                 const prop = runSyncSlice(() => vm.getProp(state.value, "value"));
@@ -351,6 +370,7 @@ export class QuickJsEngine {
                     scheduler?.dispose();
                 } finally {
                     try {
+                        if (serializeHandle?.alive) serializeHandle.dispose();
                         if (jsonParseHandle?.alive) jsonParseHandle.dispose();
                     } finally {
                         try {
@@ -380,7 +400,7 @@ export class QuickJsEngine {
     }
 }
 
-function buildTimeoutDetails(
+function buildErrorDetails(
     logs: readonly CodeLogEntry[],
     extra?: Record<string, JsonValue>,
 ): Record<string, JsonValue> | undefined {
@@ -412,14 +432,6 @@ function cancelledError(): Error {
     return createRemoteError({
         code: controlErrorCodes.codeEvalCancelled,
         message: "Code execution was cancelled.",
-        retryable: false,
-    });
-}
-
-function evalFailedError(message: string): Error {
-    return createRemoteError({
-        code: controlErrorCodes.codeEvalFailed,
-        message,
         retryable: false,
     });
 }

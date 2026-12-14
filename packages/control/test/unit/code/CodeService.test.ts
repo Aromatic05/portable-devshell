@@ -883,3 +883,41 @@ test("cancelling during handle cleanup interrupts the wait", { timeout: 3000 }, 
     await assert.rejects(result, /cancelled/u);
     finish.resolve();
 });
+
+test("serialized previews fit the UTF-8 budget including metadata and JSON escaping", async () => {
+    const service = new CodeService();
+    const result = await service.eval(
+        { source: 'return ("中".repeat(100000) + "\\n").repeat(2)' },
+        { principal: createTestPrincipal() },
+    );
+    assert.equal(result.meta.truncatedValue, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(result.value)) <= 256 * 1024);
+    assert.match((result.value as { preview: string }).preview, /^"中/u);
+    const escaped = await new CodeService({ limits: { maxValueBytes: 128 } }).eval(
+        { source: 'return "\\n".repeat(1000)' }, { principal: createTestPrincipal() },
+    );
+    assert.equal(escaped.meta.truncatedValue, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(escaped.value)) <= 128);
+});
+
+test("empty log entries consume the serialized log budget before streaming", async () => {
+    const streamed: CodeLogEntry[] = [];
+    const result = await new CodeService({ limits: { maxLogBytes: 128 } }).eval(
+        { source: 'for (let i = 0; i < 10; i++) console.log(""); 42' },
+        { principal: createTestPrincipal(), onLog: (entry) => streamed.push(entry) },
+    );
+    assert.equal(result.meta.truncatedLogs, true);
+    assert.equal(result.logs.length, 2);
+    assert.deepEqual(streamed, result.logs);
+    assert.ok(Buffer.byteLength(JSON.stringify(result.logs)) <= 128);
+});
+
+test("non-JSON results fail explicitly without losing object fields", async () => {
+    const service = new CodeService();
+    const evaluate = (source: string) => service.eval({ source }, { principal: createTestPrincipal() });
+    await assert.rejects(evaluate("return 123n"), /bigint/u);
+    await assert.rejects(evaluate("return { id: 123n, name: 'ok' }"), /bigint/u);
+    await assert.rejects(evaluate("return { k: undefined }"), /undefined/u);
+    await assert.rejects(evaluate("const obj = {}; obj.self = obj; return obj"), /circular|cyclic/u);
+    assert.equal((await evaluate("return undefined")).hasValue, false);
+});
