@@ -90,7 +90,7 @@ export class TargetResolver {
     ): string | undefined {
         if (label === undefined) return activeInstance;
         if (principal.audience === "native") return label;
-        if (label === "current" || label === activeInstance) return activeInstance;
+        if (label === "current" || (principal.autoRemote === true && label === activeInstance)) return activeInstance;
         const ctxId = principal.ctxId;
         if (principal.autoRemote === true && this.#hasInstance(label)) {
             this.assertRemoteAllowed(activeInstance, label);
@@ -114,7 +114,7 @@ export class TargetResolver {
         if (requested === undefined) return activeInstance;
         if (principal.audience === "native") return requested;
         if (
-            (requested === "current" || requested === principal.instance) &&
+            (requested === "current" || (principal.autoRemote === true && requested === principal.instance)) &&
             principal.instance !== undefined
         ) {
             await this.#assertInstanceAvailable(principal.ctxId, principal.instance);

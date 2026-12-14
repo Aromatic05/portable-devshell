@@ -155,6 +155,13 @@ test("model Code Mode hides native-only namespaces, masks hidden instances, and 
     assert.match(instanceDts.dts, /current: boolean/u);
     assert.doesNotMatch(instanceDts.dts, /function call\(target:/u);
 
+    for (const handle of ["primary-local", "current"]) {
+        await assert.rejects(service.eval({
+            source: `devshell.instance({ handle: "${handle}" }).bash.run({command:"pwd"})`,
+        }, { principal: modelPrincipal }), /opaque handle/u);
+    }
+    assert.deepEqual(routedCalls, []);
+
     // Using opaque handle resolves to remote-ssh
     const remoteRun = await service.eval(
         {
