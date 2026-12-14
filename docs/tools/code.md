@@ -52,6 +52,8 @@ cat workflow.js | devshell code -i demo-local -w /repo -
 
 Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模型可直接提交原始 JS（JSON function calling 降级路径仍使用 `{"source":"..."}`）。针对支持 Lark CFG 约束解码的 Provider，Control 会按当前实例启用的扩展动态生成 `devshell.*` island Lark 语法。`code_eval` 不在工具外层暴露 `instance` 参数，脚本内跨机操作通过 `devshell.instance(...)` 完成并受入口 `[security].remote` ACL 校验：自动管理端点按 Instance 名直连且省略 `workspace` 时自动附着远程 `homeDirectory`，手动管理端点则继续使用 Context opaque handle 隔离。见 [Agent 接入](../getting-started/agent.md)。
 
+跨实例时不会继承入口实例的工作区。手动模式下省略工作区时使用该目标已附着的工作区。Stateless 模式下，`withWorkspace` 和 `instance` 指定的工作区也必须是绝对路径。`name` 和 `handle` 只能指定一个。
+
 ## 对象模型
 
 | 对象 | 作用 |

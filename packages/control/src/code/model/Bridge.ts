@@ -106,7 +106,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   function assertBoundTarget(obj, target, label) {
     if (obj.scopeLevel !== "instance") return;
     const hasTarget = target && (target.instance || target.handle);
-    const needsWorkspace = obj.requiresWorkspace !== false && !(catalog.autoRemote === true && hasTarget);
+    const needsWorkspace = obj.requiresWorkspace !== false && !(catalog.audience === "model" && (catalog.autoRemote || target.handle));
     if (!hasTarget || (needsWorkspace && !target.workspace)) {
       throw new _Error(
         "No active instance/workspace is bound for " + label +
@@ -226,6 +226,13 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     });
   }
 
+  function targetString(value, field) {
+    if (typeof value !== "string" || !value.trim() || value.includes("\\0")) {
+      throw new _TypeError(field + " must be a non-empty string.");
+    }
+    return value;
+  }
+
   function createInstanceHandle(target, requireWorkspace = false) {
     const bound = _ObjectFreeze({
       instance: target.instance,
@@ -252,12 +259,9 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         if (prop === "name") return bound.handle || bound.instance || "";
         if (prop === "workspace") return bound.workspace || "";
         if (prop === "withWorkspace") {
-          return (nextWorkspace) => {
-            if (typeof nextWorkspace !== "string" || nextWorkspace.length === 0) {
-              throw new _TypeError("withWorkspace(workspace) requires a non-empty path string.");
-            }
-            return createInstanceHandle({ ...bound, workspace: nextWorkspace });
-          };
+          return (nextWorkspace) => createInstanceHandle({
+            ...bound, workspace: targetString(nextWorkspace, "workspace"),
+          });
         }
         if (prop === "ready") {
           return () => host.ready({
@@ -298,28 +302,26 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
       const instanceFactory = (spec) => {
         const targetSpec =
           typeof spec === "string" && spec.length > 0 ? { name: spec } : spec;
-        if (typeof targetSpec !== "object" || targetSpec === null || _IsArray(targetSpec)) {
+        if (typeof targetSpec !== "object" || targetSpec === null ||
+            (prototypeOf(targetSpec) !== plain && prototypeOf(targetSpec) !== null)) {
           throw new _TypeError(
             "devshell.instance(target) requires an instance name or object: { name?: string, handle?: string, workspace?: string }"
           );
         }
-        const name = typeof targetSpec.name === "string" && targetSpec.name.length > 0 ? targetSpec.name : undefined;
-        const handle = typeof targetSpec.handle === "string" && targetSpec.handle.length > 0 ? targetSpec.handle : undefined;
+        for (const key of _ReflectOwnKeys(targetSpec)) {
+          if (key !== "name" && key !== "handle" && key !== "workspace") {
+            throw new _TypeError("Unknown instance target field: " + _String(key));
+          }
+        }
+        const name = "name" in targetSpec ? targetString(targetSpec.name, "name") : undefined;
+        const handle = "handle" in targetSpec ? targetString(targetSpec.handle, "handle") : undefined;
+        if (name && handle) throw new _TypeError("Specify only one of name and handle.");
         const resolvedName = name || (handle ? undefined : catalog.activeInstance);
-        const explicitWorkspace =
-          typeof targetSpec.workspace === "string" && targetSpec.workspace.length > 0
-            ? targetSpec.workspace
-            : undefined;
-        const isRemoteTarget =
-          handle !== undefined ||
-          (resolvedName !== undefined &&
-            resolvedName !== "current" &&
-            resolvedName !== catalog.activeInstance);
-        const resolvedWorkspace =
-          explicitWorkspace ??
-          (catalog.autoRemote === true && isRemoteTarget
-            ? undefined
-            : catalog.activeWorkspace);
+        const isRemoteTarget = handle !== undefined ||
+          (resolvedName !== catalog.activeInstance && !(catalog.audience === "model" && resolvedName === "current"));
+        const resolvedWorkspace = "workspace" in targetSpec
+          ? targetString(targetSpec.workspace, "workspace")
+          : isRemoteTarget ? undefined : catalog.activeWorkspace;
         if (!resolvedName && !handle) {
           throw new _TypeError(
             "devshell.instance(target) requires \\"name\\" (or \\"handle\\" in model mode) when no active instance is bound."
@@ -329,7 +331,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           instance: resolvedName,
           handle,
           workspace: resolvedWorkspace,
-        }, !resolvedWorkspace && !(catalog.autoRemote === true && isRemoteTarget));
+        }, !resolvedWorkspace && !(catalog.audience === "model" && isRemoteTarget));
       };
       rootNamespaces.set(id, makeNamespaceProxy(obj, undefined, instanceFactory));
     } else if (obj.callable) {
@@ -352,7 +354,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           if (!rootTarget.instance) {
             throw new _Error("No active instance is bound; use devshell.instance({ name, workspace }).");
           }
-          return createInstanceHandle({ instance: rootTarget.instance, workspace: nextWorkspace });
+          return createInstanceHandle({ instance: rootTarget.instance, workspace: targetString(nextWorkspace, "workspace") });
         };
       }
       if (prop === "ready") {

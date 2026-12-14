@@ -12,6 +12,7 @@ import type {
     ToolCallRegistry,
 } from "../../toolcall/Api.js";
 import type { CodeExecutionPrincipal, CodePort } from "../Api.js";
+import { isAbsoluteWorkerPath } from "../TargetResolver.js";
 import { parseCodeEvalTimeoutMs } from "../Timeout.js";
 import { codeEvalDefinition, codeEvalToolName } from "./Definition.js";
 
@@ -273,15 +274,6 @@ function readCodeEvalToolInput(
     }
 
     throw invalid('code_eval requires exactly one of "source" or "describe".');
-}
-
-function isAbsoluteWorkerPath(value: string): boolean {
-    if (value.includes("\0")) return false;
-    return (
-        value.startsWith("/") ||
-        /^[a-zA-Z]:[\\/]/u.test(value) ||
-        value.startsWith("\\\\")
-    );
 }
 
 function expectString(value: JsonValue, field: string): string {

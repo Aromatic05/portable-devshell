@@ -100,7 +100,7 @@ export const INSTANCE_NAMESPACE = defineNamespace({
             callableExample:
                 'const peer = devshell.instance({ handle: "<ih-... from devshell.instance.list()>", workspace: "/srv/app" }); await peer.file.glob({ patterns: ["**/*"] });',
             callableSignature:
-                "(target: { handle?: string; workspace: string }): InstanceHandle",
+                "(target: { handle?: string; workspace?: string }): InstanceHandle",
         };
     },
     id: "instance",
