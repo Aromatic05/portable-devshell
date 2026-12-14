@@ -408,7 +408,6 @@ function asHandleToolArguments(
     value: ExtensionJsonValue,
     tool: string,
 ): Record<string, ExtensionJsonValue> {
-    if (value === null) return {};
     if (isRecord(value)) return value;
     throw new TypeError(`Arguments for MCP tool ${tool} must be a JSON object.`);
 }
