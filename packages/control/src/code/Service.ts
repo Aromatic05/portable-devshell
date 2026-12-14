@@ -102,7 +102,8 @@ export class CodeService implements CodeRuntime {
             request.timeoutMs,
             this.#engine.limits,
         );
-        const deadlineMs = Date.now() + effectiveTimeoutMs;
+        const startedAt = Date.now();
+        const deadlineMs = startedAt + effectiveTimeoutMs;
         const observedTasks = new Map<
             string,
             { taskId: string; cursor?: string; status?: string }
@@ -379,39 +380,36 @@ export class CodeService implements CodeRuntime {
             },
         };
 
-        try {
-            const output = await this.#engine.evaluate({
-                bridge,
-                ...(request.filename === undefined
-                    ? {}
-                    : { filename: request.filename }),
-                ...(options.onLog === undefined ? {} : { onLog: options.onLog }),
-                ...(options.signal === undefined
-                    ? {}
-                    : { signal: options.signal }),
-                source: request.source,
-                timeoutDetails: () =>
-                    observedTasks.size === 0
-                        ? undefined
-                        : {
-                              observedTasks: [...observedTasks.values()] as unknown as JsonValue,
-                          },
-                timeoutMs: effectiveTimeoutMs,
-            });
-            return {
-                hasValue: output.hasValue,
-                logs: output.logs,
-                meta: {
-                    callId,
-                    durationMs: output.durationMs,
-                    toolCalls: output.toolCalls,
-                    truncatedLogs: output.truncatedLogs,
-                    truncatedValue: output.truncatedValue,
-                },
-                ...(output.hasValue ? { value: output.value } : {}),
-            };
-        } finally {
-            await session.closeAll();
-        }
+        const output = await this.#engine.evaluate({
+            bridge,
+            onClose: () => session.closeAll(),
+            ...(request.filename === undefined
+                ? {}
+                : { filename: request.filename }),
+            ...(options.onLog === undefined ? {} : { onLog: options.onLog }),
+            ...(options.signal === undefined
+                ? {}
+                : { signal: options.signal }),
+            source: request.source,
+            timeoutDetails: () =>
+                observedTasks.size === 0
+                    ? undefined
+                    : {
+                          observedTasks: [...observedTasks.values()] as unknown as JsonValue,
+                      },
+            timeoutMs: effectiveTimeoutMs,
+        });
+        return {
+            hasValue: output.hasValue,
+            logs: output.logs,
+            meta: {
+                callId,
+                durationMs: Date.now() - startedAt,
+                toolCalls: output.toolCalls,
+                truncatedLogs: output.truncatedLogs,
+                truncatedValue: output.truncatedValue,
+            },
+            ...(output.hasValue ? { value: output.value } : {}),
+        };
     }
 }

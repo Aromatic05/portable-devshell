@@ -49,6 +49,7 @@ export interface QuickJsEvalInput {
     readonly bridge: QuickJsHostBridge;
     readonly filename?: string;
     readonly limits?: Partial<QuickJsEngineLimits>;
+    readonly onClose?: () => Promise<void>;
     readonly onLog?: (entry: CodeLogEntry) => void;
     readonly signal?: AbortSignal;
     readonly source: string;
@@ -112,7 +113,10 @@ export class QuickJsEngine {
                 syncSliceDeadlineMs = previous;
             }
         };
+        let interrupt!: () => void;
+        const interrupted = new Promise<void>((resolve) => { interrupt = resolve; });
         const onOuterAbort = () => {
+            interrupt();
             cancelled = true;
             executionController.abort(
                 input.signal?.reason ??
@@ -126,6 +130,7 @@ export class QuickJsEngine {
 
         const deadlineMs = Date.now() + timeoutMs;
         const timer = setTimeout(() => {
+            interrupt();
             timedOut = true;
             executionController.abort(
                 new Error(`Code execution timed out after ${timeoutMs}ms.`),
@@ -158,6 +163,17 @@ export class QuickJsEngine {
             input.onLog?.(entry);
         };
 
+        const buildTimeoutError = () =>
+            timeoutError(
+                syncCpuExceeded ? maxSyncCpuMs : timeoutMs,
+                syncCpuExceeded,
+                buildTimeoutDetails(logs, input.timeoutDetails?.()),
+            );
+
+        const checkExecution = () => {
+            if (timedOut || syncCpuExceeded || Date.now() >= deadlineMs) throw buildTimeoutError();
+            if (cancelled) throw cancelledError();
+        };
         try {
             lease = await moduleCache.acquire();
             const runtime = runtimeForCleanup = lease.module.newRuntime();
@@ -217,17 +233,6 @@ export class QuickJsEngine {
             }
             bootResult.value.dispose();
 
-            const buildTimeoutError = () =>
-                timeoutError(
-                    syncCpuExceeded ? maxSyncCpuMs : timeoutMs,
-                    syncCpuExceeded,
-                    buildTimeoutDetails(logs, input.timeoutDetails?.()),
-                );
-
-            const checkExecution = () => {
-                if (timedOut || syncCpuExceeded || Date.now() >= deadlineMs) throw buildTimeoutError();
-                if (cancelled) throw cancelledError();
-            };
             // Dumping guest values (including thrown objects) can run getters and toJSON.
             const dump = (handle: QuickJSHandle) => runSyncSlice(() => vm.dump(handle));
             const evaluated = runSyncSlice(() =>
@@ -335,8 +340,6 @@ export class QuickJsEngine {
                 if (promiseHandle.alive) promiseHandle.dispose();
             }
         } finally {
-            clearTimeout(timer);
-            input.signal?.removeEventListener("abort", onOuterAbort);
             if (!executionController.signal.aborted) {
                 executionController.abort(
                     new Error("Code execution finished."),
@@ -359,7 +362,19 @@ export class QuickJsEngine {
                 }
                 clean = true;
             } finally {
-                lease?.release(!clean);
+                try {
+                    lease?.release(!clean);
+                    // Stop waiting at the same deadline, even if an extension ignores cancellation.
+                    timer.ref();
+                    const cleanup = input.onClose?.();
+                    if (cleanup !== undefined && !syncCpuExceeded) {
+                        await Promise.race([cleanup, interrupted]);
+                        checkExecution();
+                    }
+                } finally {
+                    clearTimeout(timer);
+                    input.signal?.removeEventListener("abort", onOuterAbort);
+                }
             }
         }
     }
