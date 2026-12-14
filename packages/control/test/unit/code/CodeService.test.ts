@@ -1057,6 +1057,7 @@ test("Code Mode validates boolean, combined and recursive schemas before provide
     const calls: string[] = [];
     const schemas: Record<string, JsonValue> = {
         deny: false,
+        click: { type: "object", properties: { count: { type: "integer" }, x: { type: "number" } } },
         search: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 20 } } },
         either: { type: "object", required: ["tag"], anyOf: [{ type: "object" }] },
         both: { type: "object", required: ["tag"], allOf: [{ type: "object" }] },
@@ -1077,8 +1078,11 @@ test("Code Mode validates boolean, combined and recursive schemas before provide
     for (const source of ["deny()", "search({limit: 21})", "either()", "both()", "tree({tag:'ok',child:{tag:1}})"]) {
         await assert.rejects(run(source), /Invalid arguments/u);
     }
+    await assert.rejects(run("click({count: 9007199254740993})"), /Invalid arguments/u);
+    await assert.rejects(run("click({count: -9007199254740993})"), /Invalid arguments/u);
+    assert.equal((await run("click({count: Number.MAX_SAFE_INTEGER, x: 1e20})")).value, "click");
     assert.equal((await run("choose({tag:'ok'})")).value, "choose");
-    assert.deepEqual(calls, ["choose"]);
+    assert.deepEqual(calls, ["click", "choose"]);
 });
 
 test("arrays of object unions retain the union as their element type", () => {
