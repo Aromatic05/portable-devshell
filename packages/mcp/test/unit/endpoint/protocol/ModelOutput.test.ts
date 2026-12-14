@@ -688,3 +688,21 @@ test("code_eval keeps an explicit null result when only logs are truncated", () 
         assert.deepEqual(output.meta, { truncatedLogs: true, truncatedValue: false });
     }
 });
+
+test("escaped log bytes cannot consume the budget reserved for a small Code Mode result", () => {
+    for (const mirror of [false, true]) {
+        for (const value of [null, 42, { success: true }]) {
+            const original = {
+                mode: "eval", hasValue: true, value,
+                logs: [{ level: "log", text: '\n"\\'.repeat(10_000), timestampMs: 1 }],
+                meta: { truncatedLogs: false, truncatedValue: false },
+            };
+            const result = projectMcpModelOutput("code_eval", original, {}, mirror);
+            assert.ok(size(result) <= (mirror ? 6_000 : 12_000));
+            const output = data(result);
+            assert.deepEqual(output.value, value);
+            assert.deepEqual(output.meta, { truncatedLogs: true, truncatedValue: false });
+            assert.equal((output.logs as JsonValue[]).length, 1);
+        }
+    }
+});
