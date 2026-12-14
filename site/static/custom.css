@@ -1,3 +1,24 @@
+/* Keep the original HarmonyOS font intact. Prefer an installed copy over the 8 MB download. */
+@font-face {
+    font-family: "HarmonyOS Sans SC";
+    src: local("HarmonyOS Sans SC"), local("HarmonyOS_Sans_SC"),
+        url("fonts/HarmonyOS_Sans_SC_Regular.ttf") format("truetype");
+    font-display: swap;
+}
+
+@font-face {
+    font-family: "JetBrains Mono";
+    src: url("fonts/jetbrains-mono.woff2") format("woff2");
+    font-weight: 100 800;
+    font-display: swap;
+}
+
+:root {
+    /* Keep CJK comments in the body face before falling back to a generic monospace. */
+    --font-mono-fallback: "GoogleSansCode", "Cascadia Code", Consolas, "HarmonyOS Sans SC",
+        "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", ui-monospace, monospace;
+}
+
 /* Keep the top bar flush while Folio measures it and positions the rails. */
 @media screen {
     :root {

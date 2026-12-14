@@ -94,6 +94,10 @@ jobs:
           test -s home.css
           test -s article.css
           test -s site.js
+          test -s fonts/HarmonyOS_Sans_SC_Regular.ttf
+          test -s fonts/HarmonyOS-Sans-LICENSE.txt
+          test -s fonts/jetbrains-mono.woff2
+          test -s fonts/JetBrainsMono-OFL.txt
           test -s categories.html
           test -s tags.html
           # Folio checks document paths but not the fragments in theme links.

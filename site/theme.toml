@@ -1,4 +1,4 @@
-footer = "portable-devshell 文档"
+footer = "portable-devshell 文档 · 本站使用 HarmonyOS Sans SC 和 JetBrains Mono"
 
 sidebar = [
     { text = "文档中心", link = "docs/README.md" },
@@ -37,6 +37,10 @@ tertiary_hue = 252
 small = 8
 medium = 12
 large = 12
+
+[typography]
+body_font = "HarmonyOS Sans SC"
+code_font = "JetBrains Mono"
 
 [features]
 reading_time = false
