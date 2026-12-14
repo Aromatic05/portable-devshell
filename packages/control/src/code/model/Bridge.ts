@@ -115,6 +115,15 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
     }
   }
 
+  function targetFields(target) {
+    const instance = target && (target.handle || target.instance);
+    const workspace = target && target.workspace;
+    return {
+      ...(instance === undefined ? {} : { instance }),
+      ...(workspace === undefined ? {} : { workspace }),
+    };
+  }
+
   function makeHandleFactory(obj, boundTarget) {
     const typedHandle = _IsArray(obj.handleMethods);
     const handleMethodMap = typedHandle
@@ -125,16 +134,17 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
       : ["help", "tools"];
 
     return (target) => {
+      if (target === null) throw new _TypeError("Handle target must not be null.");
+      const openRequest = serialize({
+        objectId: obj.id,
+        target: target === undefined ? {} : target,
+        ...targetFields(boundTarget),
+      });
       let openedPromise;
       const ensureOpen = () => {
         if (openedPromise === undefined) {
           assertBoundTarget(obj, boundTarget, "devshell." + obj.id + "()");
-          openedPromise = host.openHandle({
-            objectId: obj.id,
-            target: target === undefined ? {} : target,
-            instance: boundTarget && (boundTarget.handle || boundTarget.instance),
-            workspace: boundTarget && boundTarget.workspace,
-          });
+          openedPromise = host.openHandle(openRequest);
         }
         return openedPromise;
       };
@@ -143,18 +153,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           if (methodProp === Symbol.toStringTag) return "DevShellHandle(" + obj.id + ")";
           if (methodProp === "then") return undefined;
           if (typeof methodProp === "symbol") return undefined;
-          if (typedHandle) {
-            if (handleMethodMap.has(methodProp)) {
-              return async (input) => {
-                const handleId = await ensureOpen();
-                return await host.invokeHandle({
-                  objectId: obj.id,
-                  handleId,
-                  method: _String(methodProp),
-                  input: input === undefined ? {} : input,
-                });
-              };
-            }
+          if (typedHandle && !handleMethodMap.has(methodProp)) {
             if (methodProp === "help") {
               return (filter) => host.help(obj.id, filter, boundTarget && (boundTarget.handle || boundTarget.instance));
             }
@@ -164,13 +163,12 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
             );
           }
           return async (input) => {
-            const handleId = await ensureOpen();
-            return await host.invokeHandle({
+            const request = serialize({
               objectId: obj.id,
-              handleId,
               method: _String(methodProp),
               input: input === undefined ? {} : input,
             });
+            return await host.invokeHandle(request, await ensureOpen());
           };
         },
         ownKeys() {
@@ -201,13 +199,12 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         if (methodMap.has(prop)) {
           return (input) => {
             assertBoundTarget(obj, target, "devshell." + obj.id + "." + prop + "()");
-            return host.invoke({
+            return host.invoke(serialize({
               objectId: obj.id,
               method: prop,
               input: input === undefined ? {} : input,
-              instance: target && (target.handle || target.instance),
-              workspace: target && target.workspace,
-            });
+              ...targetFields(target),
+            }));
           };
         }
         throw new _TypeError(
@@ -420,12 +417,13 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   const finite = Number.isFinite;
   const prototypeOf = Object.getPrototypeOf;
   const plain = Object.prototype;
-  return (value) => stringify(value, (_key, item) => {
+  const serialize = (value) => stringify(value, (_key, item) => {
     const kind = typeof item;
     if (item === null || kind === "string" || kind === "boolean" || finite(item)) return item;
     if (kind === "object" && (_IsArray(item) || prototypeOf(item) === plain || prototypeOf(item) === null)) return item;
-    throw new _TypeError("Code result contains a non-JSON value (" + kind + ").");
+    throw new _TypeError("Code value contains a non-JSON value (" + kind + ").");
   });
+  return serialize;
 })();
 `;
 }

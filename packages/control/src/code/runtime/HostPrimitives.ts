@@ -99,8 +99,8 @@ export function installHostPrimitives(
     helpFn.dispose();
 
     const invokeFn = vm.newFunction("invoke", (payloadHandle) => {
-        const payload = vm.dump(payloadHandle) as {
-            input?: JsonValue;
+        const payload = JSON.parse(vm.getString(payloadHandle)) as {
+            input: JsonValue;
             instance?: string;
             method: string;
             objectId: string;
@@ -109,7 +109,7 @@ export function installHostPrimitives(
         return options.scheduler.bridgeAsync(
             async () =>
                 await options.bridge.invoke({
-                    input: payload.input ?? {},
+                    input: payload.input,
                     ...(payload.instance === undefined
                         ? {}
                         : { instance: payload.instance }),
@@ -127,10 +127,10 @@ export function installHostPrimitives(
     invokeFn.dispose();
 
     const openHandleFn = vm.newFunction("openHandle", (payloadHandle) => {
-        const payload = vm.dump(payloadHandle) as {
+        const payload = JSON.parse(vm.getString(payloadHandle)) as {
             instance?: string;
             objectId: string;
-            target?: JsonValue;
+            target: JsonValue;
             workspace?: string;
         };
         return options.scheduler.bridgeAsync(
@@ -141,7 +141,7 @@ export function installHostPrimitives(
                         : { instance: payload.instance }),
                     objectId: payload.objectId,
                     signal: options.signal,
-                    target: payload.target ?? {},
+                    target: payload.target,
                     ...(payload.workspace === undefined
                         ? {}
                         : { workspace: payload.workspace }),
@@ -152,18 +152,18 @@ export function installHostPrimitives(
     vm.setProp(hostObj, "openHandle", openHandleFn);
     openHandleFn.dispose();
 
-    const invokeHandleFn = vm.newFunction("invokeHandle", (payloadHandle) => {
-        const payload = vm.dump(payloadHandle) as {
-            handleId: string;
-            input?: JsonValue;
+    const invokeHandleFn = vm.newFunction("invokeHandle", (payloadHandle, idHandle) => {
+        const handleId = vm.getString(idHandle);
+        const payload = JSON.parse(vm.getString(payloadHandle)) as {
+            input: JsonValue;
             method: string;
             objectId: string;
         };
         return options.scheduler.bridgeAsync(
             async () =>
                 await options.bridge.invokeHandle({
-                    handleId: payload.handleId,
-                    input: payload.input ?? {},
+                    handleId,
+                    input: payload.input,
                     method: payload.method,
                     objectId: payload.objectId,
                     signal: options.signal,
