@@ -16,7 +16,7 @@ use rustls::{
 };
 use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use ring::digest;
 use url::Url;
 
 use super::proxy::deadline::SocketDeadline;
@@ -156,6 +156,7 @@ impl PinnedSpkiVerifier {
         if expected.len() != 32 {
             return Err("pinned spkiSha256 must decode to 32 bytes".to_string());
         }
+        #[allow(deprecated)] // Intentionally use `ring` to avoid linking `aws-lc-sys`.
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         Ok(Self {
             expected_spki_sha256: expected,
@@ -175,8 +176,8 @@ impl ServerCertVerifier for PinnedSpkiVerifier {
     ) -> Result<ServerCertVerified, RustlsError> {
         let spki_der = extract_spki_der(end_entity.as_ref())
             .map_err(|_| RustlsError::InvalidCertificate(rustls::CertificateError::BadEncoding))?;
-        let digest = Sha256::digest(spki_der);
-        if constant_time_eq(digest.as_slice(), &self.expected_spki_sha256) {
+        let hash = digest::digest(&digest::SHA256, spki_der);
+        if constant_time_eq(hash.as_ref(), &self.expected_spki_sha256) {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(RustlsError::InvalidCertificate(
@@ -224,6 +225,7 @@ pub(super) fn build_pinned_tls_config(
     expected_spki_sha256: &str,
 ) -> Result<ClientConfig, String> {
     let verifier = Arc::new(PinnedSpkiVerifier::new(expected_spki_sha256)?);
+    #[allow(deprecated)] // Intentionally use `ring` to avoid linking `aws-lc-sys`.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -781,7 +783,7 @@ mod tests {
         assert!(err.is_err());
 
         // Matching SPKI passes verification.
-        let matching = URL_SAFE_NO_PAD.encode(Sha256::digest(spki));
+        let matching = URL_SAFE_NO_PAD.encode(digest::digest(&digest::SHA256, &spki).as_ref());
         let ok_verifier = PinnedSpkiVerifier::new(&matching).unwrap();
         assert!(
             ok_verifier

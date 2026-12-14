@@ -2,10 +2,23 @@ pub(crate) mod deadline;
 mod http;
 mod socks;
 
+use std::fmt;
+use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::Instant;
 
-use reqwest::blocking::ClientBuilder;
+use rustls::{ClientConfig, ClientConnection, StreamOwned};
+use rustls_pki_types::ServerName;
+use ureq::config::ConfigBuilder;
+use ureq::tls::TlsConfig;
+use ureq::typestate::AgentScope;
+use ureq::unversioned::resolver::DefaultResolver;
+use ureq::unversioned::transport::{
+    Buffers, ConnectProxyConnector, ConnectionDetails, Connector, Either, LazyBuffers, NextTimeout,
+    SocksConnector, TcpConnector, Transport, TransportAdapter,
+};
+use ureq::{Agent, Error as UreqError, Proxy};
 use url::Url;
 
 pub(crate) fn parse_proxy_url(value: &str) -> Result<Url, String> {
@@ -32,17 +45,126 @@ pub(crate) fn validate_proxy_url(value: &str) -> Result<(), String> {
     parse_proxy_url(value).map(|_| ())
 }
 
+#[allow(deprecated)] // Intentionally use `ring` to avoid linking `aws-lc-sys` alongside `ring`.
+pub(crate) fn default_tls_config() -> TlsConfig {
+    TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .build()
+}
+
 pub(crate) fn apply_http_client_proxy(
-    builder: ClientBuilder,
+    builder: ConfigBuilder<AgentScope>,
     proxy_url: Option<&str>,
-) -> Result<ClientBuilder, String> {
+) -> Result<ConfigBuilder<AgentScope>, String> {
     let Some(proxy_url) = proxy_url else {
         return Ok(builder);
     };
     parse_proxy_url(proxy_url)?;
-    let proxy = reqwest::Proxy::all(proxy_url)
+    let proxy = Proxy::new(proxy_url)
         .map_err(|error| format!("invalid reverse proxy URL: {error}"))?;
-    Ok(builder.proxy(proxy))
+    Ok(builder.proxy(Some(proxy)))
+}
+
+pub(crate) fn build_pinned_agent(
+    config: ureq::config::Config,
+    tls_config: ClientConfig,
+) -> Agent {
+    let connector = ()
+        .chain(SocksConnector::default())
+        .chain(ConnectProxyConnector::default())
+        .chain(TcpConnector::default())
+        .chain(PinnedRustlsConnector {
+            config: Arc::new(tls_config),
+        });
+    Agent::with_parts(config, connector, DefaultResolver::default())
+}
+
+struct PinnedRustlsConnector {
+    config: Arc<ClientConfig>,
+}
+
+impl fmt::Debug for PinnedRustlsConnector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PinnedRustlsConnector").finish()
+    }
+}
+
+impl<In: Transport> Connector<In> for PinnedRustlsConnector {
+    type Out = Either<In, PinnedRustlsTransport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        chained: Option<In>,
+    ) -> Result<Option<Self::Out>, UreqError> {
+        let Some(transport) = chained else {
+            return Err(UreqError::ConnectionFailed);
+        };
+        if !details.needs_tls() || transport.is_tls() {
+            return Ok(Some(Either::A(transport)));
+        }
+        let host = details
+            .uri
+            .authority()
+            .ok_or(UreqError::Tls("missing URI authority for pinned TLS"))?
+            .host();
+        let bare_host = host.trim_start_matches('[').trim_end_matches(']');
+        let name = ServerName::try_from(bare_host)
+            .map_err(|_| UreqError::Tls("invalid server name for pinned TLS"))?
+            .to_owned();
+
+        let mut conn = ClientConnection::new(Arc::clone(&self.config), name)?;
+        let mut sock = TransportAdapter::new(transport.boxed(), details.current_time.clone());
+        sock.set_timeout(details.timeout);
+        conn.complete_io(&mut sock)?;
+        let stream = StreamOwned { conn, sock };
+
+        let buffers = LazyBuffers::new(
+            details.config.input_buffer_size(),
+            details.config.output_buffer_size(),
+        );
+        Ok(Some(Either::B(PinnedRustlsTransport { buffers, stream })))
+    }
+}
+
+struct PinnedRustlsTransport {
+    buffers: LazyBuffers,
+    stream: StreamOwned<ClientConnection, TransportAdapter>,
+}
+
+impl fmt::Debug for PinnedRustlsTransport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PinnedRustlsTransport").finish()
+    }
+}
+
+impl Transport for PinnedRustlsTransport {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        &mut self.buffers
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), UreqError> {
+        self.stream.get_mut().set_timeout(timeout);
+        let output = &self.buffers.output()[..amount];
+        self.stream.write_all(output)?;
+        Ok(())
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, UreqError> {
+        self.stream.get_mut().set_timeout(timeout);
+        let input = self.buffers.input_append_buf();
+        let amount = self.stream.read(input)?;
+        self.buffers.input_appended(amount);
+        Ok(amount > 0)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.stream.get_mut().get_mut().is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) fn connect_tcp(
@@ -129,9 +251,9 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use reqwest::blocking::Client;
+    use ureq::Agent;
 
-    use super::apply_http_client_proxy;
+    use super::{apply_http_client_proxy, default_tls_config};
 
     // The server holds every socket until the client finishes; failures must
     // come from the attempt deadline, never from fixture EOF.
@@ -234,34 +356,55 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let proxy = thread::spawn(move || {
             let (mut socket, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
+            let mut connect_request = Vec::new();
             let mut byte = [0_u8; 1];
+            while !connect_request.ends_with(b"\r\n\r\n") {
+                socket.read_exact(&mut byte).unwrap();
+                connect_request.push(byte[0]);
+                assert!(connect_request.len() < 16 * 1024);
+            }
+            let connect_request = String::from_utf8(connect_request).unwrap();
+            assert!(
+                connect_request.starts_with("CONNECT target.invalid:80 HTTP/1.1\r\n"),
+                "unexpected proxy request: {connect_request}"
+            );
+            socket
+                .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                .unwrap();
+
+            let mut request = Vec::new();
             while !request.ends_with(b"\r\n\r\n") {
                 socket.read_exact(&mut byte).unwrap();
                 request.push(byte[0]);
                 assert!(request.len() < 16 * 1024);
             }
             let request = String::from_utf8(request).unwrap();
-            assert!(request.starts_with("GET http://target.invalid/probe HTTP/1.1\r\n"));
+            assert!(
+                request.starts_with("GET /probe HTTP/1.1\r\n"),
+                "unexpected tunneled request: {request}"
+            );
             socket
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
                 .unwrap();
         });
 
-        let builder = Client::builder().timeout(Duration::from_secs(2));
-        let client = apply_http_client_proxy(
+        let builder = Agent::config_builder()
+            .tls_config(default_tls_config())
+            .timeout_global(Some(Duration::from_secs(2)));
+        let client: Agent = apply_http_client_proxy(
             builder,
             Some(&format!("http://127.0.0.1:{}", address.port())),
         )
         .unwrap()
         .build()
-        .unwrap();
+        .into();
         assert_eq!(
             client
                 .get("http://target.invalid/probe")
-                .send()
+                .call()
                 .unwrap()
-                .text()
+                .body_mut()
+                .read_to_string()
                 .unwrap(),
             "ok"
         );

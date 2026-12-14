@@ -219,7 +219,7 @@ pub fn read_runtime_context() -> Result<WorkerRuntimeContext, String> {
 }
 
 pub fn current_worker_sha256() -> Option<String> {
-    use sha2::{Digest, Sha256};
+    use ring::digest;
     use std::io::Read;
     static SHA: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     SHA.get_or_init(|| {
@@ -228,7 +228,7 @@ pub fn current_worker_sha256() -> Option<String> {
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         let executable = std::env::current_exe().ok()?;
         let mut file = fs::File::open(executable).ok()?;
-        let mut digest = Sha256::new();
+        let mut context = digest::Context::new(&digest::SHA256);
         let mut buffer = [0_u8; 64 * 1024];
         loop {
             let count = match file.read(&mut buffer) {
@@ -237,9 +237,16 @@ pub fn current_worker_sha256() -> Option<String> {
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => return None,
             };
-            digest.update(&buffer[..count]);
+            context.update(&buffer[..count]);
         }
-        Some(format!("{:x}", digest.finalize()))
+        Some(
+            context
+                .finish()
+                .as_ref()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        )
     })
     .clone()
 }
@@ -340,16 +347,18 @@ pub fn remove_ipc_endpoint_if_exists(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod content_identity_tests {
-    use sha2::{Digest, Sha256};
+    use ring::digest;
 
     #[test]
     fn streaming_identity_matches_full_executable_sha256() {
         let executable = std::env::current_exe().unwrap();
         let bytes = std::fs::read(executable).unwrap();
         assert!(bytes.len() > 64 * 1024, "exercise multiple hash chunks");
-        assert_eq!(
-            super::current_worker_sha256(),
-            Some(format!("{:x}", Sha256::digest(&bytes)))
-        );
+        let expected: String = digest::digest(&digest::SHA256, &bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(super::current_worker_sha256(), Some(expected));
     }
 }

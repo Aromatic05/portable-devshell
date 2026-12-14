@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
+use ureq::Agent;
 use uuid::Uuid;
 
 use crate::capability::artifact::payload::ArtifactPayloadStore;
@@ -194,20 +194,19 @@ impl ArtifactDirectTransfer {
             ));
         }
         let expected_next = input.offset_bytes.saturating_add(bytes.len() as u64);
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(15))
+        let client: Agent = Agent::config_builder()
+            .tls_config(crate::transport::reverse::proxy::default_tls_config())
+            .timeout_connect(Some(Duration::from_secs(2)))
+            .timeout_global(Some(Duration::from_secs(15)))
             .build()
-            .map_err(|error| ToolError::new("artifact.directUnavailable", error.to_string()))?;
+            .into();
         let mut last_error = "no direct receiver accepted the chunk".to_string();
         for url in &input.urls {
             let result = client
-                .put(url)
+                .put(url.as_str())
                 .header("x-devshell-offset", input.offset_bytes.to_string())
-                .body(bytes.clone())
-                .send()
-                .and_then(|response| response.error_for_status())
-                .and_then(|response| response.json::<DirectChunkResponse>());
+                .send(&bytes)
+                .and_then(|mut response| response.body_mut().read_json::<DirectChunkResponse>());
             match result {
                 Ok(response) if response.next_offset_bytes == expected_next => {
                     return Ok(ArtifactDirectPushResult {

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use sha2::{Digest, Sha256};
+use ring::digest;
 
 use crate::host::home::devshell_home;
 use crate::instance::storage::ensure_dir;
@@ -144,22 +144,27 @@ fn reuse_or_create_temporary_directory(
 }
 
 fn workspace_key(workspace: &Path) -> String {
-    let mut digest = Sha256::new();
+    let mut context = digest::Context::new(&digest::SHA256);
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        digest.update(workspace.as_os_str().as_bytes());
+        context.update(workspace.as_os_str().as_bytes());
     }
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
         for unit in workspace.as_os_str().encode_wide() {
-            digest.update(unit.to_le_bytes());
+            context.update(&unit.to_le_bytes());
         }
     }
     #[cfg(not(any(unix, windows)))]
-    digest.update(workspace.to_string_lossy().as_bytes());
-    format!("{:x}", digest.finalize())
+    context.update(workspace.to_string_lossy().as_bytes());
+    context
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub fn context_temporary_workspace_directory(workspace: &Path) -> Result<PathBuf, WorkspaceError> {

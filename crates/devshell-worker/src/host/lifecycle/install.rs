@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use ring::digest;
 
 #[cfg(all(unix, not(target_os = "android")))]
 #[path = "install/unix.rs"]
@@ -35,7 +35,7 @@ pub fn install_current_binary() -> Result<PathBuf, String> {
 pub fn install_from_path(source: &Path) -> Result<PathBuf, String> {
     let bytes = fs::read(source)
         .map_err(|error| format!("failed to read {}: {error}", source.display()))?;
-    let sha = hex(&Sha256::digest(&bytes));
+    let sha = hex(digest::digest(&digest::SHA256, &bytes).as_ref());
     let home = devshell_home()?;
     let target = target_key()?;
     platform::install(&bytes, &home, target, &sha)
@@ -115,7 +115,7 @@ pub(super) fn verify_path(binary: &Path, sha: &str) -> Result<PathBuf, String> {
     })?;
     let bytes = fs::read(&binary)
         .map_err(|error| format!("cannot read previous Worker {}: {error}", binary.display()))?;
-    if hex(&Sha256::digest(&bytes)) != sha {
+    if hex(digest::digest(&digest::SHA256, &bytes).as_ref()) != sha {
         return Err(format!(
             "previous Worker checksum mismatch: {}",
             binary.display()
@@ -198,9 +198,9 @@ mod previous_content_tests {
     #[test]
     fn cached_daemon_content_wins_over_another_instances_alias() {
         let home = crate::testing::temp_dir();
-        let sha = hex(&Sha256::digest(b"previous"));
+        let sha = hex(digest::digest(&digest::SHA256, b"previous").as_ref());
         let cached = platform::install(b"previous", home.path(), "linux-x64", &sha).unwrap();
-        let other_sha = hex(&Sha256::digest(b"other"));
+        let other_sha = hex(digest::digest(&digest::SHA256, b"other").as_ref());
         let other = platform::install(b"other", home.path(), "linux-x64", &other_sha).unwrap();
         assert_eq!(
             previous_binary(home.path(), "linux-x64", &sha)
@@ -224,13 +224,13 @@ mod previous_content_tests {
         let external = crate::testing::temp_dir();
         let previous = external.path().join("previous-worker");
         fs::write(&previous, b"previous").unwrap();
-        let sha = hex(&Sha256::digest(b"previous"));
+        let sha = hex(digest::digest(&digest::SHA256, b"previous").as_ref());
         let alias = home.path().join("bin/devshell-worker");
         fs::create_dir_all(alias.parent().unwrap()).unwrap();
         symlink(&previous, &alias).unwrap();
         let saved = previous_binary(home.path(), "linux-x64", &sha).unwrap();
         assert_eq!(saved, previous.canonicalize().unwrap());
-        let other_sha = hex(&Sha256::digest(b"other"));
+        let other_sha = hex(digest::digest(&digest::SHA256, b"other").as_ref());
         let other = platform::install(b"other", home.path(), "linux-x64", &other_sha).unwrap();
         assert_eq!(verify_path(&saved, &sha).unwrap(), saved);
         assert_eq!(alias.canonicalize().unwrap(), other.canonicalize().unwrap());
@@ -265,7 +265,7 @@ mod previous_content_tests {
     fn corrupt_cache_is_rejected_even_when_alias_has_matching_external_content() {
         let home = crate::testing::temp_dir();
         let external = crate::testing::temp_dir();
-        let sha = hex(&Sha256::digest(b"previous"));
+        let sha = hex(digest::digest(&digest::SHA256, b"previous").as_ref());
         let cached = platform::install(b"previous", home.path(), "linux-x64", &sha).unwrap();
         fs::write(&cached, b"corrupt").unwrap();
         let previous = external.path().join("previous-worker");

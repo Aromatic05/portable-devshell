@@ -3,7 +3,7 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use ring::digest;
 use uuid::Uuid;
 
 use super::hex;
@@ -48,7 +48,7 @@ pub fn install(bytes: &[u8], home: &Path, target: &str, sha: &str) -> Result<Pat
 }
 
 fn verify_payload(bytes: &[u8], expected_sha: &str) -> Result<(), String> {
-    let actual = hex(&Sha256::digest(bytes));
+    let actual = hex(digest::digest(&digest::SHA256, bytes).as_ref());
     if actual != expected_sha {
         return Err(format!(
             "worker bundle checksum mismatch: expected {expected_sha}, got {actual}"
@@ -67,7 +67,7 @@ fn installed_payload_is_valid(binary: &Path, sha_file: &Path, expected_sha: &str
     let Ok(recorded) = fs::read_to_string(sha_file) else {
         return false;
     };
-    recorded.trim() == expected_sha && hex(&Sha256::digest(&bytes)) == expected_sha
+    recorded.trim() == expected_sha && hex(digest::digest(&digest::SHA256, &bytes).as_ref()) == expected_sha
 }
 
 fn activate_alias(path: &Path, target: &Path) -> Result<(), String> {
@@ -146,7 +146,7 @@ mod tests {
     use std::fs;
     use std::io;
 
-    use sha2::{Digest, Sha256};
+    use ring::digest;
 
     use super::hex;
     use super::{activate_alias_with, install};
@@ -155,7 +155,7 @@ mod tests {
     fn validates_repairs_and_atomically_switches_worker_bundle() {
         let home = crate::testing::temp_dir();
         let first = b"worker-v1";
-        let first_sha = hex(&Sha256::digest(first));
+        let first_sha = hex(digest::digest(&digest::SHA256, first).as_ref());
         let first_binary =
             install(first, home.path(), "linux-x64", &first_sha).expect("install v1");
         let alias = home.path().join("bin/devshell-worker");
@@ -172,7 +172,7 @@ mod tests {
         assert_eq!(fs::read(&installed).expect("read repaired binary"), first);
 
         let second = b"worker-v2";
-        let second_sha = hex(&Sha256::digest(second));
+        let second_sha = hex(digest::digest(&digest::SHA256, second).as_ref());
         install(second, home.path(), "linux-x64", &second_sha).expect("install v2");
         assert_ne!(fs::read_link(&alias).expect("read v2 alias"), first_target);
 
@@ -209,8 +209,8 @@ mod tests {
         let home = crate::testing::temp_dir();
         let target = b"#!/bin/sh\nprintf 'target-T'\n";
         let unrelated = b"#!/bin/sh\nprintf 'instance-B-U'\n";
-        let target_sha = hex(&Sha256::digest(target));
-        let other_sha = hex(&Sha256::digest(unrelated));
+        let target_sha = hex(digest::digest(&digest::SHA256, target).as_ref());
+        let other_sha = hex(digest::digest(&digest::SHA256, unrelated).as_ref());
         let prepared = install(target, home.path(), "linux-x64", &target_sha).unwrap();
 
         // Another instance completes its installation after A prepares T but
@@ -224,7 +224,7 @@ mod tests {
         let alias = home.path().join("bin/devshell-worker");
         assert_eq!(alias.canonicalize().unwrap(), other.canonicalize().unwrap());
         assert_eq!(
-            hex(&Sha256::digest(fs::read(&prepared).unwrap())),
+            hex(digest::digest(&digest::SHA256, &fs::read(&prepared).unwrap()).as_ref()),
             target_sha
         );
         assert_eq!(
@@ -263,7 +263,7 @@ mod tests {
                 .output()
                 .expect_err("deleted current_exe path must not execute");
             assert_eq!(stale.kind(), io::ErrorKind::NotFound);
-            assert_eq!(hex(&Sha256::digest(fs::read(&installed).unwrap())), sha);
+            assert_eq!(hex(digest::digest(&digest::SHA256, &fs::read(&installed).unwrap()).as_ref()), sha);
             let output = Command::new(&installed)
                 .arg("--list")
                 .env_remove(CHILD_HOME)
@@ -276,7 +276,7 @@ mod tests {
         let home = crate::testing::temp_dir();
         let source = std::env::current_exe().expect("test executable");
         let bytes = fs::read(&source).expect("test executable bytes");
-        let sha = hex(&Sha256::digest(&bytes));
+        let sha = hex(digest::digest(&digest::SHA256, &bytes).as_ref());
         let staged = home
             .path()
             .join("workers")

@@ -5,7 +5,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use reqwest::header::AUTHORIZATION;
+use tungstenite::http::header::AUTHORIZATION;
 use rustls::{ClientConnection, StreamOwned};
 use rustls_pki_types::ServerName;
 use serde::{Deserialize, Serialize};
@@ -1565,10 +1565,12 @@ impl ReverseConnector {
                 thread::sleep(Duration::from_millis(delay_ms));
             }
             match client
-                .post(endpoint.clone())
-                .timeout(Duration::from_secs(5))
+                .post(endpoint.as_str())
+                .config()
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build()
                 .header(
-                    AUTHORIZATION,
+                    "authorization",
                     format!("Bearer {}", self.config.device_token),
                 )
                 .header("x-devshell-instance", self.instance.as_str())
@@ -1576,8 +1578,7 @@ impl ReverseConnector {
                     "x-devshell-generation",
                     super::state::generation(&self.paths).to_string(),
                 )
-                .json(&body)
-                .send()
+                .send_json(&body)
             {
                 Ok(resp) if resp.status().is_success() => {
                     return MigrationCommitOutcome::Committed;
@@ -1651,10 +1652,12 @@ impl ReverseConnector {
                 thread::sleep(Duration::from_millis(delay_ms));
             }
             match client
-                .post(endpoint.clone())
-                .timeout(Duration::from_secs(5))
+                .post(endpoint.as_str())
+                .config()
+                .timeout_global(Some(Duration::from_secs(5)))
+                .build()
                 .header(
-                    AUTHORIZATION,
+                    "authorization",
                     format!("Bearer {}", self.config.device_token),
                 )
                 .header("x-devshell-instance", self.instance.as_str())
@@ -1662,8 +1665,7 @@ impl ReverseConnector {
                     "x-devshell-generation",
                     super::state::generation(&self.paths).to_string(),
                 )
-                .json(&body)
-                .send()
+                .send_json(&body)
             {
                 Ok(resp) if resp.status().is_success() => return true,
                 Ok(resp) if resp.status().as_u16() == 404 || resp.status().as_u16() == 409 => {

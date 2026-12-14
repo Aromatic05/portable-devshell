@@ -105,7 +105,9 @@ impl WebRtcHub {
         }
 
         let bound_sockets = bind_local_udp_sockets().await?;
-        let mut rtc = Rtc::new(Instant::now());
+        let mut rtc = Rtc::builder()
+            .set_crypto_provider(crate::webrtc_crypto::default_crypto_provider())
+            .build(Instant::now());
         for bound in &bound_sockets {
             if let Ok(candidate) = Candidate::host(bound.local_addr, Protocol::Udp) {
                 rtc.add_local_candidate(candidate);
@@ -590,7 +592,9 @@ mod tests {
 
         let client_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let client_addr = client_sock.local_addr().unwrap();
-        let mut client_rtc = Rtc::new(Instant::now());
+        let mut client_rtc = Rtc::builder()
+            .set_crypto_provider(crate::webrtc_crypto::default_crypto_provider())
+            .build(Instant::now());
         client_rtc.add_local_candidate(Candidate::host(client_addr, Protocol::Udp).unwrap());
         let mut change = client_rtc.sdp_api();
         let client_cid = change.add_channel("frames".to_string());
