@@ -1,3 +1,5 @@
+import { inspect } from "node:util";
+
 import type { JsonValue } from "@portable-devshell/shared";
 import type { QuickJSContext, QuickJSHandle } from "quickjs-emscripten";
 
@@ -67,7 +69,7 @@ export function formatQuickJsError(
         };
         const name = typeof record.name === "string" ? record.name : "Error";
         const message =
-            typeof record.message === "string" ? record.message : String(dumped);
+            typeof record.message === "string" ? record.message : inspect(dumped);
         const stack =
             typeof record.stack === "string" && record.stack.trim().length > 0
                 ? `\n${record.stack.trim()}`

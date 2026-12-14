@@ -979,3 +979,15 @@ test("non-JSON results fail explicitly without losing object fields", async () =
     await assert.rejects(evaluate("const obj = {}; obj.self = obj; return obj"), /circular|cyclic/u);
     assert.equal((await evaluate("return undefined")).hasValue, false);
 });
+
+test("thrown objects with a non-callable toString retain script error details and logs", async () => {
+    await assert.rejects(new CodeService().eval(
+        { source: 'console.log("progress"); throw { toString: null, reason: "offline" }' },
+        { principal: createTestPrincipal() },
+    ), (error: Error & { code: string; details: { logs: CodeLogEntry[] } }) => {
+        assert.equal(error.code, "control.codeEvalFailed");
+        assert.match(error.message, /offline/u);
+        assert.deepEqual(error.details.logs.map((log) => log.text), ["progress"]);
+        return true;
+    });
+});
