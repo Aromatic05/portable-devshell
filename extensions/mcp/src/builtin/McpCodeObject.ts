@@ -251,6 +251,8 @@ function extractTools(
     return tools;
 }
 
+const reservedHandleNames = new Set(["help", "describe", "tools", "listTools", "then"]);
+
 function formatRemoteToolsDts(
     profileName: string,
     tools: readonly RemoteToolDefinition[],
@@ -269,7 +271,7 @@ function formatRemoteToolsDts(
 
     const lines: string[] = [
         `// MCP profile "${profileName}" remote tools (${matched.length} matching)`,
-        "// Invoke any tool below directly as a method on this handle (reuses one MCP connection).",
+        "// Methods reuse this connection. For reserved names use devshell.mcp.call as shown below.",
         "interface McpToolResult {",
         "  content: Array<{ type: string; text?: string; [k: string]: unknown }>;",
         "  structuredContent?: unknown;",
@@ -285,6 +287,10 @@ function formatRemoteToolsDts(
         lines.push("  // No matching remote tools.");
     } else {
         for (const tool of matched) {
+            if (reservedHandleNames.has(tool.name)) {
+                lines.push(`  // Reserved name: await devshell.mcp.call({ name: ${JSON.stringify(profileName)}, tool: ${JSON.stringify(tool.name)}, arguments: {} })`);
+                continue;
+            }
             if (tool.description !== undefined) {
                 const safeComment = tool.description
                     .replace(/\r?\n+/gu, " ")
