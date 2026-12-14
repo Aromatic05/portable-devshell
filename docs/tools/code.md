@@ -83,7 +83,7 @@ Worker 方法按目标 Instance 已注册的工具提供。未绑定 Instance �
 - 超时和取消覆盖等待句柄关闭的阶段。执行结束后才打开的句柄也会被回收。
 - 方法入参和 Handle 目标必须可无损表示为 JSON。省略参数时传入 `{}`，显式 `null` 由方法 Schema 校验。Handle 目标在创建时固定。
 - 顶层 `undefined` 表示无返回值。返回对象中含 `undefined`、`BigInt` 或循环引用时执行报错，请在脚本中显式转换为 JSON 值。
-- 返回值与日志数组各有默认 256 KiB 的 UTF-8 JSON 预算，包含预览元数据、转义字符和日志条目结构。检查 `meta.truncatedValue` 和 `meta.truncatedLogs` 判断截断。脚本异常和超时的 `details.logs` 最多保留最后 20 条已接收的日志。
+- 返回值与日志数组各有默认 256 KiB 的 UTF-8 JSON 预算，包含预览元数据、转义字符和日志条目结构。CLI 文本模式会在标准错误流提示截断。结构化输出可检查 `meta.truncatedValue` 和 `meta.truncatedLogs` 判断截断。脚本异常和超时的 `details.logs` 最多保留最后 20 条已接收的日志。
 - Extension `code.objects` 使用统一的 generation-scoped 对象及 handle ABI；通过自省查看声明，无需靠猜测方法名。关于 ABI、对象注册和原生方法投影，见 [Code Mode 设计文档](../development/code-mode-design.md) 与 [Extension Code Mode 统一 ABI 设计](../development/extension-code-mode-unified-design.md)。
 
 运行时的 `.d.ts` 为对象 API 的权威参考；本文不复制完整动态目录。
