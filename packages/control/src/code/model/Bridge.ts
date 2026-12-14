@@ -316,6 +316,9 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         const name = "name" in targetSpec ? targetString(targetSpec.name, "name") : undefined;
         const handle = "handle" in targetSpec ? targetString(targetSpec.handle, "handle") : undefined;
         if (name && handle) throw new _TypeError("Specify only one of name and handle.");
+        if (handle && (catalog.audience !== "model" || catalog.autoRemote || handle === "current")) {
+          throw new _TypeError("Expected an opaque handle from the manual instance list.");
+        }
         const resolvedName = name || (handle ? undefined : catalog.activeInstance);
         const isRemoteTarget = handle !== undefined ||
           (resolvedName !== catalog.activeInstance && !(catalog.audience === "model" && resolvedName === "current"));
