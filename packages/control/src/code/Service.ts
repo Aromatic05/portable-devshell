@@ -295,6 +295,7 @@ export class CodeService implements CodeRuntime {
                     instance,
                 );
                 return await session.openHandle({
+                    descriptor,
                     ...(instance === undefined ? {} : { instance }),
                     objectId: call.objectId,
                     provider,
@@ -303,42 +304,7 @@ export class CodeService implements CodeRuntime {
                     ...(workspace === undefined ? {} : { workspace }),
                 });
             },
-            invokeHandle: async (call) => {
-                const handleTarget = session.getHandleTarget(
-                    call.objectId,
-                    call.handleId,
-                );
-                const resolvedObjects = this.#catalog.collect(
-                    principal,
-                    handleTarget?.instance ?? activeInstance,
-                );
-                const descriptor = resolvedObjects.find(
-                    (obj) => obj.id === call.objectId,
-                );
-                let input = call.input;
-                if (descriptor?.handleMethods !== undefined) {
-                    const method = descriptor.handleMethods.find(
-                        (m) => m.name === call.method,
-                    );
-                    if (method === undefined) {
-                        throw new TypeError(
-                            `Unknown handle method devshell.${call.objectId}(...).${call.method}.`,
-                        );
-                    }
-                    input = validateMethodInput(
-                        call.objectId,
-                        method,
-                        call.input,
-                    );
-                }
-                return await session.invokeHandle({
-                    handleId: call.handleId,
-                    input,
-                    method: call.method,
-                    objectId: call.objectId,
-                    signal: call.signal,
-                });
-            },
+            invokeHandle: (call) => session.invokeHandle(call),
             ready: async (call) => {
                 const { instance, workspace } = await resolveTarget(
                     call.instance,
