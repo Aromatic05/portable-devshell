@@ -7,7 +7,7 @@ Code Mode 是 Control 的程序化交互入口，以 QuickJS-NG 执行 JavaScrip
 ```bash
 # 查看当前可用对象与方法声明
 devshell code --dts
-devshell code --dts file
+devshell code -i demo-local --dts file
 devshell code --dts mcp --filter call
 
 # Control 原生操作
@@ -67,6 +67,8 @@ Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模�
 
 方法参数与底层工具契约相对应，例如 `file.glob` 返回 `entries`，`file.read` 返回 `files`，而 `bash.run` 返回执行结果。外部 MCP 方法可返回 content、structuredContent 等 MCP 数据。命名空间是否可用取决于当前 audience、Instance、Context 与 Extension；不能假设管理端全部对象对模型开放。
 
+Worker 方法按目标 Instance 已注册的工具提供。未绑定 Instance 或目标尚未注册工具时，目录不会补入其他实例的方法。跨实例脚本可用 `peer.file.help()` 查看目标端声明。
+
 独立的只读查询适合 `Promise.all`；有数据依赖或共享文件/终端输入的操作应按依赖顺序执行。例如先读取，再根据真实内容编辑，避免并发改写同一资源。
 
 ## 执行边界
@@ -74,6 +76,9 @@ Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模�
 - QuickJS runtime 提供受限的 JavaScript 与 DevShell 对象，不是 Node.js 进程；不能用 `require`、Node 文件系统或任意宿主 API 绕过工具权限。
 - 模型执行绑定原 Context，原生对象方法仍受对应的 ToolCall、ACL、Review/Rewrite、执行与审计约束；CLI 管理端的权限范围不能等同于模型。
 - 调用有执行时间、内存、结果大小与队列等护栏。Promise 并发不构成跨工具事务，脚本失败不会自动回滚已经完成的操作。
+- 超时和取消覆盖等待句柄关闭的阶段。执行结束后才打开的句柄也会被回收。
+- 顶层 `undefined` 表示无返回值。返回对象中含 `undefined`、`BigInt` 或循环引用时执行报错，请在脚本中显式转换为 JSON 值。
+- 返回值与日志数组各有默认 256 KiB 的 UTF-8 JSON 预算，包含预览元数据、转义字符和日志条目结构。检查 `meta.truncatedValue` 和 `meta.truncatedLogs` 判断截断。脚本异常和超时的 `details.logs` 最多保留最后 20 条已接收的日志。
 - Extension `code.objects` 使用统一的 generation-scoped 对象及 handle ABI；通过自省查看声明，无需靠猜测方法名。关于 ABI、对象注册和原生方法投影，见 [Code Mode 设计文档](../development/code-mode-design.md) 与 [Extension Code Mode 统一 ABI 设计](../development/extension-code-mode-unified-design.md)。
 
 运行时的 `.d.ts` 为对象 API 的权威参考；本文不复制完整动态目录。
