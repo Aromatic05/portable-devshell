@@ -10,6 +10,8 @@ export interface ExtensionPointValidationContext {
 }
 
 export interface ExtensionPointSandboxInvokeOptions {
+    /** Deliver a resource created during cancellation so the caller can release it. */
+    readonly acceptLateResult?: boolean;
     readonly interfacePort?: ExtensionPointSandboxInterfacePort;
     readonly signal?: AbortSignal;
     readonly timeoutLabel?: string;

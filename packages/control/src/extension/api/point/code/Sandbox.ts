@@ -140,6 +140,7 @@ export function createCodeObjectSandboxBinding(
                                             ),
                                     }),
                               signal: invocation.signal,
+                              acceptLateResult: true,
                               timeoutLabel: `Code object ${context.id}.openHandle`,
                           },
                       )) as string,

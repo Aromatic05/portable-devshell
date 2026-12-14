@@ -60,8 +60,11 @@ test("Code Mode natively loads and invokes builtin extension code.objects end-to
     await extensions.installBuiltin("recall", recallExtensionDirectory());
     await extensions.installBuiltin("secret", secretExtensionDirectory());
 
+    const listed: string[] = [];
     const code = new CodeService({
-        providers: [new CodeExtensionObjectService(extensions)],
+        providers: [new CodeExtensionObjectService(extensions, () => ({
+            list: (ctxId: string) => { listed.push(ctxId); return []; },
+        } as never))],
     });
 
     const principal = {
@@ -70,6 +73,12 @@ test("Code Mode natively loads and invokes builtin extension code.objects end-to
         requestId: "req-e2e",
         workingDirectory: home,
     };
+
+    const secrets = await code.eval({ source: "devshell.secret.list()" }, {
+        principal: { audience: "model", ctxId: "ctx-code", localOwner: false, requestId: "list" },
+    });
+    assert.deepEqual(secrets.value, { secrets: [] });
+    assert.deepEqual(listed, ["ctx-code"]);
 
     // 1. Static .d.ts discovery includes all 4 migrated builtin extensions
     const described = code.describe({}, principal);
