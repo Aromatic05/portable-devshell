@@ -459,3 +459,26 @@ test("MCP extension activate registers code.objects alongside native and model C
 
     await deactivate();
 });
+
+test("MCP help directs reserved handle names to the explicit remote tool call", async (t) => {
+    const root = await createTestTempDirectory("mcp-reserved");
+    t.after(async () => await rm(root, { force: true, recursive: true }));
+    const profiles = new McpProfileStore(root);
+    await profiles.add({ name: "ops", url: "https://example.com/mcp" });
+    const names = ["help", "describe", "tools", "listTools", "then"];
+    const { factory, clients } = createFakeClientFactory({
+        toolsPayload: { tools: names.map((name) => ({ name, inputSchema: { type: "object" } })) },
+    });
+    const { binding, closeAll } = createMcpCodeObject({ clients: factory, profiles });
+    t.after(closeAll);
+    const ctx = codeContext({ audience: "model", localOwner: false });
+    const id = await binding.openHandle!("ops", ctx);
+    const help = await binding.invokeHandle!(id, "help", {}, ctx);
+    assert.equal(typeof help, "string");
+    for (const tool of names) {
+        assert.ok(String(help).includes(`devshell.mcp.call({ name: "ops", tool: "${tool}", arguments: {} })`));
+        assert.ok(!String(help).includes(`${tool}(input`));
+        await binding.invoke("call", { name: "ops", tool, arguments: {} }, ctx);
+    }
+    assert.deepEqual(clients.flatMap((client) => client.calls.map((call) => call.name)), names);
+});

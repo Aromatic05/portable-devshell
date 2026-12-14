@@ -69,6 +69,8 @@ Pi 与通用 MCP Shim 默认启用 Code Mode 并复用同一能力，Pi 上模�
 
 方法参数与底层工具契约相对应，例如 `file.glob` 返回 `entries`，`file.read` 返回 `files`，而 `bash.run` 返回执行结果。外部 MCP 方法可返回 content、structuredContent 等 MCP 数据。命名空间是否可用取决于当前 audience、Instance、Context 与 Extension；不能假设管理端全部对象对模型开放。
 
+外部 MCP 工具名与 `help`、`describe`、`tools`、`listTools`、`then` 冲突时，使用 `await devshell.mcp.call({ name: "ops", tool: "describe", arguments: {} })`。`remote.help()` 会标明这些保留名称。
+
 Worker 方法按目标 Instance 已注册的工具提供。未绑定 Instance 或目标尚未注册工具时，目录不会补入其他实例的方法。跨实例脚本可用 `peer.file.help()` 查看目标端声明。
 
 独立的只读查询适合 `Promise.all`；有数据依赖或共享文件/终端输入的操作应按依赖顺序执行。例如先读取，再根据真实内容编辑，避免并发改写同一资源。
