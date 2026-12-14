@@ -1018,3 +1018,31 @@ test("rejects lossy arguments before dispatch or lazy handle creation", async ()
     `);
     assert.deepEqual(result.value, { handleId: 'handle:{"profile":"work"}', input: null, method: "read" });
 });
+
+test("cancellation defers closing a handle until its in-flight method settles", async () => {
+    const { provider } = createMockProviders();
+    const started = deferred();
+    const finish = deferred();
+    const closed = deferred();
+    const events: string[] = [];
+    const service = new CodeService({ providers: [{
+        ...provider,
+        invokeHandle: async () => {
+            started.resolve();
+            await finish.promise;
+            events.push("settled");
+            return null;
+        },
+        closeHandle: async () => { events.push("closed"); closed.resolve(); },
+    }] });
+    const controller = new AbortController();
+    const result = service.eval({ source: "devshell.session().read()" },
+        { principal: createTestPrincipal(), signal: controller.signal });
+    await started.promise;
+    controller.abort();
+    await assert.rejects(result, { code: "control.codeEvalCancelled" });
+    assert.deepEqual(events, []);
+    finish.resolve();
+    await closed.promise;
+    assert.deepEqual(events, ["settled", "closed"]);
+});
