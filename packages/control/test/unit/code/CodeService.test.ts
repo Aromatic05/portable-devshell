@@ -822,9 +822,15 @@ test("CodeService propagates deadlineMs to providers and includes logs and obser
     );
 });
 
+function deferred<T = void>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => { resolve = done; });
+    return { promise, resolve };
+}
+
 test("cancellation while opening an extension handle closes the late handle and releases its lease", async () => {
-    const opening = Promise.withResolvers<void>();
-    const handle = Promise.withResolvers<string>();
+    const opening = deferred();
+    const handle = deferred<string>();
     const closed: string[] = [];
     let releases = 0;
     const extension = new CodeExtensionObjectService({
@@ -855,8 +861,8 @@ test("cancellation while opening an extension handle closes the late handle and 
 });
 
 function startBlockedCleanup(timeoutMs: number) {
-    const closing = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
+    const closing = deferred();
+    const finish = deferred();
     const controller = new AbortController();
     const service = new CodeService({ providers: [{
         ...createMockProviders().provider,
