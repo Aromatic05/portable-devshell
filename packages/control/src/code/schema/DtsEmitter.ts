@@ -77,10 +77,18 @@ export function schemaToTsType(
     if (type === "boolean") return "boolean";
     if (type === "null") return "null";
     if (type === "array") {
-        const itemType = schemaToTsType(schema.items, depth + 1, rootSchema, seenRefs);
-        const needsParens =
-            itemType.includes(" | ") || itemType.includes(" & ");
-        return needsParens ? `(${itemType})[]` : `${itemType}[]`;
+        const element = (item: JsonValue | undefined) => {
+            const value = schemaToTsType(item, depth + 1, rootSchema, seenRefs);
+            return value.includes(" | ") || value.includes(" & ") ? `(${value})` : value;
+        };
+        const prefix = Array.isArray(schema.items) ? schema.items : schema.prefixItems;
+        const rest = Array.isArray(schema.items) ? schema.additionalItems : schema.items;
+        if (!Array.isArray(prefix)) return `${element(rest)}[]`;
+        const min = typeof schema.minItems === "number" ? schema.minItems : 0;
+        const max = typeof schema.maxItems === "number" ? schema.maxItems : Infinity;
+        const slots = prefix.slice(0, max).map((item, index) => `${element(item)}${index < min ? "" : "?"}`);
+        if (rest !== false && max > prefix.length) slots.push(`...${element(rest)}[]`);
+        return `[${slots.join(", ")}]`;
     }
     if (type === "object" || isRecord(schema.properties)) {
         const properties = isRecord(schema.properties) ? schema.properties : {};
