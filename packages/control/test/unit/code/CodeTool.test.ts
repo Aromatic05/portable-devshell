@@ -216,10 +216,11 @@ test("ToolCallCodeObjectProvider forwards caller ctxId through tool.callStream i
         );
     });
     try {
+        const toolRegistry = createToolCallRegistry();
+        toolRegistry.register("local", [fileTool("file_read")]);
         const provider = new ToolCallCodeObjectProvider({
             endpoint,
-            instances: new InstanceRegistry([]),
-            toolRegistry: createToolCallRegistry(),
+            toolRegistry,
         });
         const code = new CodeService({ providers: [provider] });
         const evaluated = await code.eval(
@@ -328,9 +329,9 @@ test("installCodeTools forwards toolCtxId for cli callers without passing synthe
             onAdding: (install) => instances.onAdding(install as never),
         },
     });
+    toolRegistry.register("local", [fileTool("file_read")]);
     const workerProvider = new ToolCallCodeObjectProvider({
         endpoint,
-        instances,
         toolRegistry,
     });
     const code = new CodeService({ providers: [spyProvider, workerProvider] });
@@ -562,5 +563,46 @@ test("installCodeTools derives autoRemote authoritatively from the Context recor
     } finally {
         uninstall();
         unbind();
+    }
+});
+
+function fileTool(name: string): ToolDefinition {
+    return {
+        name, group: "file", description: name,
+        inputSchema: { type: "object" }, outputSchema: { type: "object" },
+        requiredCapabilities: [],
+    };
+}
+
+test("worker discovery uses only the bound instance's registered tools, including empty catalogs", async () => {
+    const endpoint = new Endpoint({ host: "catalog-test" });
+    const toolRegistry = createToolCallRegistry();
+    toolRegistry.register("alpha", [fileTool("file_read")]);
+    toolRegistry.register("beta", [fileTool("file_grep")]);
+    const provider = new ToolCallCodeObjectProvider({ endpoint, toolRegistry });
+    const code = new CodeService({ providers: [provider, {
+        describe: () => [{ id: "instance", callable: true, scopeLevel: "control", methods: [], summary: "Instances" }],
+        owns: (id) => id === "instance",
+        invoke: async () => undefined,
+    }] });
+    const principal = { audience: "native" as const, localOwner: true, requestId: "catalog" };
+    try {
+        const result = await code.eval({
+            instance: "alpha", workspace: "/a",
+            source: `const b = devshell.instance({name:"beta",workspace:"/b"});
+                return [Object.keys(b.file), b.file.help(), Object.keys(devshell.file)];`,
+        }, { principal });
+        assert.deepEqual(result.value, [
+            ["grep", "help"], code.describe({ instance: "beta", target: "file" }, principal).dts, ["read", "help"],
+        ]);
+        assert.deepEqual(code.describe({ instance: "empty" }, principal).namespaces, ["instance"]);
+        assert.deepEqual(code.describe({}, principal).namespaces, ["instance"]);
+        assert.deepEqual(code.describe({ instance: "beta" }, principal).namespaces, ["file", "instance"]);
+        await assert.rejects(code.eval({
+            instance: "alpha", workspace: "/a",
+            source: 'devshell.instance({name:"beta",workspace:"/b"}).file.read()',
+        }, { principal }), /Unknown method: devshell.file.read/u);
+    } finally {
+        endpoint.close();
     }
 });

@@ -102,18 +102,19 @@ export class ContextRemoteHandleStore {
         ctxId: string,
         handle: string,
     ): Promise<string> {
-        return await this.#host.runRead(async () => {
-            this.#host.assertInitialized();
-            const record = this.#host.activeRecord(ctxId, false);
-            const reference = record.remoteInstanceHandles?.find(
-                (candidate) => candidate.handle === handle,
-            );
-            if (reference === undefined) throw invalidRemoteHandle(ctxId);
-            if ((record.maskedInstances ?? []).includes(reference.instance)) {
-                throw maskedInstance(ctxId, reference.instance);
-            }
-            return reference.instance;
-        });
+        return await this.#host.runRead(async () => this.visibleInstance(ctxId, { handle }));
+    }
+
+    // Synchronous read for QuickJS property lookup. Never issue handles or warm records.
+    visibleInstance(ctxId: string, target: { name: string } | { handle: string }): string {
+        this.#host.assertInitialized();
+        const record = this.#host.activeRecord(ctxId, false);
+        const instance = "name" in target ? target.name : record.remoteInstanceHandles?.find(
+            (candidate) => candidate.handle === target.handle,
+        )?.instance;
+        if (instance === undefined) throw invalidRemoteHandle(ctxId);
+        if (record.maskedInstances?.includes(instance)) throw maskedInstance(ctxId, instance);
+        return instance;
     }
 
     async maskRemoteInstance(

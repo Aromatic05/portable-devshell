@@ -32,7 +32,6 @@ export function createCodeRuntime(
     const providers: CodeObjectProvider[] = [
         new ToolCallCodeObjectProvider({
             endpoint: options.endpoint,
-            instances: options.instances,
             toolRegistry: options.toolRegistry,
         }),
         new ControlNativeCodeObjectProvider({

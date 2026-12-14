@@ -158,7 +158,6 @@ export interface ControlNativeCodeObjectProviderOptions {
 
 export interface ToolCallCodeObjectProviderOptions {
     readonly endpoint: Endpoint;
-    readonly instances: InstanceRegistry;
     readonly toolRegistry: ToolCallRegistry;
 }
 
