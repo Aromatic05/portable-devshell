@@ -442,6 +442,25 @@ function projectFileGlob(value: RecordValue, budget: number, content: CallToolRe
     return projected;
 }
 
+// A projected string is embedded in JSON. Bound the escaped payload, excluding
+// the two quotes already counted in the empty entry or result envelope.
+function shortenCodeText(text: string, budget: number, mode: "head" | "middle"): string {
+    let high = budget;
+    let low = 0;
+    let best = "";
+    while (low <= high) {
+        const limit = high === budget ? budget : Math.floor((low + high) / 2);
+        const candidate = shorten(text, limit, mode);
+        if (jsonBytes(candidate) - 2 <= budget) {
+            best = candidate;
+            low = limit + 1;
+        } else {
+            high = limit - 1;
+        }
+    }
+    return best;
+}
+
 function projectCodeEval(value: RecordValue, budget: number, content: CallToolResult["content"]): RecordValue {
     if (value.mode === "describe") {
         const dts = typeof value.dts === "string" ? value.dts : "";
@@ -480,7 +499,7 @@ function projectCodeEval(value: RecordValue, budget: number, content: CallToolRe
         content,
     );
     let capacity = Math.max(0, budget - shellBytes - 192);
-    const valueBytes = hasValue ? Buffer.byteLength(serializedValue, "utf8") : 0;
+    const valueBytes = hasValue ? jsonBytes(value.value) : 0;
     for (let attempt = 0; attempt < 8; attempt++) {
         const logCapacity = hasValue
             ? Math.max(Math.floor(capacity * 0.35), Math.max(0, capacity - valueBytes))
@@ -496,17 +515,17 @@ function projectCodeEval(value: RecordValue, budget: number, content: CallToolRe
                 logsTruncated = true;
                 break;
             }
-            const nextText = shorten(text, remainingLogBytes, "head");
+            const nextText = shortenCodeText(text, remainingLogBytes, "head");
             if (nextText !== text) logsTruncated = true;
             const nextEntry = { ...entry, text: nextText };
             usedLogBytes += jsonBytes(nextEntry) + 1;
             keptLogs.push(nextEntry);
         }
         const valueCapacity = Math.max(0, capacity - usedLogBytes);
-        let nextValue: JsonValue | undefined = value.value;
+        let shortenedValue: string | undefined;
         let valueTruncated = baseMeta.truncatedValue === true;
-        if (hasValue && Buffer.byteLength(serializedValue, "utf8") > valueCapacity) {
-            nextValue = shorten(serializedValue, valueCapacity, "middle");
+        if (hasValue && valueBytes > valueCapacity) {
+            shortenedValue = shortenCodeText(serializedValue, valueCapacity, "middle");
             valueTruncated = true;
         }
         const projected: RecordValue = {
@@ -517,7 +536,7 @@ function projectCodeEval(value: RecordValue, budget: number, content: CallToolRe
                 truncatedLogs: logsTruncated,
                 truncatedValue: valueTruncated,
             },
-            ...(hasValue ? { value: nextValue ?? "" } : {}),
+            ...(shortenedValue === undefined ? {} : { value: shortenedValue }),
         };
         if (resultBytes(projected, content) <= budget) return projected;
         capacity = Math.floor(capacity * 0.7);

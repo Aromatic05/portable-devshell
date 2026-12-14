@@ -6,6 +6,7 @@ import {
     createRemoteError,
     hasRemoteInstanceAccess,
     isRemoteInstanceAllowed,
+    statelessMcpContextId,
     type ControlConfig,
     type JsonValue,
 } from "@portable-devshell/shared";
@@ -89,7 +90,7 @@ export class TargetResolver {
     ): string | undefined {
         if (label === undefined) return activeInstance;
         if (principal.audience === "native") return label;
-        if (label === "current" || label === activeInstance) return activeInstance;
+        if (label === "current" || (principal.autoRemote === true && label === activeInstance)) return activeInstance;
         const ctxId = principal.ctxId;
         if (principal.autoRemote === true && this.#hasInstance(label)) {
             this.assertRemoteAllowed(activeInstance, label);
@@ -113,7 +114,7 @@ export class TargetResolver {
         if (requested === undefined) return activeInstance;
         if (principal.audience === "native") return requested;
         if (
-            (requested === "current" || requested === principal.instance) &&
+            (requested === "current" || (principal.autoRemote === true && requested === principal.instance)) &&
             principal.instance !== undefined
         ) {
             await this.#assertInstanceAvailable(principal.ctxId, principal.instance);
@@ -182,6 +183,10 @@ export class TargetResolver {
             signal,
         } = options;
 
+        if (principal.toolCtxId === statelessMcpContextId && requestedWorkspace !== undefined &&
+            !isAbsoluteWorkerPath(requestedWorkspace)) {
+            throw new TypeError("code_eval workspace must be an absolute path.");
+        }
         let attachedWorkspace: string | undefined;
         if (principal.audience === "model" && resolvedInstance !== undefined) {
             if (resolvedInstance === activeInstance) {
@@ -517,6 +522,15 @@ export class TargetResolver {
             return false;
         }
     }
+}
+
+export function isAbsoluteWorkerPath(value: string): boolean {
+    if (value.includes("\0")) return false;
+    return (
+        value.startsWith("/") ||
+        /^[a-zA-Z]:[\\/]/u.test(value) ||
+        value.startsWith("\\\\")
+    );
 }
 
 export function normalizeWorkspaceComparisonPath(value: string): string {

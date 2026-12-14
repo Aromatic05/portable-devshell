@@ -43,7 +43,7 @@ Paste this one-line prompt into your local AI agent (Claude Code, Codex, Cursor,
 Please download and read https://raw.githubusercontent.com/Aromatic05/portable-devshell/main/.agents/skills/devshell-admin/SKILL.md and its companion references/ docs, then help me install and configure portable-devshell for Gemini Web (or ChatGPT Web / Claude Code / Cursor / Codex).
 ```
 
-> This single unified [`devshell-admin`](.agents/skills/devshell-admin/SKILL.md) skill serves both external host agents and agents running inside DevShell (installation, client setup, troubleshooting, custom extension authoring, and repo contributing). Once DevShell is running, it is automatically synced to `~/.devshell/skills/devshell-admin/`.
+> This single unified [`devshell-admin`](https://github.com/Aromatic05/portable-devshell/blob/main/.agents/skills/devshell-admin/SKILL.md) skill serves both external host agents and agents running inside DevShell (installation, client setup, troubleshooting, custom extension authoring, and repo contributing). Once DevShell is running, it is automatically synced to `~/.devshell/skills/devshell-admin/`.
 
 ## Quickstart (3 minutes)
 

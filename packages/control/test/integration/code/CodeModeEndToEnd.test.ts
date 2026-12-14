@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+import ts from "typescript";
 import { artifactExtensionDirectory } from "@portable-devshell/artifact-extension";
 import { secretExtensionDirectory } from "@portable-devshell/secret-extension";
 import { skillExtensionDirectory } from "@portable-devshell/skill-extension";
@@ -60,8 +61,11 @@ test("Code Mode natively loads and invokes builtin extension code.objects end-to
     await extensions.installBuiltin("recall", recallExtensionDirectory());
     await extensions.installBuiltin("secret", secretExtensionDirectory());
 
+    const listed: string[] = [];
     const code = new CodeService({
-        providers: [new CodeExtensionObjectService(extensions)],
+        providers: [new CodeExtensionObjectService(extensions, () => ({
+            list: (ctxId: string) => { listed.push(ctxId); return []; },
+        } as never))],
     });
 
     const principal = {
@@ -71,6 +75,12 @@ test("Code Mode natively loads and invokes builtin extension code.objects end-to
         workingDirectory: home,
     };
 
+    const secrets = await code.eval({ source: "devshell.secret.list()" }, {
+        principal: { audience: "model", ctxId: "ctx-code", localOwner: false, requestId: "list" },
+    });
+    assert.deepEqual(secrets.value, { secrets: [] });
+    assert.deepEqual(listed, ["ctx-code"]);
+
     // 1. Static .d.ts discovery includes all 4 migrated builtin extensions
     const described = code.describe({}, principal);
     for (const ns of ["artifact", "recall", "secret", "skill"]) {
@@ -78,6 +88,15 @@ test("Code Mode natively loads and invokes builtin extension code.objects end-to
             described.namespaces.includes(ns),
             `expected namespace ${ns} in ${JSON.stringify(described.namespaces)}`,
         );
+    }
+    for (const target of ["secret", "secret.delete"]) {
+        const { dts } = code.describe({ target }, principal);
+        const file = ts.createSourceFile("code.d.ts", dts, ts.ScriptTarget.Latest);
+        const program = ts.createProgram([file.fileName], { noLib: true, types: [] }, {
+            ...ts.createCompilerHost({}), getSourceFile: () => file,
+        });
+        assert.deepEqual(program.getSyntacticDiagnostics().map((error) => error.messageText), []);
+        assert.match(dts, /\bdelete\b/u);
     }
     const artifactDts = code.describe({ target: "artifact" }, principal).dts;
     assert.match(artifactDts, /declare namespace devshell\.artifact/u);
@@ -299,6 +318,11 @@ test("Code Mode loads computer and browser extensions, emits dynamic devshell.* 
         statusDirectViewers: 0,
     });
     assert.equal(modelResult.meta.toolCalls, 2);
+
+    await assert.rejects(code.eval({ source: 'devshell.browser({ profle: "work" }).source()' }, { principal }),
+        /accepts a profile name/u);
+    await assert.rejects(code.eval({ source: 'devshell.computer({ windowId: 42 }).observe()' }, { principal }),
+        /windowId must be a non-empty string/u);
 
     // 5. Native audience can target explicit instances via devshell.instance(...).computer without a workspace
     const nativeResult = await code.eval(

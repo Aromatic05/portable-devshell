@@ -302,6 +302,7 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
             return await this.#invokeHostCallback(
                 operation,
                 options.timeoutLabel,
+                options,
             );
         }
         return await this.#invoke(operation, options);
@@ -619,11 +620,12 @@ export class ExtensionSandboxHost implements ExtensionPointSandboxBridge {
     async #invokeHostCallback(
         operation: ExtensionSandboxInvokeOperation,
         label: string,
+        options: ExtensionPointSandboxInvokeOptions,
     ): Promise<unknown> {
         let timer: NodeJS.Timeout | undefined;
         try {
             return await Promise.race([
-                this.#invoke(operation),
+                this.#invoke(operation, options),
                 new Promise<never>((_resolve, reject) => {
                     timer = setTimeout(() => {
                         const error = new Error(

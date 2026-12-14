@@ -12,6 +12,7 @@ import type {
 import { ControlNativeCodeObjectProvider } from "../../../src/code/registry/ControlNativeProvider.js";
 import { CodeService } from "../../../src/code/Service.js";
 import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.js";
+import { schemaToTsType } from "../../../src/code/schema/DtsEmitter.js";
 import { validateMethodInput } from "../../../src/code/schema/Validate.js";
 
 function createTestPrincipal(
@@ -195,6 +196,16 @@ test("trailing line comments preserve object literal completion values", async (
     const evaluate = (source: string) => service.eval({ source }, { principal: createTestPrincipal() });
     assert.deepEqual((await evaluate("{ok:true} // note")).value, { ok: true });
     assert.deepEqual((await evaluate('{message:"ok", code:1} // note')).value, { message: "ok", code: 1 });
+});
+
+test("object completion ignores trailing semicolons and comments without dropping later statements", async () => {
+    const service = new CodeService();
+    const run = (source: string) => service.eval({ source }, { principal: createTestPrincipal() });
+    assert.deepEqual((await run("{ok:true};")).value, { ok: true });
+    assert.deepEqual((await run('/* start */ {ok:true, text:";"}; // end;')).value, { ok: true, text: ";" });
+    assert.deepEqual((await run("{value: await Promise.resolve(1)} /* end */; ; /* ; */")).value, { value: 1 });
+    assert.equal((await run("{ok:true}; 42;")).value, 42);
+    assert.equal((await run("{ console.log('once'); } ; 7;")).logs.length, 1);
 });
 
 test("CodeService evaluates completion values, top-level return, and console logs", async () => {
@@ -453,13 +464,13 @@ test("DtsEmitter and Validate expand JSON Schema $ref/$defs and support method-l
 
     // Namespace .d.ts expands $ref into structured object fields instead of unknown[]
     const nsDts = service.describe({ target: "file" }, principal).dts;
-    assert.match(nsDts, /files: \{ path: string; selector\?: string; view\?: "auto" \| "content" \| "metadata" \| "outline" \}\[\]/u);
+    assert.match(nsDts, /files: \(\{ path: string; selector\?: string; view\?: "auto" \| "content" \| "metadata" \| "outline" \}\)\[\]/u);
 
     // Exact method drill-down renders full untruncated description + field docs
     const methodDts = service.describe({ target: "file.read" }, principal).dts;
     assert.match(methodDts, /Content lines include `N:` prefixes/u);
     assert.match(methodDts, /files\[\]\.selector: Optional line selector/u);
-    assert.match(methodDts, /declare function devshell\.file\.read\(/u);
+    assert.match(methodDts, /declare namespace devshell\.file \{[\s\S]*function read\(/u);
 
     // Nested validation resolves $ref and rejects string elements with full expanded signature
     await assert.rejects(
@@ -997,4 +1008,165 @@ test("thrown objects with a non-callable toString retain script error details an
         assert.deepEqual(error.details.logs.map((log) => log.text), ["progress"]);
         return true;
     });
+});
+
+test("rejects lossy arguments before dispatch or lazy handle creation", async () => {
+    const { provider, invocations, closedHandles } = createMockProviders();
+    const service = new CodeService({ providers: [provider] });
+    const evaluate = (source: string) => service.eval({ source }, { principal: createTestPrincipal() });
+    await assert.rejects(evaluate("devshell.session.list(null)"), /Invalid arguments/u);
+    await assert.rejects(evaluate("devshell.session(new Date(NaN)).close()"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session({profile:'work',toJSON(){return {}}}).close()"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session({[Symbol('profile')]:'work'}).close()"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session.list({toJSON(){return {}}})"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session('work').close({x:new Date()})"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session.list({ profile: () => 'work' })"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session(() => 'work').close()"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session('work').close({ id: 1n })"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session('work').close({ ids: [NaN] })"), /non-JSON/u);
+    assert.deepEqual(invocations, []);
+    assert.deepEqual(closedHandles, []);
+    const result = await evaluate(`
+        const target = { profile: 'work' };
+        const handle = devshell.session(target);
+        target.profile = 'other';
+        return await handle.read(null);
+    `);
+    assert.deepEqual(result.value, { handleId: 'handle:{"profile":"work"}', input: null, method: "read" });
+});
+
+test("cancellation defers closing a handle until its in-flight method settles", async () => {
+    const { provider } = createMockProviders();
+    const started = deferred();
+    const finish = deferred();
+    const closed = deferred();
+    const events: string[] = [];
+    const service = new CodeService({ providers: [{
+        ...provider,
+        invokeHandle: async () => {
+            started.resolve();
+            await finish.promise;
+            events.push("settled");
+            return null;
+        },
+        closeHandle: async () => { events.push("closed"); closed.resolve(); },
+    }] });
+    const controller = new AbortController();
+    const result = service.eval({ source: "devshell.session().read()" },
+        { principal: createTestPrincipal(), signal: controller.signal });
+    await started.promise;
+    controller.abort();
+    await assert.rejects(result, { code: "control.codeEvalCancelled" });
+    assert.deepEqual(events, []);
+    finish.resolve();
+    await closed.promise;
+    assert.deepEqual(events, ["settled", "closed"]);
+});
+
+test("Code Mode validates boolean, combined and recursive schemas before provider dispatch", async () => {
+    const calls: string[] = [];
+    const schemas: Record<string, JsonValue> = {
+        deny: false,
+        tuple: { type: "array", prefixItems: [{ type: "integer" }], unevaluatedItems: { type: "integer" } },
+        dependent: { type: "object", dependentSchemas: { id: { properties: { id: { type: "integer" } } } } },
+        extra: { type: "object", unevaluatedProperties: { type: "integer" } },
+        click: { type: "object", properties: { count: { type: "integer" }, x: { type: "number" } } },
+        search: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 20 } } },
+        either: { type: "object", required: ["tag"], anyOf: [{ type: "object" }] },
+        both: { type: "object", required: ["tag"], allOf: [{ type: "object" }] },
+        choose: { type: "object", oneOf: [{ required: ["tag"] }, { required: ["id"] }] },
+        tree: { $ref: "#/$defs/node", $defs: { node: { type: "object", required: ["tag"],
+            properties: { tag: { type: "string" }, child: { $ref: "#/$defs/node" } } } } },
+    };
+    const service = new CodeService({ providers: [{
+        describe: () => [{ id: "probe", scopeLevel: "control", summary: "Probe",
+            methods: Object.entries(schemas).map(([name, inputSchema]) => ({
+                name, inputSchema, audiences: ["native"], summary: name,
+            })),
+        }],
+        owns: (id) => id === "probe",
+        invoke: async (_, method) => { calls.push(method); return method; },
+    }] });
+    const run = (source: string) => service.eval({ source: `devshell.probe.${source}` }, { principal: createTestPrincipal() });
+    for (const source of ["deny()", "search({limit: 21})", "either()", "both()", "tree({tag:'ok',child:{tag:1}})"]) {
+        await assert.rejects(run(source), /Invalid arguments/u);
+    }
+    await assert.rejects(run("tuple([9007199254740993])"), /Invalid arguments/u);
+    await assert.rejects(run("tuple([1, -9007199254740993])"), /Invalid arguments/u);
+    await assert.rejects(run("dependent({id: 9007199254740993})"), /Invalid arguments/u);
+    await assert.rejects(run("extra({id: 9007199254740993})"), /Invalid arguments/u);
+    await assert.rejects(run("click({count: 9007199254740993})"), /Invalid arguments/u);
+    await assert.rejects(run("click({count: -9007199254740993})"), /Invalid arguments/u);
+    assert.equal((await run("click({count: Number.MAX_SAFE_INTEGER, x: 1e20})")).value, "click");
+    assert.equal((await run("choose({tag:'ok'})")).value, "choose");
+    assert.deepEqual(calls, ["click", "choose"]);
+});
+
+test("arrays of object unions retain the union as their element type", () => {
+    const object = { type: "object", properties: { id: { type: "string" } }, required: ["id"] };
+    assert.equal(schemaToTsType({ type: "array", items: { anyOf: [object, { type: "string" }] } }),
+        "({ id: string } | string)[]");
+});
+
+test("a string returned by a host method retains embedded NULs in QuickJS", async () => {
+    const { provider } = createMockProviders();
+    const service = new CodeService({ providers: [{ ...provider, invoke: async () => "left\0right" }] });
+    const result = await service.eval({ source: "devshell.session.list()" }, { principal: createTestPrincipal() });
+    assert.equal(result.value, "left\0right");
+});
+
+test("help matches non-object inputs and only allows omission when the schema accepts {}", async () => {
+    const schemas: Record<string, JsonValue> = {
+        flag: { type: "boolean" },
+        choice: { oneOf: [{ type: "string" }, { type: "number" }] },
+        nullable: { type: ["object", "null"] },
+        tags: { type: "array", items: { type: "string" } },
+        label: { $ref: "#/$defs/name", $defs: { name: { type: "string" } } },
+    };
+    const service = new CodeService({ providers: [{
+        describe: () => [{ id: "probe", scopeLevel: "control", summary: "Probe",
+            methods: Object.entries(schemas).map(([name, inputSchema]) => ({
+                name, inputSchema, audiences: ["native"], summary: name,
+            })),
+        }],
+        owns: (id) => id === "probe",
+        invoke: async (_, _method, input) => input,
+    }] });
+    const run = (source: string) => service.eval({ source: `devshell.probe.${source}` }, { principal: createTestPrincipal() });
+    const help = (await run("help()")).value;
+    assert.equal(typeof help, "string");
+    assert.match(String(help), /flag\(input: boolean\)/u);
+    assert.match(String(help), /choice\(input: string \| number\)/u);
+    assert.match(String(help), /nullable\(input\?: Record<string, unknown> \| null\)/u);
+    assert.match(String(help), /tags\(input: string\[\]\)/u);
+    assert.match(String(help), /label\(input: string\)/u);
+    await assert.rejects(run("flag()"), /flag\(input: boolean\)/u);
+    assert.equal((await run("flag(false)")).value, false);
+    assert.deepEqual((await run("nullable()")).value, {});
+    assert.equal((await run("nullable(null)")).value, null);
+});
+
+test("help renders tuple positions instead of treating items:false as an empty array", () => {
+    const inputSchema = {
+        type: "array", prefixItems: [{ type: "integer" }, { type: "string" }], minItems: 1, items: false,
+    };
+    const method = { name: "lookup", inputSchema, audiences: ["native"] as const, summary: "Lookup" };
+    assert.deepEqual(validateMethodInput("probe", method, [1, "id"]), [1, "id"]);
+    assert.equal(schemaToTsType(inputSchema), "[number, string?]");
+    assert.equal(schemaToTsType({ ...inputSchema, items: { type: "boolean" } }), "[number, string?, ...boolean[]]");
+});
+
+test("combined schema help preserves required fields on both parent and branches", () => {
+    const parent = { type: "object", properties: { tag: { type: "string" } }, required: ["tag"] };
+    assert.equal(schemaToTsType({ ...parent, allOf: [{ properties: { note: { type: "string" } } }] }),
+        "{ tag: string } & { note?: string }");
+    assert.equal(schemaToTsType({ ...parent, anyOf: [{ required: ["x"] }, { required: ["y"] }] }),
+        "{ tag: string } & ({ x: unknown } | { y: unknown })");
+});
+
+test("inline help does not reference an undeclared type at a recursive schema boundary", () => {
+    const input = { $ref: "#/$defs/node", $defs: { node: {
+        type: "object", properties: { child: { $ref: "#/$defs/node" } },
+    } } };
+    assert.equal(schemaToTsType(input), "{ child?: unknown }");
 });

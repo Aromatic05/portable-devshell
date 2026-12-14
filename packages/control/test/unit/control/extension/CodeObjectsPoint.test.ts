@@ -324,6 +324,10 @@ test("code.objects supports instance-scoped callable handles, typed handleMethod
     const detail = code.describe({ target: "desktop" }, principal).dts;
     assert.match(detail, /click\(input: \{ ref: string \}\): Promise<unknown>/u);
 
+    const clickDts = code.describe({ target: "desktop.click" }, principal).dts;
+    assert.match(clickDts, /interface DesktopHandle \{[\s\S]*click\(input:/u);
+    assert.doesNotMatch(clickDts, /function devshell/u);
+
     // Instance-bound execution WITHOUT workspace succeeds on both root and devshell.instance("remote")
     const result = await code.eval(
         {
@@ -388,4 +392,60 @@ test("code.objects supports instance-scoped callable handles, typed handleMethod
         ),
         /missing required "ref"[\s\S]*unexpected key "wrong"/u,
     );
+});
+
+test("overlapping generations keep their own handle IDs, schemas and leases", async () => {
+    const events: string[] = [];
+    let started!: () => void;
+    let resume!: () => void;
+    const paused = new Promise<void>((resolve) => { started = resolve; });
+    const resumed = new Promise<void>((resolve) => { resume = resolve; });
+    function generation(id: string, type: string) {
+        const binding: CodeObjectBinding = {
+            invoke: async () => undefined,
+            openHandle: () => "1",
+            invokeHandle: async (handle, method, input) => {
+                events.push(`${id}:${handle}:${method}`);
+                if (method === "pause") {
+                    started();
+                    await resumed;
+                }
+                return input;
+            },
+            closeHandle: (handle) => { events.push(`close ${id}:${handle}`); },
+        };
+        const declaration: CodeObjectDeclaration = {
+            id: "session", callable: true, methods: [], summary: "Sessions", scopeLevel: "control",
+            handleMethods: [
+                { name: "pause", audiences: ["native"], inputSchema: {}, summary: "Pause" },
+                { name: "read", audiences: ["native"], summary: "Read",
+                    inputSchema: { type: "object", properties: { id: { type } }, required: ["id"] } },
+            ],
+        };
+        const registration = { declaration, id: "session", extensionId: "sessions", generation: id, pointId: objects.id };
+        return { registration, binding, lease: {
+            generation: id, manifest: {} as never, registrations: {} as never,
+            retirementSignal: new AbortController().signal,
+            release: () => { events.push(`release ${id}`); },
+        } };
+    }
+    let active = generation("old", "string");
+    const provider = new CodeExtensionObjectService({
+        listDeclarations: () => [active.registration],
+        acquireRegistration: async () => ({
+            extensionId: "sessions", lease: active.lease, registration: { ...active.registration, binding: active.binding },
+        }),
+    });
+    const code = new CodeService({ providers: [provider] });
+    const principal = { audience: "native" as const, localOwner: true, requestId: "test" };
+    const old = code.eval({ source: `const s = devshell.session(); await s.pause(); return { help: s.help(), data: await s.read({id: "old"}) }` }, { principal });
+    await paused;
+    active = generation("new", "number");
+    const current = await code.eval({ source: "devshell.session().read({id: 2})" }, { principal });
+    assert.deepEqual(current.value, { id: 2 });
+    resume();
+    const result = (await old).value as { help: string; data: { id: string } };
+    assert.deepEqual(result.data, { id: "old" });
+    assert.match(result.help, /read\(input: \{ id: string \}/u);
+    assert.deepEqual(events, ["old:1:pause", "new:1:read", "close new:1", "release new", "old:1:read", "close old:1", "release old"]);
 });

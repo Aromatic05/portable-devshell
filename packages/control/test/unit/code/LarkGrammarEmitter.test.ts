@@ -91,6 +91,8 @@ test("emitCodeModeLarkGrammar generates llguidance-safe island grammar without l
     );
     assert.match(grammar, /"instance" WS\? \( "\(" balanced_parens "\)"/u);
 
+    assert.doesNotMatch(grammar, /^instance_handle_builtin:.*"help"/mu);
+
     // Verify OTHER_IDENT DFA matches all identifiers except exact "devshell".
     const identMatch = grammar.match(/^OTHER_IDENT: \/(.+)\/$/mu);
     assert.ok(identMatch?.[1]);

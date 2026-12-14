@@ -1,4 +1,5 @@
 import type { JsonValue } from "@portable-devshell/shared";
+import { Check, type XSchema } from "typebox/schema";
 
 import type {
     CodeMethodDescriptor,
@@ -20,27 +21,27 @@ export function schemaToTsType(
 
     if (typeof schema.$ref === "string") {
         const ref = schema.$ref;
-        if (seenRefs.has(ref)) return refShortName(ref);
+        if (seenRefs.has(ref)) return "unknown";
         const resolved = resolveJsonPointer(rootSchema, ref);
         if (resolved !== undefined) {
             const nextSeen = new Set(seenRefs);
             nextSeen.add(ref);
             return schemaToTsType(resolved, depth, rootSchema, nextSeen);
         }
-        return refShortName(ref);
+        return "unknown";
     }
 
-    if (Array.isArray(schema.allOf) && schema.allOf.length > 0) {
-        if (schema.allOf.length === 1) {
-            return schemaToTsType(schema.allOf[0], depth, rootSchema, seenRefs);
+    const { allOf, anyOf, oneOf, ...base } = schema;
+    if (Array.isArray(allOf) || Array.isArray(anyOf) || Array.isArray(oneOf)) {
+        const render = (branch: JsonValue) => schemaToTsType(branch, depth + 1, rootSchema, seenRefs);
+        const parts = [schemaToTsType(base, depth, rootSchema, seenRefs)];
+        if (Array.isArray(allOf)) parts.push(...allOf.map(render));
+        for (const variants of [anyOf, oneOf]) {
+            if (Array.isArray(variants)) parts.push(variants.map(render).join(" | "));
         }
-        const merged = mergeAllOfObjectSchemas(schema.allOf, rootSchema, seenRefs);
-        if (merged !== undefined) {
-            return schemaToTsType(merged, depth, rootSchema, seenRefs);
-        }
-        return schema.allOf
-            .map((branch) => schemaToTsType(branch, depth + 1, rootSchema, seenRefs))
-            .join(" & ");
+        const constraints = parts.filter((part) => part !== "unknown");
+        if (constraints.length <= 1) return constraints[0] ?? "unknown";
+        return constraints.map((part) => part.includes(" | ") ? `(${part})` : part).join(" & ");
     }
 
     if (Array.isArray(schema.enum) && schema.enum.length > 0) {
@@ -49,17 +50,6 @@ export function schemaToTsType(
     if ("const" in schema && schema.const !== undefined) {
         return JSON.stringify(schema.const);
     }
-    if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-        return schema.anyOf
-            .map((branch) => schemaToTsType(branch, depth + 1, rootSchema, seenRefs))
-            .join(" | ");
-    }
-    if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
-        return schema.oneOf
-            .map((branch) => schemaToTsType(branch, depth + 1, rootSchema, seenRefs))
-            .join(" | ");
-    }
-
     const type = schema.type;
     if (Array.isArray(type)) {
         return type
@@ -76,13 +66,20 @@ export function schemaToTsType(
     if (type === "boolean") return "boolean";
     if (type === "null") return "null";
     if (type === "array") {
-        const itemType = schemaToTsType(schema.items, depth + 1, rootSchema, seenRefs);
-        const needsParens =
-            !itemType.startsWith("{") &&
-            (itemType.includes(" | ") || itemType.includes(" & "));
-        return needsParens ? `(${itemType})[]` : `${itemType}[]`;
+        const element = (item: JsonValue | undefined) => {
+            const value = schemaToTsType(item, depth + 1, rootSchema, seenRefs);
+            return value.includes(" | ") || value.includes(" & ") ? `(${value})` : value;
+        };
+        const prefix = Array.isArray(schema.items) ? schema.items : schema.prefixItems;
+        const rest = Array.isArray(schema.items) ? schema.additionalItems : schema.items;
+        if (!Array.isArray(prefix)) return `${element(rest)}[]`;
+        const min = typeof schema.minItems === "number" ? schema.minItems : 0;
+        const max = typeof schema.maxItems === "number" ? schema.maxItems : Infinity;
+        const slots = prefix.slice(0, max).map((item, index) => `${element(item)}${index < min ? "" : "?"}`);
+        if (rest !== false && max > prefix.length) slots.push(`...${element(rest)}[]`);
+        return `[${slots.join(", ")}]`;
     }
-    if (type === "object" || isRecord(schema.properties)) {
+    if (type === "object" || isRecord(schema.properties) || Array.isArray(schema.required)) {
         const properties = isRecord(schema.properties) ? schema.properties : {};
         const required = new Set(
             Array.isArray(schema.required)
@@ -90,6 +87,9 @@ export function schemaToTsType(
                 : [],
         );
         const entries = Object.entries(properties);
+        for (const key of required) {
+            if (!Object.hasOwn(properties, key)) entries.push([key, true]);
+        }
         if (entries.length === 0) {
             if (isRecord(schema.additionalProperties)) {
                 return `Record<string, ${schemaToTsType(schema.additionalProperties, depth + 1, rootSchema, seenRefs)}>`;
@@ -122,18 +122,35 @@ export function formatMethodSignature(
     return `${name}(${input}): Promise<${output}>`;
 }
 
+// A property can be named `delete`, but a function declaration cannot.
+const reservedNames = new Set((
+    "await break case catch class const continue debugger default delete do else enum export extends " +
+    "false finally for function if implements import in instanceof interface let new null package private " +
+    "protected public return static super switch this throw true try typeof var void while with yield"
+).split(" "));
+
+function namespaceMethod(method: CodeMethodDescriptor, descriptor: CodeObjectDescriptor): string {
+    if (!reservedNames.has(method.name)) return `export function ${formatMethodSignature(method)};`;
+    let name = `_${method.name}`;
+    while (descriptor.methods.some((other) => other.name === name)) name = `_${name}`;
+    return `function ${formatMethodSignature({ ...method, name })};\n  export { ${name} as ${method.name} };`;
+}
+
 export function emitMethodDts(
     descriptor: CodeObjectDescriptor,
     method: CodeMethodDescriptor,
 ): string {
-    const lines: string[] = [];
+    const onHandle = descriptor.handleMethods?.includes(method) === true;
+    const lines = [onHandle
+        ? `interface ${handleInterfaceName(descriptor.id)} {`
+        : `declare namespace devshell.${descriptor.id} {`];
     const doc = method.description ?? method.summary;
     if (doc.length > 0) {
         for (const commentLine of formatJsDocLines(doc)) {
-            lines.push(commentLine);
+            lines.push(`  ${commentLine}`);
         }
     }
-    lines.push(`declare function ${formatMethodSignature(method, `devshell.${descriptor.id}`)};`);
+    lines.push(`  ${onHandle ? `${formatMethodSignature(method)};` : namespaceMethod(method, descriptor)}`, "}");
     if (method.example !== undefined && method.example.length > 0) {
         lines.push(`// Example: ${method.example}`);
     }
@@ -228,7 +245,7 @@ export function emitObjectDts(
         for (const method of methods) {
             if (method.summary.length > 0)
                 lines.push(`  /** ${sanitizeSingleLineComment(method.summary)} */`);
-            lines.push(`  function ${formatMethodSignature(method)};`);
+            lines.push(`  ${namespaceMethod(method, descriptor)}`);
             if (method.example !== undefined && method.example.length > 0)
                 lines.push(`  // Example: ${method.example}`);
         }
@@ -322,18 +339,9 @@ export function emitOverviewDts(
 }
 
 function formatInputParam(schema: JsonValue): string {
-    if (!isRecord(schema)) return "input?: unknown";
-    const resolved =
-        typeof schema.$ref === "string"
-            ? (resolveJsonPointer(schema, schema.$ref) ?? schema)
-            : schema;
-    if (!isRecord(resolved)) return "input?: unknown";
-    const properties = isRecord(resolved.properties) ? resolved.properties : {};
-    const required = Array.isArray(resolved.required) ? resolved.required : [];
-    const propCount = Object.keys(properties).length;
-    if (propCount === 0 && required.length === 0) return "input?: Record<string, unknown>";
-    const optional = required.length === 0 ? "?" : "";
-    return `input${optional}: ${schemaToTsType(resolved, 0, schema)}`;
+    // Omitting the argument dispatches an empty object, even for non-object schemas.
+    const optional = Check(schema as XSchema, {}) ? "?" : "";
+    return `input${optional}: ${schemaToTsType(schema)}`;
 }
 
 export function resolveJsonPointer(
@@ -354,45 +362,6 @@ export function resolveJsonPointer(
         if (current === undefined) return undefined;
     }
     return current;
-}
-
-function mergeAllOfObjectSchemas(
-    branches: readonly JsonValue[],
-    rootSchema: JsonValue | undefined,
-    seenRefs: ReadonlySet<string>,
-): Record<string, JsonValue> | undefined {
-    const mergedProps: Record<string, JsonValue> = {};
-    const mergedRequired = new Set<string>();
-    let foundObject = false;
-
-    for (const rawBranch of branches) {
-        let branch = rawBranch;
-        if (isRecord(branch) && typeof branch.$ref === "string" && !seenRefs.has(branch.$ref)) {
-            const resolved = resolveJsonPointer(rootSchema, branch.$ref);
-            if (resolved !== undefined) branch = resolved;
-        }
-        if (!isRecord(branch)) return undefined;
-        if (branch.type !== undefined && branch.type !== "object" && !isRecord(branch.properties)) {
-            return undefined;
-        }
-        if (isRecord(branch.properties)) {
-            foundObject = true;
-            for (const [key, value] of Object.entries(branch.properties)) {
-                mergedProps[key] = value;
-            }
-        }
-        if (Array.isArray(branch.required)) {
-            for (const req of branch.required) {
-                if (typeof req === "string") mergedRequired.add(req);
-            }
-        }
-    }
-    if (!foundObject) return undefined;
-    return {
-        properties: mergedProps,
-        required: [...mergedRequired],
-        type: "object",
-    };
 }
 
 function collectPropertyDescriptions(
@@ -457,12 +426,6 @@ function collectPropertyDescriptions(
         }
     }
     return results.slice(0, 16);
-}
-
-function refShortName(ref: string): string {
-    const slash = ref.lastIndexOf("/");
-    const name = slash === -1 ? ref : ref.slice(slash + 1);
-    return /^[A-Za-z_$][A-Za-z0-9_$]*$/u.test(name) ? name : "unknown";
 }
 
 function sanitizeSingleLineComment(text: string): string {

@@ -401,6 +401,9 @@ describe("Browser extension index.ts handlers", () => {
         const profiles = await binding.invoke("profiles", {}, baseCtx);
         assert.ok(Array.isArray(profiles) && profiles.includes("work"));
 
+        for (const target of ["", " ", { profle: "work" }, { profile: "" }, { profile: null }] as ExtensionJsonValue[]) {
+            assert.throws(() => binding.openHandle!(target, baseCtx), TypeError);
+        }
         const handleId = await binding.openHandle?.("work", baseCtx);
         assert.ok(typeof handleId === "string" && handleId.startsWith("browser_"));
 

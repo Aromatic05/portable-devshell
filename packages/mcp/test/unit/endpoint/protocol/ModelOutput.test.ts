@@ -674,3 +674,35 @@ test("file_grep summary modes shed tail files cleanly without fabricating conten
     assert.equal(files[0]?.nextLine, undefined);
     assert.equal(files[0]?.matchCount, 1);
 });
+
+test("code_eval keeps an explicit null result when only logs are truncated", () => {
+    const original = {
+        mode: "eval", hasValue: true, value: null,
+        logs: [{ level: "log", text: "x".repeat(20_000), timestampMs: 1 }],
+        meta: { truncatedLogs: false, truncatedValue: false },
+    };
+    for (const mirror of [false, true]) {
+        const output = data(projectMcpModelOutput("code_eval", original, {}, mirror));
+        assert.equal(output.hasValue, true);
+        assert.equal(output.value, null);
+        assert.deepEqual(output.meta, { truncatedLogs: true, truncatedValue: false });
+    }
+});
+
+test("escaped log bytes cannot consume the budget reserved for a small Code Mode result", () => {
+    for (const mirror of [false, true]) {
+        for (const value of [null, 42, { success: true }]) {
+            const original = {
+                mode: "eval", hasValue: true, value,
+                logs: [{ level: "log", text: '\n"\\'.repeat(10_000), timestampMs: 1 }],
+                meta: { truncatedLogs: false, truncatedValue: false },
+            };
+            const result = projectMcpModelOutput("code_eval", original, {}, mirror);
+            assert.ok(size(result) <= (mirror ? 6_000 : 12_000));
+            const output = data(result);
+            assert.deepEqual(output.value, value);
+            assert.deepEqual(output.meta, { truncatedLogs: true, truncatedValue: false });
+            assert.equal((output.logs as JsonValue[]).length, 1);
+        }
+    }
+});

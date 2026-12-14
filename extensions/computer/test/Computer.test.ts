@@ -447,6 +447,9 @@ describe("Computer extension code.objects and CLI run JS sandbox", () => {
             requestId: "req-1",
             signal,
         };
+        for (const target of ["", { windowId: 42 }, { windowId: " " }, { display: null }, { window: "w_1" }] as ExtensionJsonValue[]) {
+            assert.throws(() => binding.openHandle!(target, codeCtx), TypeError);
+        }
         const handleId = await binding.openHandle?.({ windowId: "w_1" }, codeCtx);
         assert.ok(typeof handleId === "string");
         const snap = (await binding.invokeHandle?.(handleId, "observe", {}, codeCtx)) as {

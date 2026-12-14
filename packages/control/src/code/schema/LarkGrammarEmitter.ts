@@ -94,7 +94,7 @@ export function emitCodeModeLarkGrammar(
 
     if (instanceFactoryObj !== undefined) {
         lines.push(
-            'instance_handle_builtin: "help" WS? "(" | "ready" WS? "(" | "withWorkspace" WS? "(" | "name" | "workspace"',
+            'instance_handle_builtin: "ready" WS? "(" | "withWorkspace" WS? "(" | "name" | "workspace"',
         );
         if (instanceBranches.length > 0) {
             lines.push(

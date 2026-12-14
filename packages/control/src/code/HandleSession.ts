@@ -3,10 +3,14 @@ import type { JsonValue } from "@portable-devshell/shared";
 import type {
     CodeExecutionPrincipal,
     CodeMethodInvocationContext,
+    CodeObjectDescriptor,
     CodeObjectProvider,
 } from "./Api.js";
+import { validateMethodInput } from "./schema/Validate.js";
 
 interface OpenedHandleEntry {
+    readonly descriptor: CodeObjectDescriptor;
+    readonly pending: Set<Promise<JsonValue | undefined>>;
     readonly handleId: string;
     readonly instance?: string;
     readonly objectId: string;
@@ -81,6 +85,7 @@ export class HandleSession {
     }
 
     async openHandle(options: {
+        readonly descriptor: CodeObjectDescriptor;
         readonly instance?: string;
         readonly objectId: string;
         readonly provider: CodeObjectProvider;
@@ -114,6 +119,8 @@ export class HandleSession {
             throw new Error("Code handle session is closed.");
         }
         this.#openedHandles.push({
+            descriptor: options.descriptor,
+            pending: new Set(),
             handleId,
             ...(options.instance === undefined
                 ? {}
@@ -127,15 +134,18 @@ export class HandleSession {
         return handleId;
     }
 
-    getHandleTarget(
-        objectId: string,
-        handleId: string,
-    ): { readonly instance?: string; readonly workspace?: string } | undefined {
-        return this.#openedHandles.find(
-            (candidate) =>
-                candidate.objectId === objectId &&
-                candidate.handleId === handleId,
+    #requireHandle(objectId: string, handleId: string): OpenedHandleEntry {
+        const entry = this.#openedHandles.find(
+            (candidate) => candidate.objectId === objectId && candidate.handleId === handleId,
         );
+        if (entry === undefined) {
+            throw new Error(`Handle ${handleId} on devshell.${objectId} is not active.`);
+        }
+        return entry;
+    }
+
+    handleDescriptor(objectId: string, handleId: string): CodeObjectDescriptor {
+        return this.#requireHandle(objectId, handleId).descriptor;
     }
 
     async invokeHandle(options: {
@@ -145,29 +155,37 @@ export class HandleSession {
         readonly objectId: string;
         readonly signal: AbortSignal;
     }): Promise<JsonValue | undefined> {
-        const entry = this.#openedHandles.find(
-            (candidate) =>
-                candidate.objectId === options.objectId &&
-                candidate.handleId === options.handleId,
-        );
-        if (entry === undefined || entry.provider.invokeHandle === undefined) {
-            throw new Error(
-                `Handle ${options.handleId} on devshell.${options.objectId} is not active.`,
-            );
+        const entry = this.#requireHandle(options.objectId, options.handleId);
+        if (entry.provider.invokeHandle === undefined) {
+            throw new TypeError(`devshell.${options.objectId} does not support handle methods.`);
         }
-        const { instance, workspace } = entry;
+        const { descriptor, instance, workspace } = entry;
+        if (descriptor.handleMethods !== undefined) {
+            const method = descriptor.handleMethods.find((candidate) => candidate.name === options.method);
+            if (method === undefined) {
+                throw new TypeError(`Unknown handle method devshell.${options.objectId}(...).${options.method}.`);
+            }
+            validateMethodInput(options.objectId, method, options.input);
+        }
         const invocationContext = this.buildInvocationContext({
             ...(instance === undefined ? {} : { instance }),
             signal: options.signal,
             ...(workspace === undefined ? {} : { workspace }),
         });
-        return await entry.provider.invokeHandle(
+        options.signal.throwIfAborted();
+        const pending = entry.provider.invokeHandle(
             options.objectId,
             options.handleId,
             options.method,
             options.input,
             invocationContext,
         );
+        entry.pending.add(pending);
+        try {
+            return await pending;
+        } finally {
+            entry.pending.delete(pending);
+        }
     }
 
     async closeAll(): Promise<void> {
@@ -175,6 +193,8 @@ export class HandleSession {
         const handles = this.#openedHandles.splice(0);
         await Promise.allSettled(
             handles.map(async (entry) => {
+                // Cancellation stops the caller waiting, but the binding is still in use.
+                await Promise.allSettled(entry.pending);
                 await entry.provider.closeHandle?.(
                     entry.objectId,
                     entry.handleId,

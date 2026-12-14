@@ -106,13 +106,22 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   function assertBoundTarget(obj, target, label) {
     if (obj.scopeLevel !== "instance") return;
     const hasTarget = target && (target.instance || target.handle);
-    const needsWorkspace = obj.requiresWorkspace !== false && !(catalog.autoRemote === true && hasTarget);
+    const needsWorkspace = obj.requiresWorkspace !== false && !(catalog.audience === "model" && (catalog.autoRemote || target.handle));
     if (!hasTarget || (needsWorkspace && !target.workspace)) {
       throw new _Error(
         "No active instance/workspace is bound for " + label +
         ". Pass --instance and --workspace to \\"devshell code\\", or use devshell.instance({ name, workspace })."
       );
     }
+  }
+
+  function targetFields(target) {
+    const instance = target && (target.handle || target.instance);
+    const workspace = target && target.workspace;
+    return {
+      ...(instance === undefined ? {} : { instance }),
+      ...(workspace === undefined ? {} : { workspace }),
+    };
   }
 
   function makeHandleFactory(obj, boundTarget) {
@@ -125,16 +134,18 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
       : ["help", "tools"];
 
     return (target) => {
+      if (target === null) throw new _TypeError("Handle target must not be null.");
+      const openRequest = serialize({
+        objectId: obj.id,
+        target: target === undefined ? {} : target,
+        ...targetFields(boundTarget),
+      });
       let openedPromise;
+      let openedId;
       const ensureOpen = () => {
         if (openedPromise === undefined) {
           assertBoundTarget(obj, boundTarget, "devshell." + obj.id + "()");
-          openedPromise = host.openHandle({
-            objectId: obj.id,
-            target: target === undefined ? {} : target,
-            instance: boundTarget && (boundTarget.handle || boundTarget.instance),
-            workspace: boundTarget && boundTarget.workspace,
-          });
+          openedPromise = host.openHandle(openRequest);
         }
         return openedPromise;
       };
@@ -143,20 +154,9 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           if (methodProp === Symbol.toStringTag) return "DevShellHandle(" + obj.id + ")";
           if (methodProp === "then") return undefined;
           if (typeof methodProp === "symbol") return undefined;
-          if (typedHandle) {
-            if (handleMethodMap.has(methodProp)) {
-              return async (input) => {
-                const handleId = await ensureOpen();
-                return await host.invokeHandle({
-                  objectId: obj.id,
-                  handleId,
-                  method: _String(methodProp),
-                  input: input === undefined ? {} : input,
-                });
-              };
-            }
+          if (typedHandle && !handleMethodMap.has(methodProp)) {
             if (methodProp === "help") {
-              return (filter) => host.help(obj.id, filter, boundTarget && (boundTarget.handle || boundTarget.instance));
+              return (filter) => host.help(obj.id, filter, boundTarget && (boundTarget.handle || boundTarget.instance), openedId);
             }
             throw new _TypeError(
               "Unknown method on devshell." + obj.id + "(...) handle: " + _String(methodProp) +
@@ -164,13 +164,13 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
             );
           }
           return async (input) => {
-            const handleId = await ensureOpen();
-            return await host.invokeHandle({
+            const request = serialize({
               objectId: obj.id,
-              handleId,
               method: _String(methodProp),
               input: input === undefined ? {} : input,
             });
+            openedId = await ensureOpen();
+            return await host.invokeHandle(request, openedId);
           };
         },
         ownKeys() {
@@ -201,13 +201,12 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         if (methodMap.has(prop)) {
           return (input) => {
             assertBoundTarget(obj, target, "devshell." + obj.id + "." + prop + "()");
-            return host.invoke({
+            return host.invoke(serialize({
               objectId: obj.id,
               method: prop,
               input: input === undefined ? {} : input,
-              instance: target && (target.handle || target.instance),
-              workspace: target && target.workspace,
-            });
+              ...targetFields(target),
+            }));
           };
         }
         throw new _TypeError(
@@ -227,6 +226,13 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         return undefined;
       },
     });
+  }
+
+  function targetString(value, field) {
+    if (typeof value !== "string" || !value.trim() || value.includes("\\0")) {
+      throw new _TypeError(field + " must be a non-empty string.");
+    }
+    return value;
   }
 
   function createInstanceHandle(target, requireWorkspace = false) {
@@ -255,12 +261,9 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
         if (prop === "name") return bound.handle || bound.instance || "";
         if (prop === "workspace") return bound.workspace || "";
         if (prop === "withWorkspace") {
-          return (nextWorkspace) => {
-            if (typeof nextWorkspace !== "string" || nextWorkspace.length === 0) {
-              throw new _TypeError("withWorkspace(workspace) requires a non-empty path string.");
-            }
-            return createInstanceHandle({ ...bound, workspace: nextWorkspace });
-          };
+          return (nextWorkspace) => createInstanceHandle({
+            ...bound, workspace: targetString(nextWorkspace, "workspace"),
+          });
         }
         if (prop === "ready") {
           return () => host.ready({
@@ -301,28 +304,29 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
       const instanceFactory = (spec) => {
         const targetSpec =
           typeof spec === "string" && spec.length > 0 ? { name: spec } : spec;
-        if (typeof targetSpec !== "object" || targetSpec === null || _IsArray(targetSpec)) {
+        if (typeof targetSpec !== "object" || targetSpec === null ||
+            (prototypeOf(targetSpec) !== plain && prototypeOf(targetSpec) !== null)) {
           throw new _TypeError(
             "devshell.instance(target) requires an instance name or object: { name?: string, handle?: string, workspace?: string }"
           );
         }
-        const name = typeof targetSpec.name === "string" && targetSpec.name.length > 0 ? targetSpec.name : undefined;
-        const handle = typeof targetSpec.handle === "string" && targetSpec.handle.length > 0 ? targetSpec.handle : undefined;
+        for (const key of _ReflectOwnKeys(targetSpec)) {
+          if (key !== "name" && key !== "handle" && key !== "workspace") {
+            throw new _TypeError("Unknown instance target field: " + _String(key));
+          }
+        }
+        const name = "name" in targetSpec ? targetString(targetSpec.name, "name") : undefined;
+        const handle = "handle" in targetSpec ? targetString(targetSpec.handle, "handle") : undefined;
+        if (name && handle) throw new _TypeError("Specify only one of name and handle.");
+        if (handle && (catalog.audience !== "model" || catalog.autoRemote || handle === "current")) {
+          throw new _TypeError("Expected an opaque handle from the manual instance list.");
+        }
         const resolvedName = name || (handle ? undefined : catalog.activeInstance);
-        const explicitWorkspace =
-          typeof targetSpec.workspace === "string" && targetSpec.workspace.length > 0
-            ? targetSpec.workspace
-            : undefined;
-        const isRemoteTarget =
-          handle !== undefined ||
-          (resolvedName !== undefined &&
-            resolvedName !== "current" &&
-            resolvedName !== catalog.activeInstance);
-        const resolvedWorkspace =
-          explicitWorkspace ??
-          (catalog.autoRemote === true && isRemoteTarget
-            ? undefined
-            : catalog.activeWorkspace);
+        const isRemoteTarget = handle !== undefined ||
+          (resolvedName !== catalog.activeInstance && !(catalog.audience === "model" && resolvedName === "current"));
+        const resolvedWorkspace = "workspace" in targetSpec
+          ? targetString(targetSpec.workspace, "workspace")
+          : isRemoteTarget ? undefined : catalog.activeWorkspace;
         if (!resolvedName && !handle) {
           throw new _TypeError(
             "devshell.instance(target) requires \\"name\\" (or \\"handle\\" in model mode) when no active instance is bound."
@@ -332,7 +336,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           instance: resolvedName,
           handle,
           workspace: resolvedWorkspace,
-        }, !resolvedWorkspace && !(catalog.autoRemote === true && isRemoteTarget));
+        }, !resolvedWorkspace && !(catalog.audience === "model" && isRemoteTarget));
       };
       rootNamespaces.set(id, makeNamespaceProxy(obj, undefined, instanceFactory));
     } else if (obj.callable) {
@@ -355,7 +359,7 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
           if (!rootTarget.instance) {
             throw new _Error("No active instance is bound; use devshell.instance({ name, workspace }).");
           }
-          return createInstanceHandle({ instance: rootTarget.instance, workspace: nextWorkspace });
+          return createInstanceHandle({ instance: rootTarget.instance, workspace: targetString(nextWorkspace, "workspace") });
         };
       }
       if (prop === "ready") {
@@ -420,12 +424,25 @@ export function buildBootstrapScript(catalog: CodeBootstrapCatalog): string {
   const finite = Number.isFinite;
   const prototypeOf = Object.getPrototypeOf;
   const plain = Object.prototype;
-  return (value) => stringify(value, (_key, item) => {
+  const sameValue = Object.is;
+  const keys = Object.keys;
+  const serialize = (value) => stringify(value, function (key, item) {
+    // JSON.stringify calls toJSON before its replacer, and silently skips hidden fields.
+    const original = _ReflectGetOwnPropertyDescriptor(this, key);
+    if (!original || !sameValue(original.value, item)) {
+      throw new _TypeError("Code value contains a non-JSON conversion.");
+    }
     const kind = typeof item;
     if (item === null || kind === "string" || kind === "boolean" || finite(item)) return item;
-    if (kind === "object" && (_IsArray(item) || prototypeOf(item) === plain || prototypeOf(item) === null)) return item;
-    throw new _TypeError("Code result contains a non-JSON value (" + kind + ").");
+    if (kind === "object") {
+      const array = _IsArray(item);
+      const count = _ReflectOwnKeys(item).length;
+      if (array && count === item.length + 1) return item;
+      if (!array && (prototypeOf(item) === plain || prototypeOf(item) === null) && count === keys(item).length) return item;
+    }
+    throw new _TypeError("Code value contains a non-JSON value (" + kind + ").");
   });
+  return serialize;
 })();
 `;
 }

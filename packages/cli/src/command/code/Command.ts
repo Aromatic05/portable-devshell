@@ -92,6 +92,8 @@ export async function executeCodeCommand(
         );
 
         if (context.outputFormat === "text") {
+            if (result.meta.truncatedLogs) context.stderr.write("Code Mode logs truncated.\n");
+            if (result.meta.truncatedValue) context.stderr.write("Code Mode return value truncated.\n");
             if (result.hasValue) {
                 context.stdout.write(formatCodeValue(result.value));
             }
