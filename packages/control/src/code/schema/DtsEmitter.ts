@@ -31,17 +31,17 @@ export function schemaToTsType(
         return refShortName(ref);
     }
 
-    if (Array.isArray(schema.allOf) && schema.allOf.length > 0) {
-        if (schema.allOf.length === 1) {
-            return schemaToTsType(schema.allOf[0], depth, rootSchema, seenRefs);
+    const { allOf, anyOf, oneOf, ...base } = schema;
+    if (Array.isArray(allOf) || Array.isArray(anyOf) || Array.isArray(oneOf)) {
+        const render = (branch: JsonValue) => schemaToTsType(branch, depth + 1, rootSchema, seenRefs);
+        const parts = [schemaToTsType(base, depth, rootSchema, seenRefs)];
+        if (Array.isArray(allOf)) parts.push(...allOf.map(render));
+        for (const variants of [anyOf, oneOf]) {
+            if (Array.isArray(variants)) parts.push(variants.map(render).join(" | "));
         }
-        const merged = mergeAllOfObjectSchemas(schema.allOf, rootSchema, seenRefs);
-        if (merged !== undefined) {
-            return schemaToTsType(merged, depth, rootSchema, seenRefs);
-        }
-        return schema.allOf
-            .map((branch) => schemaToTsType(branch, depth + 1, rootSchema, seenRefs))
-            .join(" & ");
+        const constraints = parts.filter((part) => part !== "unknown");
+        if (constraints.length <= 1) return constraints[0] ?? "unknown";
+        return constraints.map((part) => part.includes(" | ") ? `(${part})` : part).join(" & ");
     }
 
     if (Array.isArray(schema.enum) && schema.enum.length > 0) {
@@ -50,17 +50,6 @@ export function schemaToTsType(
     if ("const" in schema && schema.const !== undefined) {
         return JSON.stringify(schema.const);
     }
-    if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-        return schema.anyOf
-            .map((branch) => schemaToTsType(branch, depth + 1, rootSchema, seenRefs))
-            .join(" | ");
-    }
-    if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
-        return schema.oneOf
-            .map((branch) => schemaToTsType(branch, depth + 1, rootSchema, seenRefs))
-            .join(" | ");
-    }
-
     const type = schema.type;
     if (Array.isArray(type)) {
         return type
@@ -90,7 +79,7 @@ export function schemaToTsType(
         if (rest !== false && max > prefix.length) slots.push(`...${element(rest)}[]`);
         return `[${slots.join(", ")}]`;
     }
-    if (type === "object" || isRecord(schema.properties)) {
+    if (type === "object" || isRecord(schema.properties) || Array.isArray(schema.required)) {
         const properties = isRecord(schema.properties) ? schema.properties : {};
         const required = new Set(
             Array.isArray(schema.required)
@@ -98,6 +87,9 @@ export function schemaToTsType(
                 : [],
         );
         const entries = Object.entries(properties);
+        for (const key of required) {
+            if (!Object.hasOwn(properties, key)) entries.push([key, true]);
+        }
         if (entries.length === 0) {
             if (isRecord(schema.additionalProperties)) {
                 return `Record<string, ${schemaToTsType(schema.additionalProperties, depth + 1, rootSchema, seenRefs)}>`;
@@ -370,45 +362,6 @@ export function resolveJsonPointer(
         if (current === undefined) return undefined;
     }
     return current;
-}
-
-function mergeAllOfObjectSchemas(
-    branches: readonly JsonValue[],
-    rootSchema: JsonValue | undefined,
-    seenRefs: ReadonlySet<string>,
-): Record<string, JsonValue> | undefined {
-    const mergedProps: Record<string, JsonValue> = {};
-    const mergedRequired = new Set<string>();
-    let foundObject = false;
-
-    for (const rawBranch of branches) {
-        let branch = rawBranch;
-        if (isRecord(branch) && typeof branch.$ref === "string" && !seenRefs.has(branch.$ref)) {
-            const resolved = resolveJsonPointer(rootSchema, branch.$ref);
-            if (resolved !== undefined) branch = resolved;
-        }
-        if (!isRecord(branch)) return undefined;
-        if (branch.type !== undefined && branch.type !== "object" && !isRecord(branch.properties)) {
-            return undefined;
-        }
-        if (isRecord(branch.properties)) {
-            foundObject = true;
-            for (const [key, value] of Object.entries(branch.properties)) {
-                mergedProps[key] = value;
-            }
-        }
-        if (Array.isArray(branch.required)) {
-            for (const req of branch.required) {
-                if (typeof req === "string") mergedRequired.add(req);
-            }
-        }
-    }
-    if (!foundObject) return undefined;
-    return {
-        properties: mergedProps,
-        required: [...mergedRequired],
-        type: "object",
-    };
 }
 
 function collectPropertyDescriptions(

@@ -1155,3 +1155,11 @@ test("help renders tuple positions instead of treating items:false as an empty a
     assert.equal(schemaToTsType(inputSchema), "[number, string?]");
     assert.equal(schemaToTsType({ ...inputSchema, items: { type: "boolean" } }), "[number, string?, ...boolean[]]");
 });
+
+test("combined schema help preserves required fields on both parent and branches", () => {
+    const parent = { type: "object", properties: { tag: { type: "string" } }, required: ["tag"] };
+    assert.equal(schemaToTsType({ ...parent, allOf: [{ properties: { note: { type: "string" } } }] }),
+        "{ tag: string } & { note?: string }");
+    assert.equal(schemaToTsType({ ...parent, anyOf: [{ required: ["x"] }, { required: ["y"] }] }),
+        "{ tag: string } & ({ x: unknown } | { y: unknown })");
+});
