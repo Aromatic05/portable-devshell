@@ -1,9 +1,24 @@
 import type { JsonValue } from "@portable-devshell/shared";
+import traverse from "json-schema-traverse";
 import { Errors, type XSchema } from "typebox/schema";
 import { Pointer } from "typebox/value";
 
 import type { CodeMethodDescriptor } from "../Api.js";
 import { formatMethodSignature } from "./DtsEmitter.js";
+
+// TypeBox accepts any integral Number. Constrain integer schemas without
+// changing number fields, enum values, or the provider's shared declaration.
+function inputSchema(schema: XSchema): XSchema {
+    if (typeof schema === "boolean") return schema;
+    const copy = structuredClone(schema);
+    traverse(copy, (node: traverse.SchemaObject) => {
+        const type: unknown = node.type;
+        if (type !== "integer" && !(Array.isArray(type) && type.includes("integer") && !type.includes("number"))) return;
+        node.minimum = Math.max(node.minimum ?? Number.MIN_SAFE_INTEGER, Number.MIN_SAFE_INTEGER);
+        node.maximum = Math.min(node.maximum ?? Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+    });
+    return copy;
+}
 
 export function validateMethodInput(
     namespaceId: string,
@@ -11,7 +26,7 @@ export function validateMethodInput(
     rawInput: JsonValue | undefined,
 ): JsonValue {
     const input = rawInput === undefined ? {} : rawInput;
-    const [valid, errors] = Errors(method.inputSchema as XSchema, input);
+    const [valid, errors] = Errors(inputSchema(method.inputSchema as XSchema), input);
     if (valid) return input;
     const issues: string[] = [];
     for (const error of errors) {
