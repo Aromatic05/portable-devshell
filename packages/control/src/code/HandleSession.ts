@@ -3,10 +3,13 @@ import type { JsonValue } from "@portable-devshell/shared";
 import type {
     CodeExecutionPrincipal,
     CodeMethodInvocationContext,
+    CodeObjectDescriptor,
     CodeObjectProvider,
 } from "./Api.js";
+import { validateMethodInput } from "./schema/Validate.js";
 
 interface OpenedHandleEntry {
+    readonly descriptor: CodeObjectDescriptor;
     readonly handleId: string;
     readonly instance?: string;
     readonly objectId: string;
@@ -81,6 +84,7 @@ export class HandleSession {
     }
 
     async openHandle(options: {
+        readonly descriptor: CodeObjectDescriptor;
         readonly instance?: string;
         readonly objectId: string;
         readonly provider: CodeObjectProvider;
@@ -114,6 +118,7 @@ export class HandleSession {
             throw new Error("Code handle session is closed.");
         }
         this.#openedHandles.push({
+            descriptor: options.descriptor,
             handleId,
             ...(options.instance === undefined
                 ? {}
@@ -125,17 +130,6 @@ export class HandleSession {
                 : { workspace: options.workspace }),
         });
         return handleId;
-    }
-
-    getHandleTarget(
-        objectId: string,
-        handleId: string,
-    ): { readonly instance?: string; readonly workspace?: string } | undefined {
-        return this.#openedHandles.find(
-            (candidate) =>
-                candidate.objectId === objectId &&
-                candidate.handleId === handleId,
-        );
     }
 
     async invokeHandle(options: {
@@ -155,7 +149,14 @@ export class HandleSession {
                 `Handle ${options.handleId} on devshell.${options.objectId} is not active.`,
             );
         }
-        const { instance, workspace } = entry;
+        const { descriptor, instance, workspace } = entry;
+        if (descriptor.handleMethods !== undefined) {
+            const method = descriptor.handleMethods.find((candidate) => candidate.name === options.method);
+            if (method === undefined) {
+                throw new TypeError(`Unknown handle method devshell.${options.objectId}(...).${options.method}.`);
+            }
+            validateMethodInput(options.objectId, method, options.input);
+        }
         const invocationContext = this.buildInvocationContext({
             ...(instance === undefined ? {} : { instance }),
             signal: options.signal,

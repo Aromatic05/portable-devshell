@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import {
     objects,
@@ -19,6 +21,7 @@ import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
 
 interface ActiveHandleEntry {
     readonly binding: CodeObjectBinding;
+    readonly extensionHandleId: string;
     readonly lease: ExtensionGenerationLease;
 }
 
@@ -167,11 +170,12 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
         }
         try {
             context.signal.throwIfAborted();
-            const handleId = await binding.openHandle(
+            const extensionHandleId = await binding.openHandle(
                 target as ExtensionJsonValue,
                 context,
             );
-            this.#handles.set(`${objectId}\0${handleId}`, { binding, lease });
+            const handleId = randomUUID();
+            this.#handles.set(`${objectId}\0${handleId}`, { binding, extensionHandleId, lease });
             return handleId;
         } catch (error) {
             lease.release();
@@ -191,7 +195,7 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
             throw new Error(`Code object handle ${objectId}/${handleId} is not open.`);
         }
         return (await entry.binding.invokeHandle(
-            handleId,
+            entry.extensionHandleId,
             method,
             input as ExtensionJsonValue,
             context,
@@ -204,7 +208,7 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
         if (entry === undefined) return;
         this.#handles.delete(key);
         try {
-            await entry.binding.closeHandle?.(handleId);
+            await entry.binding.closeHandle?.(entry.extensionHandleId);
         } finally {
             entry.lease.release();
         }
