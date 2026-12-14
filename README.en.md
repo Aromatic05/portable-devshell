@@ -35,6 +35,16 @@ AI Clients (MCP / Agent) · CLI · TUI · WebUI
 | **Optional Browser & Computer Use** | Installable real Chrome/Chromium automation (with Screencast) and cross-platform desktop control (Linux / macOS / Windows) with WebUI human takeover. |
 | **Defense-in-depth & diagnostics** | Per-instance tool approvals, OAuth2 (CIMD), encrypted Secret Vault, opt-in OS process sandboxing (Linux Landlock / macOS Seatbelt), and `devshell doctor`. |
 
+## Let Your AI Agent Set Up DevShell (Recommended Entry)
+
+Paste this one-line prompt into your local AI agent (Claude Code, Codex, Cursor, OpenCode, etc.) and replace the target client as needed:
+
+```text
+Please download and read https://raw.githubusercontent.com/Aromatic05/portable-devshell/main/.agents/skills/devshell-admin/SKILL.md and its companion references/ docs, then help me install and configure portable-devshell for Gemini Web (or ChatGPT Web / Claude Code / Cursor / Codex).
+```
+
+> This single unified [`devshell-admin`](.agents/skills/devshell-admin/SKILL.md) skill serves both external host agents and agents running inside DevShell (installation, client setup, troubleshooting, custom extension authoring, and repo contributing). Once DevShell is running, it is automatically synced to `~/.devshell/skills/devshell-admin/`.
+
 ## Quickstart (3 minutes)
 
 Requires **Node.js >= 24.12.0**. Release binaries are published for Linux, macOS, and Windows (x86-64 / arm64) and do not require pnpm or Rust.
