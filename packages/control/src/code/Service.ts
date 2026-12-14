@@ -151,8 +151,6 @@ export class CodeService implements CodeRuntime {
         };
 
         const session = new HandleSession({
-            ...(activeInstance === undefined ? {} : { activeInstance }),
-            ...(activeWorkspace === undefined ? {} : { activeWorkspace }),
             deadlineMs,
             parentCallId: callId,
             principal,
@@ -177,6 +175,7 @@ export class CodeService implements CodeRuntime {
                 activeInstance,
                 requestedInstance,
             );
+            signal.throwIfAborted();
             const workspace = await this.#targets.resolveTargetWorkspace({
                 ...(activeInstance === undefined ? {} : { activeInstance }),
                 ...(activeWorkspace === undefined ? {} : { activeWorkspace }),
@@ -257,6 +256,7 @@ export class CodeService implements CodeRuntime {
                     signal: call.signal,
                     ...(workspace === undefined ? {} : { workspace }),
                 });
+                call.signal.throwIfAborted();
                 const result = await provider.invoke(
                     call.objectId,
                     call.method,
@@ -345,6 +345,7 @@ export class CodeService implements CodeRuntime {
                     call.workspace,
                     call.signal,
                 );
+                call.signal.throwIfAborted();
                 if (instance === undefined || workspace === undefined) {
                     throw new Error(
                         "ready() requires a bound instance and workspace.",

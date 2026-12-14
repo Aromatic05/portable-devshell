@@ -9,6 +9,7 @@ import type {
     CodeObjectDescriptor,
     CodeObjectProvider,
 } from "../../../src/code/Api.js";
+import { ControlNativeCodeObjectProvider } from "../../../src/code/registry/ControlNativeProvider.js";
 import { CodeService } from "../../../src/code/Service.js";
 import { CodeExtensionObjectService } from "../../../src/extension/api/point/code/Service.js";
 import { validateMethodInput } from "../../../src/code/schema/Validate.js";
@@ -188,6 +189,13 @@ function createMockProviders() {
 
     return { closedHandles, invocations, provider };
 }
+
+test("trailing line comments preserve object literal completion values", async () => {
+    const service = new CodeService();
+    const evaluate = (source: string) => service.eval({ source }, { principal: createTestPrincipal() });
+    assert.deepEqual((await evaluate("{ok:true} // note")).value, { ok: true });
+    assert.deepEqual((await evaluate('{message:"ok", code:1} // note')).value, { message: "ok", code: 1 });
+});
 
 test("CodeService evaluates completion values, top-level return, and console logs", async () => {
     const { provider } = createMockProviders();
@@ -828,6 +836,57 @@ function deferred<T = void>() {
     return { promise, resolve };
 }
 
+test("CPU timeout prevents pending native extension mutations from starting", async () => {
+    const disabled: string[] = [];
+    const provider = new ControlNativeCodeObjectProvider({
+        extensionControl: { disable: async (id: string) => { disabled.push(id); } },
+    } as unknown as ConstructorParameters<typeof ControlNativeCodeObjectProvider>[0]);
+    const service = new CodeService({ limits: { maxSyncCpuMs: 100 }, providers: [provider] });
+    await assert.rejects(
+        service.eval(
+            { source: 'devshell.extension.disable({ id: "demo" }); while (true) {}' },
+            { principal: createTestPrincipal() },
+        ),
+        { code: "control.codeEvalTimeout", message: /synchronous CPU limit/u },
+    );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(disabled, []);
+});
+
+test("cancellation during lazy extension activation skips invocation and releases the lease", async () => {
+    const activating = deferred();
+    const resume = deferred();
+    const events: string[] = [];
+    const extension = new CodeExtensionObjectService({
+        listDeclarations: () => [{
+            extensionId: "sessions",
+            declaration: {
+                id: "session", scopeLevel: "control",
+                methods: [{ name: "list", audiences: ["native"], inputSchema: { type: "object" } }],
+            },
+        }],
+        acquireRegistration: async () => {
+            activating.resolve();
+            await resume.promise;
+            return {
+                lease: { release: () => events.push("release") },
+                registration: { binding: { invoke: () => events.push("invoke") } },
+            };
+        },
+    } as unknown as ConstructorParameters<typeof CodeExtensionObjectService>[0]);
+    const controller = new AbortController();
+    const result = new CodeService({ providers: [extension] }).eval(
+        { source: "await devshell.session.list()" },
+        { principal: createTestPrincipal(), signal: controller.signal },
+    );
+    await activating.promise;
+    controller.abort();
+    await assert.rejects(result, { code: "control.codeEvalCancelled" });
+    resume.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(events, ["release"]);
+});
+
 test("cancellation while opening an extension handle closes the late handle and releases its lease", async () => {
     const opening = deferred();
     const handle = deferred<string>();
@@ -926,4 +985,16 @@ test("non-JSON results fail explicitly without losing object fields", async () =
     await assert.rejects(evaluate("return { k: undefined }"), /undefined/u);
     await assert.rejects(evaluate("const obj = {}; obj.self = obj; return obj"), /circular|cyclic/u);
     assert.equal((await evaluate("return undefined")).hasValue, false);
+});
+
+test("thrown objects with a non-callable toString retain script error details and logs", async () => {
+    await assert.rejects(new CodeService().eval(
+        { source: 'console.log("progress"); throw { toString: null, reason: "offline" }' },
+        { principal: createTestPrincipal() },
+    ), (error: Error & { code: string; details: { logs: CodeLogEntry[] } }) => {
+        assert.equal(error.code, "control.codeEvalFailed");
+        assert.match(error.message, /offline/u);
+        assert.deepEqual(error.details.logs.map((log) => log.text), ["progress"]);
+        return true;
+    });
 });

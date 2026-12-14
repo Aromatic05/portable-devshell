@@ -35,14 +35,15 @@ export function evaluateUserSource(
         JS_EVAL_FLAG_ASYNC;
 
     // 1. Single object/expression literal (e.g. `{ ok: true }` or `await devshell.instance.list()`)
+    const expression = `(${source}\n)`; // A trailing // comment must not consume the closing parenthesis.
     const exprCheck = vm.evalCode(
-        `(${source})`,
+        expression,
         filename,
         asyncFlags | JS_EVAL_FLAG_COMPILE_ONLY,
     );
     if (exprCheck.error === undefined) {
         exprCheck.value.dispose();
-        const evaluated = vm.evalCode(`(${source})`, filename, asyncFlags);
+        const evaluated = vm.evalCode(expression, filename, asyncFlags);
         return evaluated.error !== undefined
             ? { error: evaluated.error }
             : { unwrapValueProp: true, value: evaluated.value };

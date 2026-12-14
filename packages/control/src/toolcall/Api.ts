@@ -45,5 +45,6 @@ export interface ToolCallRegistry extends ToolCallRegistration {
         instance: string,
         toolName: string,
     ): ToolCallDefinitionEntry | undefined;
+    onCatalogChange(listener: () => void): () => void;
     revision(instance: string): string;
 }
