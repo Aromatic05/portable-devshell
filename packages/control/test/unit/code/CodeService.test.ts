@@ -1163,3 +1163,10 @@ test("combined schema help preserves required fields on both parent and branches
     assert.equal(schemaToTsType({ ...parent, anyOf: [{ required: ["x"] }, { required: ["y"] }] }),
         "{ tag: string } & ({ x: unknown } | { y: unknown })");
 });
+
+test("inline help does not reference an undeclared type at a recursive schema boundary", () => {
+    const input = { $ref: "#/$defs/node", $defs: { node: {
+        type: "object", properties: { child: { $ref: "#/$defs/node" } },
+    } } };
+    assert.equal(schemaToTsType(input), "{ child?: unknown }");
+});
