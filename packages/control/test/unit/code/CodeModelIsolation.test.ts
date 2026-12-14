@@ -901,3 +901,46 @@ test("TargetResolver preserves ACL and availability errors for resolved opaque h
         /Instance masked-box is masked in this Context/u,
     );
 });
+
+test("stateless remote profile handles keep the workspace resolved at open", async (t) => {
+    const endpoint = new Endpoint({ host: "test-control" });
+    t.after(() => endpoint.close());
+    const instances = new InstanceRegistry([
+        { config: { name: "local", remoteAcl: ["peer"] } } as never,
+        { config: { name: "peer" } } as never,
+    ]);
+    const browser: CodeObjectProvider = {
+        describe: () => [{
+            id: "browser", callable: true, requiresWorkspace: false, scopeLevel: "instance",
+            methods: [], summary: "Browser profiles",
+        }],
+        owns: (id) => id === "browser",
+        invoke: async () => undefined,
+        openHandle: async (_id, profile) => String(profile),
+        invokeHandle: async (_id, _handle, _method, _input, context) => ({
+            instance: context.instance ?? null, workspace: context.workspace ?? null,
+        }),
+    };
+    const service = new CodeService({
+        instances,
+        providers: [browser, new ControlNativeCodeObjectProvider({
+            instances, endpoint,
+        })],
+    });
+    const result = await service.eval({ source: `
+        const peer = devshell.instance("peer");
+        return [
+            await peer.browser("work").snapshot(),
+            await peer.withWorkspace("/remote/repo").browser("bound").snapshot(),
+            await devshell.browser("default").snapshot(),
+        ];
+    ` }, { principal: {
+        audience: "model", autoRemote: true, instance: "local", localOwner: false,
+        requestId: "stateless", workspace: "/local/repo",
+    } });
+    assert.deepEqual(result.value, [
+        { instance: "peer", workspace: null },
+        { instance: "peer", workspace: "/remote/repo" },
+        { instance: "local", workspace: "/local/repo" },
+    ]);
+});

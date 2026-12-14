@@ -151,8 +151,6 @@ export class CodeService implements CodeRuntime {
         };
 
         const session = new HandleSession({
-            ...(activeInstance === undefined ? {} : { activeInstance }),
-            ...(activeWorkspace === undefined ? {} : { activeWorkspace }),
             deadlineMs,
             parentCallId: callId,
             principal,
