@@ -8,8 +8,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use tree_sitter::{Node, Parser};
-
 use super::state::{FULL_SNAPSHOT_LIMIT, TextFile, TextMetadata};
 use super::{FileToolState, resolve_existing};
 use crate::tool::ToolCall;
@@ -60,38 +58,7 @@ impl CommandReadPlan {
         if command.len() > 16 * 1024 {
             return None;
         }
-        let mut parser = Parser::new();
-        parser
-            .set_language(&tree_sitter_bash::LANGUAGE.into())
-            .ok()?;
-        let tree = parser.parse(command, None)?;
-        let root = tree.root_node();
-        if root.has_error() || root.named_child_count() != 1 {
-            return None;
-        }
-        let statement = root.named_child(0)?;
-        let mut commands = Vec::new();
-        match statement.kind() {
-            "command" => commands.push(simple_command(statement, command)?),
-            "pipeline" => {
-                let mut cursor = statement.walk();
-                let children = statement.named_children(&mut cursor).collect::<Vec<_>>();
-                if children.is_empty() {
-                    return None;
-                }
-                for (index, node) in children.iter().enumerate() {
-                    if index > 0 {
-                        // Reject |& (stderr injection) and non-pipe separators.
-                        let separator = &command[children[index - 1].end_byte()..node.start_byte()];
-                        if separator.trim() != "|" {
-                            return None;
-                        }
-                    }
-                    commands.push(simple_command(*node, command)?);
-                }
-            }
-            _ => return None,
-        }
+        let commands = parse_static_pipeline(command)?;
         let first = commands.first()?;
         let (source, numbered, mut range) = source_from_command(first)?;
         for downstream in commands.iter().skip(1) {
@@ -496,48 +463,147 @@ impl CommandReadPlan {
     }
 }
 
-fn simple_command(node: Node<'_>, script: &str) -> Option<SimpleCommand> {
-    if node.kind() != "command" {
-        return None;
-    }
-    let name = node.child_by_field_name("name")?;
-    let name = static_word(name.named_child(0)?, script)?;
-    // Only literal executables; no aliases/functions can be proven, but every
-    // observed line is independently checked against the source file.
-    if name.contains('/') {
-        return None;
-    }
-    let mut args = Vec::new();
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        if child.kind() == "command_name" {
-            continue;
+/// Parses a single static shell command or `|`-separated pipeline.
+///
+/// Rejects any multi-statement operator, redirection, subshell, expansion,
+/// glob, escape, comment, variable assignment prefix, or concatenated quoting.
+fn parse_static_pipeline(script: &str) -> Option<Vec<SimpleCommand>> {
+    let bytes = script.as_bytes();
+    let len = bytes.len();
+    let mut index = 0;
+    let mut stages: Vec<Vec<String>> = Vec::new();
+    let mut current: Vec<String> = Vec::new();
+
+    while index < len {
+        match bytes[index] {
+            b' ' | b'\t' => {
+                index += 1;
+            }
+            b'|' => {
+                if current.is_empty() {
+                    return None;
+                }
+                // Reject `||` and `|&` (stderr injection).
+                if matches!(bytes.get(index + 1), Some(b'|' | b'&')) {
+                    return None;
+                }
+                stages.push(std::mem::take(&mut current));
+                index += 1;
+            }
+            b'\'' => {
+                let start = index + 1;
+                let mut end = start;
+                while end < len && bytes[end] != b'\'' {
+                    if bytes[end] == b'\n' || bytes[end] == b'\r' {
+                        return None;
+                    }
+                    end += 1;
+                }
+                if end >= len {
+                    return None;
+                }
+                let next = end + 1;
+                if !is_token_boundary(bytes, next) {
+                    return None;
+                }
+                current.push(script[start..end].to_string());
+                index = next;
+            }
+            b'"' => {
+                let start = index + 1;
+                let mut end = start;
+                while end < len && bytes[end] != b'"' {
+                    if matches!(bytes[end], b'\\' | b'$' | b'`' | b'\n' | b'\r') {
+                        return None;
+                    }
+                    end += 1;
+                }
+                if end >= len {
+                    return None;
+                }
+                let next = end + 1;
+                if !is_token_boundary(bytes, next) {
+                    return None;
+                }
+                current.push(script[start..end].to_string());
+                index = next;
+            }
+            b'#' | b'~' => return None,
+            _ => {
+                let start = index;
+                while index < len && !matches!(bytes[index], b' ' | b'\t' | b'|') {
+                    if matches!(
+                        bytes[index],
+                        b';' | b'&'
+                            | b'<'
+                            | b'>'
+                            | b'('
+                            | b')'
+                            | b'\\'
+                            | b'$'
+                            | b'`'
+                            | b'*'
+                            | b'?'
+                            | b'['
+                            | b']'
+                            | b'{'
+                            | b'}'
+                            | b'\''
+                            | b'"'
+                            | b'\n'
+                            | b'\r'
+                    ) {
+                        return None;
+                    }
+                    index += 1;
+                }
+                current.push(script[start..index].to_string());
+            }
         }
-        args.push(static_word(child, script)?);
     }
-    Some(SimpleCommand { name, args })
+
+    if current.is_empty() {
+        return None;
+    }
+    stages.push(current);
+
+    let mut commands = Vec::with_capacity(stages.len());
+    for mut tokens in stages {
+        let name = tokens.remove(0);
+        // Only literal executable names: no paths, env assignments, or shell keywords.
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('=')
+            || matches!(
+                name.as_str(),
+                "!" | "if"
+                    | "then"
+                    | "else"
+                    | "elif"
+                    | "fi"
+                    | "for"
+                    | "while"
+                    | "until"
+                    | "do"
+                    | "done"
+                    | "case"
+                    | "esac"
+                    | "in"
+                    | "function"
+                    | "time"
+                    | "coproc"
+                    | "select"
+            )
+        {
+            return None;
+        }
+        commands.push(SimpleCommand { name, args: tokens });
+    }
+    Some(commands)
 }
 
-fn static_word(node: Node<'_>, script: &str) -> Option<String> {
-    let text = node.utf8_text(script.as_bytes()).ok()?;
-    let word = match node.kind() {
-        "word" | "number" => {
-            if text.contains(['\\', '$', '`', '*', '?', '[', ']', '{', '}', '\n']) {
-                return None;
-            }
-            text
-        }
-        "raw_string" if text.len() >= 2 => &text[1..text.len() - 1],
-        "string" if text.len() >= 2 && !node.has_error() && node.named_child_count() == 0 => {
-            let unquoted = &text[1..text.len() - 1];
-            if unquoted.contains(['\\', '$', '`']) {
-                return None;
-            }
-            unquoted
-        }
-        _ => return None,
-    };
-    Some(word.to_string())
+fn is_token_boundary(bytes: &[u8], index: usize) -> bool {
+    index >= bytes.len() || matches!(bytes[index], b' ' | b'\t' | b'|')
 }
 
 fn source_from_command(command: &SimpleCommand) -> Option<(String, bool, Option<ReadRange>)> {
