@@ -190,6 +190,13 @@ function createMockProviders() {
     return { closedHandles, invocations, provider };
 }
 
+test("trailing line comments preserve object literal completion values", async () => {
+    const service = new CodeService();
+    const evaluate = (source: string) => service.eval({ source }, { principal: createTestPrincipal() });
+    assert.deepEqual((await evaluate("{ok:true} // note")).value, { ok: true });
+    assert.deepEqual((await evaluate('{message:"ok", code:1} // note')).value, { message: "ok", code: 1 });
+});
+
 test("CodeService evaluates completion values, top-level return, and console logs", async () => {
     const { provider } = createMockProviders();
     const service = new CodeService({ providers: [provider] });
