@@ -44,6 +44,7 @@ import {
     createCliModelSandboxBinding,
     createCliNativeSandboxBinding,
 } from "../../../../../src/extension/api/point/cli/Sandbox.ts";
+import { createCodeObjectSandboxBinding } from "../../../../../src/extension/api/point/code/Sandbox.ts";
 import { createTuiPageSandboxBinding } from "../../../../../src/extension/api/point/tui/Sandbox.ts";
 import { controlStreamsExtensionPointDefinition } from "../../../../../src/extension/api/point/control/Stream.ts";
 import type {
@@ -1345,6 +1346,36 @@ export function activate(context) {
     );
     await waitFor(() => faults.length === 1);
     assert.equal(faults.length, 1);
+});
+
+test("Code sandbox forwards host callbacks and cancellation, including a late handle", { timeout: 10000 }, async (t) => {
+    const sandbox = await setupSandbox(t, "code-sandbox", `
+export function activate(context) {
+    let opening;
+    context.register({ id: "code.objects" }, "example", {
+        async invoke(method, input, ctx) { return ctx.resolveInstanceTarget(opening); },
+        async openHandle(target, ctx) {
+            const stopped = new Promise(resolve => ctx.signal.addEventListener("abort", resolve, { once: true }));
+            opening = target;
+            await stopped;
+            return "late";
+        },
+        async invokeHandle() { return null; },
+    });
+}`);
+    const registration = await sandboxRegistration(sandbox, "code.objects", "example");
+    const binding = createCodeObjectSandboxBinding(registration.descriptor, sandboxPointContext("example"), sandbox);
+    const controller = new AbortController();
+    const context = {
+        audience: "model" as const, localOwner: false, parentCallId: "parent", requestId: "request",
+        signal: controller.signal,
+        resolveInstanceTarget: async (instance: string) => ({ instance }),
+    };
+    const handle = binding.openHandle!("peer", context);
+    assert.deepEqual(await binding.invoke("resolve", {}, context), { instance: "peer" });
+    controller.abort();
+    assert.equal(await handle, "late");
+    assert.equal(sandbox.faultError, undefined);
 });
 
 test("Extension sandbox escalates ignored cancellation to worker termination", async (t) => {

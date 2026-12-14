@@ -13,6 +13,7 @@ import {
 interface PendingInvocation {
     abort?: () => void;
     abortError?: Error;
+    acceptLateResult: boolean;
     cleanup?: () => void;
     graceTimer?: NodeJS.Timeout;
     reject(error: Error): void;
@@ -56,7 +57,7 @@ export class SandboxInvocationTracker {
         signal?.throwIfAborted();
         const id = randomUUID();
         return new Promise<unknown>((resolve, reject) => {
-            const pending: PendingInvocation = { reject, resolve };
+            const pending: PendingInvocation = { acceptLateResult: options.acceptLateResult === true, reject, resolve };
             const abort = () => {
                 if (!this.#pending.has(id)) return;
                 pending.abortError = abortError(signal);
@@ -99,7 +100,7 @@ export class SandboxInvocationTracker {
     resolve(id: string, value: unknown): void {
         const pending = this.#takePending(id);
         if (pending === undefined) return;
-        if (pending.abortError !== undefined) {
+        if (pending.abortError !== undefined && !pending.acceptLateResult) {
             pending.reject(pending.abortError);
         } else {
             pending.resolve(value);
