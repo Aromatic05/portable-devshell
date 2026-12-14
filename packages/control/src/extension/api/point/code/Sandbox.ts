@@ -44,7 +44,7 @@ export const codeObjectsSandboxCodec: ExtensionSandboxPointCodec = Object.freeze
         if (op === "invoke") {
             return await binding.invoke(
                 readString(value.method, "method"),
-                value.input ?? {},
+                value.input === undefined ? {} : value.input,
                 invocation,
             );
         }
@@ -54,7 +54,7 @@ export const codeObjectsSandboxCodec: ExtensionSandboxPointCodec = Object.freeze
                     `Code object ${context.id} does not support openHandle.`,
                 );
             }
-            return await binding.openHandle(value.target ?? {}, invocation);
+            return await binding.openHandle(value.target === undefined ? {} : value.target, invocation);
         }
         if (op === "invokeHandle") {
             if (typeof binding.invokeHandle !== "function") {
@@ -65,7 +65,7 @@ export const codeObjectsSandboxCodec: ExtensionSandboxPointCodec = Object.freeze
             return await binding.invokeHandle(
                 readString(value.handleId, "handleId"),
                 readString(value.method, "method"),
-                value.input ?? {},
+                value.input === undefined ? {} : value.input,
                 invocation,
             );
         }

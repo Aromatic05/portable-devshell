@@ -998,3 +998,23 @@ test("thrown objects with a non-callable toString retain script error details an
         return true;
     });
 });
+
+test("rejects lossy arguments before dispatch or lazy handle creation", async () => {
+    const { provider, invocations, closedHandles } = createMockProviders();
+    const service = new CodeService({ providers: [provider] });
+    const evaluate = (source: string) => service.eval({ source }, { principal: createTestPrincipal() });
+    await assert.rejects(evaluate("devshell.session.list(null)"), /Invalid arguments/u);
+    await assert.rejects(evaluate("devshell.session.list({ profile: () => 'work' })"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session(() => 'work').close()"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session('work').close({ id: 1n })"), /non-JSON/u);
+    await assert.rejects(evaluate("devshell.session('work').close({ ids: [NaN] })"), /non-JSON/u);
+    assert.deepEqual(invocations, []);
+    assert.deepEqual(closedHandles, []);
+    const result = await evaluate(`
+        const target = { profile: 'work' };
+        const handle = devshell.session(target);
+        target.profile = 'other';
+        return await handle.read(null);
+    `);
+    assert.deepEqual(result.value, { handleId: 'handle:{"profile":"work"}', input: null, method: "read" });
+});
