@@ -6,6 +6,7 @@ import {
     createRemoteError,
     hasRemoteInstanceAccess,
     isRemoteInstanceAllowed,
+    statelessMcpContextId,
     type ControlConfig,
     type JsonValue,
 } from "@portable-devshell/shared";
@@ -182,6 +183,10 @@ export class TargetResolver {
             signal,
         } = options;
 
+        if (principal.toolCtxId === statelessMcpContextId && requestedWorkspace !== undefined &&
+            !isAbsoluteWorkerPath(requestedWorkspace)) {
+            throw new TypeError("code_eval workspace must be an absolute path.");
+        }
         let attachedWorkspace: string | undefined;
         if (principal.audience === "model" && resolvedInstance !== undefined) {
             if (resolvedInstance === activeInstance) {
@@ -517,6 +522,15 @@ export class TargetResolver {
             return false;
         }
     }
+}
+
+export function isAbsoluteWorkerPath(value: string): boolean {
+    if (value.includes("\0")) return false;
+    return (
+        value.startsWith("/") ||
+        /^[a-zA-Z]:[\\/]/u.test(value) ||
+        value.startsWith("\\\\")
+    );
 }
 
 export function normalizeWorkspaceComparisonPath(value: string): string {

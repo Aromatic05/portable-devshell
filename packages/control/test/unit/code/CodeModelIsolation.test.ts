@@ -5,6 +5,7 @@ import {
     Endpoint,
     createDefaultControlConfig,
     normalizeConfigInstanceDraft,
+    statelessMcpContextId,
     type JsonValue,
 } from "@portable-devshell/shared";
 
@@ -150,7 +151,7 @@ test("model Code Mode hides native-only namespaces, masks hidden instances, and 
 
     // describe("instance") reflects model-mode opaque handles rather than raw names
     const instanceDts = service.describe({ target: "instance" }, modelPrincipal);
-    assert.match(instanceDts.dts, /handle\?: string; workspace: string/u);
+    assert.match(instanceDts.dts, /handle\?: string; workspace\?: string/u);
     assert.match(instanceDts.dts, /current: boolean/u);
     assert.doesNotMatch(instanceDts.dts, /function call\(target:/u);
 
@@ -506,10 +507,18 @@ test("manual model Code Mode requires remote attachment and enforces security.mo
 
     // Once attached, manual model Code Mode executes against the attached remote instance
     attachedWorkspaces.set("open-remote", "/srv/app");
+    for (const spec of ['{handle: 17}', '{name: false}', '{handle: ""}', '{name: "peer", handle: "ih-peer"}', '{handel: "peer"}', 'new Date()', 'Promise.resolve("peer")']) {
+        await assert.rejects(service.eval({
+            source: `devshell.instance(${spec}).bash.run({command: "pwd"})`,
+        }, { principal: manualPrincipal }), /non-empty string|only one|Unknown instance target field|requires an instance name/u);
+    }
+    await assert.rejects(service.eval({ source: "devshell.withWorkspace(5).ready()" },
+        { principal: manualPrincipal }), /workspace must be a non-empty string/u);
+    assert.deepEqual(calls, []);
     const manualAllowed = await service.eval(
         {
             source: `
-                const peer = devshell.instance({ handle: "ih-open-remote", workspace: "/srv/app" });
+                const peer = devshell.instance({ handle: "ih-open-remote" });
                 return await peer.bash.run({ command: "pwd" });
             `,
         },
@@ -927,6 +936,14 @@ test("stateless remote profile handles keep the workspace resolved at open", asy
             instances, endpoint,
         })],
     });
+    const principal = {
+        audience: "model" as const, autoRemote: true, instance: "local", localOwner: false,
+        requestId: "stateless", workspace: "/local/repo", toolCtxId: statelessMcpContextId,
+    };
+    for (const target of ['devshell.withWorkspace("relative")', 'devshell.instance({ name: "peer", workspace: "relative" })']) {
+        await assert.rejects(service.eval({ source: `${target}.browser("work").snapshot()` },
+            { principal }), /workspace must be an absolute path/u);
+    }
     const result = await service.eval({ source: `
         const peer = devshell.instance("peer");
         return [
@@ -934,10 +951,7 @@ test("stateless remote profile handles keep the workspace resolved at open", asy
             await peer.withWorkspace("/remote/repo").browser("bound").snapshot(),
             await devshell.browser("default").snapshot(),
         ];
-    ` }, { principal: {
-        audience: "model", autoRemote: true, instance: "local", localOwner: false,
-        requestId: "stateless", workspace: "/local/repo",
-    } });
+    ` }, { principal });
     assert.deepEqual(result.value, [
         { instance: "peer", workspace: null },
         { instance: "peer", workspace: "/remote/repo" },
