@@ -295,7 +295,15 @@ fn ordinary_offline_start_keeps_retrying_until_explicit_stop() {
 #[cfg(target_os = "linux")]
 mod update {
     use super::*;
-    use sha2::{Digest, Sha256};
+    use ring::digest;
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        digest::digest(&digest::SHA256, bytes)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
 
@@ -325,7 +333,7 @@ mod update {
     fn stage(home: &Path, base: &[u8], suffix: &[u8]) -> (PathBuf, String) {
         let mut bytes = base.to_vec();
         bytes.extend_from_slice(suffix);
-        let sha = format!("{:x}", Sha256::digest(&bytes));
+        let sha = sha256_hex(&bytes);
         let target = if cfg!(target_arch = "x86_64") {
             "linux-x64"
         } else {
@@ -513,7 +521,7 @@ printf '{"DEVSHELL_WORKER_TEST_FAIL_AFTER_BIND":null}'
             let (binary, sha) = stage(directory.path(), &base, suffix);
             assert!(identities.insert(sha.clone()));
             assert_eq!(
-                format!("{:x}", Sha256::digest(fs::read(&binary).unwrap())),
+                sha256_hex(&fs::read(&binary).unwrap()),
                 sha
             );
             let output = Command::new(binary).arg("--version").output().unwrap();

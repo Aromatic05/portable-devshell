@@ -2,8 +2,8 @@ use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
 
+use ring::digest;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::instance::InstanceLock;
 use crate::instance::storage::{ensure_dir, ensure_file_mode};
@@ -30,7 +30,11 @@ impl Attempt {
         instance: Option<&str>,
     ) -> Result<Self, String> {
         let key = serde_json::to_vec(&(controller, invite, instance)).map_err(|e| e.to_string())?;
-        let name = format!("{:x}", Sha256::digest(key));
+        let name = digest::digest(&digest::SHA256, &key)
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
         let dir = crate::host::home::devshell_home()?.join(".enrollment");
         ensure_dir(&dir, 0o700)?;
         let lock_path = dir.join(format!("{name}.lock"));
