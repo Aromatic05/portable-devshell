@@ -87,6 +87,7 @@ function setupHarness(remoteAcl: readonly string[] = ["*"]) {
           ) => Promise<JsonValue>)
         | undefined;
     const hooks = {
+        onCatalogChange: () => () => {},
         register: () => ({ dispose() {} }),
         registerExecute: (_name: string, fn: typeof executor) => {
             executor = fn;

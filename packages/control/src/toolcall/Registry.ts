@@ -45,6 +45,8 @@ export class ToolCallRegistryState implements ToolCallRegistry {
     readonly #executes = new Map<string, ExecuteRegistration>();
     readonly #bindings = new Map<string, InstanceBinding>();
     #bound = false;
+    readonly #catalogListeners = new Set<() => void>();
+    #catalogNotificationPending = false;
     #catalogRevision = 0;
 
     bind(options: {
@@ -225,6 +227,29 @@ export class ToolCallRegistryState implements ToolCallRegistry {
             : { definition: structuredClone(definition), scope: instance };
     }
 
+    onCatalogChange(listener: () => void): () => void {
+        this.#catalogListeners.add(listener);
+        return () => this.#catalogListeners.delete(listener);
+    }
+
+    #catalogChanged(): void {
+        this.#catalogRevision += 1;
+        if (this.#catalogNotificationPending || this.#catalogListeners.size === 0) return;
+        // A single registration updates multiple instance catalogs. Let it finish
+        // before subscribers read the result or publish dependent definitions.
+        this.#catalogNotificationPending = true;
+        queueMicrotask(() => {
+            this.#catalogNotificationPending = false;
+            for (const listener of this.#catalogListeners) {
+                try {
+                    listener();
+                } catch (error) {
+                    console.warn("Tool catalog change listener failed", error);
+                }
+            }
+        });
+    }
+
     revision(instance: string): string {
         validateInstance(instance);
         const source = this.#bindings.get(instance)?.instance;
@@ -277,7 +302,7 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         }
         for (const [name, binding] of this.#bindings)
             binding.current = this.#definitions(name);
-        this.#catalogRevision += 1;
+        this.#catalogChanged();
     }
 
     #syncExecutes(): void {
@@ -334,11 +359,11 @@ export class ToolCallRegistryState implements ToolCallRegistry {
             throw error;
         }
         const stopToolChanges = instance.toolDefinitions.onChange?.(() => {
-            this.#catalogRevision += 1;
+            this.#catalogChanged();
         });
         const binding = { instance, definitions, current, stopToolChanges };
         this.#bindings.set(name, binding);
-        this.#catalogRevision += 1;
+        this.#catalogChanged();
         return () => this.#detach(name, binding);
     }
 
@@ -355,7 +380,7 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         }
         binding.definitions.dispose();
         this.#bindings.delete(name);
-        this.#catalogRevision += 1;
+        this.#catalogChanged();
     }
 
     #detachAll(): void {

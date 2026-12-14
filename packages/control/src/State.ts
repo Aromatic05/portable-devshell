@@ -151,6 +151,11 @@ export class ControlState {
                           },
                       }),
             }),
+            installInstanceToolDefinitions({
+                changes: options.instanceChanges,
+                hooks: options.toolRegistry,
+                instances: options.instances,
+            }),
             ...(options.code === undefined
                 ? []
                 : [
@@ -160,13 +165,9 @@ export class ControlState {
                           options.instanceChanges,
                           options.toolRegistry,
                           this.contexts.api,
+                          this.extensions,
                       ),
                   ]),
-            installInstanceToolDefinitions({
-                changes: options.instanceChanges,
-                hooks: options.toolRegistry,
-                instances: options.instances,
-            }),
         ];
         const attachExecution = (instance: ReturnType<InstanceRegistry["get"]>): (() => void) => {
             instance?.setExecutionConfigResolver(async (selection) =>

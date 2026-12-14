@@ -21,6 +21,7 @@ export function installCodeTools(
     changes: { onChange(listener: () => void): () => void },
     hooks: ToolCallRegistry,
     contexts?: Pick<ContextApi, "registry">,
+    extensions?: { onChange(listener: () => void): () => void },
 ): () => void {
     const registrations = new Map<
         string,
@@ -53,10 +54,14 @@ export function installCodeTools(
             if (existing !== undefined && existing.grammar === grammar) {
                 continue;
             }
-            existing?.registration.dispose();
             const definition = codeEvalDefinition(
                 grammar === undefined ? {} : { openaiLarkGrammar: grammar },
             );
+            if (existing !== undefined) {
+                existing.registration.replace([definition]);
+                existing.grammar = grammar;
+                continue;
+            }
             registrations.set(instance, {
                 ...(grammar === undefined ? {} : { grammar }),
                 registration: hooks.register(instance, [definition]),
@@ -66,6 +71,8 @@ export function installCodeTools(
 
     sync();
     const stopSync = changes.onChange(sync);
+    const stopCatalogSync = hooks.onCatalogChange(sync);
+    const stopExtensionSync = extensions?.onChange(sync);
     const unregisterExecute = hooks.registerExecute(
         codeEvalToolName,
         async (callId, rawInput, value, signal) => {
@@ -173,6 +180,8 @@ export function installCodeTools(
     return () => {
         unregisterExecute();
         stopSync();
+        stopCatalogSync();
+        stopExtensionSync?.();
         for (const entry of registrations.values()) entry.registration.dispose();
         registrations.clear();
     };
