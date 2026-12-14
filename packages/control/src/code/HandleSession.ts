@@ -15,8 +15,6 @@ interface OpenedHandleEntry {
 }
 
 export interface HandleSessionOptions {
-    readonly activeInstance?: string;
-    readonly activeWorkspace?: string;
     readonly deadlineMs?: number;
     readonly parentCallId: string;
     readonly principal: CodeExecutionPrincipal;
@@ -133,18 +131,11 @@ export class HandleSession {
         objectId: string,
         handleId: string,
     ): { readonly instance?: string; readonly workspace?: string } | undefined {
-        const entry = this.#openedHandles.find(
+        return this.#openedHandles.find(
             (candidate) =>
                 candidate.objectId === objectId &&
                 candidate.handleId === handleId,
         );
-        if (entry === undefined) return undefined;
-        const instance = entry.instance ?? this.#options.activeInstance;
-        const workspace = entry.workspace ?? this.#options.activeWorkspace;
-        return {
-            ...(instance === undefined ? {} : { instance }),
-            ...(workspace === undefined ? {} : { workspace }),
-        };
     }
 
     async invokeHandle(options: {
@@ -164,8 +155,7 @@ export class HandleSession {
                 `Handle ${options.handleId} on devshell.${options.objectId} is not active.`,
             );
         }
-        const instance = entry.instance ?? this.#options.activeInstance;
-        const workspace = entry.workspace ?? this.#options.activeWorkspace;
+        const { instance, workspace } = entry;
         const invocationContext = this.buildInvocationContext({
             ...(instance === undefined ? {} : { instance }),
             signal: options.signal,
