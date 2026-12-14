@@ -728,3 +728,14 @@ test("CliMain handles devshell code --help locally and routes code commands thro
     assert.equal(stdout.flush(), "ok\n");
     assert.equal(stderr.flush(), "");
 });
+
+test("text output reports truncation on stderr even when the log and value were dropped", async () => {
+    const result = makeEvalResult();
+    const { context, stdout, stderr } = makeContext({ code: {
+        describe: async () => { throw new Error("unexpected describe"); },
+        eval: async () => ({ ...result, meta: { ...result.meta, truncatedLogs: true, truncatedValue: true } }),
+    } });
+    await executeCodeCommand({ kind: "code.eval", input: { kind: "inline-or-file", value: "console.log('x')" } }, context);
+    assert.equal(stdout.peek(), "");
+    assert.equal(stderr.peek(), "Code Mode logs truncated.\nCode Mode return value truncated.\n");
+});
