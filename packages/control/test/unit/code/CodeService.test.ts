@@ -1145,3 +1145,13 @@ test("help matches non-object inputs and only allows omission when the schema ac
     assert.deepEqual((await run("nullable()")).value, {});
     assert.equal((await run("nullable(null)")).value, null);
 });
+
+test("help renders tuple positions instead of treating items:false as an empty array", () => {
+    const inputSchema = {
+        type: "array", prefixItems: [{ type: "integer" }, { type: "string" }], minItems: 1, items: false,
+    };
+    const method = { name: "lookup", inputSchema, audiences: ["native"] as const, summary: "Lookup" };
+    assert.deepEqual(validateMethodInput("probe", method, [1, "id"]), [1, "id"]);
+    assert.equal(schemaToTsType(inputSchema), "[number, string?]");
+    assert.equal(schemaToTsType({ ...inputSchema, items: { type: "boolean" } }), "[number, string?, ...boolean[]]");
+});
