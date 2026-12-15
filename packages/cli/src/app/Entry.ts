@@ -19,12 +19,27 @@ export function isCliEntrypoint(
 }
 
 if (isCliEntrypoint(import.meta.url, process.argv[1])) {
-    const exitCode = await new CliMain().run(process.argv.slice(2));
+    // A failed write also emits an error event, even with a write callback.
+    // Install these before the first command write, not just during flush.
+    const watchOutput = new AbortController();
+    process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+        ignoreBrokenPipe(error);
+        watchOutput.abort();
+    });
+    process.stderr.on("error", ignoreBrokenPipe);
+
+    const exitCode = await new CliMain({
+        watchOutputSignal: watchOutput.signal,
+    }).run(process.argv.slice(2));
     // process.exit() terminates immediately and drops stdout/stderr data
     // Node has buffered but not yet flushed to a pipe, silently truncating
     // large output (observed at exactly 64KiB). Flush first, then exit.
     await flushStandardStreams();
     process.exit(exitCode);
+}
+
+function ignoreBrokenPipe(error: NodeJS.ErrnoException): void {
+    if (error.code !== "EPIPE") throw error;
 }
 
 /**
