@@ -54,6 +54,7 @@ export function probeLocalHostSandbox(
     const result = spawnSync(workerBinaryPath, ["probe-sandbox"], {
         encoding: "utf8",
         timeout: 5000,
+        windowsHide: true,
     });
     if (result.error !== undefined || result.status !== 0) return undefined;
     try {

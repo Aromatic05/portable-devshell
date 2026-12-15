@@ -68,6 +68,7 @@ async function defaultRunCommand(
         env: options.env ?? process.env,
         maxBuffer: 16 * 1024 * 1024,
         timeout: options.timeout,
+        windowsHide: true,
     });
 }
 

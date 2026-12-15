@@ -136,6 +136,7 @@ export class ControlDaemonLauncher {
                     detached: true,
                     env,
                     stdio: ["ignore", startupLogFd, startupLogFd],
+                    windowsHide: true,
                 },
             );
         } finally {
