@@ -168,6 +168,10 @@ const migration = (operation) =>
     );
 const current = async () =>
     (await migration((client) => client.getMigrationStatus())).migration;
+const cancel = async (directive) => {
+    const result = await migration((client) => client.cancelMigration(directive.migrationId));
+    assert.equal(result.cancelled, true);
+};
 const worker = (device, args) =>
     exec(fixture.worker, [...args, "--instance", device.name], {
         env: device.env,
@@ -248,17 +252,27 @@ try {
     assert.equal(await controller(online), `controllerUrl = "${old.url}"`);
     assert.deepEqual((await current()).completedInstances, []);
     assert.equal(await ready(online), true);
-    await migration((client) => client.cancelMigration());
-    await migration((client) => client.startMigration({
+    await assert.rejects(
+        migration((client) => client.startMigration(targetMigration)),
+        { code: "control.reverseMigrationConflict" },
+    );
+    await cancel(failure);
+    const wrongPin = await migration((client) => client.startMigration({
         ...targetMigration,
         spkiSha256: nextTls.spkiSha256,
     }));
+    await assert.rejects(
+        migration((client) => client.cancelMigration(failure.migrationId)),
+        { code: "control.reverseMigrationConflict" },
+    );
+    assert.equal((await current()).migrationId, wrongPin.migrationId);
+    console.log("PASS competing start and stale cancellation leave the active migration intact");
     await until("wrong pin rejected", async () =>
         Boolean((await current()).failedInstances[online.name]),
     );
     assert.equal(await controller(online), `controllerUrl = "${old.url}"`);
     assert.deepEqual((await current()).completedInstances, []);
-    await migration((client) => client.cancelMigration());
+    await cancel(wrongPin);
     console.log("PASS ordinary PKI and a mismatched pin both reject the self-signed candidate");
     if (process.platform !== "win32" && process.getuid?.() !== 0) {
         // Deny only the fixture's atomic configuration replacement; the
@@ -266,7 +280,7 @@ try {
         const root = join(online.devshellHome, online.name);
         await chmod(root, 0o500);
         try {
-            await migration((client) =>
+            const failedSave = await migration((client) =>
                 client.startMigration(targetMigration),
             );
             await until("local configuration replacement failed", async () =>
@@ -277,7 +291,7 @@ try {
                 await controller(online),
                 `controllerUrl = "${old.url}"`,
             );
-            await migration((client) => client.cancelMigration());
+            await cancel(failedSave);
             console.log(
                 "PASS actual configuration replacement failure does not complete the migration or replace the original address",
             );
@@ -387,7 +401,7 @@ try {
             (await identity(offline)) === tokens[1],
         "migration preserves both credentials",
     );
-    await migration((client) => client.cancelMigration());
+    await cancel(started);
     assert.equal(await current(), null);
     assert.equal(await controller(online), `controllerUrl = "${target.url}"`);
     assert.equal(await controller(offline), `controllerUrl = "${target.url}"`);
