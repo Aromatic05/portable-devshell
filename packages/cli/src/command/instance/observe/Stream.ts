@@ -3,6 +3,7 @@ import type { CliClientEventStream } from "../../../transport/Client.js";
 export interface CliCommandWatchStreamOptions {
     loadFromSeq(): Promise<number>;
     maxEvents?: number;
+    signal?: AbortSignal | void;
     onEvent(): Promise<void>;
     subscribe(fromSeq: number): Promise<CliClientEventStream>;
 }
@@ -13,8 +14,9 @@ export async function followCliCommandWatchStream(
     let handled = 0;
     let stream: CliClientEventStream | undefined;
     try {
-        while (true) {
+        while (!options.signal?.aborted) {
             const fromSeq = await options.loadFromSeq();
+            if (options.signal?.aborted) return;
             if (
                 options.maxEvents !== undefined &&
                 handled >= options.maxEvents
@@ -22,7 +24,14 @@ export async function followCliCommandWatchStream(
                 return;
             }
             try {
-                stream = await options.subscribe(fromSeq);
+                const subscribed = await untilOutputClosed(async () => {
+                    const candidate = await options.subscribe(fromSeq);
+                    // Closing the client can race a just-completed subscription.
+                    if (options.signal?.aborted) candidate.close();
+                    return candidate;
+                }, options.signal);
+                if (subscribed === outputClosed) return;
+                stream = subscribed;
             } catch (error) {
                 if (isStreamGap(error)) {
                     continue;
@@ -30,11 +39,16 @@ export async function followCliCommandWatchStream(
                 throw error;
             }
             while (
-                options.maxEvents === undefined ||
-                handled < options.maxEvents
+                !options.signal?.aborted &&
+                (options.maxEvents === undefined || handled < options.maxEvents)
             ) {
                 try {
-                    await stream.nextEvent();
+                    const active = stream;
+                    const event = await untilOutputClosed(
+                        () => active.nextEvent(),
+                        options.signal,
+                    );
+                    if (event === outputClosed) return;
                 } catch (error) {
                     stream.close();
                     stream = undefined;
@@ -52,6 +66,26 @@ export async function followCliCommandWatchStream(
         }
     } finally {
         stream?.close();
+    }
+}
+
+const outputClosed = Symbol("watch output closed");
+
+async function untilOutputClosed<T>(
+    run: () => Promise<T>,
+    signal?: AbortSignal | void,
+): Promise<T | typeof outputClosed> {
+    if (signal === undefined) return await run();
+    if (signal.aborted) return outputClosed;
+    let onAbort!: () => void;
+    const stopped = new Promise<typeof outputClosed>((resolve) => {
+        onAbort = () => resolve(outputClosed);
+    });
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+        return await Promise.race([run(), stopped]);
+    } finally {
+        signal.removeEventListener("abort", onAbort);
     }
 }
 

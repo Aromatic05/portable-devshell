@@ -8,6 +8,7 @@ export class CliCommandWatchLogs {
         runtime: CliClientRuntime,
         onEntries: (entries: InstanceLogEntry[]) => Promise<void> | void,
         maxEvents?: number,
+        outputSignal?: AbortSignal | void,
     ): Promise<void> {
         let nextLogSeq = 1;
         const emitNewLogs = async () => {
@@ -26,6 +27,7 @@ export class CliCommandWatchLogs {
                 return snapshot.lastSeq + 1;
             },
             maxEvents,
+            signal: outputSignal,
             onEvent: emitNewLogs,
             subscribe: (fromSeq) => runtime.subscribe(fromSeq),
         });
@@ -52,7 +54,7 @@ export async function executeInstanceLogs(
         return false;
     const follow = command.kind === "watch.logs" ? true : command.follow;
     if (follow) {
-        context.requireStreamingOutput(
+        const outputSignal = context.requireStreamingOutput(
             command.kind === "watch.logs"
                 ? "watch logs"
                 : "instance logs --follow",
@@ -62,6 +64,7 @@ export async function executeInstanceLogs(
             async (entries) =>
                 context.writeRecords(entries, renderInstanceLogs(entries)),
             context.followEventLimit,
+            outputSignal,
         );
     } else {
         const entries = await context.clients.runtime(command.instance).readLogs();

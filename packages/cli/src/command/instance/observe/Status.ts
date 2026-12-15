@@ -8,6 +8,7 @@ export class CliCommandWatchStatus {
         runtime: CliClientRuntime,
         onSnapshot: (snapshot: InstanceSnapshot) => Promise<void> | void,
         maxEvents?: number,
+        outputSignal?: AbortSignal | void,
     ): Promise<void> {
         await followCliCommandWatchStream({
             async loadFromSeq() {
@@ -16,6 +17,7 @@ export class CliCommandWatchStatus {
                 return envelope.lastSeq + 1;
             },
             maxEvents,
+            signal: outputSignal,
             async onEvent() {
                 await onSnapshot((await runtime.refresh()).snapshot);
             },
@@ -32,12 +34,13 @@ export async function executeWatchStatus(
     context: CliDispatchContext,
 ): Promise<boolean> {
     if (command.kind !== "watch.status") return false;
-    context.requireStreamingOutput("watch status");
+    const outputSignal = context.requireStreamingOutput("watch status");
     await new CliCommandWatchStatus().execute(
         context.clients.runtime(command.instance),
         async (snapshot) =>
             context.writeValue(snapshot, renderInstanceSnapshot(snapshot)),
         context.followEventLimit,
+        outputSignal,
     );
     return true;
 }

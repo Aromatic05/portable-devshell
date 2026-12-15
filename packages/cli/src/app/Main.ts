@@ -35,6 +35,7 @@ export interface CliMainOptions {
     controlUrl?: string;
     createLifecycleManager?: () => Promise<CliLifecycleManagerLike>;
     followEventLimit?: number;
+    watchOutputSignal?: AbortSignal;
     homeDirectory?: string;
     runUpdate?: (version?: string) => Promise<void>;
     runTui?: () => Promise<void>;
@@ -51,6 +52,7 @@ export class CliMain {
     readonly #createLifecycleManager?: () => Promise<CliLifecycleManagerLike>;
     readonly #exitMapper = new CliExitMapper();
     readonly #followEventLimit?: number;
+    readonly #watchOutputSignal?: AbortSignal;
     readonly #parser = new CliParser();
     readonly #runUpdate?: (version?: string) => Promise<void>;
     readonly #runTui?: () => Promise<void>;
@@ -65,6 +67,7 @@ export class CliMain {
         this.#controlUrl = options.controlUrl;
         this.#createLifecycleManager = options.createLifecycleManager;
         this.#followEventLimit = options.followEventLimit;
+        this.#watchOutputSignal = options.watchOutputSignal;
         this.#runUpdate = options.runUpdate;
         this.#runTui = options.runTui;
         this.#stdin = options.stdin ?? process.stdin;
@@ -124,6 +127,7 @@ export class CliMain {
                         throw CliRenderError.usage(
                             `${label} is streaming; use --output jsonl or text.`,
                         );
+                    return this.#watchOutputSignal;
                 },
                 rootUsage: async () =>
                     await this.#rootUsage(resolved.controlNegotiated),
