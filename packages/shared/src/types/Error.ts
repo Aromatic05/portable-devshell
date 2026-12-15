@@ -37,6 +37,7 @@ export const controlErrorCodes = {
     modelStopped: "control.modelStopped",
     publicAuthRequired: "mcp.publicAuthRequired",
     restartFailed: "control.restartFailed",
+    reverseMigrationConflict: "control.reverseMigrationConflict",
     webAccessDenied: "control.webAccessDenied",
 } as const;
 

@@ -43,6 +43,13 @@ export class ReverseMigrationStore {
         targetInstances?: readonly string[];
     }): Promise<ReverseMigrationDirective> {
         return await this.#exclusive(async () => {
+            if ((await this.#read()) !== null) {
+                throw createRemoteError({
+                    code: controlErrorCodes.reverseMigrationConflict,
+                    message: "A reverse migration is already active. Refresh its status and cancel it before starting another.",
+                    retryable: false,
+                });
+            }
             const url = validateTargetControllerUrl(input.controllerUrl);
             const spki = normalizeSpki(input.spkiSha256);
             const directive: ReverseMigrationDirective = {
@@ -65,13 +72,20 @@ export class ReverseMigrationStore {
         });
     }
 
-    async cancelMigration(): Promise<{
+    async cancelMigration(migrationId: string): Promise<{
         cancelled: boolean;
         migrationId?: string;
     }> {
         return await this.#exclusive(async () => {
             const existing = await this.#read();
             if (existing === null) return { cancelled: false };
+            if (existing.migrationId !== migrationId) {
+                throw createRemoteError({
+                    code: controlErrorCodes.reverseMigrationConflict,
+                    message: "The active reverse migration changed. Refresh its status and confirm again.",
+                    retryable: false,
+                });
+            }
             await rm(this.#filePath, { force: true });
             return { cancelled: true, migrationId: existing.migrationId };
         });
@@ -153,7 +167,11 @@ export class ReverseMigrationStore {
                 typeof parsed.directive.failedInstances !== "object" ||
                 parsed.directive.failedInstances === null
             ) {
-                return null;
+                throw createRemoteError({
+                    code: controlErrorCodes.configInvalid,
+                    message: "Invalid reverse migration file. Check migration.json before changing the active migration.",
+                    retryable: false,
+                });
             }
             return parsed.directive;
         } catch (error) {

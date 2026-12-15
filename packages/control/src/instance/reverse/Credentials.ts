@@ -506,8 +506,8 @@ export class ReverseCredentials {
         return { migration: await this.#migrationStore.getDirective() };
     }
 
-    async cancelMigration(): Promise<{ cancelled: boolean }> {
-        const result = await this.#migrationStore.cancelMigration();
+    async cancelMigration(migrationId: string): Promise<{ cancelled: boolean }> {
+        const result = await this.#migrationStore.cancelMigration(migrationId);
         if (result.cancelled && result.migrationId !== undefined) {
             this.#broadcastControl?.({
                 migrationId: result.migrationId,

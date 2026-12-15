@@ -4,6 +4,7 @@ import {
     requirePort,
     routeModule,
     type ControlPortDefinition,
+    type ControlPortHandler,
     type JsonValue,
 } from "@portable-devshell/shared";
 
@@ -14,9 +15,15 @@ export function createConnectionRouteModule(
 ): ControlPortDefinition {
     const connection = () =>
         requirePort(service, "Connection management is not available.");
+    const startMigration: ControlPortHandler = async (request) =>
+        (await connection().startMigration(readMigrationInput(request.payload))) as never;
+    const cancelMigration: ControlPortHandler = async (request) =>
+        (await connection().cancelMigration(readMigrationId(request.payload))) as never;
     return routeModule("connection", {
-        cancelMigration: async () =>
-            (await connection().cancelMigration()) as never,
+        // New clients use distinct operations so old servers cannot ignore a
+        // precondition. Legacy callers still go through the same validation.
+        cancelMigration,
+        cancelMigrationIfCurrent: cancelMigration,
         createCode: async (request) =>
             (await connection().createDeviceCode(
                 readReverseInstanceName(request.payload),
@@ -41,10 +48,8 @@ export function createConnectionRouteModule(
             (await connection().revokeDeviceToken(
                 readReverseInstanceName(request.payload),
             )) as never,
-        startMigration: async (request) =>
-            (await connection().startMigration(
-                readMigrationInput(request.payload),
-            )) as never,
+        startMigration,
+        startMigrationIfIdle: startMigration,
     });
 }
 
@@ -85,6 +90,23 @@ function readInviteId(params?: JsonValue): string {
         });
     }
     return params.inviteId;
+}
+
+function readMigrationId(params?: JsonValue): string {
+    if (
+        typeof params !== "object" ||
+        params === null ||
+        Array.isArray(params) ||
+        typeof params.migrationId !== "string" ||
+        params.migrationId.trim().length === 0
+    ) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            message: "cancelMigration requires migrationId. Update your client and check migration status.",
+            retryable: false,
+        });
+    }
+    return params.migrationId;
 }
 
 function readMigrationInput(params?: JsonValue): {

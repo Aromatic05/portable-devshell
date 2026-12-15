@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { ControlPathHome, type JsonValue } from "@portable-devshell/shared";
+
+import { createConnectionRouteModule } from "../../src/instance/reverse/Route.js";
 import { ReverseCredentials } from "../../src/instance/reverse/Credentials.js";
 import { ReverseCredentialStore } from "../../src/instance/reverse/credential/Store.js";
 import { ReverseInviteStore } from "../../src/instance/reverse/invite/Store.js";
@@ -109,7 +112,7 @@ test("ReverseMigrationStore persists directive and records per-instance completi
         assert.deepEqual(reloaded.completedInstances, ["reverse-mac"]);
         assert.equal(reloaded.failedInstances["reverse-win"], "TLS timeout");
 
-        const cancelled = await store.cancelMigration();
+        const cancelled = await store.cancelMigration(started.migrationId);
         assert.equal(cancelled.cancelled, true);
         assert.equal(await store.getDirective(), null);
     } finally {
@@ -296,6 +299,7 @@ test("ReverseMigrationStore server-arbitrated commit rejects cancelled or supers
     try {
         const store = new ReverseMigrationStore(home);
         const migA = await store.startMigration({ controllerUrl: "https://ctrl-a.example.test" });
+        await store.cancelMigration(migA.migrationId);
         const migB = await store.startMigration({ controllerUrl: "https://ctrl-b.example.test", targetInstances: ["reverse-mac", "reverse-win"] });
 
         // A was superseded by B -> commit A is rejected.
@@ -313,9 +317,60 @@ test("ReverseMigrationStore server-arbitrated commit rejects cancelled or supers
         assert.deepEqual((await store.getDirective())?.failedInstances, {});
 
         // Cancel B -> subsequent commit for another instance on B is rejected.
-        await store.cancelMigration();
+        await store.cancelMigration(migB.migrationId);
         assert.equal(await store.commitInstance(migB.migrationId, "reverse-win"), false);
     } finally {
         await rm(home, { force: true, recursive: true });
     }
+});
+
+test("connection routes serialize starts and only cancel the confirmed migration", async (t) => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-migration-cas-"));
+    t.after(() => rm(home, { force: true, recursive: true }));
+    const credentials = new ReverseCredentials({
+        credentialStore: new ReverseCredentialStore(home),
+        homeDirectory: home,
+        instanceRegistry: { get: () => undefined },
+        publicBaseUrl: "https://ctrl.example.test",
+    });
+    const broadcasts: string[] = [];
+    credentials.setMigrationBroadcaster((message) => broadcasts.push(message.type));
+    const { operations } = createConnectionRouteModule(credentials);
+    const invoke = async (name: string, payload: JsonValue) => {
+        const op = operations.find((operation) => operation.name === name);
+        assert.ok(op);
+        return await op.handle({ id: "test", name, payload }, {} as never);
+    };
+    const first = { controllerUrl: "https://first.example.test" };
+    const second = { controllerUrl: "https://second.example.test" };
+    const starts = await Promise.allSettled([
+        invoke("startMigrationIfIdle", first),
+        invoke("startMigration", second),
+    ]);
+    assert.equal(starts.filter(({ status }) => status === "fulfilled").length, 1);
+    const rejected = starts.find(({ status }) => status === "rejected");
+    assert.ok(rejected?.status === "rejected");
+    assert.equal(rejected.reason.code, "control.reverseMigrationConflict");
+    const { migration: a } = await credentials.getMigrationStatus();
+    assert.ok(a);
+    assert.deepEqual(broadcasts, ["migrate"]);
+    const invalidPayloads: JsonValue[] = [{}, { migrationId: " " }, { migrationId: 42 }];
+    for (const payload of invalidPayloads) {
+        await assert.rejects(invoke("cancelMigration", payload), /requires migrationId/u);
+    }
+    assert.deepEqual(await invoke("cancelMigrationIfCurrent", { migrationId: a.migrationId }), { cancelled: true });
+    assert.deepEqual(await invoke("cancelMigrationIfCurrent", { migrationId: a.migrationId }), { cancelled: false });
+    await invoke("startMigrationIfIdle", second);
+    const { migration: b } = await credentials.getMigrationStatus();
+    assert.ok(b);
+    assert.notEqual(b.migrationId, a.migrationId);
+    await assert.rejects(invoke("cancelMigrationIfCurrent", { migrationId: a.migrationId }), {
+        code: "control.reverseMigrationConflict",
+        retryable: false,
+    });
+    assert.deepEqual((await credentials.getMigrationStatus()).migration, b);
+    assert.deepEqual(broadcasts, ["migrate", "migrateCancel", "migrate"]);
+    await writeFile(join(new ControlPathHome(home).reverseDir, "migration.json"), "{}");
+    await assert.rejects(invoke("startMigrationIfIdle", second), /Invalid reverse migration file/u);
+    assert.equal(broadcasts.length, 3);
 });
