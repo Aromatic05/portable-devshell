@@ -17,6 +17,7 @@ export function ReverseMigrationPanel({
     const [target, setTarget] = useState("");
     const [pin, setPin] = useState("");
     const [error, setError] = useState<string>();
+    const [statusError, setStatusError] = useState<string>();
     const [busy, setBusy] = useState(false);
     const [confirm, setConfirm] = useState<"start" | ReverseMigrationDirective>();
     const working = useRef(false);
@@ -31,11 +32,11 @@ export function ReverseMigrationPanel({
             const result = await store.domains.reverse.getMigrationStatus();
             if (revision.current === before) {
                 setMigration(result.migration);
-                setError(undefined);
+                setStatusError(undefined);
             }
         } catch (err) {
             if (revision.current === before)
-                setError(err instanceof Error ? err.message : String(err));
+                setStatusError(err instanceof Error ? err.message : String(err));
         } finally {
             reading.current = false;
         }
@@ -51,8 +52,13 @@ export function ReverseMigrationPanel({
         };
     }, [open, disabled, store]);
 
+    const changed = confirm !== undefined && (confirm === "start"
+        ? migration !== null
+        : migration?.migrationId !== confirm.migrationId);
+    const unavailable = disabled || statusError !== undefined;
+
     async function apply(): Promise<void> {
-        if (working.current || disabled || confirm === undefined) return;
+        if (working.current || unavailable || changed || confirm === undefined) return;
         working.current = true;
         revision.current++;
         setBusy(true);
@@ -105,13 +111,13 @@ export function ReverseMigrationPanel({
                         devices confirm the new address. Offline devices receive
                         the directive when they reconnect.
                     </p>
-                    {error && confirm === undefined ? (
+                    {confirm === undefined && (error || statusError) ? (
                         <p role="alert" className="error">
-                            {error}
+                            {error ?? statusError}
                         </p>
                     ) : null}
                     {migration === undefined ? (
-                        <p>Loading migration status…</p>
+                        <p>{statusError ? "Refresh to retry." : "Loading migration status…"}</p>
                     ) : migration === null ? (
                         <p>No active migration.</p>
                     ) : (
@@ -165,7 +171,7 @@ export function ReverseMigrationPanel({
                                 back.
                             </p>
                             <button
-                                disabled={disabled || busy}
+                                disabled={unavailable || busy}
                                 type="button"
                                 onClick={() => {
                                     setError(undefined);
@@ -178,7 +184,7 @@ export function ReverseMigrationPanel({
                     )}
                     {migration === null && (
                         <fieldset
-                            disabled={disabled || busy}
+                            disabled={unavailable || busy}
                             style={{ border: 0, padding: 0, margin: 0 }}
                         >
                             <label className="form-field">
@@ -232,8 +238,10 @@ export function ReverseMigrationPanel({
                                     : "Cancel migration"
                             }
                             busy={busy}
-                            disabled={disabled}
-                            error={error}
+                            disabled={unavailable || changed}
+                            error={changed
+                                ? "Migration status changed. Close this dialog and review the current status."
+                                : error ?? statusError}
                             description={
                                 confirm === "start"
                                     ? `Send the new address ${target.trim()} to currently registered Reverse workers? Keep the old address reachable until migration is confirmed.`

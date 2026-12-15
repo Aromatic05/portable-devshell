@@ -98,6 +98,52 @@ describe("Web Connections", () => {
         expect(cancel).toHaveBeenCalledWith(directive.migrationId);
     });
 
+    it("invalidates a stale migration confirmation without retargeting the next migration", async () => {
+        const { domains, store } = setup();
+        const directive = {
+            migrationId: "migration-A",
+            controllerUrl: "https://first.example.test",
+            createdAt: new Date(0).toISOString(),
+            completedInstances: [],
+            failedInstances: {},
+        };
+        const status = vi.spyOn(domains.reverse, "getMigrationStatus")
+            .mockResolvedValue({ migration: directive });
+        const cancel = vi.spyOn(domains.reverse, "cancelMigration");
+        renderConnections(store, domains);
+        fireEvent.click(screen.getByRole("button", { name: "Manage migration" }));
+        fireEvent.click(await screen.findByRole("button", { name: "Cancel migration" }));
+        const dialog = within(screen.getByRole("dialog"));
+        expect(dialog.getByText(/migration-A/u)).toBeInTheDocument();
+        status.mockResolvedValue({ migration: { ...directive, migrationId: "migration-B" } });
+        fireEvent.click(screen.getByRole("button", { name: "Refresh migration status" }));
+        await dialog.findByText(/Migration status changed/u);
+        fireEvent.click(dialog.getByRole("button", { name: "Cancel migration" }));
+        expect(cancel).not.toHaveBeenCalled();
+        fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+        fireEvent.click(screen.getByRole("button", { name: "Cancel migration" }));
+        expect(within(screen.getByRole("dialog")).getByText(/migration-B/u)).toBeInTheDocument();
+    });
+
+    it("does not erase a migration action failure on a successful status refresh", async () => {
+        const { domains, store } = setup();
+        vi.spyOn(domains.reverse, "startMigration").mockRejectedValue(new Error("Invalid target URL"));
+        const status = vi.spyOn(domains.reverse, "getMigrationStatus");
+        renderConnections(store, domains);
+        fireEvent.click(screen.getByRole("button", { name: "Manage migration" }));
+        await screen.findByText("No active migration.");
+        fireEvent.change(screen.getByLabelText("New Control URL"), { target: { value: "bad" } });
+        fireEvent.click(screen.getByRole("button", { name: "Start migration" }));
+        const dialog = within(screen.getByRole("dialog"));
+        fireEvent.click(dialog.getByRole("button", { name: "Start migration" }));
+        await dialog.findByText("Invalid target URL");
+        await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Refresh migration status" }));
+        });
+        expect(status).toHaveBeenCalledTimes(2);
+        expect(dialog.getByText("Invalid target URL")).toBeInTheDocument();
+    });
+
     it("validates and saves endpoint changes, then exposes Control restart", async () => {
         const { domains, store } = setup();
         const validateConfig = vi.spyOn(store, "validateConfig");
