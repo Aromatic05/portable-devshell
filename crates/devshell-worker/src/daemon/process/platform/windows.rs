@@ -67,7 +67,7 @@ pub fn terminate_process_group(pid: i32, force: bool) -> Result<(), String> {
 
     Err(format!(
         "failed to terminate process tree {pid}: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        super::decode_command_output(&output.stderr).trim()
     ))
 }
 
