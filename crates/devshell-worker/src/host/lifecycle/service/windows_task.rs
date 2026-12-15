@@ -61,6 +61,15 @@ fn is_owned_headless_arguments(arguments: &str, expected_supervisor_args: &str) 
     !binary_part.trim().is_empty() && !binary_part.contains("_service-run")
 }
 
+fn encode_task_xml(xml: &str) -> Vec<u8> {
+    // `schtasks /Create /XML` loads the XML file into a UTF-16 BSTR before passing it to
+    // MSXML, which rejects `encoding="UTF-8"` with `(1,40): Unable to switch the encoding`.
+    std::iter::once(0xfeff_u16)
+        .chain(xml.encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
 pub(super) fn decode_task_xml(bytes: &[u8]) -> Result<String, String> {
     let (bytes, little_endian) = match bytes {
         [0xff, 0xfe, rest @ ..] => (rest, true),
@@ -147,7 +156,7 @@ pub fn render_task_xml(spec: &ServiceInstallSpec) -> String {
     ));
     let description = xml_escape(&format!("Portable Devshell Worker ({})", spec.instance));
     format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
 <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
   <RegistrationInfo>\n\
     <Description>{description}</Description>\n\
@@ -223,7 +232,8 @@ fn write_task(
     let existed = path.exists();
 
     let xml = render_task_xml(spec);
-    atomic_write_file(&path, xml.as_bytes(), 0o600, true)?;
+    let encoded = encode_task_xml(&xml);
+    atomic_write_file(&path, &encoded, 0o600, true)?;
 
     let mut args = vec!["/Create", "/TN", &name, "/XML", &path_str];
     if replace {
