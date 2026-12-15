@@ -5,7 +5,6 @@ use crate::capability::artifact::{
 use crate::tool::{ToolError, ToolProgressEmitter};
 use std::collections::VecDeque;
 use std::io::Read;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,13 +33,13 @@ impl StreamOutput {
 
 pub(in crate::tool) fn spawn_reader(
     mut reader: impl Read + Send + 'static,
-    bytes: Arc<AtomicUsize>,
+    defer_utf8_tail: bool,
     max: usize,
     mut artifact_draft: Option<ArtifactDraft>,
     mut artifact_warning: Option<String>,
     progress: Arc<BashProgress>,
     progress_stream: BashProgressStream,
-) -> thread::JoinHandle<Result<StreamOutput, ToolError>> {
+) -> thread::JoinHandle<Result<(StreamOutput, usize), ToolError>> {
     thread::spawn(move || {
         let mut buffer = [0; 8192];
         let head_limit = max / 2;
@@ -48,14 +47,23 @@ pub(in crate::tool) fn spawn_reader(
         let mut head = Vec::with_capacity(head_limit);
         let mut tail = VecDeque::with_capacity(tail_limit);
         let mut middle_truncated = false;
+        let mut pending = 0;
         loop {
-            let count = reader
-                .read(&mut buffer)
+            let read = reader
+                .read(&mut buffer[pending..])
                 .map_err(|error| ToolError::new("process.ioFailed", error.to_string()))?;
-            if count == 0 {
+            if read == 0 {
                 break;
             }
-            bytes.fetch_add(count, Ordering::SeqCst);
+            let end = pending + read;
+            // Keep a possibly incomplete scalar out of both the inline result
+            // and the artifact. At EOF the caller re-reads it on the next poll.
+            let count = if defer_utf8_tail {
+                utf8_floor_boundary(&buffer[..end], end)
+            } else {
+                end
+            };
+            pending = end - count;
             progress.append(progress_stream, &buffer[..count]);
             if let Some(draft) = artifact_draft.as_mut()
                 && let Err(error) = draft.write_chunk(&buffer[..count])
@@ -80,18 +88,22 @@ pub(in crate::tool) fn spawn_reader(
                 }
                 tail.push_back(*byte);
             }
+            buffer.copy_within(count..end, 0);
         }
         let head_len = if middle_truncated { head.len() } else { 0 };
         let mut kept = head;
         kept.extend(tail);
-        Ok(StreamOutput {
-            kept,
-            middle_truncated,
-            head_len,
-            tail_truncated: false,
-            artifact_draft,
-            artifact_warning,
-        })
+        Ok((
+            StreamOutput {
+                kept,
+                middle_truncated,
+                head_len,
+                tail_truncated: false,
+                artifact_draft,
+                artifact_warning,
+            },
+            pending,
+        ))
     })
 }
 
