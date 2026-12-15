@@ -132,7 +132,7 @@ fn probe_unix_shell_version(executable: &PathBuf, kind: &str) -> String {
 fn detect_shell_runtime() -> Result<ShellRuntime, ToolError> {
     for executable in ["pwsh.exe", "powershell.exe"] {
         let version_command = powershell_command("$PSVersionTable.PSVersion.ToString()");
-        let output = Command::new(executable)
+        let output = crate::daemon::process::platform::hidden_command(executable)
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
             .arg(&version_command)
             .output();
