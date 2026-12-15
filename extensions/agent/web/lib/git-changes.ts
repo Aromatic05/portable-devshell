@@ -43,6 +43,7 @@ async function git(
     timeout: GIT_TIMEOUT_MS,
     maxBuffer,
     env: readOnlyGitEnvironment(),
+    windowsHide: true,
     signal,
   });
   return stdout;

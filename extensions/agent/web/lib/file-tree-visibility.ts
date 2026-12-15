@@ -67,7 +67,12 @@ function runGit(
     const child = execFile(
       "git",
       ["-C", directory, ...GIT_SAFE_CONFIG, ...args],
-      { timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, env: readOnlyGitEnvironment() },
+      {
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: GIT_MAX_BUFFER,
+        env: readOnlyGitEnvironment(),
+        windowsHide: true,
+      },
       (error, stdout) => {
         const exitCode = error && typeof error.code === "number" ? error.code : error ? null : 0;
         resolve(exitCode !== null && okExitCodes.includes(exitCode) ? stdout : null);
