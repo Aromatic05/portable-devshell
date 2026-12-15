@@ -86,6 +86,7 @@ export interface AuditRuntimeOptions {
 
 export interface AuditRuntime {
     readonly api: AuditApi;
+    updateLimits(limits: Partial<AuditStorageLimits> | undefined): void;
     close(): Promise<void>;
 }
 

@@ -46,6 +46,11 @@ class AuditRuntimeInstance implements AuditRuntime {
         };
     }
 
+    updateLimits(limits: AuditRuntimeOptions["limits"]): void {
+        this.#assertOpen();
+        this.#database.updateLimits(resolveAuditStorageLimits(limits));
+    }
+
     close(): Promise<void> {
         if (this.#closePromise !== undefined) return this.#closePromise;
         this.#eventStore.close();

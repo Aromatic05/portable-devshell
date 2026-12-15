@@ -78,9 +78,9 @@ interface AuditStoredRow {
 export class AuditDatabase {
     #databaseHandle?: DatabaseSync;
     readonly #filePath: string;
-    readonly #maxBytes: number;
+    #maxBytes: number;
     readonly #now: () => number;
-    readonly #retentionMs: number;
+    #retentionMs: number;
     #closed = false;
     #writeTail: Promise<void> = Promise.resolve();
     #closePromise?: Promise<void>;
@@ -97,6 +97,12 @@ export class AuditDatabase {
         this.#maxBytes = options.maxBytes;
         this.#now = options.now ?? Date.now;
         this.#retentionMs = options.retentionDays * DAY_MS;
+    }
+
+    updateLimits(limits: Pick<AuditDatabaseOptions, "maxBytes" | "retentionDays">): void {
+        this.#assertAcceptingWrites();
+        this.#maxBytes = limits.maxBytes;
+        this.#retentionMs = limits.retentionDays * DAY_MS;
     }
 
     store<TRecord>(

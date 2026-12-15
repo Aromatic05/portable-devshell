@@ -37,3 +37,28 @@ test("AuditRuntime closes its database when the log store close fails", async ()
         AuditDatabase.prototype.close = originalDatabaseClose;
     }
 });
+
+test("runtime reconfigures live retention and resets omitted limits to defaults", async () => {
+    const now = Date.parse("2026-07-15T00:00:00Z");
+    const runtime = createAuditRuntime({
+        filePath: ":memory:",
+        instanceName: asInstanceName("audit-limits"),
+        eventBufferSize: 8,
+        limits: { retentionDays: 1 },
+        now: () => now,
+    });
+    try {
+        const logs = runtime.api.logs;
+        await logs.append("stdout", "boundary", new Date(now - 86_400_000).toISOString());
+        assert.equal((await logs.read()).length, 1);
+        assert.throws(() => runtime.updateLimits({ maxBytes: 0 }), TypeError);
+        runtime.updateLimits(undefined);
+        await logs.append("stdout", "older", new Date(now - 2 * 86_400_000).toISOString());
+        assert.equal((await logs.read()).length, 2);
+        runtime.updateLimits({ retentionDays: 1 });
+        assert.deepEqual((await logs.read()).map(row => row.message), ["boundary"]);
+    } finally {
+        await runtime.close();
+    }
+    assert.throws(() => runtime.updateLimits(undefined), /closing/);
+});

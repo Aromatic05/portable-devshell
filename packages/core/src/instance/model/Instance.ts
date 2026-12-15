@@ -79,6 +79,7 @@ export class Instance {
         const audit = createAuditRuntime({
             eventBufferSize: config.logs?.eventBufferSize ?? 1024,
             filePath: paths.auditDatabaseFile,
+            limits: config.logs,
             instanceName,
         });
         const eventLog = createInstanceEventLog(audit, instanceName);
@@ -264,6 +265,7 @@ export class Instance {
     }
 
     update(instance: ControlInstanceConfig): void {
+        this.#state.audit.updateLimits(instance.logs);
         this.#config = toInstanceConfig(instance);
         this.#executionConfig = instance.execution;
         this.#state.approval.setPolicy(instance.approvalPolicy);
