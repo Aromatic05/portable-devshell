@@ -783,3 +783,46 @@ it("exposes usable global Connections directly on the empty Instances page", asy
     })));
     expect(update.mock.calls[0]![0]).not.toHaveProperty("instance");
 });
+
+it("shows reverse link mode badge on Instances cards and runtime status header", () => {
+    const remote = asInstanceName("chrome-windows");
+    const { domains, store } = setup({
+        config: configView([
+            { enabled: true, name: remote, provider: "reverse" },
+        ]),
+        instances: [
+            {
+                enabled: true,
+                name: remote,
+                provider: "reverse",
+                snapshot: {
+                    connectionState: "connected",
+                    daemonState: "running",
+                    lastSeq: 12,
+                    name: remote,
+                    ready: true,
+                    reverse: {
+                        availability: "online",
+                        directEndpoint: "192.168.50.200:17890",
+                        endpointScope: "lan",
+                        enrollmentState: "enrolled",
+                        linkMode: "direct",
+                        managementMode: "selfManaged",
+                        rttMs: 3.3,
+                        transport: "wss",
+                    },
+                    status: "ready",
+                },
+            },
+        ],
+    });
+    renderInstances(domains, store, remote);
+
+    const pills = screen.getAllByText("Direct (lan) · 3.3ms");
+    expect(pills.length).toBeGreaterThanOrEqual(2);
+    expect(pills[0]).toHaveClass("reverse-link-pill", "direct");
+    expect(pills[0]).toHaveAttribute(
+        "title",
+        "Worker → Control via Direct (lan) · 192.168.50.200:17890 · wss · 3.3ms",
+    );
+});

@@ -1084,6 +1084,43 @@ main {
     font-weight: 650;
 }
 
+.reverse-link-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.08rem 0.5rem;
+    border-radius: var(--md-sys-shape-corner-full);
+    font-size: 0.72rem;
+    font-weight: 650;
+    line-height: 1.35;
+    white-space: nowrap;
+}
+
+.reverse-link-pill.direct,
+.reverse-link-pill.p2p {
+    background: color-mix(
+        in srgb,
+        var(--md-sys-color-success) 20%,
+        transparent
+    );
+    color: var(--md-sys-color-on-surface);
+}
+
+.reverse-link-pill.relay {
+    background: color-mix(
+        in srgb,
+        var(--md-sys-color-warning) 24%,
+        transparent
+    );
+    color: var(--md-sys-color-on-warning-container);
+}
+
+.instance-card-status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
 .overview-grid {
     margin-bottom: 0.9rem;
 }

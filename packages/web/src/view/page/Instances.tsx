@@ -19,6 +19,10 @@ import { Config } from "./Config.js";
 import { Connections } from "./Connections.js";
 import { InstanceCreate } from "./InstancesCreate.js";
 import { ConnectDevicePanel } from "../component/ConnectDevicePanel.js";
+import {
+    ReverseDirectProbeDetails,
+    ReverseLinkBadge,
+} from "../component/ReverseLinkBadge.js";
 import { useNow } from "../Clock.js";
 import { confirmLeave } from "../../app/UnsavedChanges.js";
 import { copyToClipboard } from "../../app/Clipboard.js";
@@ -218,10 +222,22 @@ export function Instances({
                                         </a>
                                         <ChevronRightIcon size={16} />
                                     </div>
-                                    <span>
-                                        {(liveSnapshots.get(item.name) ?? item.snapshot).status} ·{" "}
-                                        {(liveSnapshots.get(item.name) ?? item.snapshot).connectionState}
-                                    </span>
+                                    {(() => {
+                                        const cardSnapshot =
+                                            liveSnapshots.get(item.name) ??
+                                            item.snapshot;
+                                        return (
+                                            <span className="instance-card-status">
+                                                <span>
+                                                    {cardSnapshot.status} ·{" "}
+                                                    {cardSnapshot.connectionState}
+                                                </span>
+                                                <ReverseLinkBadge
+                                                    reverse={cardSnapshot.reverse}
+                                                />
+                                            </span>
+                                        );
+                                    })()}
                                     <WorkerSummary
                                         worker={
                                             overviewState.overview?.instances.find(
@@ -563,6 +579,14 @@ function InstanceDetail({
                             <p className="instance-runtime-status">
                                 Runtime: {snapshot.status}; daemon:{" "}
                                 {snapshot.daemonState}
+                                {snapshot.reverse?.linkMode === undefined ? null : (
+                                    <>
+                                        {" "}
+                                        <ReverseLinkBadge
+                                            reverse={snapshot.reverse}
+                                        />
+                                    </>
+                                )}
                             </p>
                             {selfManaged ? (
                                 <p className="hint">
@@ -623,35 +647,10 @@ function InstanceDetail({
                                         snapshot.lastErrorCode}
                                 </p>
                             ) : null}
-                            {selfManaged && snapshot.reverse?.lastProbe !== undefined ? (
-                                <details className="hint">
-                                    <summary>
-                                        Direct probe: {snapshot.reverse.lastProbe.outcome}
-                                        {snapshot.reverse.lastProbe.reason === undefined
-                                            ? ""
-                                            : ` — ${snapshot.reverse.lastProbe.reason}`}
-                                    </summary>
-                                    {snapshot.reverse.lastProbe.candidates !== undefined &&
-                                    snapshot.reverse.lastProbe.candidates.length > 0 ? (
-                                        <ul>
-                                            {snapshot.reverse.lastProbe.candidates.map((candidate, index) => (
-                                                <li key={`${candidate.endpoint}-${index}`}>
-                                                    <code>{candidate.endpoint}</code> ({candidate.scope}):{" "}
-                                                    {candidate.outcome}
-                                                    {candidate.stage === undefined
-                                                        ? ""
-                                                        : ` [${candidate.stage}]`}
-                                                    {candidate.rttMs === undefined
-                                                        ? ""
-                                                        : ` ${candidate.rttMs}ms`}
-                                                    {candidate.error === undefined
-                                                        ? ""
-                                                        : ` — ${candidate.error}`}
-                                                </li>
-                                            ))}
-                                        </ul>
-                                    ) : null}
-                                </details>
+                            {selfManaged ? (
+                                <ReverseDirectProbeDetails
+                                    probe={snapshot.reverse?.lastProbe}
+                                />
                             ) : null}
                         </div>
                         <div className="actions">

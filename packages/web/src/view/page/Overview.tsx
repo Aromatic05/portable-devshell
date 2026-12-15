@@ -14,6 +14,7 @@ import { useNow } from "../Clock.js";
 import { formatRelativeTime } from "./activity/audit/tool/Model.js";
 import { ArrowUpRightIcon, ChevronRightIcon } from "../component/Icons.js";
 import { MobilePairCard } from "../component/MobilePairCard.js";
+import { ReverseLinkBadge } from "../component/ReverseLinkBadge.js";
 
 export function Overview() {
     const domains = useWebDomains();
@@ -200,6 +201,11 @@ export function Overview() {
                                         <span className="summary-list-meta">
                                             {instance.snapshot.status} ·{" "}
                                             {instance.snapshot.connectionState}
+                                            <ReverseLinkBadge
+                                                reverse={
+                                                    instance.snapshot.reverse
+                                                }
+                                            />
                                             {instance.pendingApprovals > 0 ? (
                                                 <span className="summary-pending-pill">
                                                     {instance.pendingApprovals}{" "}
