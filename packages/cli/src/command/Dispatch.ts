@@ -42,7 +42,7 @@ export interface CliDispatchContext {
     migrate(): Promise<{ changed: boolean; domains: readonly string[] }>;
     negotiate(): Promise<void>;
     readJson(source: string, label: string): Promise<JsonValue>;
-    requireStreamingOutput(label: string): void;
+    requireStreamingOutput(label: string): AbortSignal | void;
     rootUsage(): Promise<string>;
     setExitCode?(code: number): void;
     startTui(): Promise<void>;

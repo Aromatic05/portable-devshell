@@ -1131,6 +1131,26 @@ fn persistent_terminal_rejects_stale_cursor_after_shell_respawn() {
 }
 
 #[test]
+fn task_input_preserves_split_utf8_on_both_pipes() {
+    let fixture = WorkerFixture::start("process-cursor-utf8");
+    let started = fixture.tool(
+        "bash_run",
+        json!({
+            "command": r"printf 'out\344'; printf 'err\360\237' >&2; while [ ! -f release-utf8 ]; do sleep 0.02; done; printf '\270\255'; printf '\232\200' >&2",
+            "waitMs": 500,
+        }),
+    );
+    let id = started["task"]["id"].as_str().unwrap();
+    std::fs::write(fixture.env.workspace().join("release-utf8"), b"").unwrap();
+    let rest = fixture.wait_task(id, started["cursor"].clone());
+    assert_eq!(started["stdout"], "out", "{started}");
+    assert_eq!(started["stderr"], "err", "{started}");
+    assert_eq!(rest["stdout"], "中", "{rest}");
+    assert_eq!(rest["stderr"], "🚀", "{rest}");
+    assert_eq!(rest["exitCode"], 0, "{rest}");
+}
+
+#[test]
 fn task_input_opaque_cursor_and_manage_validation() {
     let fixture = WorkerFixture::start("process-cursor-validation");
     let started = fixture.tool(

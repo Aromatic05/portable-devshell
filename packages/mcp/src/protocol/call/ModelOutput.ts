@@ -289,7 +289,12 @@ function projectFileRead(value: RecordValue, budget: number, content: CallToolRe
         const rendered = files.map((file, index) => {
             if (typeof file.content !== "string") return file;
             const fileBudget = budgets[index] ?? 0;
-            if (file.view === "raw") {
+            // The worker supplies the exact expanded ranges for numbered text
+            // too. A bare next line would lose disjoint ranges and add context.
+            if (file.view === "raw" || (
+                file.view === "content" && typeof file.rawWindowSelector === "string" &&
+                file.mediaType !== "application/pdf"
+            )) {
                 if ((demands[index] ?? 0) <= fileBudget) return file;
                 const clip = clipRawFileRead(file.content, file.rawWindowSelector, fileBudget,
                     (line) => Buffer.byteLength(line, "utf8"));

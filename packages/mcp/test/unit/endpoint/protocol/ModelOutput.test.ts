@@ -570,6 +570,23 @@ test("code_eval eval and describe outputs are bounded within the 4000-token defa
     );
 });
 
+test("numbered file_read resumes only the exact remaining disjoint ranges", () => {
+    const lines = [...Array.from({ length: 400 }, (_, i) => i + 1),
+        ...Array.from({ length: 11 }, (_, i) => i + 650)];
+    const original = { files: [{
+        path: "/repo/source.ts",
+        view: "content",
+        content: lines.map((n) => `${n}:${"x".repeat(100)}`).join("\n"),
+        rawWindowSelector: "1-400,650-660:raw",
+    }] };
+    const projected = projectMcpModelOutput("file_read", original);
+    const file = (data(projected).files as Array<Record<string, JsonValue>>)[0]!;
+    const delivered = (file.content as string).split("\n").map((line) => Number.parseInt(line, 10));
+    assert.ok(delivered.length > 0 && delivered.length < 400);
+    assert.deepEqual(delivered, lines.slice(0, delivered.length));
+    assert.equal(file.nextSelector, `${delivered.length + 1}-400,650-660:raw`);
+});
+
 test("file_read raw clipping keeps disjoint ranges and the following open window", () => {
     const line = "x".repeat(100);
     const original = {
