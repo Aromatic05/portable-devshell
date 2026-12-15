@@ -1245,7 +1245,9 @@ fn collect_local_ipv4s(
 
     #[cfg(unix)]
     collect_unix_ipv4s(include_interfaces, exclude_interfaces, &mut push);
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    collect_windows_ipv4s(include_interfaces, exclude_interfaces, &mut push);
+    #[cfg(not(any(unix, windows)))]
     let _ = (include_interfaces, exclude_interfaces, &mut push);
 
     if out.is_empty() {
@@ -1322,7 +1324,174 @@ fn collect_unix_ipv4s(
     }
 }
 
-#[cfg(unix)]
+#[cfg(windows)]
+fn collect_windows_ipv4s(
+    include_interfaces: &[String],
+    exclude_interfaces: &[String],
+    push: &mut impl FnMut(Ipv4Addr),
+) {
+    use std::ffi::CStr;
+    use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+        GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    const INITIAL_BUF_BYTES: u32 = 16 * 1024;
+    const MAX_BUF_BYTES: u32 = 16 * 1024 * 1024;
+    const MAX_ATTEMPTS: usize = 3;
+
+    let include: HashSet<String> = include_interfaces
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let exclude: HashSet<String> = exclude_interfaces
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut buf_bytes = INITIAL_BUF_BYTES;
+    let mut aligned_buf: Vec<u64> = Vec::new();
+
+    for _ in 0..MAX_ATTEMPTS {
+        if buf_bytes == 0 || buf_bytes > MAX_BUF_BYTES {
+            return;
+        }
+        let words = (buf_bytes as usize).div_ceil(std::mem::size_of::<u64>());
+        aligned_buf.resize(words, 0);
+        let mut size = (aligned_buf.len() * std::mem::size_of::<u64>()) as u32;
+        let status = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_INET),
+                flags,
+                std::ptr::null(),
+                aligned_buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+                &mut size,
+            )
+        };
+        if status == ERROR_SUCCESS {
+            let mut cur = aligned_buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+            while !cur.is_null() {
+                let adapter = unsafe { &*cur };
+                cur = adapter.Next;
+                if adapter.OperStatus != IfOperStatusUp
+                    || adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK
+                {
+                    continue;
+                }
+                let friendly_name = unsafe { wide_ptr_to_string(adapter.FriendlyName) };
+                let description = unsafe { wide_ptr_to_string(adapter.Description) };
+                let adapter_name = if adapter.AdapterName.is_null() {
+                    String::new()
+                } else {
+                    unsafe { CStr::from_ptr(adapter.AdapterName.cast()) }
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                if !should_include_windows_adapter(
+                    &friendly_name,
+                    &description,
+                    &adapter_name,
+                    &include,
+                    &exclude,
+                ) {
+                    continue;
+                }
+                let mut unicast = adapter.FirstUnicastAddress;
+                while !unicast.is_null() {
+                    let ua = unsafe { &*unicast };
+                    unicast = ua.Next;
+                    let sockaddr = ua.Address.lpSockaddr;
+                    if sockaddr.is_null()
+                        || (ua.Address.iSockaddrLength as usize)
+                            < std::mem::size_of::<SOCKADDR_IN>()
+                    {
+                        continue;
+                    }
+                    if unsafe { (*sockaddr).sa_family } != AF_INET {
+                        continue;
+                    }
+                    let sin = unsafe { &*sockaddr.cast::<SOCKADDR_IN>() };
+                    let ip = Ipv4Addr::from(unsafe { sin.sin_addr.S_un.S_addr }.to_ne_bytes());
+                    push(ip);
+                }
+            }
+            return;
+        }
+        if status == ERROR_BUFFER_OVERFLOW {
+            buf_bytes = size;
+            continue;
+        }
+        return;
+    }
+}
+
+#[cfg(windows)]
+unsafe fn wide_ptr_to_string(ptr: *const u16) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    let mut len = 0usize;
+    while len < 4096 && unsafe { *ptr.add(len) } != 0 {
+        len += 1;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+    String::from_utf16_lossy(slice)
+}
+
+#[cfg(any(windows, test))]
+fn should_include_windows_adapter(
+    friendly_name: &str,
+    description: &str,
+    adapter_name: &str,
+    include: &HashSet<String>,
+    exclude: &HashSet<String>,
+) -> bool {
+    let friendly = friendly_name.trim().to_ascii_lowercase();
+    let adapter = adapter_name.trim().to_ascii_lowercase();
+    if (!friendly.is_empty() && exclude.contains(&friendly))
+        || (!adapter.is_empty() && exclude.contains(&adapter))
+    {
+        return false;
+    }
+    if !include.is_empty() {
+        return (!friendly.is_empty() && include.contains(&friendly))
+            || (!adapter.is_empty() && include.contains(&adapter));
+    }
+    !is_excluded_windows_iface(friendly_name, description)
+}
+
+#[cfg(any(windows, test))]
+fn is_excluded_windows_iface(friendly_name: &str, description: &str) -> bool {
+    if is_excluded_iface(friendly_name) {
+        return true;
+    }
+    let friendly = friendly_name.to_ascii_lowercase();
+    let desc = description.to_ascii_lowercase();
+    friendly.starts_with("vethernet")
+        || friendly.contains("loopback")
+        || friendly.contains("vmware")
+        || friendly.contains("vmnet")
+        || friendly.contains("virtualbox")
+        || friendly.contains("vbox")
+        || friendly.contains("npcap")
+        || friendly.contains("bluetooth")
+        || friendly.contains("蓝牙")
+        || desc.contains("hyper-v virtual ethernet")
+        || desc.contains("vmware")
+        || desc.contains("virtualbox")
+        || desc.contains("npcap")
+        || desc.contains("loopback")
+        || desc.contains("bluetooth")
+        || desc.contains("wsl")
+}
+
+#[cfg(any(unix, windows, test))]
 fn is_excluded_iface(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower == "lo"
@@ -1699,5 +1868,90 @@ mod tests {
         // Invalid ranges fail closed.
         assert!(bind_local_udp_sockets(&[], &[], Some((0, 100)), false).is_err());
         assert!(bind_local_udp_sockets(&[], &[], Some((5000, 4999)), false).is_err());
+    }
+
+    #[test]
+    fn windows_adapter_filtering_keeps_lan_and_mesh_and_skips_virtual_switches() {
+        let empty = HashSet::new();
+
+        // Real LAN / Wi-Fi / mesh adapters are kept by default.
+        assert!(should_include_windows_adapter(
+            "WLAN 2",
+            "Intel(R) Wi-Fi 6 AX201 160MHz",
+            "{wlan-guid}",
+            &empty,
+            &empty,
+        ));
+        assert!(should_include_windows_adapter(
+            "以太网",
+            "Realtek PCIe GbE Family Controller",
+            "{eth-guid}",
+            &empty,
+            &empty,
+        ));
+        assert!(should_include_windows_adapter(
+            "Tailscale",
+            "Tailscale Tunnel",
+            "{ts-guid}",
+            &empty,
+            &empty,
+        ));
+
+        // Hyper-V / WSL / VMware / VirtualBox / Loopback / Bluetooth adapters are skipped by default.
+        assert!(!should_include_windows_adapter(
+            "vEthernet (WSL (Hyper-V firewall))",
+            "Hyper-V Virtual Ethernet Adapter #2",
+            "{wsl-guid}",
+            &empty,
+            &empty,
+        ));
+        assert!(!should_include_windows_adapter(
+            "VMware Network Adapter VMnet1",
+            "VMware Virtual Ethernet Adapter for VMnet1",
+            "{vmnet1-guid}",
+            &empty,
+            &empty,
+        ));
+        assert!(!should_include_windows_adapter(
+            "蓝牙网络连接",
+            "Bluetooth Device (Personal Area Network)",
+            "{bt-guid}",
+            &empty,
+            &empty,
+        ));
+        assert!(!should_include_windows_adapter(
+            "Npcap Loopback Adapter",
+            "Microsoft KM-TEST Loopback Adapter",
+            "{npcap-guid}",
+            &empty,
+            &empty,
+        ));
+
+        // Explicit include overrides default virtual exclusions (case-insensitive).
+        let include = HashSet::from(["vethernet (wsl)".to_string()]);
+        assert!(should_include_windows_adapter(
+            "vEthernet (WSL)",
+            "Hyper-V Virtual Ethernet Adapter",
+            "{wsl-guid}",
+            &include,
+            &empty,
+        ));
+        assert!(!should_include_windows_adapter(
+            "WLAN 2",
+            "Intel(R) Wi-Fi 6",
+            "{wlan-guid}",
+            &include,
+            &empty,
+        ));
+
+        // Explicit exclude always wins (case-insensitive).
+        let exclude = HashSet::from(["wlan 2".to_string()]);
+        assert!(!should_include_windows_adapter(
+            "WLAN 2",
+            "Intel(R) Wi-Fi 6",
+            "{wlan-guid}",
+            &empty,
+            &exclude,
+        ));
     }
 }
