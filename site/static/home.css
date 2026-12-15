@@ -1,89 +1,90 @@
-/* The command links are Folio profile links, so they work on every page
-   of the feed without a second copy of the routes or client-side scripts. */
 @media screen {
     .home-content {
-        --hero-bg: light-dark(#eef4fc, #111722);
-        display: grid;
-        grid-template-columns: minmax(0, 54fr) minmax(0, 20fr) minmax(16rem, 26fr);
-        grid-template-rows: auto auto 1fr;
-        gap: 1.25rem;
-        align-items: start;
+        container: home / inline-size;
         padding-top: 0;
+    }
+
+    .home-intro {
+        --hero-bg: color-mix(in oklab, var(--md-surface-lowest), var(--md-primary-container) 19%);
+        position: relative;
         isolation: isolate;
-        reading-flow: grid-rows;
+        grid-template-columns: minmax(0, 1fr) min(46%, 30rem);
+        margin-bottom: 1.25rem;
+        background: var(--hero-bg);
     }
 
-    .home-grid, .home-sidebar {
-        display: contents;
-    }
-
-    /* Extend the hero background all the way to the viewport edges. */
-    .home-content::before, .home-content::after {
+    /* Extend only the background beyond the reading column. */
+    .home-intro::before, .home-intro::after {
         content: "";
-        grid-area: 1 / 1 / 2 / -1;
-        align-self: stretch;
+        position: absolute;
+        inset: 0;
         z-index: -1;
     }
 
-    .home-content::before {
-        background: var(--hero-bg);
+    .home-intro::before {
         box-shadow: 0 0 0 100vmax var(--hero-bg);
         clip-path: inset(0 -100vmax);
     }
 
-    .home-content::after {
+    .home-intro::after {
         background:
-            radial-gradient(circle, light-dark(#5278bc50, #7aa2f72b) 1px, transparent 1.2px) center / 18px 18px,
-            radial-gradient(ellipse at 74% 55%, light-dark(#c6d9ff, #233450), var(--hero-bg) 64%);
+            radial-gradient(circle, color-mix(in srgb, var(--md-primary) 22%, transparent) 1px, transparent 1.2px) center / 18px 18px,
+            radial-gradient(ellipse at 74% 55%, var(--md-primary-container), var(--hero-bg) 64%);
         mask-image: linear-gradient(90deg, transparent 20%, black 80%, transparent);
     }
 
     .layout-docs .hero-tonal {
-        grid-area: 1 / 1 / 2 / 2;
-        align-self: stretch;
-        margin: 0;
-        padding: 3rem 0;
-        color: light-dark(#152441, #edf2ff);
+        padding: 2rem 0;
+        color: var(--md-on-surface);
         border: 0;
         border-radius: 0;
         background: transparent;
     }
 
-    .layout-docs .hero-tonal::after {
-        content: none;
+    .layout-docs .hero-tonal::after, .home-intro .profile-banner {
+        display: none;
+    }
+
+    .home-intro .hero-copy {
+        width: 100%;
     }
 
     .layout-docs .hero h1 {
-        font: 700 clamp(2rem, 4.35vw, 3.65rem)/1.2 var(--font-mono);
+        font: 700 clamp(2rem, 4.5cqi, 3.65rem)/1.2 var(--font-mono);
         letter-spacing: -.045em;
-        margin-bottom: 1.2rem;
+        margin-bottom: 0;
     }
 
     .hero h1::after {
         content: "_" / "";
-        color: light-dark(#548633, #9ece6a);
+        color: light-dark(#548633, var(--prompt));
     }
 
     .layout-docs .hero-desc {
-        font-size: clamp(1rem, 1.35vw, 1.13rem);
-        line-height: 1.9;
-        color: light-dark(#3c5071, #becae0);
+        font-size: clamp(1rem, 1.4cqi, 1.13rem);
+        line-height: 1.8;
+        color: var(--md-on-surface-variant);
         opacity: 1;
+    }
+
+    /* The first line of the hero description names the control and worker stacks. */
+    .hero-desc::first-line {
+        color: var(--md-primary);
+        font: 500 clamp(.75rem, 1.3cqi, .88rem)/3.3 var(--font-mono);
     }
 
     .hero.hero-tonal .hero-cta {
         margin-top: .5rem;
-        border-radius: var(--shape-sm);
-        color: light-dark(white, #0e2319);
-        background: light-dark(#305bb2, #9ece6a);
-        box-shadow: 0 3px 0 light-dark(#1a3979, transparent);
+        color: light-dark(var(--md-on-primary), #0e2319);
+        background: light-dark(var(--md-primary), var(--prompt));
+        box-shadow: 0 3px 0 light-dark(var(--md-on-primary-container), #56773a);
         min-height: 44px;
         gap: .9rem;
         font-size: .93rem;
     }
 
     .layout-docs .hero-tonal .hero-cta:hover {
-        background: light-dark(#234994, #b4e884);
+        background: light-dark(color-mix(in oklab, var(--md-primary), black 14%), #b4e884);
     }
 
     .hero-cta::after {
@@ -91,52 +92,39 @@
         font: 1.1rem var(--font-mono);
     }
 
-    /* The command panel stays dark in both modes. */
-    .layout-docs .profile {
-        grid-area: 1 / 2 / 2 / -1;
-        place-self: center end;
-        width: min(100%, 30rem);
+    /* The terminal keeps its own ink and prompt colors in both modes. */
+    .home-intro .profile {
+        align-self: center;
         margin-block: clamp(1.6rem, 3vw, 2.75rem);
-        background: #1a2233;
+        background: var(--terminal);
         color: #e3e7f0;
-        border-color: #42516d;
+        border-color: var(--terminal-edge);
         box-shadow: 0 4px 0 light-dark(#344767, #25334a),
             0 16px 36px light-dark(#2946792e, #080a1140);
     }
 
-    .profile a:focus-visible {
-        outline-color: #9dc0f9;
-    }
-
-    .profile-banner {
-        display: none;
-    }
-
-    .profile-body {
+    .home-intro .profile-body {
         display: grid;
         grid-template-columns: auto minmax(0, 1fr);
         align-items: center;
-        gap: .25rem .9rem;
-        padding: 1.1rem 0 0;
+        column-gap: .85rem;
+        padding: .95rem 0 0;
         text-align: left;
     }
 
-    .profile img {
-        grid-row: span 2;
-        width: 60px;
-        height: 60px;
+    .home-intro .profile img {
+        width: 48px;
+        height: 48px;
         margin: 0 0 0 1.25rem;
         border: 2px solid #7aa2f7;
-        box-shadow: 0 0 0 4px #111722;
+        box-shadow: 0 0 0 3px #111722;
     }
 
-    .profile h2 {
+    .home-intro .profile h2 {
         display: flex;
         align-items: center;
-        gap: .75rem;
-        align-self: end;
-        font: 700 1.05rem/1.4 var(--font-mono);
-        letter-spacing: -.035em;
+        font-size: clamp(1rem, 1.55cqi, 1.05rem);
+        letter-spacing: .04em;
     }
 
     .profile h2::after {
@@ -145,56 +133,44 @@
         width: .5rem;
         height: .5rem;
         border-radius: 50%;
-        background: #9ece6a;
+        background: var(--prompt);
         box-shadow: -.9rem 0 #8692ac, -1.8rem 0 #7aa2f7;
     }
 
-    .profile-desc {
-        align-self: start;
-        margin: 0;
-        padding: 0 .75rem 0 0;
-        background: transparent;
-        color: #afc3e1;
-        font-size: .79rem;
-        line-height: 1.45;
-        text-wrap: balance;
-    }
-
-    .profile nav {
+    .home-intro .profile nav {
         grid-column: 1 / -1;
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: .12rem .65rem;
-        margin-top: .85rem;
+        gap: .15rem .65rem;
+        margin-top: .95rem;
         padding: .55rem 1.25rem .9rem;
         background: #0e1117;
     }
 
-    .layout-docs .profile nav a:any-link {
+    .home-intro .profile nav a {
         justify-content: center;
         min-height: 40px;
-        border-radius: var(--shape-sm);
-        background: #1a2233;
+        background: var(--terminal);
         color: #c5d7fb;
         font-size: .86rem;
+        outline-color: #9dc0f9;
     }
 
-    /* Commands link into the guides. Keep the project actions on their own row. */
-    .layout-docs .profile nav a[href*="/docs/"] {
+    .home-intro .profile nav a[href*="/docs/"] {
         grid-column: 1 / -1;
         justify-content: start;
-        gap: .8rem;
         padding: .4rem .55rem;
         margin-inline: -.55rem;
         color: #e3e7f0;
-        font: .95rem/1.5 var(--font-mono);
+        font: clamp(.82rem, 1.6cqi, .95rem)/1.5 var(--font-mono);
         white-space: pre-wrap;
         background: transparent;
     }
 
     .profile nav a[href*="/docs/"]::before {
         content: "❯" / "";
-        color: #9ece6a;
+        margin-right: .7em;
+        color: var(--prompt);
     }
 
     .profile nav a[href*="/docs/"]::after {
@@ -203,30 +179,40 @@
         color: #7aa2f7;
     }
 
-    .profile nav a:not([href*="/docs/"]) {
-        margin-top: .65rem;
+    .command-comment {
+        color: #a8bad6;
     }
 
-    .layout-docs .profile nav a:any-link:is(:hover, :focus-visible) {
-        color: #b6d2ff;
+    .profile nav a:not([href*="/docs/"]) {
+        margin-top: .65rem;
+        border: 1px solid #35435e;
+    }
+
+    /* Match the docs preset's first-link hover specificity for every command. */
+    .home-intro .profile nav a:any-link:is(:hover, :focus-visible) {
+        color: #fff;
         background: #26334a;
         box-shadow: none;
     }
 
-    .guide-index {
-        grid-area: 2 / 1 / 4 / 3;
-        min-width: 0;
+    .profile nav a:is(:hover, :focus-visible) .command-comment {
+        color: #c5d7fb;
     }
 
-    .side-panel {
-        grid-column: 3;
+    .profile nav a:is(:hover, :focus-visible)::after {
+        color: var(--prompt);
     }
 
-    .home-content .section-heading h2 {
+    .home-grid {
+        grid-template-columns: minmax(0, 1fr) clamp(17rem, 26%, 20.5rem);
+        gap: 1.25rem;
+    }
+
+    .section-heading h2 {
         font-size: 1.25rem;
     }
 
-    .home-content .section-heading h2::before {
+    .section-heading h2::before {
         content: "./" / "";
         color: var(--md-primary);
         font-family: var(--font-mono);
@@ -236,96 +222,100 @@
     .home-feed :is(.tertiary, .meta) {
         display: none;
     }
-}
 
-@media screen and (width < 1000px) {
-    .home-content {
-        grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-        grid-template-rows: auto;
+    .article-list .post-card {
+        border-color: color-mix(in oklab, var(--quiet-edge), var(--panel-edge) 55%);
     }
 
-    .profile-body {
-        column-gap: .7rem;
+    .article-list .post-card.is-featured {
+        background-image: none;
     }
 
-    .profile h2 {
-        font-size: .9rem;
+    .article-list .post-card-top {
+        margin-bottom: .6rem;
     }
 
-    .profile-desc {
-        font-size: .7rem;
-    }
-
-    .layout-docs .profile nav a[href*="/docs/"] {
-        gap: .5rem;
-        font-size: .83rem;
-    }
-
-    .guide-index {
-        grid-area: 2 / 1 / 3 / -1;
-    }
-
-    .side-panel {
-        grid-column: auto;
-    }
-}
-
-@media screen and (width <= 760px) {
-    .home-content {
-        grid-template-columns: minmax(0, 1fr);
-    }
-
-    .home-content::before, .home-content::after {
-        grid-row: 1 / 3;
-    }
-
-    .layout-docs .hero-tonal {
-        padding: 2.25rem 0 .5rem;
-        min-height: 0;
-    }
-
-    .layout-docs .hero h1 {
-        font-size: clamp(1.42rem, 8.2vw, 3.2rem);
-    }
-
-    .layout-docs .hero-desc {
-        font-size: .95rem;
+    .article-list .article-description {
         text-wrap: pretty;
     }
 
-    .layout-docs .profile {
-        grid-area: 2 / 1 / 3 / 2;
-        width: 100%;
-        margin: 0 0 2.25rem;
+    .article-list .post-card:is(:hover, :focus-within) {
+        border-color: var(--md-primary);
+        box-shadow: 0 3px 0 var(--md-primary);
     }
 
-    .profile img {
-        margin-left: 1rem;
+    .post-card:is(:hover, :focus-within) h3 a,
+    .side-panel-list a:is(:hover, :focus-visible) .side-arrow {
+        color: var(--md-primary);
+        opacity: 1;
     }
 
-    .profile nav {
-        padding-inline: 1rem;
+    .side-panel-list a span:first-child {
+        text-wrap: pretty;
     }
 
-    .layout-docs .profile nav a[href*="/docs/"] {
-        font-size: clamp(.73rem, 3.5vw, .95rem);
+    .side-cat-chips a {
+        gap: .45rem;
+        min-height: 32px;
+        padding-inline: .55rem .3rem;
     }
 
-    .guide-index {
-        grid-row: 3;
+    .side-cat-chips .count {
+        min-width: 1.35rem;
+        padding: .1rem .3rem;
+        text-align: center;
+        background: var(--md-surface-lowest);
+        border-radius: var(--shape-xs);
     }
 
-    .home-content .section-heading {
-        column-gap: .5rem;
+    .side-cat-chips a:is(:hover, :focus-visible) .count {
+        background: var(--md-primary);
+        color: var(--md-on-primary);
     }
 
-    .home-content .section-heading h2 {
-        font-size: 1.05rem;
+    /* Bring the sidebar up only when two full guide cards still fit. */
+    @container home (width < 62rem) {
+        .home-grid { grid-template-columns: minmax(0, 1fr); }
+        .home-sidebar {
+            position: static;
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+        }
+    }
+
+    @container home (width < 45rem) {
+        .home-intro { grid-template-columns: minmax(0, 1fr); }
+        .layout-docs .hero-tonal {
+            padding: 2.25rem 0 .5rem;
+            min-height: 0;
+        }
+        .layout-docs .hero h1 { font-size: clamp(1.42rem, 8.8cqi, 3.2rem); }
+        .layout-docs .hero-desc { font-size: clamp(.825rem, 4.45cqi, .95rem); }
+        .home-intro .profile { margin: 0 0 2.25rem; }
+        .home-intro .profile img { width: 44px; height: 44px; margin-left: 1rem; }
+        .home-intro .profile nav { padding-inline: 1rem; }
+        .home-intro .profile nav a[href*="/docs/"] { font-size: clamp(.73rem, 3.8cqi, .95rem); }
+        .section-heading { column-gap: .5rem; }
+        .section-heading h2 { font-size: 1.05rem; }
     }
 }
 
-@media screen and (width < 380px) {
-    .profile h2::after {
-        content: none;
+@media screen and (height < 39rem) {
+    .home-sidebar { position: static; }
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+    html:not(.motion-off) :is(.profile nav a, .hero-cta)::after,
+    html:not(.motion-off) .profile nav a::before,
+    html:not(.motion-off) :is(.command-comment, .side-cat-chips .count) {
+        transition: transform var(--duration-open) var(--ease-md),
+            color var(--duration-open), background-color var(--duration-open);
+    }
+
+    html:not(.motion-off) :is(.profile nav a, .hero-cta):is(:hover, :focus-visible)::after {
+        transform: translateX(.2rem);
+    }
+
+    html:not(.motion-off) .profile nav a:is(:hover, :focus-visible)::before {
+        transform: translateX(.1rem);
     }
 }

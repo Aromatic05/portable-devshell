@@ -17,14 +17,14 @@ ARTICLE_METADATA = {
         "description": "了解 portable-devshell 的核心能力、3 分钟快速开始、客户端 MCP URL 选型与安全默认红线。",
         "category": ["入门"],
         "tags": ["快速开始", "总览", "MCP"],
-        "star": True,
+        "star": False,
     },
     "docs/getting-started/quickstart.md": {
         "title": "快速开始",
         "description": "使用 devshell init 预设完成首次初始化、启动 local-pc 实例、执行 devshell doctor 自检并打开 TUI。",
         "category": ["入门"],
         "tags": ["快速开始", "CLI", "TUI"],
-        "star": True,
+        "star": False,
     },
     "docs/getting-started/installation.md": {
         "title": "安装与升级",
@@ -80,7 +80,7 @@ ARTICLE_METADATA = {
         "description": "自研 Pipe / PTY 进程托管、180 秒自动转后台持久终端、WebUI / TUI 人机接管与 durable Wait。",
         "category": ["核心工具"],
         "tags": ["终端", "PTY", "长任务"],
-        "star": False,
+        "star": True,
     },
     "docs/tools/file.md": {
         "title": "文件读取与编辑",
@@ -143,7 +143,7 @@ ARTICLE_METADATA = {
         "description": "详解 config.toml、instances/*.toml、运行目录布局与各类 Worker 目标配置。",
         "category": ["运维与安全"],
         "tags": ["配置", "TOML", "Worker"],
-        "star": False,
+        "star": True,
     },
     "docs/operations/oauth.md": {
         "title": "OAuth 与公网暴露",

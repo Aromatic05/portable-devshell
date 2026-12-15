@@ -1,27 +1,9 @@
-/* Article navigation, reading column and embedded examples. */
+/* Use Folio's rail offsets, scroll regions and active-section marker. */
 @media screen {
-    /* Folio includes 16px of clearance in --header-height. Match the
-       sticky offset to the gutter above the article. */
-    .article-grid :is(.site-sidebar, .page-toc) {
-        --rail-top: calc(var(--header-height) - 16px + var(--layout-gap, 1.5rem));
-        top: var(--rail-top);
-        max-height: calc(100svh - var(--rail-top) - 1.5rem - var(--rail-clearance, 0px));
-        padding: 0;
-        background: color-mix(in srgb, var(--md-surface-lowest) 80%, var(--md-surface));
-        border: 2px solid var(--inner-edge);
-        border-radius: var(--shape-lg);
-        box-shadow: 0 2px 0 var(--panel-base);
-    }
-
     :is(.site-sidebar, .page-toc) h2 {
         gap: .55rem;
-        min-height: 2.75rem;
-        margin: 0;
-        padding-inline: 1rem;
-        background: var(--md-surface-low);
-        border-bottom: 1px solid var(--md-outline-variant);
-        color: var(--md-on-surface);
-        font-size: .88rem;
+        background: var(--side-surface);
+        color: var(--md-on-surface-variant);
     }
 
     :is(.site-sidebar, .page-toc) h2::before, .mobile-toc summary::before {
@@ -44,27 +26,21 @@
         z-index: 1;
     }
 
-    .site-sidebar nav, nav[data-toc] {
-        padding: .5rem;
-    }
-
     [data-toc] a {
-        border-radius: var(--shape-sm);
         opacity: 1;
         padding-right: .55rem;
     }
 
-    .site-sidebar .sidebar-category a[aria-current="page"],
-    [data-toc] a[aria-current="location"] {
+    .sidebar-category a[aria-current="page"], [data-toc] a[aria-current="location"] {
         color: var(--md-primary);
-        background: color-mix(in srgb, var(--md-primary-container) 65%, var(--md-surface-lowest));
-        box-shadow: inset 3px 0 var(--md-primary);
+        background: color-mix(in oklab, var(--md-primary-container) 65%, var(--md-surface-lowest));
     }
 
     /* Only emphasize the shortcut when the current category is folded. */
     .site-sidebar nav:has(.sidebar-category[open] [aria-current]) .sidebar-shortcuts a[aria-current]:not(:hover) {
         background: transparent;
         color: var(--md-on-surface-variant);
+        box-shadow: none;
         font-weight: 400;
     }
 
@@ -77,6 +53,10 @@
         --article-padding: 1.25rem clamp(1.25rem, 2.5vw, 2.5rem) 2.5rem;
     }
 
+    .article-body {
+        container: prose / inline-size;
+    }
+
     .article-body :not(pre) > code {
         color: var(--md-on-surface);
         background: var(--md-surface-container);
@@ -87,11 +67,10 @@
     /* Match the home terminal, keeping the prompt outside the copied text. */
     .article-body .code-block {
         --code-background: light-dark(#0e1117, #090e16);
-        --code-toolbar: #1a2233;
+        --code-toolbar: var(--terminal);
         --code-border: #384966;
         --code-muted: #aabbd5;
-        border-width: 2px;
-        box-shadow: none;
+        border-color: var(--terminal-edge);
     }
 
     .code-block > pre {
@@ -112,11 +91,7 @@
     :is([data-language="bash"], [data-language="sh"], [data-language="powershell"]) .code-language::before {
         content: "❯" / "";
         margin-right: .55rem;
-        color: #9ece6a;
-    }
-
-    .code-copy-controls {
-        font-family: var(--font-body);
+        color: var(--prompt);
     }
 
     .code-copy-controls button {
@@ -131,13 +106,8 @@
         border-color: #7aa2f7;
     }
 
-    .article-body .code-block > pre:focus-visible {
-        outline-color: var(--code-number);
-        outline-offset: -3px;
-    }
-
     .article-body :is(table, .mermaid-diagram) {
-        border: 2px solid var(--inner-edge);
+        border-color: var(--quiet-edge);
         border-radius: var(--shape-md);
     }
 
@@ -147,7 +117,6 @@
 
     /* The table itself is Folio's horizontal scroll container. */
     .article-body table {
-        width: fit-content;
         border-collapse: separate;
         border-spacing: 0;
     }
@@ -155,11 +124,10 @@
     .article-body :is(th, td) {
         padding-inline: .65rem;
         border: 0;
-        vertical-align: top;
     }
 
     /* Keep prose columns readable even when the entire table cannot fit. */
-    .article-body table:has(th:nth-child(3)) tr > :not(:first-child) {
+    .article-body :where(table:has(th:nth-child(3))) tr > :not(:first-child) {
         min-width: 13rem;
     }
 
@@ -181,7 +149,7 @@
     .article-body th {
         background: var(--md-secondary-container);
         color: var(--md-on-secondary-container);
-        border-bottom: 2px solid var(--inner-edge);
+        border-bottom: 2px solid var(--quiet-edge);
     }
 
     .mermaid-viewport {
@@ -190,13 +158,7 @@
         background-size: 18px 18px;
     }
 
-    /* Fit the architecture diagram on desktop, keeping it scrollable on phones. */
-    .mermaid-viewport svg {
-        max-width: max(100%, 42rem);
-    }
-
-    .mermaid-source {
-        background: var(--md-surface-low);
+    .mermaid-diagram[data-rendered="true"] .mermaid-source {
         border-radius: 0 0 var(--shape-md) var(--shape-md);
     }
 
@@ -206,7 +168,7 @@
     }
 
     .article-body :is(blockquote, .custom-container.warning) {
-        border: 1px solid var(--inner-edge);
+        border: 1px solid var(--quiet-edge);
         border-inline-start: 4px solid var(--md-primary);
         border-radius: var(--shape-sm);
         background: var(--md-surface-low);
@@ -227,6 +189,58 @@
     .article-body .custom-container-title + p {
         margin-top: .35rem;
     }
+
+    /* Keep the original header accessible and show its labels next to each value. */
+    @container prose (width < 38rem) {
+        .article-body .choice-table {
+            width: 100%;
+            background: var(--md-surface-lowest);
+        }
+
+        .choice-table thead {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            overflow: hidden;
+            clip-path: inset(50%);
+        }
+
+        .choice-table :is(tbody, tr) {
+            display: block;
+        }
+
+        .article-body .choice-table td {
+            display: block;
+            min-width: 0;
+            border: 0;
+            padding: .6rem .85rem;
+            background: var(--md-surface-lowest);
+        }
+
+        .article-body .choice-table td:first-child {
+            background: var(--md-surface-low);
+            color: var(--md-primary);
+            font-weight: 650;
+            border-block: 1px solid var(--quiet-edge);
+        }
+
+        .choice-table tr:first-child td:first-child {
+            border-top: 0;
+        }
+
+        .article-body .choice-table td:last-child {
+            padding-block: 0 .9rem;
+        }
+
+        .choice-table td[data-label]::before {
+            content: attr(data-label) / "";
+            display: block;
+            font-size: .76rem;
+            font-weight: 600;
+            color: var(--md-on-surface-variant);
+            margin-bottom: .15rem;
+        }
+    }
 }
 
 @media screen and (width < 1120px) {
@@ -234,76 +248,63 @@
         float: left;
         margin-bottom: 0;
     }
-    .mobile-sidebar > summary {
-        min-height: 36px;
-        border-radius: var(--shape-sm);
-    }
+
     .article-tools { justify-content: flex-end; }
+    .article-tools .tonal-btn { height: 40px; }
     .breadcrumb { display: none; }
-}
-
-@media screen and (width >= 960px) {
-    /* Keep the heading in place. Folio scrolls the nav to the active section. */
-    .page-toc {
-        display: flex;
-        flex-direction: column;
-        overflow: hidden;
-    }
-
-    .page-toc nav {
-        max-height: none;
-        scroll-padding-block: .5rem;
-    }
-
-    /* Reserve room below long lists for Folio's floating back-to-top button. */
-    .article-page:has(+ .back-to-top) .page-toc {
-        --rail-clearance: calc(52px + 1rem);
-    }
-}
-
-@media screen and (width >= 1120px) {
-    .article-grid:not(.without-sidebar) {
-        --sidebar-track: 236px;
-        column-gap: 1rem;
-    }
 }
 
 @media screen and (width < 960px) {
     .mobile-toc {
-        top: calc(var(--header-height) - 16px);
+        --toc-top: var(--header-height);
     }
+
     .mobile-toc[open] {
         background: var(--md-surface-low);
         border-bottom-left-radius: 0;
         border-bottom-right-radius: 0;
     }
+
+    .mobile-toc[open] .toc-current {
+        visibility: hidden;
+    }
+
     .mobile-toc nav {
+        --scroll-shade: color-mix(in oklab, var(--md-outline) 24%, transparent);
         top: 100%;
-        border-color: var(--inner-edge);
+        /* Leave room for the introduction before Folio needs to scroll the page. */
+        max-height: min(38dvh, clamp(8.25rem, 100dvh - 32rem, 18.25rem), 100dvh - var(--reading-offset));
+        padding-block: .25rem;
+        border-color: var(--quiet-edge);
         border-radius: 0 0 var(--shape-sm) var(--shape-sm);
-        box-shadow: 0 2px 0 var(--panel-base), var(--elev-2);
+        background:
+            linear-gradient(var(--md-surface-lowest) 45%, transparent) top / 100% 22px no-repeat local,
+            linear-gradient(transparent, var(--md-surface-lowest) 55%) bottom / 100% 22px no-repeat local,
+            linear-gradient(var(--scroll-shade), transparent) top / 100% 11px no-repeat scroll,
+            linear-gradient(transparent, var(--scroll-shade)) bottom / 100% 11px no-repeat scroll,
+            var(--md-surface-lowest);
+    }
+
+    .mobile-toc nav a {
+        min-height: 2.5rem;
+        padding-block: .6rem;
     }
 }
 
-@media screen and (width < 450px) {
+@media screen and (width < 720px) {
     .article-grid {
-        padding: 0;
+        padding-top: 1rem;
     }
-    .article-grid .article-surface {
-        border: 0;
-        border-radius: 0;
-        box-shadow: none;
-        padding-inline: 1rem;
-    }
+
     .mobile-toc {
-        margin-inline: -1rem;
+        margin-inline: calc(-1 * var(--gutter));
         border-inline: 0;
         border-radius: 0;
-        box-shadow: none;
     }
+
     .mobile-toc nav {
         inset-inline: 0;
-        padding-inline: 1rem;
+        padding-inline: var(--gutter);
         border-inline: 0;
         border-radius: 0;
     }
