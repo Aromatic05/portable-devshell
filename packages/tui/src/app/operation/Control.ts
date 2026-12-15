@@ -189,9 +189,9 @@ export class TuiRuntimeControlOperations {
         );
     }
 
-    async cancelReverseMigration(): Promise<{ cancelled: boolean }> {
+    async cancelReverseMigration(migrationId: string): Promise<{ cancelled: boolean }> {
         return await this.#request(
-            this.options.clients.reverse.cancelMigration(),
+            this.options.clients.reverse.cancelMigration(migrationId),
             "reverse.cancelMigration",
         );
     }

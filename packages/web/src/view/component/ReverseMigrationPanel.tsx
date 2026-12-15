@@ -18,7 +18,7 @@ export function ReverseMigrationPanel({
     const [pin, setPin] = useState("");
     const [error, setError] = useState<string>();
     const [busy, setBusy] = useState(false);
-    const [confirm, setConfirm] = useState<"start" | "cancel">();
+    const [confirm, setConfirm] = useState<"start" | ReverseMigrationDirective>();
     const working = useRef(false);
     const revision = useRef(0);
     const reading = useRef(false);
@@ -65,8 +65,11 @@ export function ReverseMigrationPanel({
                 });
                 setMigration(result);
             } else {
-                await store.domains.reverse.cancelMigration();
+                const { cancelled } = await store.domains.reverse.cancelMigration(
+                    confirm.migrationId,
+                );
                 setMigration(null);
+                if (!cancelled) setError("No active migration to cancel.");
             }
             setConfirm(undefined);
         } catch (err) {
@@ -166,7 +169,7 @@ export function ReverseMigrationPanel({
                                 type="button"
                                 onClick={() => {
                                     setError(undefined);
-                                    setConfirm("cancel");
+                                    setConfirm(migration);
                                 }}
                             >
                                 Cancel migration
@@ -234,7 +237,7 @@ export function ReverseMigrationPanel({
                             description={
                                 confirm === "start"
                                     ? `Send the new address ${target.trim()} to currently registered Reverse workers? Keep the old address reachable until migration is confirmed.`
-                                    : "Cancel future attempts? Devices that already persisted the new address will keep it."
+                                    : `Cancel migration ${confirm.migrationId} to ${confirm.controllerUrl}? Devices that already persisted the new address will keep it.`
                             }
                             variant="destructive"
                             onCancel={() => {

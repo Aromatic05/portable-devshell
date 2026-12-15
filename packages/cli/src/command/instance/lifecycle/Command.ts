@@ -185,7 +185,14 @@ export async function executeInstanceLifecycle(
             return true;
         }
         case "instance.migration.cancel": {
-            const result = await context.clients.reverse.cancelMigration();
+            const reverse = context.clients.reverse;
+            // Bare cancel targets the migration observed when the command runs.
+            // Scripts that already inspected status can pin the ID explicitly.
+            const migrationId = command.migrationId ??
+                (await reverse.getMigrationStatus()).migration?.migrationId;
+            const result = migrationId === undefined
+                ? { cancelled: false }
+                : await reverse.cancelMigration(migrationId);
             context.writeValue(result, renderReverseMigrationCancel(result));
             return true;
         }

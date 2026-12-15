@@ -607,6 +607,13 @@ test("CliParser parses instance invite and migration subcommands", () => {
     assert.deepEqual(parser.parse(["instance", "migration", "cancel"]), {
         kind: "instance.migration.cancel",
     });
+    assert.deepEqual(parser.parse(["instance", "migration", "cancel", "--migration-id", "test-id"]), {
+        kind: "instance.migration.cancel",
+        migrationId: "test-id",
+    });
+    for (const suffix of [[], [" "], ["--other"], ["test-id", "extra"]]) {
+        assert.throws(() => parser.parse(["instance", "migration", "cancel", "--migration-id", ...suffix]));
+    }
 
     assert.deepEqual(parser.parse(["instance", "invite", "--help"]), {
         command: "invite",

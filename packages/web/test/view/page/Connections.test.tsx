@@ -95,6 +95,7 @@ describe("Web Connections", () => {
         fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancel migration" }));
         await screen.findByText("No active migration.");
         expect(cancel).toHaveBeenCalledOnce();
+        expect(cancel).toHaveBeenCalledWith(directive.migrationId);
     });
 
     it("validates and saves endpoint changes, then exposes Control restart", async () => {

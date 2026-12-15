@@ -13,7 +13,7 @@ import type {
 } from "./Model.js";
 
 export interface ConnectionTransport {
-    cancelMigration(signal?: AbortSignal): Promise<{ cancelled: boolean }>;
+    cancelMigration(migrationId: string, signal?: AbortSignal): Promise<{ cancelled: boolean }>;
     createCode(instance: string, signal?: AbortSignal): Promise<ReverseDeviceCodeResult>;
     createInvite(
         input?: ReverseInviteCreateInput,
@@ -43,8 +43,13 @@ export function createConnectionTransport(
 ): ConnectionTransport {
     const port = createPortClient(endpoint, CONTROL_HOST, "connection");
     return {
-        cancelMigration: (signal) =>
-            port.request<{ cancelled: boolean }>("cancelMigration", {}, signal),
+        // Do not fall back to legacy mutations: an older Control ignores the ID.
+        cancelMigration: (migrationId, signal) =>
+            port.request<{ cancelled: boolean }>(
+                "cancelMigrationIfCurrent",
+                { migrationId },
+                signal,
+            ),
         createCode: (instance, signal) =>
             port.request<ReverseDeviceCodeResult>("createCode", { instance }, signal),
         createInvite: (input = {}, signal) =>
@@ -74,6 +79,6 @@ export function createConnectionTransport(
                 signal,
             ),
         startMigration: (input, signal) =>
-            port.request<ReverseMigrationDirective>("startMigration", input, signal),
+            port.request<ReverseMigrationDirective>("startMigrationIfIdle", input, signal),
     };
 }

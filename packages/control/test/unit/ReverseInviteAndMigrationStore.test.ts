@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { ControlPathHome, type JsonValue } from "@portable-devshell/shared";
+import { ControlPathHome, createConnectionTransport, Endpoint, type JsonValue, Rpc } from "@portable-devshell/shared";
 
 import { createConnectionRouteModule } from "../../src/instance/reverse/Route.js";
 import { ReverseCredentials } from "../../src/instance/reverse/Credentials.js";
@@ -373,4 +373,41 @@ test("connection routes serialize starts and only cancel the confirmed migration
     await writeFile(join(new ControlPathHome(home).reverseDir, "migration.json"), "{}");
     await assert.rejects(invoke("startMigrationIfIdle", second), /Invalid reverse migration file/u);
     assert.equal(broadcasts.length, 3);
+});
+
+test("migration transport pins IDs across a real RPC boundary and never falls back to legacy writes", async (t) => {
+    const home = await mkdtemp(join(tmpdir(), "devshell-migration-rpc-"));
+    t.after(() => rm(home, { force: true, recursive: true }));
+    const credentials = new ReverseCredentials({
+        credentialStore: new ReverseCredentialStore(home),
+        homeDirectory: home,
+        instanceRegistry: { get: () => undefined },
+        publicBaseUrl: "https://ctrl.example.test",
+    });
+    const endpoint = new Endpoint({ host: "@control" });
+    t.after(() => endpoint.close());
+    const rpc = new Rpc(endpoint.bind("connection"));
+    t.after(() => rpc.close());
+    const guarded: Array<() => void> = [];
+    for (const { name, handle } of createConnectionRouteModule(credentials).operations) {
+        const remove = rpc.handle(name, (payload) =>
+            handle({ name, id: "test", payload: payload as JsonValue }, {} as never),
+        );
+        if (name === "startMigrationIfIdle" || name === "cancelMigrationIfCurrent") guarded.push(remove);
+    }
+    const client = createConnectionTransport(endpoint);
+    const target = { controllerUrl: "https://new.example.test" };
+    const a = await client.startMigration(target);
+    assert.deepEqual(await client.cancelMigration(a.migrationId), { cancelled: true });
+    const b = await client.startMigration(target);
+    await assert.rejects(client.cancelMigration(a.migrationId), { code: "control.reverseMigrationConflict" });
+    assert.deepEqual((await client.getMigrationStatus()).migration, b);
+
+    // Simulate an older Control with only the original, unconditional operations.
+    for (const remove of guarded) remove();
+    await assert.rejects(client.cancelMigration(b.migrationId), { code: "method_not_found" });
+    assert.deepEqual((await client.getMigrationStatus()).migration, b);
+    await credentials.cancelMigration(b.migrationId);
+    await assert.rejects(client.startMigration(target), { code: "method_not_found" });
+    assert.deepEqual(await client.getMigrationStatus(), { migration: null });
 });

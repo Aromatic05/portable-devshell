@@ -139,8 +139,10 @@ devshell-worker enroll --controller <publicBaseUrl> --device-code <code> \
 ```bash
 devshell instance migration status
 devshell instance migration start <controllerUrl> [--spki-sha256 <pin>]
-devshell instance migration cancel
+devshell instance migration cancel [--migration-id <id>]
 ```
+
+已有迁移时，新的启动请求会被拒绝，即使全部设备已经确认也不会覆盖原记录。先用 `status` 检查进度；需要结束当前指令时，执行 `cancel --migration-id <id>`，再发起下一次迁移。若当前 ID 已变，取消会失败，请重新核对。省略 ID 的 CLI 命令只取消本次调用开始时查到的迁移。Web 和 TUI 绑定确认框中显示的 ID。请同时升级 Control 和管理客户端：旧客户端未携带 ID 的取消请求会被拒绝；新客户端不会在旧 Control 上回退到无条件写入。
 
 确认后向本次迁移创建时已经注册的 Reverse Worker 发布迁移指令。设备凭据、Instance 名称、本地 runtime 和 workspace 保持不变；这不是跨 Control 主机的状态迁移。
 

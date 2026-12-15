@@ -41,7 +41,7 @@ export interface TuiCommandDispatcherReverseOptions {
     dispatch(intent: TuiUiIntent): Promise<boolean>;
     focus?: Pick<TuiCommandDispatcherFocus, "mainContentColumns" | "mainViewportRows">;
     focusManager: TuiFocusManager;
-    onCancelReverseMigration?(): Promise<{ cancelled: boolean }>;
+    onCancelReverseMigration?(migrationId: string): Promise<{ cancelled: boolean }>;
     onCreateReverseInvite?(
         input?: ReverseInviteCreateInput,
     ): Promise<ReverseInviteCreateResult>;
@@ -110,7 +110,7 @@ export class TuiCommandDispatcherReverse {
                     intent.spkiSha256,
                 );
             case "reverseMigration.cancel":
-                return await this.#cancelMigration();
+                return await this.#cancelMigration(intent.migrationId);
             case "reverseMigration.form.moveField":
                 return this.#moveMigrationFormField(intent.direction);
             case "reverseMigration.form.append":
@@ -792,20 +792,20 @@ export class TuiCommandDispatcherReverse {
                 "This stops future migration attempts; devices that already persisted the new address will keep it.",
             ].join("\n"),
             cancelLabel: "Cancel",
-            confirmIntent: { type: "reverseMigration.cancel" },
+            confirmIntent: { migrationId: migration.migrationId, type: "reverseMigration.cancel" },
             confirmLabel: "Cancel Migration",
             title: "Confirm Migration Cancellation",
             type: "overlay.openConfirm",
         });
     }
 
-    async #cancelMigration(): Promise<boolean> {
+    async #cancelMigration(migrationId: string): Promise<boolean> {
         if (this.#options.onCancelReverseMigration === undefined) {
             throw new Error(
                 "Reverse address migration cancellation is unavailable.",
             );
         }
-        await this.#options.onCancelReverseMigration();
+        const { cancelled } = await this.#options.onCancelReverseMigration(migrationId);
         this.#migrationRevision += 1;
         this.#options.store.updateOverlayByKind(
             "reverse-migration",
@@ -815,7 +815,7 @@ export class TuiCommandDispatcherReverse {
                 loading: false,
                 migration: null,
                 scrollOffset: 0,
-                status: "Migration cancelled.",
+                status: cancelled ? "Migration cancelled." : "No active migration to cancel.",
             }),
         );
         return true;

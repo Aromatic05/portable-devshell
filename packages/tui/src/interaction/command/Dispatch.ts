@@ -69,7 +69,7 @@ export interface TuiCommandDispatcherOptions {
         controllerUrl: string;
         spkiSha256?: string;
     }): Promise<ReverseMigrationDirective>;
-    onCancelReverseMigration?(): Promise<{ cancelled: boolean }>;
+    onCancelReverseMigration?(migrationId: string): Promise<{ cancelled: boolean }>;
     onOpenTerminal(instance: string): Promise<void>;
     onTerminalKill?(instance: string): Promise<void>;
     mainViewportRows(): number;

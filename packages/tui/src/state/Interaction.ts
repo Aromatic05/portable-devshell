@@ -201,7 +201,7 @@ export type TuiUiIntent =
           spkiSha256?: string;
           type: "reverseMigration.start";
       }
-    | { type: "reverseMigration.cancel" }
+    | { migrationId: string; type: "reverseMigration.cancel" }
     | {
           direction: "next" | "previous";
           type: "reverseMigration.form.moveField";

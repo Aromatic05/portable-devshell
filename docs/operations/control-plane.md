@@ -92,7 +92,7 @@ devshell instance invite create [--label <text>] [--max-uses <n>] [--ttl <second
 devshell instance invite revoke <inviteId>
 devshell instance migration status
 devshell instance migration start <controllerUrl> [--spki-sha256 <pin>]
-devshell instance migration cancel
+devshell instance migration cancel [--migration-id <id>]
 ```
 
 `devshell instance env ...` 用于管理集中存储在 `~/.devshell/control/environments/<sha256>.toml` 的多设备工作区声明：将主工作区与关联目标 Instance 的绝对路径绑定后，MCP `environ_info` 会按入口 `[security].remote` ACL 自动加载并附着这些关联机器（支持正向与反向匹配，切换工作区时自动清理过期自动绑定并保留手动附加实例）。

@@ -230,7 +230,7 @@ export function renderInstanceUsage(command?: string): string {
         "  devshell instance invite revoke <inviteId>",
         "  devshell instance migration status",
         "  devshell instance migration start <controllerUrl> [--spki-sha256 <pin>]",
-        "  devshell instance migration cancel",
+        "  devshell instance migration cancel [--migration-id <id>]",
     ].join("\n");
     return command === undefined
         ? usage

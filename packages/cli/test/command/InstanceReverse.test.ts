@@ -262,8 +262,10 @@ test("CliMain executes all reverse invite and migration commands in text and jso
     let currentMigration: ReverseMigrationDirective | null = null;
 
     const reverseTransport: ConnectionTransport = {
-        async cancelMigration() {
-            recordedCalls.push({ method: "cancelMigration" });
+        async cancelMigration(migrationId) {
+            recordedCalls.push({ arg: migrationId, method: "cancelMigration" });
+            if (currentMigration !== null && currentMigration.migrationId !== migrationId)
+                throw new Error("The active reverse migration changed.");
             const cancelled = currentMigration !== null;
             currentMigration = null;
             return { cancelled };
@@ -445,6 +447,19 @@ test("CliMain executes all reverse invite and migration commands in text and jso
         0,
     );
     assert.deepEqual(JSON.parse(stdout.flush()), { cancelled: true });
+
+    assert.deepEqual(
+        recordedCalls.filter((call) => call.method === "cancelMigration"),
+        [
+            { arg: "mig-99", method: "cancelMigration" },
+            { arg: "mig-99", method: "cancelMigration" },
+        ],
+    );
+    currentMigration = migrationDirective;
+    assert.notEqual(await runCli(["instance", "migration", "cancel", "--migration-id", "stale"]), 0);
+    assert.match(stderr.flush(), /migration changed/u);
+    assert.equal(currentMigration, migrationDirective);
+    assert.deepEqual(recordedCalls.at(-1), { arg: "stale", method: "cancelMigration" });
 
     // 9. --help output works cleanly
     assert.equal(await runCli(["instance", "invite", "--help"]), 0);

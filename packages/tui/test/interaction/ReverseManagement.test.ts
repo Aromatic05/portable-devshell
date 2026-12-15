@@ -448,7 +448,8 @@ test("Reverse Address Migration: start with confirm cancel/accept, status refres
     let cancelCalls = 0;
 
     const h = createHarness({
-        onCancelReverseMigration: async () => {
+        onCancelReverseMigration: async (migrationId) => {
+            assert.equal(migrationId, "mig-42");
             cancelCalls += 1;
             activeMigration = null;
             return { cancelled: true };

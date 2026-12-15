@@ -481,8 +481,8 @@ export class TuiRuntime {
             onStartReverseMigration: async (input) => {
                 return await this.#operations.startReverseMigration(input);
             },
-            onCancelReverseMigration: async () => {
-                return await this.#operations.cancelReverseMigration();
+            onCancelReverseMigration: async (migrationId) => {
+                return await this.#operations.cancelReverseMigration(migrationId);
             },
             onGetInstanceCreateSchema: async () => {
                 return await this.#operations.getInstanceCreateSchema();

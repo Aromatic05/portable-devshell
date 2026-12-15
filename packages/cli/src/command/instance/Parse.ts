@@ -513,13 +513,16 @@ function parseInstanceMigrationCommand(
                 );
             }
             return { kind: "instance.migration.status" };
-        case "cancel":
-            if (rest.length !== 0) {
+        case "cancel": {
+            if (rest.length === 0) return { kind: "instance.migration.cancel" };
+            const migrationId = rest[1]?.trim();
+            if (rest.length !== 2 || rest[0] !== "--migration-id" || !migrationId || migrationId.startsWith("-")) {
                 throw CliRenderError.usage(
-                    "instance migration cancel accepts no arguments",
+                    "Usage: devshell instance migration cancel [--migration-id <id>]",
                 );
             }
-            return { kind: "instance.migration.cancel" };
+            return { kind: "instance.migration.cancel", migrationId };
+        }
         case "start":
             return parseInstanceMigrationStartCommand(rest);
         default:

@@ -164,7 +164,7 @@ export type CliParsedCommand =
           kind: "instance.migration.start";
           spkiSha256?: string;
       }
-    | { kind: "instance.migration.cancel" }
+    | { kind: "instance.migration.cancel"; migrationId?: string }
     | { instance: string; kind: "watch.logs" }
     | { instance: string; kind: "watch.status" }
     | { command?: string; kind: "watch.help" }
