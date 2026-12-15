@@ -544,3 +544,62 @@ it("only offers copying for available MCP addresses", () => {
     expect(address("Local MCP").queryByRole("button")).toBeNull();
     expect(address("Public MCP").queryByRole("button")).toBeNull();
 });
+
+it("displays reverse link mode, transport, direct endpoint, and probe details in the Reverse connection panel", () => {
+    const remote = asInstanceName("reverse-one");
+    const { domains, store } = setup({
+        instances: [
+            {
+                enabled: true,
+                name: remote,
+                provider: "reverse",
+                snapshot: {
+                    connectionState: "connected",
+                    daemonState: "running",
+                    lastSeq: 4,
+                    name: remote,
+                    ready: true,
+                    reverse: {
+                        availability: "online",
+                        directEndpoint: "192.168.50.200:17890",
+                        endpointScope: "lan",
+                        enrollmentState: "enrolled",
+                        lastProbe: {
+                            candidates: [
+                                {
+                                    endpoint: "192.168.50.200:17890",
+                                    outcome: "ok",
+                                    rttMs: 3,
+                                    scope: "lan",
+                                },
+                            ],
+                            outcome: "upgraded",
+                            updatedAtMs: 1_700_000_000_000,
+                            winnerEndpoint: "192.168.50.200:17890",
+                            winnerRttMs: 3,
+                        },
+                        linkMode: "direct",
+                        managementMode: "selfManaged",
+                        rttMs: 3.2,
+                        transport: "wss",
+                    },
+                    status: "ready",
+                },
+            },
+        ],
+    });
+    renderConnections(store, domains, remote);
+
+    const panel = screen
+        .getByRole("heading", { name: "Reverse connection · reverse-one" })
+        .closest("article")!;
+    expect(within(panel).getByText("Direct (lan) · 3.2ms")).toHaveClass(
+        "reverse-link-pill",
+        "direct",
+    );
+    expect(within(panel).getByText("wss")).toBeInTheDocument();
+    expect(
+        within(panel).getAllByText("192.168.50.200:17890").length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(within(panel).getByText(/Direct probe: upgraded/u)).toBeInTheDocument();
+});

@@ -18,6 +18,10 @@ import type { WebStore } from "../../state/Store.js";
 import { ListInput } from "../component/ListInput.js";
 import { ConfirmationDialog } from "../component/Confirm.js";
 import { ReverseMigrationPanel } from "../component/ReverseMigrationPanel.js";
+import {
+    ReverseDirectProbeDetails,
+    ReverseLinkBadge,
+} from "../component/ReverseLinkBadge.js";
 import { useNow } from "../Clock.js";
 import { formatDuration } from "../Presentation.js";
 import {
@@ -779,7 +783,34 @@ export function Connections({
                         <dd>{snapshot?.daemonState ?? "unknown"}</dd>
                         <dt>Status</dt>
                         <dd>{snapshot?.status ?? "unknown"}</dd>
+                        {snapshot?.reverse?.linkMode === undefined ? null : (
+                            <>
+                                <dt>Link</dt>
+                                <dd>
+                                    <ReverseLinkBadge
+                                        reverse={snapshot.reverse}
+                                    />
+                                </dd>
+                            </>
+                        )}
+                        {snapshot?.reverse?.transport === undefined ? null : (
+                            <>
+                                <dt>Transport</dt>
+                                <dd>{snapshot.reverse.transport}</dd>
+                            </>
+                        )}
+                        {snapshot?.reverse?.directEndpoint === undefined ? null : (
+                            <>
+                                <dt>Direct endpoint</dt>
+                                <dd>
+                                    <code>{snapshot.reverse.directEndpoint}</code>
+                                </dd>
+                            </>
+                        )}
                     </dl>
+                    <ReverseDirectProbeDetails
+                        probe={snapshot?.reverse?.lastProbe}
+                    />
                     <p className="hint">
                         If enrollment fails or the code expires, create a new
                         code here. The instance does not need to be recreated.

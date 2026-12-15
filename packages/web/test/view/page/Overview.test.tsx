@@ -195,3 +195,51 @@ it("ends loading when Overview is unsupported and offers working destinations", 
     expect(screen.getByRole("link", { name: "Instances" })).toHaveAttribute("href", "#/instances");
     expect(screen.getByRole("link", { name: "Audit" })).toHaveAttribute("href", "#/audit");
 });
+
+it("displays the reverse link badge next to reverse instances on Overview", () => {
+    const remote = asInstanceName("chrome-windows");
+    renderOverview({
+        activity: [],
+        alerts: [],
+        controller: { pid: 1, uptimeSeconds: 10 },
+        counts: {
+            failedCalls24h: 0,
+            instancesAttention: 0,
+            instancesCritical: 0,
+            instancesReady: 1,
+            instancesTotal: 1,
+            pendingApprovals: 0,
+        },
+        generatedAt: "2026-12-15T11:00:00.000Z",
+        health: "healthy",
+        instances: [
+            {
+                mcpEnabled: true,
+                name: remote,
+                pendingApprovals: 0,
+                provider: "reverse",
+                snapshot: {
+                    connectionState: "connected",
+                    daemonState: "running",
+                    lastSeq: 10,
+                    name: remote,
+                    ready: true,
+                    reverse: {
+                        availability: "online",
+                        directEndpoint: "192.168.50.200:17890",
+                        endpointScope: "lan",
+                        enrollmentState: "enrolled",
+                        linkMode: "direct",
+                        managementMode: "selfManaged",
+                        rttMs: 3.5,
+                        transport: "wss",
+                    },
+                    status: "ready",
+                },
+            },
+        ],
+    });
+
+    const pill = screen.getByText("Direct (lan) · 3.5ms");
+    expect(pill).toHaveClass("reverse-link-pill", "direct");
+});
