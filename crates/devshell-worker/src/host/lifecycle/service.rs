@@ -85,13 +85,13 @@ impl CommandRunner for SystemCommandRunner {
         {
             windows_task::decode_task_xml(&output.stdout)?
         } else {
-            String::from_utf8_lossy(&output.stdout).into_owned()
+            crate::daemon::process::platform::decode_command_output(&output.stdout)
         };
         Ok(CommandOutput {
             success: output.status.success(),
             exit_code: output.status.code(),
             stdout,
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stderr: crate::daemon::process::platform::decode_command_output(&output.stderr),
         })
     }
 }

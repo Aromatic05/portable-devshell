@@ -23,7 +23,7 @@ const GAP_WINDOW: Duration = Duration::from_secs(2);
 
 struct TerminalMode {
     #[cfg(windows)]
-    saved_input_mode: Option<u32>,
+    saved_console: Option<platform::WindowsConsoleState>,
 }
 
 impl TerminalMode {
@@ -31,13 +31,13 @@ impl TerminalMode {
         crossterm::terminal::enable_raw_mode().map_err(|error| error.to_string())?;
         #[cfg(windows)]
         let mut guard = Self {
-            saved_input_mode: None,
+            saved_console: None,
         };
         #[cfg(not(windows))]
         let guard = Self {};
         #[cfg(windows)]
         {
-            guard.saved_input_mode = Some(platform::enable_vt_input()?);
+            guard.saved_console = Some(platform::enable_vt_and_utf8()?);
         }
         Ok(guard)
     }
@@ -51,8 +51,8 @@ impl Drop for TerminalMode {
         );
         let _ = stdout.flush();
         #[cfg(windows)]
-        if let Some(mode) = self.saved_input_mode {
-            platform::restore_input_mode(mode);
+        if let Some(state) = self.saved_console {
+            platform::restore_console(state);
         }
         let _ = crossterm::terminal::disable_raw_mode();
     }
@@ -707,12 +707,20 @@ fn format_rpc_error(error: RpcError) -> String {
 
 #[cfg(windows)]
 mod platform {
+    use windows_sys::Win32::Globalization::CP_UTF8;
     use windows_sys::Win32::System::Console::{
-        ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE,
-        SetConsoleMode,
+        ENABLE_VIRTUAL_TERMINAL_INPUT, GetConsoleCP, GetConsoleMode, GetConsoleOutputCP,
+        GetStdHandle, STD_INPUT_HANDLE, SetConsoleCP, SetConsoleMode, SetConsoleOutputCP,
     };
 
-    pub fn enable_vt_input() -> Result<u32, String> {
+    #[derive(Clone, Copy)]
+    pub struct WindowsConsoleState {
+        input_mode: u32,
+        input_cp: u32,
+        output_cp: u32,
+    }
+
+    pub fn enable_vt_and_utf8() -> Result<WindowsConsoleState, String> {
         unsafe {
             let handle = GetStdHandle(STD_INPUT_HANDLE);
             let mut mode = 0;
@@ -721,14 +729,28 @@ mod platform {
             {
                 return Err(std::io::Error::last_os_error().to_string());
             }
-            Ok(mode)
+            let input_cp = GetConsoleCP();
+            let output_cp = GetConsoleOutputCP();
+            let _ = SetConsoleCP(CP_UTF8);
+            let _ = SetConsoleOutputCP(CP_UTF8);
+            Ok(WindowsConsoleState {
+                input_mode: mode,
+                input_cp,
+                output_cp,
+            })
         }
     }
 
-    pub fn restore_input_mode(mode: u32) {
+    pub fn restore_console(state: WindowsConsoleState) {
         unsafe {
             let handle = GetStdHandle(STD_INPUT_HANDLE);
-            let _ = SetConsoleMode(handle, mode);
+            let _ = SetConsoleMode(handle, state.input_mode);
+            if state.input_cp != 0 {
+                let _ = SetConsoleCP(state.input_cp);
+            }
+            if state.output_cp != 0 {
+                let _ = SetConsoleOutputCP(state.output_cp);
+            }
         }
     }
 }
