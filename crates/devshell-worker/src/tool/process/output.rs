@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 use std::io::{self, Read};
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::AtomicUsize;
 use std::time::Instant;
 
 #[derive(Deserialize)]
@@ -117,6 +116,7 @@ fn capture(
 fn collect_stream<R: Read + Send + 'static>(
     artifacts: &ArtifactStore,
     metadata: &CaptureBounds,
+    running: bool,
     offset: usize,
     max: usize,
     progress: Arc<BashProgress>,
@@ -136,11 +136,10 @@ fn collect_stream<R: Read + Send + 'static>(
     let retained_len = retained.len();
     let tail_truncated = metadata.truncated && source_delta > retained_len;
     let reader = open_reader(retained);
-    let bytes = Arc::new(AtomicUsize::new(0));
     let (draft, warning) = begin_artifact(artifacts, stream);
-    let mut output = spawn_reader(
+    let (mut output, pending) = spawn_reader(
         reader,
-        Arc::clone(&bytes),
+        running && !tail_truncated,
         max,
         draft,
         warning,
@@ -159,7 +158,7 @@ fn collect_stream<R: Read + Send + 'static>(
         }
     }
     enforce_inline_rpc_budget(&mut output);
-    Ok((output, source_delta))
+    Ok((output, source_delta - pending))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -233,9 +232,11 @@ fn collect_with_reader<R: Read + Send + 'static>(
             "task cursor belongs to a previous shell instance; omit cursor to read from the current shell instance",
         ));
     }
+    let running = descriptor["state"] == "running";
     let (mut stdout, stdout_bytes) = collect_stream(
         artifacts,
         &boundary.capture.stdout,
+        running,
         cursor.stdout,
         max,
         Arc::clone(&progress),
@@ -246,6 +247,7 @@ fn collect_with_reader<R: Read + Send + 'static>(
     let (mut stderr, stderr_bytes) = collect_stream(
         artifacts,
         &boundary.capture.stderr,
+        running,
         cursor.stderr,
         max,
         Arc::clone(&progress),
@@ -274,7 +276,6 @@ fn collect_with_reader<R: Read + Send + 'static>(
         retain_stderr,
         &mut warnings,
     );
-    let running = descriptor["state"] == "running";
     let signal = descriptor["exit"]["signal"]
         .as_i64()
         .filter(|signal| *signal != 0)
@@ -331,7 +332,16 @@ fn collect_with_reader<R: Read + Send + 'static>(
             human_control: (descriptor["humanControl"] == true).then_some(true),
             alternate_screen: (descriptor["alternateScreen"] == true).then_some(true),
         }),
-        cursor: Some(boundary.cursor().encode(id)),
+        // Keep the observed event sequence (do not spin on the same bytes),
+        // but advance each stream only by the bytes consumed on this poll.
+        cursor: Some(
+            TaskCursor {
+                stdout: cursor.stdout + stdout_bytes,
+                stderr: cursor.stderr + stderr_bytes,
+                ..boundary.cursor()
+            }
+            .encode(id),
+        ),
     })
 }
 
@@ -339,6 +349,51 @@ fn collect_with_reader<R: Read + Send + 'static>(
 mod tests {
     use super::*;
     use crate::tool::ToolProgressEmitter;
+
+    #[test]
+    fn polling_defers_only_incomplete_utf8_until_the_next_boundary() {
+        let root = tempfile::tempdir().unwrap();
+        let artifacts = ArtifactStore::new(root.path().join("artifacts")).unwrap();
+        let task = "utf8-poll";
+        let poll = |data: &'static [u8], end: usize, state: &str, cursor| {
+            let started = Instant::now();
+            collect_with_reader(
+                &artifacts,
+                task,
+                json!({
+                    "state": state, "latestSeq": 10, "shellGeneration": 1,
+                    "capture": {
+                        "stdout": {"sourceBytes": end, "storedBytes": end, "truncated": false},
+                        "stderr": {"sourceBytes": 0, "storedBytes": 0, "truncated": false},
+                    },
+                }),
+                cursor,
+                64,
+                started,
+                Arc::new(BashProgress::new(started, ToolProgressEmitter::new(|_| {}))),
+                |_, range| &data[range],
+            )
+            .unwrap()
+        };
+        for text in ["Aé", "A中", "A🚀"] {
+            for cut in 2..text.len() {
+                let first = poll(text.as_bytes(), cut, "running", TaskCursor::default());
+                let cursor =
+                    TaskCursor::decode_for(first.cursor.as_deref().unwrap(), task).unwrap();
+                assert_eq!((cursor.seq, cursor.stdout, first.stdout_bytes), (10, 1, 1));
+                assert_eq!(first.stdout, "A");
+                let repeat = poll(text.as_bytes(), cut, "running", cursor);
+                assert_eq!(repeat.stdout, "");
+                assert_eq!(repeat.cursor, first.cursor);
+                let last = poll(text.as_bytes(), text.len(), "exited", cursor);
+                assert_eq!(first.stdout + &last.stdout, text);
+                assert_eq!(last.stdout_bytes, text.len() - 1);
+                let invalid = poll(text.as_bytes(), cut, "exited", cursor);
+                assert_eq!(invalid.stdout, "�");
+                assert_eq!(invalid.stdout_bytes, cut - 1);
+            }
+        }
+    }
 
     #[test]
     fn polling_truncated_capture_counts_only_new_source_bytes() {
