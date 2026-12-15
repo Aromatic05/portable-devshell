@@ -22,7 +22,10 @@ function getPackageVersion(pkgDir = path.join(__dirname, "..")) {
 }
 
 function killWindowsProcessTree(pid) {
-  const result = spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { encoding: "utf8" });
+  const result = spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error((result.stderr || result.stdout || `taskkill exited ${result.status}`).trim());
 }

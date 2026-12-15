@@ -34,13 +34,17 @@ export class ProcessRunner {
         const [command, ...args] = context.command;
         const spawnOptions: SpawnOptions =
             options.cwd !== undefined
-                ? options
+                ? {
+                      ...options,
+                      windowsHide: options.windowsHide ?? true,
+                  }
                 : {
                       ...options,
                       cwd: resolveStableWorkerProcessWorkingDirectory(
                           context.instance,
                           options.env,
                       ),
+                      windowsHide: options.windowsHide ?? true,
                   };
 
         try {

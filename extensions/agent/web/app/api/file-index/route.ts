@@ -56,7 +56,12 @@ async function listWithGit(cwd: string): Promise<FileListing | null> {
     const { stdout } = await execFileAsync(
       "git",
       ["-C", cwd, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-      { timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: readOnlyGitEnvironment() },
+      {
+        timeout: 10_000,
+        maxBuffer: 64 * 1024 * 1024,
+        env: readOnlyGitEnvironment(),
+        windowsHide: true,
+      },
     );
     // --cached lists a path once per index stage, so a file in a merge conflict
     // would show two or three times.

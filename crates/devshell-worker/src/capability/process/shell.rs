@@ -34,10 +34,11 @@ impl ShellRuntime {
 }
 
 #[cfg(windows)]
+pub const POWERSHELL_UTF8_INIT: &str = "$__devshellUtf8 = [System.Text.UTF8Encoding]::new($false); [Console]::InputEncoding = $__devshellUtf8; [Console]::OutputEncoding = $__devshellUtf8; $OutputEncoding = $__devshellUtf8";
+
+#[cfg(windows)]
 pub fn powershell_command(command_text: &str) -> String {
-    format!(
-        "$__devshellUtf8 = [System.Text.UTF8Encoding]::new($false); [Console]::InputEncoding = $__devshellUtf8; [Console]::OutputEncoding = $__devshellUtf8; $OutputEncoding = $__devshellUtf8; {command_text}"
-    )
+    format!("{POWERSHELL_UTF8_INIT}; {command_text}")
 }
 
 #[cfg(unix)]
@@ -132,7 +133,7 @@ fn probe_unix_shell_version(executable: &PathBuf, kind: &str) -> String {
 fn detect_shell_runtime() -> Result<ShellRuntime, ToolError> {
     for executable in ["pwsh.exe", "powershell.exe"] {
         let version_command = powershell_command("$PSVersionTable.PSVersion.ToString()");
-        let output = Command::new(executable)
+        let output = crate::daemon::process::platform::hidden_command(executable)
             .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
             .arg(&version_command)
             .output();

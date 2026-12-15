@@ -173,6 +173,7 @@ class OpenCodeRuntime {
                 OPENCODE_DISABLE_PRUNE: "1",
             },
             stdio: ["pipe", "pipe", "pipe"],
+            windowsHide: true,
         });
         child.stderr.on("data", (chunk) => process.stderr.write(chunk));
         await waitForSpawn(child);

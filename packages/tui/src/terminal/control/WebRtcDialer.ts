@@ -153,6 +153,7 @@ function spawnBridgeSession(
     const sessionId = randomUUID();
     const child = spawn(executable, ["_webrtc-bridge"], {
         stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
     }) as BridgeChild;
 
     let closed = false;

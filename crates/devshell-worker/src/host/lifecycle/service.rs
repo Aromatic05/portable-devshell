@@ -9,7 +9,6 @@ mod windows_task;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Serialize;
 
@@ -75,7 +74,7 @@ pub struct SystemCommandRunner;
 
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, String> {
-        let output = Command::new(program)
+        let output = crate::daemon::process::platform::hidden_command(program)
             .args(args)
             .output()
             .map_err(|error| format!("failed to run {program}: {error}"))?;
@@ -86,13 +85,13 @@ impl CommandRunner for SystemCommandRunner {
         {
             windows_task::decode_task_xml(&output.stdout)?
         } else {
-            String::from_utf8_lossy(&output.stdout).into_owned()
+            crate::daemon::process::platform::decode_command_output(&output.stdout)
         };
         Ok(CommandOutput {
             success: output.status.success(),
             exit_code: output.status.code(),
             stdout,
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stderr: crate::daemon::process::platform::decode_command_output(&output.stderr),
         })
     }
 }
@@ -890,11 +889,13 @@ mod tests {
         spec.binary_path = PathBuf::from(r"C:\Users\Alice & Bob\devshell-worker.exe");
         spec.devshell_home_override = Some(PathBuf::from(r"D:\Portable DevShell\Home\"));
         let xml = windows_task::render_task_xml(&spec);
+        assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-16\"?>"));
         assert!(xml.contains("<LogonTrigger>"));
         assert!(xml.contains("<Hidden>true</Hidden>"));
+        assert!(xml.contains("<Command>conhost.exe</Command>"));
         assert!(xml.contains("Alice &amp; Bob"));
         assert!(xml.contains(
-            "<Arguments>_service-run --instance mac-studio --home &quot;D:\\Portable DevShell\\Home\\\\&quot;</Arguments>"
+            "<Arguments>--headless &quot;C:\\Users\\Alice &amp; Bob\\devshell-worker.exe&quot; _service-run --instance mac-studio --home &quot;D:\\Portable DevShell\\Home\\\\&quot;</Arguments>"
         ));
 
         let runner = MockRunner::new(|prog, args| match (prog, args) {
@@ -913,7 +914,9 @@ mod tests {
         assert!(status.installed);
         assert!(status.enabled);
         assert!(status.active);
-        assert!(windows_task::xml_path(dir.path()).exists());
+        let written_xml = std::fs::read(windows_task::xml_path(dir.path())).unwrap();
+        assert!(written_xml.starts_with(&[0xff, 0xfe]));
+        assert_eq!(windows_task::decode_task_xml(&written_xml).unwrap(), xml);
 
         let queried = windows_task::status(&runner, dir.path(), "mac-studio");
         assert!(queried.installed);
@@ -983,6 +986,40 @@ mod tests {
                 .contains("Access is denied")
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), local_xml);
+
+        let legacy_xml = registered_xml
+            .replace("<Command>conhost.exe</Command>", r"<Command>C:\devshell-worker.exe</Command>")
+            .replace(
+                &format!(
+                    "<Arguments>--headless {} ",
+                    super::xml_escape(&owner.binary_path.display().to_string())
+                ),
+                "<Arguments>",
+            )
+            .replace(
+                &format!(
+                    "<Arguments>--headless &quot;{}&quot; ",
+                    super::xml_escape(&owner.binary_path.display().to_string())
+                ),
+                "<Arguments>",
+            );
+        assert!(!legacy_xml.contains("--headless"), "legacy XML must omit --headless: {legacy_xml}");
+        let legacy_runner = MockRunner::new(move |program, args| match (program, args) {
+            (
+                "schtasks",
+                ["/Query", "/TN", r"\PortableDevshell\Worker-mac-studio", "/XML", "/HRESULT"],
+            ) => ok_out(&legacy_xml),
+            _ => panic!("unexpected command: {program} {args:?}"),
+        });
+        assert_eq!(
+            windows_task::ownership(
+                &legacy_runner,
+                &owner.instance,
+                owner.devshell_home_override.as_deref()
+            )
+            .unwrap(),
+            Ownership::Owned,
+        );
     }
 
     #[test]

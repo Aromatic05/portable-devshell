@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 
 use serde::Deserialize;
 
@@ -198,7 +197,7 @@ fn apply_json_driver_command(
     executable: &str,
     args: &[String],
 ) -> Result<(), String> {
-    let output = Command::new(executable)
+    let output = crate::daemon::process::platform::hidden_command(executable)
         .args(args)
         .current_dir(cwd)
         .env_clear()

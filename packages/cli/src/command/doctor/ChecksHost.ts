@@ -163,6 +163,7 @@ async function checkWorkerBinary(
     const probe = spawnSync(binaryPath, ["--version"], {
         encoding: "utf8",
         timeout: 3000,
+        windowsHide: true,
     });
     if (probe.error !== undefined || probe.status !== 0) {
         return {

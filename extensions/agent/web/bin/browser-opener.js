@@ -26,6 +26,7 @@ function openInBrowser(url, platform = process.platform) {
     opener = spawn(process.env.ComSpec || "cmd.exe", ["/c", "start", "", url], {
       stdio: "ignore",
       detached: true,
+      windowsHide: true,
     });
   } else {
     opener = spawn(platform === "darwin" ? "open" : "xdg-open", [url], {

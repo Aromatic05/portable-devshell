@@ -80,7 +80,11 @@ function getGlobalNpmRoot() {
   const invocation = findNpmInvocation(["root", "-g"]);
   if (!invocation) return null;
   try {
-    return execFileSync(invocation.command, invocation.args, { encoding: "utf8", timeout: 30_000 }).trim();
+    return execFileSync(invocation.command, invocation.args, {
+      encoding: "utf8",
+      timeout: 30_000,
+      windowsHide: true,
+    }).trim();
   } catch {
     return null;
   }

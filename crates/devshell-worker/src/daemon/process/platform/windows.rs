@@ -9,7 +9,7 @@ use std::ptr;
 use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
-    DETACHED_PROCESS, GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
+    GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
 };
 
@@ -67,7 +67,7 @@ pub fn terminate_process_group(pid: i32, force: bool) -> Result<(), String> {
 
     Err(format!(
         "failed to terminate process tree {pid}: {}",
-        String::from_utf8_lossy(&output.stderr).trim()
+        super::decode_command_output(&output.stderr).trim()
     ))
 }
 
@@ -92,8 +92,7 @@ pub fn spawn_daemon_process(
             ptr::null(),
             ptr::null(),
             0,
-            DETACHED_PROCESS
-                | CREATE_NEW_PROCESS_GROUP
+            CREATE_NEW_PROCESS_GROUP
                 | CREATE_NO_WINDOW
                 | CREATE_UNICODE_ENVIRONMENT,
             environment.as_ptr().cast(),

@@ -73,6 +73,7 @@ export class ExtensionProcessCapabilityControl implements ExtensionProcessCapabi
             stdio: normalized.messages
                 ? ["ignore", "pipe", "pipe", "ipc"]
                 : ["ignore", "pipe", "pipe"],
+            windowsHide: true,
         });
         const managed = new ManagedExtensionProcess(child, normalized.messages);
         this.#processes.add(managed);
