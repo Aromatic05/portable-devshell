@@ -34,7 +34,7 @@ export function TuiOverlayReverseMigration(
     const migration = overlay.migration;
     const bodyLines =
         migration === undefined
-            ? ["Loading migration status..."]
+            ? [overlay.loading ? "Loading migration status..." : "Migration status unavailable. Press r to retry."]
             : migration === null
               ? [
                     "No active migration.",
@@ -79,9 +79,11 @@ export function TuiOverlayReverseMigration(
                 <Text dimColor>{`Scroll ${offset + 1}-${offset + visibleLines.length}/${wrapped.length}`}</Text>
             ) : null}
             <Text dimColor>
-                {migration !== null && migration !== undefined
-                    ? "x cancel migration · r refresh · ↑↓/PgUp/PgDn scroll · Esc close"
-                    : "s start migration · r refresh · Esc close"}
+                {overlay.loading || migration === undefined
+                    ? "r refresh · Esc close"
+                    : migration === null
+                      ? "s start migration · r refresh · Esc close"
+                      : "x cancel migration · r refresh · ↑↓/PgUp/PgDn scroll · Esc close"}
             </Text>
         </Box>
     );

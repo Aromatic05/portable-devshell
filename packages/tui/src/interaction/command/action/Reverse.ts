@@ -618,6 +618,7 @@ export class TuiCommandDispatcherReverse {
                     ...current,
                     error: errorMessage(error),
                     loading: false,
+                    migration: undefined,
                 }),
             );
             return true;
@@ -647,14 +648,16 @@ export class TuiCommandDispatcherReverse {
     #openStartMigrationForm(): boolean {
         const overlay = this.#topMigrationOverlay();
         if (overlay === undefined || overlay.form !== undefined) return false;
-        if (overlay.loading && overlay.migration === undefined) {
+        if (overlay.loading || overlay.migration === undefined) {
             this.#options.store.replaceTopOverlay({
                 ...overlay,
-                status: "Waiting for migration status to finish loading...",
+                status: overlay.loading
+                    ? "Waiting for migration status to finish loading..."
+                    : "Press r to refresh migration status before starting.",
             });
             return false;
         }
-        if (overlay.migration !== null && overlay.migration !== undefined) {
+        if (overlay.migration !== null) {
             this.#options.store.replaceTopOverlay({
                 ...overlay,
                 status: "Cancel the active migration before starting a new one.",
@@ -779,10 +782,12 @@ export class TuiCommandDispatcherReverse {
         const overlay = this.#topMigrationOverlay();
         if (overlay === undefined || overlay.form !== undefined) return false;
         const migration = overlay.migration;
-        if (migration === null || migration === undefined) {
+        if (overlay.loading || migration === null || migration === undefined) {
             this.#options.store.replaceTopOverlay({
                 ...overlay,
-                status: "No active migration to cancel.",
+                status: overlay.loading || migration === undefined
+                    ? "Refresh migration status before cancelling."
+                    : "No active migration to cancel.",
             });
             return false;
         }
@@ -879,7 +884,7 @@ function migrationContentMaxOffset(
     const migration = overlay.migration;
     const bodyLines =
         migration === undefined
-            ? ["Loading migration status..."]
+            ? [overlay.loading ? "Loading migration status..." : "Migration status unavailable. Press r to retry."]
             : migration === null
               ? [
                     "No active migration.",

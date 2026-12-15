@@ -582,3 +582,50 @@ test("Reverse Address Migration: start with confirm cancel/accept, status refres
     assert.equal(h.top(), undefined);
     assert.equal(h.store.getState().interaction.focusScope, "mainBoxes");
 });
+
+test("Reverse migration requires a successful idle status even after a failed refresh", async () => {
+    let offline = true;
+    const h = createHarness({
+        onGetReverseMigrationStatus: async () => {
+            if (offline) throw new Error("status unavailable");
+            return { migration: null };
+        },
+    });
+    await h.press({ input: "g", key: {} });
+    for (const key of ["s", "n", "x"]) {
+        await h.press({ input: key, key: {} });
+        const overlay = h.top();
+        assert.ok(overlay?.kind === "reverse-migration");
+        assert.equal(overlay.error, "status unavailable");
+        assert.equal(overlay.form, undefined);
+        assert.equal(overlay.migration, undefined);
+    }
+    offline = false;
+    await h.press({ input: "r", key: {} });
+    offline = true;
+    await h.press({ input: "r", key: {} });
+    await h.press({ input: "s", key: {} });
+    assert.equal(h.store.getState().interaction.focusScope, "reverseMigration");
+    offline = false;
+    await h.press({ input: "r", key: {} });
+    await h.press({ input: "s", key: {} });
+    assert.equal(h.store.getState().interaction.focusScope, "reverseMigrationForm");
+});
+
+test("Reverse migration confirmation never treats an already absent target as cancelled", async () => {
+    const h = createHarness({
+        onGetReverseMigrationStatus: async () => ({ migration: makeMigration() }),
+        onCancelReverseMigration: async (id) => {
+            assert.equal(id, "mig-42");
+            return { cancelled: false };
+        },
+    });
+    await h.press({ input: "g", key: {} });
+    await h.press({ input: "x", key: {} });
+    await h.press({ input: "", key: { rightArrow: true } });
+    await h.press({ input: "", key: { return: true } });
+    const overlay = h.top();
+    assert.ok(overlay?.kind === "reverse-migration");
+    assert.equal(overlay.migration, null);
+    assert.equal(overlay.status, "No active migration to cancel.");
+});
