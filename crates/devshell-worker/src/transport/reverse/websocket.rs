@@ -300,12 +300,14 @@ pub(in crate::transport::reverse) struct DirectUpgradeController<'a> {
     rtt_reeval_needed: Arc<AtomicBool>,
     accepts_diag: bool,
     is_sse: bool,
+    relay_generation: u64,
 }
 
 impl<'a> DirectUpgradeController<'a> {
     pub(in crate::transport::reverse) fn new(
         upgrade: DirectUpgradeChannel<'a>,
         is_sse: bool,
+        relay_generation: u64,
     ) -> Self {
         let (diag_tx, diag_rx) = mpsc::channel();
         Self {
@@ -319,6 +321,7 @@ impl<'a> DirectUpgradeController<'a> {
             rtt_reeval_needed: Arc::new(AtomicBool::new(false)),
             accepts_diag: false,
             is_sse,
+            relay_generation,
         }
     }
 
@@ -483,6 +486,20 @@ impl<'a> DirectUpgradeController<'a> {
             UpgradeStart::Started => {
                 self.active_cancel = Some(probe_cancel);
                 self.deferred_for_cooldown = false;
+                let _ = super::state::update_probe_summary_for_generation(
+                    &connector.paths,
+                    self.relay_generation,
+                    DirectProbeSummary {
+                        outcome: "probing".to_string(),
+                        reason: None,
+                        relay_rtt_ms: relay_rtt
+                            .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64),
+                        winner_endpoint: None,
+                        winner_rtt_ms: None,
+                        candidates: Vec::new(),
+                        updated_at_ms: super::state::now_ms(),
+                    },
+                );
             }
             UpgradeStart::InCooldown => {
                 self.deferred_for_cooldown = true;
@@ -729,7 +746,7 @@ impl ReverseConnector {
         // never replay raw DATA from the previous physical transport.
         let mut sent_through = initial_sent_through;
         let mut heartbeat = WssHeartbeat::new(session_started);
-        let mut controller = upgrade.map(|up| DirectUpgradeController::new(up, false));
+        let mut controller = upgrade.map(|up| DirectUpgradeController::new(up, false, generation));
         let mut direct_cached_sig: Option<CandidateSignature> = None;
         while !bridge.is_stopping() {
             // Zero-delay Make-Before-Break handoff: as soon as the background

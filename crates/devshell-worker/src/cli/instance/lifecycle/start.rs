@@ -278,6 +278,143 @@ pub(crate) fn start_daemon_executable(
     Ok(())
 }
 
+const DEFAULT_DIRECT_ANNOUNCE_WAIT: std::time::Duration = std::time::Duration::from_millis(1_500);
+const DEFAULT_DIRECT_PROBE_SETTLE_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DirectSettleBudget {
+    announce_wait: std::time::Duration,
+    probe_wait: std::time::Duration,
+}
+
+impl DirectSettleBudget {
+    fn from_env() -> Self {
+        match std::env::var("DEVSHELL_WORKER_TEST_DIRECT_SETTLE_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+        {
+            Some(ms) => {
+                let capped = std::time::Duration::from_millis(ms);
+                Self {
+                    announce_wait: capped.min(DEFAULT_DIRECT_ANNOUNCE_WAIT),
+                    probe_wait: capped,
+                }
+            }
+            None => Self {
+                announce_wait: DEFAULT_DIRECT_ANNOUNCE_WAIT,
+                probe_wait: DEFAULT_DIRECT_PROBE_SETTLE_WAIT,
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+struct RelaySettleTracker {
+    relay_generation: Option<u64>,
+    relay_connected_at: Option<std::time::Instant>,
+    probe_observed: bool,
+}
+
+impl RelaySettleTracker {
+    fn evaluate(
+        &mut self,
+        connection: &ReverseConnectionState,
+        previous_generation: u64,
+        now: std::time::Instant,
+        budget: DirectSettleBudget,
+    ) -> bool {
+        if connection.generation <= previous_generation || connection.state != "connected" {
+            return false;
+        }
+        if connection.link_mode.as_deref() != Some("relay") {
+            return true;
+        }
+        let probe_outcome = connection
+            .last_probe
+            .as_ref()
+            .map(|probe| probe.outcome.as_str());
+        if let Some(outcome) = probe_outcome {
+            if outcome != "probing" {
+                return true;
+            }
+            self.probe_observed = true;
+        }
+        let connected_at = *self.relay_connected_at.get_or_insert(now);
+        self.relay_generation.get_or_insert(connection.generation);
+        let wait = if self.probe_observed {
+            budget.probe_wait
+        } else {
+            budget.announce_wait
+        };
+        now.saturating_duration_since(connected_at) >= wait
+    }
+
+    fn deadline_reached(&self, now: std::time::Instant, budget: DirectSettleBudget) -> bool {
+        let Some(connected_at) = self.relay_connected_at else {
+            return false;
+        };
+        let wait = if self.probe_observed {
+            budget.probe_wait
+        } else {
+            budget.announce_wait
+        };
+        now.saturating_duration_since(connected_at) >= wait
+    }
+}
+
+fn format_reverse_progress(instance: &str, connection: &ReverseConnectionState) -> String {
+    let transport_label = connection
+        .transport
+        .as_deref()
+        .map(|transport| format!(" via {transport}"))
+        .unwrap_or_default();
+    let error_label = connection
+        .last_error
+        .as_deref()
+        .map(|error| format!(" ({error})"))
+        .unwrap_or_default();
+    let link_label = connection
+        .link_mode
+        .as_deref()
+        .map(|mode| {
+            let scope = connection
+                .endpoint_scope
+                .as_deref()
+                .map(|scope| format!(" ({scope})"))
+                .unwrap_or_default();
+            let endpoint = connection
+                .endpoint
+                .as_deref()
+                .map(|endpoint| format!(" {endpoint}"))
+                .unwrap_or_default();
+            let rtt = connection
+                .rtt_ms
+                .map(|rtt| format!(" {rtt}ms"))
+                .unwrap_or_default();
+            format!(" · {mode}{scope}{endpoint}{rtt}")
+        })
+        .unwrap_or_default();
+    let probe_label = if connection.state == "connected"
+        && connection.link_mode.as_deref() == Some("relay")
+    {
+        match connection
+            .last_probe
+            .as_ref()
+            .map(|probe| probe.outcome.as_str())
+        {
+            Some("probing") => " (probing direct endpoints...)".to_string(),
+            Some(outcome) if outcome != "upgraded" => format!(" (direct probe: {outcome})"),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    format!(
+        "Reverse Worker {instance}: {}{transport_label}{link_label}{probe_label}{error_label}",
+        connection.state
+    )
+}
+
 fn wait_for_reverse_ready(
     instance: &str,
     paths: &InstancePaths,
@@ -287,19 +424,32 @@ fn wait_for_reverse_ready(
 ) -> Result<(), String> {
     // Bound only an observed Control upgrade, including a stalled helper.
     // Ordinary offline reconnects may wait indefinitely and remain interruptible.
+    let settle_budget = DirectSettleBudget::from_env();
+    let mut settle = RelaySettleTracker::default();
     let mut upgrade_deadline: Option<std::time::Instant> = None;
     let mut last_reported = None;
     loop {
+        let now = std::time::Instant::now();
         // The lifecycle lock also covers replacement and rollback. Observe only
         // completed lifecycle operations, never their temporary stopped state.
         if let Some(_lock) = InstanceLock::try_acquire(paths)? {
             if process::daemon_state(paths, sockets) != DaemonState::Running {
                 return Err("Worker stopped before Reverse Ready".to_string());
             }
+            let current_pid = process::read_pid(paths).unwrap_or(0);
+            let current_generation = state::generation(paths);
             let connection = state::read(paths).filter(|connection| {
-                connection.pid == process::read_pid(paths).unwrap_or(0)
-                    && connection.generation == state::generation(paths)
-                    && (started || connection.generation > previous_generation)
+                if connection.pid != current_pid {
+                    return false;
+                }
+                if let Some(relay_gen) = settle.relay_generation {
+                    // Direct candidate dialing allocates a higher generation in
+                    // `reverse-generation` before replacing `reverse-connection.json`.
+                    connection.generation >= relay_gen
+                } else {
+                    connection.generation == current_generation
+                        && (started || connection.generation > previous_generation)
+                }
             });
             if let Some(connection) = connection {
                 let fingerprint = (
@@ -309,43 +459,13 @@ fn wait_for_reverse_ready(
                     connection.endpoint_scope.clone(),
                     connection.endpoint.clone(),
                     connection.last_error.clone(),
+                    connection
+                        .last_probe
+                        .as_ref()
+                        .map(|probe| probe.outcome.clone()),
                 );
                 if last_reported.as_ref() != Some(&fingerprint) {
-                    let transport_label = connection
-                        .transport
-                        .as_deref()
-                        .map(|transport| format!(" via {transport}"))
-                        .unwrap_or_default();
-                    let error_label = connection
-                        .last_error
-                        .as_deref()
-                        .map(|error| format!(" ({error})"))
-                        .unwrap_or_default();
-                    let link_label = connection
-                        .link_mode
-                        .as_deref()
-                        .map(|mode| {
-                            let scope = connection
-                                .endpoint_scope
-                                .as_deref()
-                                .map(|scope| format!(" ({scope})"))
-                                .unwrap_or_default();
-                            let endpoint = connection
-                                .endpoint
-                                .as_deref()
-                                .map(|endpoint| format!(" {endpoint}"))
-                                .unwrap_or_default();
-                            let rtt = connection
-                                .rtt_ms
-                                .map(|rtt| format!(" {rtt}ms"))
-                                .unwrap_or_default();
-                            format!(" · {mode}{scope}{endpoint}{rtt}")
-                        })
-                        .unwrap_or_default();
-                    eprintln!(
-                        "Reverse Worker {instance}: {}{transport_label}{link_label}{error_label}",
-                        connection.state
-                    );
+                    eprintln!("{}", format_reverse_progress(instance, &connection));
                     last_reported = Some(fingerprint);
                 }
                 if connection.state == "failed" {
@@ -353,7 +473,7 @@ fn wait_for_reverse_ready(
                         .last_error
                         .unwrap_or_else(|| "Reverse connector failed".to_string()));
                 }
-                if connection.generation > previous_generation && connection.state == "connected" {
+                if settle.evaluate(&connection, previous_generation, now, settle_budget) {
                     return Ok(());
                 }
                 if connection.state == "upgrading" && upgrade_deadline.is_none() {
@@ -361,13 +481,122 @@ fn wait_for_reverse_ready(
                     // must not turn the bounded upgrade wait into an infinite
                     // ordinary-offline wait.
                     upgrade_deadline =
-                        Some(std::time::Instant::now() + std::time::Duration::from_secs(300));
+                        Some(now + std::time::Duration::from_secs(300));
                 }
+            } else if settle.deadline_reached(now, settle_budget) {
+                return Ok(());
             }
         }
         if upgrade_deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             return Err("timed out waiting for Reverse Ready after Control reported upgrading; daemon preserved; inspect Worker logs".to_string());
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::reverse::state::DirectProbeSummary;
+    use std::time::{Duration, Instant};
+
+    fn state_fixture(
+        generation: u64,
+        state: &str,
+        link_mode: Option<&str>,
+        probe_outcome: Option<&str>,
+    ) -> ReverseConnectionState {
+        ReverseConnectionState {
+            state: state.to_string(),
+            generation,
+            pid: 42,
+            transport: Some("wss".to_string()),
+            link_mode: link_mode.map(ToString::to_string),
+            endpoint_scope: (link_mode == Some("direct")).then(|| "lan".to_string()),
+            endpoint: Some("192.168.50.200:17890".to_string()),
+            rtt_ms: Some(3),
+            last_error: None,
+            last_probe: probe_outcome.map(|outcome| DirectProbeSummary {
+                outcome: outcome.to_string(),
+                reason: None,
+                relay_rtt_ms: Some(30),
+                winner_endpoint: None,
+                winner_rtt_ms: None,
+                candidates: Vec::new(),
+                updated_at_ms: 1,
+            }),
+            updated_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn relay_waits_for_direct_probe_then_completes_immediately_on_direct_upgrade() {
+        let budget = DirectSettleBudget {
+            announce_wait: Duration::from_millis(1_500),
+            probe_wait: Duration::from_secs(8),
+        };
+        let t0 = Instant::now();
+        let mut tracker = RelaySettleTracker::default();
+
+        // Initial relay connection waits for announcement window.
+        let relay = state_fixture(10, "connected", Some("relay"), None);
+        assert!(!tracker.evaluate(&relay, 0, t0, budget));
+        assert_eq!(tracker.relay_generation, Some(10));
+
+        // Probe starts before announce timeout -> extends wait to probe_wait.
+        let probing = state_fixture(10, "connected", Some("relay"), Some("probing"));
+        assert!(!tracker.evaluate(&probing, 0, t0 + Duration::from_millis(500), budget));
+        assert!(tracker.probe_observed);
+        assert!(!tracker.evaluate(&probing, 0, t0 + Duration::from_secs(3), budget));
+
+        // Direct promotion completes immediately.
+        let direct = state_fixture(11, "connected", Some("direct"), Some("upgraded"));
+        assert!(tracker.evaluate(&direct, 0, t0 + Duration::from_secs(4), budget));
+    }
+
+    #[test]
+    fn relay_completes_immediately_when_probe_finishes_without_direct_winner() {
+        let budget = DirectSettleBudget {
+            announce_wait: Duration::from_millis(1_500),
+            probe_wait: Duration::from_secs(8),
+        };
+        let t0 = Instant::now();
+        let mut tracker = RelaySettleTracker::default();
+
+        let probing = state_fixture(10, "connected", Some("relay"), Some("probing"));
+        assert!(!tracker.evaluate(&probing, 0, t0, budget));
+
+        let no_winner = state_fixture(10, "connected", Some("relay"), Some("no_winner"));
+        assert!(tracker.evaluate(&no_winner, 0, t0 + Duration::from_millis(900), budget));
+    }
+
+    #[test]
+    fn relay_without_direct_announcement_exits_after_announce_wait() {
+        let budget = DirectSettleBudget {
+            announce_wait: Duration::from_millis(1_500),
+            probe_wait: Duration::from_secs(8),
+        };
+        let t0 = Instant::now();
+        let mut tracker = RelaySettleTracker::default();
+
+        let relay = state_fixture(10, "connected", Some("relay"), None);
+        assert!(!tracker.evaluate(&relay, 0, t0, budget));
+        assert!(!tracker.evaluate(&relay, 0, t0 + Duration::from_millis(1_400), budget));
+        assert!(tracker.evaluate(&relay, 0, t0 + Duration::from_millis(1_500), budget));
+    }
+
+    #[test]
+    fn progress_formatting_includes_probe_and_direct_details() {
+        let probing = state_fixture(10, "connected", Some("relay"), Some("probing"));
+        assert!(
+            format_reverse_progress("chrome-windows", &probing)
+                .contains("relay 192.168.50.200:17890 3ms (probing direct endpoints...)")
+        );
+
+        let direct = state_fixture(11, "connected", Some("direct"), Some("upgraded"));
+        assert_eq!(
+            format_reverse_progress("chrome-windows", &direct),
+            "Reverse Worker chrome-windows: connected via wss · direct (lan) 192.168.50.200:17890 3ms"
+        );
     }
 }

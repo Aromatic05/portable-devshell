@@ -70,7 +70,7 @@ impl ReverseConnector {
         let mut event_name = String::new();
         let mut data = String::new();
         let reader = BufReader::new(response.into_body().into_reader());
-        let mut controller = DirectUpgradeController::new(upgrade, true);
+        let mut controller = DirectUpgradeController::new(upgrade, true, generation);
 
         for line in reader.lines() {
             migration.tick(self);
