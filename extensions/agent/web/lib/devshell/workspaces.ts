@@ -139,6 +139,7 @@ async function execDevshellCli(args: string[]): Promise<{ stdout: string }> {
     execFileAsync(bin, args, {
       timeout: 8_000,
       env: process.env,
+      windowsHide: true,
       ...(process.platform === "win32" && /\.(cmd|bat)$/i.test(bin) ? { shell: true } : {}),
     });
 

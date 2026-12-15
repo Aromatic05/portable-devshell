@@ -64,6 +64,7 @@ async function git(cwd: string, args: string[], timeoutMs = 10_000): Promise<str
     // Pin the message locale so error-text matching (e.g. the dirty-worktree
     // detection in the DELETE route) works regardless of system language.
     env: projectGitEnvironment(),
+    windowsHide: true,
   });
   return stdout.trim();
 }

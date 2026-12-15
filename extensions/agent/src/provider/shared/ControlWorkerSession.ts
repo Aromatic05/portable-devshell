@@ -321,6 +321,7 @@ async function startLocalControl(
             cwd: options.cwd ?? process.cwd(),
             env: environment,
             stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
         });
         let output = "";
         const append = (chunk: Buffer | string) => {

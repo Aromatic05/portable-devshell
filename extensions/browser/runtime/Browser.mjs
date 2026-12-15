@@ -105,7 +105,7 @@ export class Browser {
             return await execute(process.execPath, [
                 join(this.root, "node_modules", "@playwright", "cli", "playwright-cli.js"),
                 "-s=" + this.#name, ...argv,
-            ], { cwd: this.cliDir, env, timeout, maxBuffer: 4 * 1024 * 1024 });
+            ], { cwd: this.cliDir, env, timeout, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
         } catch (error) {
             throw new Error("Playwright CLI failed: " + (error.stderr || error.stdout || String(error.code ?? "unknown error")));
         }
