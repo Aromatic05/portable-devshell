@@ -889,6 +889,7 @@ mod tests {
         spec.binary_path = PathBuf::from(r"C:\Users\Alice & Bob\devshell-worker.exe");
         spec.devshell_home_override = Some(PathBuf::from(r"D:\Portable DevShell\Home\"));
         let xml = windows_task::render_task_xml(&spec);
+        assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-16\"?>"));
         assert!(xml.contains("<LogonTrigger>"));
         assert!(xml.contains("<Hidden>true</Hidden>"));
         assert!(xml.contains("<Command>conhost.exe</Command>"));
@@ -913,7 +914,9 @@ mod tests {
         assert!(status.installed);
         assert!(status.enabled);
         assert!(status.active);
-        assert!(windows_task::xml_path(dir.path()).exists());
+        let written_xml = std::fs::read(windows_task::xml_path(dir.path())).unwrap();
+        assert!(written_xml.starts_with(&[0xff, 0xfe]));
+        assert_eq!(windows_task::decode_task_xml(&written_xml).unwrap(), xml);
 
         let queried = windows_task::status(&runner, dir.path(), "mac-studio");
         assert!(queried.installed);
