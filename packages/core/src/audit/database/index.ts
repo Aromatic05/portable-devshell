@@ -81,6 +81,7 @@ export class AuditDatabase {
     #maxBytes: number;
     readonly #now: () => number;
     #retentionMs: number;
+    #maintenance?: NodeJS.Timeout;
     #closed = false;
     #writeTail: Promise<void> = Promise.resolve();
     #closePromise?: Promise<void>;
@@ -103,6 +104,7 @@ export class AuditDatabase {
         this.#assertAcceptingWrites();
         this.#maxBytes = limits.maxBytes;
         this.#retentionMs = limits.retentionDays * DAY_MS;
+        if (this.#databaseHandle !== undefined) this.#scheduleMaintenance(100);
     }
 
     store<TRecord>(
@@ -188,6 +190,7 @@ export class AuditDatabase {
     close(): Promise<void> {
         return (this.#closePromise ??= this.#writeTail.then(() => {
             this.#closed = true;
+            clearTimeout(this.#maintenance);
             this.#cancelPayloadBackfill();
             this.#cancelWalCheckpoint();
             const database = this.#databaseHandle;
@@ -200,6 +203,72 @@ export class AuditDatabase {
                 }
             }
         }));
+    }
+
+    #scheduleMaintenance(delay: number): void {
+        clearTimeout(this.#maintenance);
+        if (this.#closePromise !== undefined || this.#filePath === ":memory:") return;
+        this.#maintenance = setTimeout(() => {
+            if (this.#closePromise !== undefined) return;
+            let again = false;
+            try {
+                // Never wait behind a busy reader or another process on the request thread.
+                this.#database.exec("PRAGMA busy_timeout = 0");
+                again = this.#maintainBatch();
+            } catch (error) {
+                process.emitWarning(`Audit maintenance postponed: ${String(error)}`);
+            } finally {
+                this.#database.exec("PRAGMA busy_timeout = 5000");
+                this.#scheduleMaintenance(again ? 100 : 30_000);
+            }
+        }, delay).unref();
+    }
+
+    #maintainBatch(): boolean {
+        if (this.#payloadBytes === undefined) {
+            this.#startPayloadBackfill();
+            return false;
+        }
+        const db = this.#database;
+        // Only live pages exert pressure. Never discard records for checkpoint
+        // backlog, reusable free pages or a reader pinning the WAL.
+        const pageSize = readSqlitePragmaNumber(db, "page_size");
+        const livePages = readSqlitePragmaNumber(db, "page_count")
+            - readSqlitePragmaNumber(db, "freelist_count");
+        const excess = Math.max(livePages * pageSize, this.#payloadBytes) - this.#maxBytes;
+        const expired = db.prepare(
+            "SELECT id, payload_bytes AS bytes FROM audit_records WHERE occurred_at_ms < ? ORDER BY occurred_at_ms, id LIMIT 64",
+        ).all(this.#retentionCutoff());
+        const candidates = expired.length > 0 || excess <= 0 ? expired : db.prepare(
+            "SELECT id, payload_bytes AS bytes FROM audit_records ORDER BY id LIMIT 64",
+        ).all();
+        let freed = 0;
+        const ids: number[] = [];
+        for (const row of candidates) {
+            ids.push(Number(row.id));
+            freed += Number(row.bytes);
+            if (freed >= 256 * 1024 || (expired.length === 0 && freed >= excess)) break;
+        }
+        if (ids.length > 0) {
+            const remaining = Math.max(0, this.#payloadBytes - freed);
+            db.exec("BEGIN IMMEDIATE");
+            try {
+                db.prepare(`DELETE FROM audit_records WHERE id IN (${ids.map(() => "?").join(",")})`).run(...ids);
+                this.#writeMetadata(PAYLOAD_BYTES_METADATA_KEY, String(remaining));
+                db.exec("COMMIT");
+                this.#payloadBytes = remaining;
+            } catch (error) {
+                if (db.isTransaction) db.exec("ROLLBACK");
+                throw error;
+            }
+        }
+        const before = readSqlitePragmaNumber(db, "freelist_count");
+        this.#compact();
+        const after = readSqlitePragmaNumber(db, "freelist_count");
+        if (this.#walCheckpoint === undefined && this.#fileBytes() > this.#maxBytes) {
+            this.#checkpointWal(true);
+        }
+        return ids.length > 0 || (after > 0 && after < before);
     }
 
     cleanup(): void {
@@ -561,6 +630,8 @@ export class AuditDatabase {
 
     #initializeSchema(): void {
         this.#database.exec("PRAGMA cache_size = -512");
+        // WAL initializes the header. Set incremental mode first on fresh files.
+        this.#database.exec("PRAGMA auto_vacuum = INCREMENTAL");
         this.#database.exec("PRAGMA journal_mode = WAL");
         this.#database.exec("PRAGMA synchronous = NORMAL");
         this.#database.exec(
@@ -569,7 +640,6 @@ export class AuditDatabase {
         this.#database.exec(
             `PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT_BYTES}`,
         );
-        this.#database.exec("PRAGMA auto_vacuum = INCREMENTAL");
         this.#database.exec(`
             CREATE TABLE IF NOT EXISTS audit_records (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -985,6 +1055,7 @@ export class AuditDatabase {
                 if (!hasRecords) this.#setPayloadBytes(0);
             }
             this.#walPendingBytes = fileSize(`${this.#filePath}-wal`);
+            this.#scheduleMaintenance(1_000);
             return database;
         } catch (error) {
             this.#databaseHandle = undefined;

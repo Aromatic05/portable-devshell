@@ -1627,3 +1627,44 @@ function readAuditRecordCount(filePath: string): number {
         database.close();
     }
 }
+
+test("automatic audit maintenance reclaims DB + WAL, expires idle rows and stops at close", async t => {
+    const root = await createTestTempDirectory("sqlite-automatic");
+    const file = join(root, "audit.sqlite3");
+    let now = Date.parse("2026-07-15T00:00:00Z");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const database = new AuditDatabase(file, { maxBytes: MIB, retentionDays: 1, now: () => now });
+    const store = database.store<{ at: number; index: number; value: string }>("logs", {
+        timestamp: row => row.at,
+    });
+    const state = database.stateStore<string>("important");
+    try {
+        await state.put("keep", "durable");
+        for (let i = 0; i < 150; i++) {
+            await store.append({ at: now, index: i, value: "x".repeat(6500) });
+        }
+        assert.equal(readAuditRecordCount(file), 150);
+        const bytes = async () => (await stat(file)).size + (await stat(`${file}-wal`)).size;
+        assert.ok(await bytes() > MIB);
+        t.mock.timers.tick(1_000);
+        for (let i = 0; i < 10; i++) t.mock.timers.tick(100);
+        assert.ok(await bytes() <= MIB);
+        const rows = await store.readAll();
+        assert.ok(rows.length > 0 && rows.length < 150);
+        assert.equal(rows.at(-1)?.index, 149);
+        now += 2 * 86_400_000;
+        await store.append({ at: now, index: 150, value: "current" });
+        t.mock.timers.tick(30_000);
+        assert.ok(readAuditRecordCount(file) > 1, "one tick must not drain the backlog");
+        for (let i = 0; i < 10; i++) t.mock.timers.tick(100);
+        assert.equal(readAuditRecordCount(file), 1);
+        assert.equal((await store.readAll())[0]?.index, 150);
+        assert.equal(await state.get("keep"), "durable");
+        await database.close();
+        t.mock.timers.tick(60_000);
+        assert.equal(readAuditRecordCount(file), 1);
+    } finally {
+        await database.close();
+        await rm(root, { recursive: true, force: true });
+    }
+});
