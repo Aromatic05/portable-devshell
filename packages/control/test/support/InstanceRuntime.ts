@@ -129,6 +129,7 @@ export function createTestInstance(
         },
         state: {
             approval: { setPolicy() {} },
+            audit: { updateLimits() {} },
             async close() {},
             async prepareRetirement() {},
             async retire() {},
