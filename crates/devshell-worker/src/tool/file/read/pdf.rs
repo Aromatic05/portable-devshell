@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use lopdf::{Dictionary, Document, Object, ObjectId};
@@ -1160,7 +1160,7 @@ fn rasterize_single_page(
     let mut cmd = match rasterizer {
         Rasterizer::Pdftoppm => {
             let prefix = out_dir.join(format!("page-{page_num}"));
-            let mut c = Command::new("pdftoppm");
+            let mut c = crate::daemon::process::platform::hidden_command("pdftoppm");
             c.arg("-png")
                 .arg("-scale-to")
                 .arg(&max_edge)
@@ -1175,7 +1175,7 @@ fn rasterize_single_page(
         }
         Rasterizer::Mutool => {
             let out_file = out_dir.join(format!("page-{page_num}.png"));
-            let mut c = Command::new("mutool");
+            let mut c = crate::daemon::process::platform::hidden_command("mutool");
             c.arg("draw")
                 .arg("-F")
                 .arg("png")

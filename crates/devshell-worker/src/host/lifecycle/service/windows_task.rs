@@ -31,6 +31,36 @@ fn supervisor_args(instance: &str, home: Option<&Path>) -> String {
     args
 }
 
+fn headless_arguments(binary: &Path, instance: &str, home: Option<&Path>) -> String {
+    format!(
+        "--headless {} {}",
+        windows_quote_arg(&binary.display().to_string()),
+        supervisor_args(instance, home)
+    )
+}
+
+fn is_conhost_command(command: &str) -> bool {
+    let trimmed = command.trim().trim_matches('"');
+    trimmed.eq_ignore_ascii_case("conhost.exe")
+        || trimmed
+            .rsplit(['\\', '/'])
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("conhost.exe"))
+}
+
+fn is_owned_headless_arguments(arguments: &str, expected_supervisor_args: &str) -> bool {
+    let Some(rest) = arguments.strip_prefix("--headless ") else {
+        return false;
+    };
+    let Some(binary_part) = rest.strip_suffix(expected_supervisor_args) else {
+        return false;
+    };
+    let Some(binary_part) = binary_part.strip_suffix(' ') else {
+        return false;
+    };
+    !binary_part.trim().is_empty() && !binary_part.contains("_service-run")
+}
+
 pub(super) fn decode_task_xml(bytes: &[u8]) -> Result<String, String> {
     let (bytes, little_endian) = match bytes {
         [0xff, 0xfe, rest @ ..] => (rest, true),
@@ -84,11 +114,22 @@ pub(super) fn ownership(
             .is_some_and(|actions| {
                 let mut actions = actions.children().filter(|node| node.is_element());
                 actions.next().is_some_and(|exec| {
-                    exec.has_tag_name((NS, "Exec"))
-                        && exec
-                            .children()
-                            .find(|node| node.has_tag_name((NS, "Arguments")))
-                            .and_then(|node| node.text()) == Some(expected.as_str())
+                    if !exec.has_tag_name((NS, "Exec")) {
+                        return false;
+                    }
+                    let command = exec
+                        .children()
+                        .find(|node| node.has_tag_name((NS, "Command")))
+                        .and_then(|node| node.text())
+                        .unwrap_or("");
+                    let arguments = exec
+                        .children()
+                        .find(|node| node.has_tag_name((NS, "Arguments")))
+                        .and_then(|node| node.text())
+                        .unwrap_or("");
+                    arguments == expected.as_str()
+                        || (is_conhost_command(command)
+                            && is_owned_headless_arguments(arguments, &expected))
                 }) && actions.next().is_none()
             });
     Ok(if owned {
@@ -99,8 +140,8 @@ pub(super) fn ownership(
 }
 
 pub fn render_task_xml(spec: &ServiceInstallSpec) -> String {
-    let binary = xml_escape(&spec.binary_path.display().to_string());
-    let args = xml_escape(&supervisor_args(
+    let args = xml_escape(&headless_arguments(
+        &spec.binary_path,
         &spec.instance,
         spec.devshell_home_override.as_deref(),
     ));
@@ -140,7 +181,7 @@ pub fn render_task_xml(spec: &ServiceInstallSpec) -> String {
   </Settings>\n\
   <Actions Context=\"Author\">\n\
     <Exec>\n\
-      <Command>{binary}</Command>\n\
+      <Command>conhost.exe</Command>\n\
       <Arguments>{args}</Arguments>\n\
     </Exec>\n\
   </Actions>\n\

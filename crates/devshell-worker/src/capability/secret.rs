@@ -1,7 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use uuid::Uuid;
 
@@ -427,7 +427,7 @@ fn sftp_read_secret(host: &str, remote_path: &str, max_bytes: usize) -> Result<V
         sftp_quote(&local_str)
     );
 
-    let mut child = Command::new("sftp")
+    let mut child = crate::daemon::process::platform::hidden_command("sftp")
         .args(["-b", "-", "-o", "BatchMode=yes", "--", host])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -481,7 +481,7 @@ fn ssh_pipe_read_secret(
     max_bytes: usize,
 ) -> Result<Vec<u8>, ToolError> {
     let remote_cmd = format!("cat -- {}", posix_single_quote(remote_path));
-    let mut child = Command::new("ssh")
+    let mut child = crate::daemon::process::platform::hidden_command("ssh")
         .args(["-T", "-o", "BatchMode=yes", "--", host, &remote_cmd])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -531,7 +531,7 @@ fn sftp_write_secret(
 ) -> Result<(), ToolError> {
     if !overwrite {
         let check_batch = format!("ls {}\n", sftp_quote(remote_path));
-        let mut check = Command::new("sftp")
+        let mut check = crate::daemon::process::platform::hidden_command("sftp")
             .args(["-b", "-", "-o", "BatchMode=yes", "--", host])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -579,7 +579,7 @@ fn sftp_write_secret(
         sftp_quote(remote_path),
     );
 
-    let mut child = Command::new("sftp")
+    let mut child = crate::daemon::process::platform::hidden_command("sftp")
         .args(["-b", "-", "-o", "BatchMode=yes", "--", host])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -624,7 +624,7 @@ fn ssh_pipe_write_secret(
         "umask 077; {guard}cat > {q_tmp} && chmod {octal} {q_tmp} && mv -f {q_tmp} {q_target} || {{ rc=$?; rm -f {q_tmp}; exit $rc; }}"
     );
 
-    let mut child = Command::new("ssh")
+    let mut child = crate::daemon::process::platform::hidden_command("ssh")
         .args(["-T", "-o", "BatchMode=yes", "--", host, &remote_cmd])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

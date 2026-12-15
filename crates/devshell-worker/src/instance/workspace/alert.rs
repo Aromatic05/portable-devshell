@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -429,7 +429,7 @@ fn worker_rss_bytes() -> Option<u64> {
 
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 fn worker_rss_bytes() -> Option<u64> {
-    let output = Command::new("ps")
+    let output = std::process::Command::new("ps")
         .args(["-o", "rss=", "-p", &std::process::id().to_string()])
         .output()
         .ok()?;
@@ -462,7 +462,7 @@ fn worker_rss_bytes() -> Option<u64> {
 }
 
 fn uncommitted_changes(workspace: &Path) -> Result<usize, String> {
-    let repository = match Command::new("git")
+    let repository = match crate::daemon::process::platform::hidden_command("git")
         .args(["rev-parse", "--is-inside-work-tree"])
         .current_dir(workspace)
         .output()
@@ -475,7 +475,7 @@ fn uncommitted_changes(workspace: &Path) -> Result<usize, String> {
     {
         return Ok(0);
     }
-    let output = Command::new("git")
+    let output = crate::daemon::process::platform::hidden_command("git")
         .args(["status", "--porcelain"])
         .current_dir(workspace)
         .output()
@@ -487,7 +487,7 @@ fn uncommitted_changes(workspace: &Path) -> Result<usize, String> {
 }
 
 fn run_script(workspace: &Path, script: &AlertScript) -> Vec<Advice> {
-    let mut command = Command::new(&script.command[0]);
+    let mut command = crate::daemon::process::platform::hidden_command(&script.command[0]);
     command
         .args(&script.command[1..])
         .current_dir(workspace)
