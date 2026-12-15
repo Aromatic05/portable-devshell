@@ -38,11 +38,7 @@ pub(in crate::capability::process) fn spawn_interactive(
             stem.eq_ignore_ascii_case("powershell") || stem.eq_ignore_ascii_case("pwsh")
         });
     let args = if is_powershell {
-        let init = format!(
-            "{}; Remove-Variable __devshellUtf8 -ErrorAction SilentlyContinue",
-            crate::capability::process::shell::POWERSHELL_UTF8_INIT
-        );
-        ["-NoLogo", "-NoProfile", "-NoExit", "-Command", &init]
+        ["-NoLogo", "-NoProfile", "-NoExit"]
             .map(std::ffi::OsString::from)
             .to_vec()
     } else {
