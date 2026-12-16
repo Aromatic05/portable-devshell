@@ -53,6 +53,22 @@ fn main() {
 
     println!("cargo:rustc-link-search=native={}", out_dir.display());
     println!("cargo:rustc-link-lib=static=macos_sck");
+
+    let resource_dir_output = Command::new("clang")
+        .arg("--print-resource-dir")
+        .output()
+        .expect("failed to query clang resource dir");
+    assert!(
+        resource_dir_output.status.success(),
+        "clang --print-resource-dir failed"
+    );
+    let resource_dir = String::from_utf8(resource_dir_output.stdout)
+        .expect("clang --print-resource-dir returned non-UTF-8")
+        .trim()
+        .to_string();
+    let darwin_rt_dir = PathBuf::from(resource_dir).join("lib").join("darwin");
+    println!("cargo:rustc-link-search=native={}", darwin_rt_dir.display());
+    println!("cargo:rustc-link-lib=static=clang_rt.osx");
     println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");
     println!("cargo:rustc-link-lib=framework=CoreMedia");
     println!("cargo:rustc-link-lib=framework=CoreVideo");
