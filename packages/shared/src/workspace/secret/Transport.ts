@@ -1,6 +1,5 @@
-import { CONTROL_HOST } from "../../client/Control.js";
+import { createObjectClient } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
-import { createPortClient } from "../../transport/endpoint/PortClient.js";
 
 export interface ContextSecretRecord {
     readonly bytes: number;
@@ -39,22 +38,24 @@ export interface SecretTransport {
 }
 
 export function createSecretTransport(endpoint: Endpoint): SecretTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "secret");
+    const objects = createObjectClient(endpoint);
     return {
         delete: (ctxId, key, signal) =>
-            port.request<{ readonly deleted: boolean; readonly key: string }>(
+            objects.invoke<{ readonly deleted: boolean; readonly key: string }>(
+                "/control/secret",
                 "delete",
                 { ctxId, key },
-                signal,
+                { signal },
             ),
         list: async (ctxId, signal) => {
-            const response = await port.request<{
+            const response = await objects.invoke<{
                 readonly secrets: readonly ContextSecretRecord[];
-            }>("list", { ctxId }, signal);
+            }>("/control/secret", "list", { ctxId }, { signal });
             return response.secrets;
         },
         set: (input, signal) =>
-            port.request<ContextSecretRecord>(
+            objects.invoke<ContextSecretRecord>(
+                "/control/secret",
                 "set",
                 {
                     bytesBase64: input.bytesBase64,
@@ -71,7 +72,7 @@ export function createSecretTransport(endpoint: Endpoint): SecretTransport {
                         ? {}
                         : { ttlSec: input.ttlSec }),
                 },
-                signal,
+                { signal },
             ),
     };
 }

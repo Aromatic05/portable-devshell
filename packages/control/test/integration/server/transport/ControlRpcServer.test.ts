@@ -1122,6 +1122,18 @@ interface RequestResult {
     payload?: JsonValue;
 }
 
+const CONTROL_OBJECT_PATHS: Readonly<Record<string, string>> = {
+    auth: "/control/auth",
+    config: "/control/config",
+    context: "/contexts",
+    debug: "/control/debug",
+    extension: "/control/extensions",
+    instance: "/control/instances",
+    overview: "/control/overview",
+    secret: "/control/secret",
+    server: "/control/server",
+};
+
 async function request(
     socketPath: string,
     destination: string,
@@ -1133,6 +1145,24 @@ async function request(
     const connection = createClient(socketPath, peer);
     try {
         if (name !== "server.hello") await negotiateClient(connection, peer);
+        const objectPath =
+            destination === "@control" && name !== "server.hello"
+                ? CONTROL_OBJECT_PATHS[port!]
+                : undefined;
+        if (objectPath !== undefined) {
+            return {
+                payload: (await connection.request(
+                    destination,
+                    "object",
+                    "invoke",
+                    {
+                        ...(payload === undefined ? {} : { input: payload }),
+                        method: operation!,
+                        path: objectPath,
+                    },
+                )) as JsonValue,
+            };
+        }
         return {
             payload: (await connection.request(
                 destination,

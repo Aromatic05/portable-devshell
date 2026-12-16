@@ -189,9 +189,16 @@ test("failed gap snapshot does not resume at an unverified revision", async () =
 test("runtime transport requests the extension snapshot and decodes change/gap frames using the shared reader", async (context) => {
     const endpoint = new Endpoint({ host: "extension-client" });
     endpoint.connect = async (host, port) => endpoint.bind("extension-native").connect(host, port);
-    const port = endpoint.bind("extension", "@control");
+    const port = endpoint.bind("object", "@control");
     const current = snapshot(4, ["alpha"]);
-    const rpc = new Rpc(port, { snapshot: () => current });
+    const rpc = new Rpc(port, {
+        invoke: (payload) => {
+            const { method, path } = payload as { method: string; path: string };
+            assert.equal(path, "/control/extensions");
+            assert.equal(method, "snapshot");
+            return current;
+        },
+    });
     const streams = new Stream(port);
     const requests: unknown[] = [];
     streams.onOpen(async (stream, name, payload) => {
@@ -214,7 +221,7 @@ test("runtime transport requests the extension snapshot and decodes change/gap f
     });
     await assert.rejects(subscription.next(), /Invalid Extension change event/);
     subscription.close();
-    assert.deepEqual(requests, [{ name: "subscribe", payload: { fromRevision: 5 } }]);
+    assert.deepEqual(requests, [{ name: "subscribe", payload: { fromRevision: 5, path: "/control/extensions" } }]);
 });
 
 test("a late catalog install response cannot undo lazy activation observed by subscription", async (context) => {

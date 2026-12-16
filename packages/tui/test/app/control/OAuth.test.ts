@@ -127,23 +127,6 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
                             ready: () => true,
                             shutdown() {},
                         }),
-                        createAuthRouteModule({
-                            approvals: () => host.oauthApprovals,
-                            status: () => {
-                                const status = host.status();
-                                return {
-                                    authMode: status.authMode,
-                                    oauthReady: status.oauthReady,
-                                    running: status.running,
-                                    ...(status.publicBaseUrl === undefined
-                                        ? {}
-                                        : {
-                                              publicBaseUrl:
-                                                  status.publicBaseUrl,
-                                          }),
-                                };
-                            },
-                        }),
                         // A real TUI client initializes every domain on one
                         // Endpoint. Missing Artifact subscription routes used
                         // to race startup with the OAuth keyboard workflow and
@@ -156,39 +139,98 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
                             { subscribe: emptySubscription },
                         ),
                         routeModule(
-                            "config",
+                            "object",
                             {
-                                snapshot: () => ({
-                                    revision: 1,
-                                    view: configView,
-                                }),
-                            },
-                            { subscribe: emptySubscription },
-                        ),
-                        routeModule(
-                            "instance",
-                            {
-                                snapshotInstances: () => ({
-                                    instances: [
-                                        {
-                                            enabled: true,
-                                            homeDirectory: "/workspace/demo",
-                                            mcpEnabled: true,
-                                            name: "demo",
+                                invoke: async (incoming, context) => {
+                                    const request = (incoming.payload ?? {}) as {
+                                        input?: JsonValue;
+                                        method: string;
+                                        path: string;
+                                    };
+                                    const authPort = createAuthRouteModule({
+                                        approvals: () => host.oauthApprovals,
+                                        status: () => {
+                                            const status = host.status();
+                                            return {
+                                                authMode: status.authMode,
+                                                oauthReady: status.oauthReady,
+                                                running: status.running,
+                                                ...(status.publicBaseUrl ===
+                                                undefined
+                                                    ? {}
+                                                    : {
+                                                          publicBaseUrl:
+                                                              status.publicBaseUrl,
+                                                      }),
+                                            };
                                         },
-                                    ],
-                                    revision: 1,
-                                }),
-                            },
-                            { subscribeInstances: emptySubscription },
-                        ),
-                        routeModule(
-                            "context",
-                            {
-                                snapshot: () => ({
-                                    contexts: [],
-                                    revision: 1,
-                                }),
+                                    });
+                                    const key = `${request.path}:${request.method}`;
+                                    let value: JsonValue;
+                                    if (request.path === "/control/auth") {
+                                        const op = authPort.operations.find(
+                                            (entry) =>
+                                                entry.name === request.method,
+                                        );
+                                        if (op === undefined) {
+                                            throw new Error(
+                                                `Unexpected auth method: ${request.method}`,
+                                            );
+                                        }
+                                        value = await op.handle(
+                                            {
+                                                id: incoming.id,
+                                                name: request.method,
+                                                payload: request.input ?? null,
+                                            },
+                                            context,
+                                        ) ?? null;
+                                    } else {
+                                        switch (key) {
+                                            case "/control/server:status":
+                                                value = {
+                                                    instanceCount: 0,
+                                                    ok: true,
+                                                    pid: process.pid,
+                                                };
+                                                break;
+                                            case "/control/server:ping":
+                                                value = { pong: true };
+                                                break;
+                                            case "/control/config:snapshot":
+                                                value = {
+                                                    revision: 1,
+                                                    view: configView,
+                                                };
+                                                break;
+                                            case "/control/instances:snapshotInstances":
+                                                value = {
+                                                    instances: [
+                                                        {
+                                                            enabled: true,
+                                                            homeDirectory:
+                                                                "/workspace/demo",
+                                                            mcpEnabled: true,
+                                                            name: "demo",
+                                                        },
+                                                    ],
+                                                    revision: 1,
+                                                };
+                                                break;
+                                            case "/contexts:snapshot":
+                                                value = {
+                                                    contexts: [],
+                                                    revision: 1,
+                                                };
+                                                break;
+                                            default:
+                                                throw new Error(
+                                                    `Unexpected object invoke: ${key}`,
+                                                );
+                                        }
+                                    }
+                                    return value;
+                                },
                             },
                             { subscribe: emptySubscription },
                         ),

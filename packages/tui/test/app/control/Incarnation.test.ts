@@ -30,10 +30,20 @@ function deferred() {
 }
 function harness() {
     const server = new Endpoint({ host: "@control" });
-    const protocols: Array<Rpc | Stream> = [new Rpc(server.bind("server"), {
-        hello: () => ({ protocolVersion: CONTROL_PROTOCOL_VERSION, capabilities: ["request", "stream"] }),
-        status: () => ({ instanceCount: 2, ok: true }),
-    })];
+    const protocols: Array<Rpc | Stream> = [
+        new Rpc(server.bind("server"), {
+            hello: () => ({ protocolVersion: CONTROL_PROTOCOL_VERSION, capabilities: ["request", "stream"] }),
+        }),
+        new Rpc(server.bind("object"), {
+            invoke: (payload) => {
+                const { method, path } = payload as { method: string; path: string };
+                if (path === "/control/server" && method === "status") {
+                    return { instanceCount: 2, ok: true };
+                }
+                return {};
+            },
+        }),
+    ];
     const opens: Array<{
         instance: string;
         port: string;

@@ -45,7 +45,7 @@ export class ServerSession {
         this.endpoint = new Endpoint({
             connectChannel: options.connectChannel,
             initializeConnection: (connect) =>
-                this.#initialize(connect(CONTROL_HOST, "server"), options.clientKind),
+                this.#initialize(connect, options.clientKind),
         });
         this.transport = createServerTransport(this.endpoint, options);
         this.endpoint.onTransportClose((error) => this.#offline(error));
@@ -96,10 +96,16 @@ export class ServerSession {
         this.#state = emptySnapshot();
     }
 
-    async #initialize(connection: Connection, clientKind: ControlClientKind): Promise<void> {
+    async #initialize(
+        connect: (host: string, port: string) => Connection,
+        clientKind: ControlClientKind,
+    ): Promise<void> {
         this.#connecting();
         // Going through the regular port client here would wait on this very initializer.
-        const rpc = new Rpc(connection);
+        const serverConnection = connect(CONTROL_HOST, "server");
+        const objectConnection = connect(CONTROL_HOST, "object");
+        const rpc = new Rpc(serverConnection);
+        const objectRpc = new Rpc(objectConnection);
         try {
             const hello = await rpc.request<ControlProtocolHelloResponse>("hello", {
                 clientKind, protocolRange: CONTROL_PROTOCOL_RANGE,
@@ -107,8 +113,11 @@ export class ServerSession {
             if (!isProtocolVersionSupported(hello.protocolVersion)) {
                 throw protocolVersionError(hello.protocolVersion);
             }
-            const server = await rpc.request<ControlServerStatus>("status");
-            if (this.#closed || !connection.connected) throw closedError();
+            const server = await objectRpc.request<ControlServerStatus>("invoke", {
+                method: "status",
+                path: "/control/server",
+            });
+            if (this.#closed || !serverConnection.connected) throw closedError();
             this.#publish({
                 capabilities: [...hello.capabilities],
                 protocolVersion: hello.protocolVersion,
@@ -120,6 +129,7 @@ export class ServerSession {
             throw error;
         } finally {
             rpc.close();
+            objectRpc.close();
         }
     }
 

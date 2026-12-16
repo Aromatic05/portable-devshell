@@ -21,9 +21,12 @@ test("core status reports degraded Hosts separately from Control readiness", asy
         shutdown() {},
     });
     const control = routes.hosts().find((host) => host.host === "@control")!;
-    const status = control.ports.find((port) => port.name === "server")!
-        .operations.find((entry) => entry.name === "status")!.handle;
-    const result = await status({ id: "status", name: "status", payload: {} }, createContext("@control"));
+    const invoke = control.ports.find((port) => port.name === "object")!
+        .operations.find((entry) => entry.name === "invoke")!.handle;
+    const result = await invoke(
+        { id: "status", name: "invoke", payload: { method: "status", path: "/control/server" } },
+        createContext("@control"),
+    );
     assert.equal((result as { ready: boolean }).ready, true);
     assert.equal((result as { degraded: boolean }).degraded, true);
     assert.deepEqual((result as { degradedServices: string[] }).degradedServices, ["mcpapp", "web", "extension:comment"]);
@@ -40,14 +43,17 @@ test("core status explicitly reports disabled extension sandbox", async () => {
         shutdown() {},
     });
     const control = routes.hosts().find((host) => host.host === "@control")!;
-    const status = control.ports.find((port) => port.name === "server")!
-        .operations.find((entry) => entry.name === "status")!.handle;
-    const result = await status({ id: "status", name: "status", payload: {} }, createContext("@control"));
+    const invoke = control.ports.find((port) => port.name === "object")!
+        .operations.find((entry) => entry.name === "invoke")!.handle;
+    const result = await invoke(
+        { id: "status", name: "invoke", payload: { method: "status", path: "/control/server" } },
+        createContext("@control"),
+    );
     assert.equal((result as { sandboxEnabled?: boolean }).sandboxEnabled, false);
     assert.equal((result as { runtimeStale?: boolean }).runtimeStale, true);
     assert.equal("memory" in (result as Record<string, unknown>), false);
-    const withMemory = (await status(
-        { id: "status-mem", name: "status", payload: { includeMemory: true } },
+    const withMemory = (await invoke(
+        { id: "status-mem", name: "invoke", payload: { input: { includeMemory: true }, method: "status", path: "/control/server" } },
         createContext("@control"),
     )) as {
         memory?: {
@@ -139,6 +145,7 @@ function createContext(host: string): ControlPortContext {
         peer: "cli",
         requestId: "request-1",
         signal: new AbortController().signal,
+        subject: { id: "local-owner", kind: "local-owner" },
     };
 }
 

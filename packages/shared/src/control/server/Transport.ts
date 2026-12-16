@@ -1,4 +1,5 @@
 import { CONTROL_HOST } from "../../client/Control.js";
+import { createObjectClient } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type { JsonValue } from "../../types/Json.js";
@@ -24,19 +25,34 @@ export function createServerTransport(
     options: { clientKind: ControlClientKind },
 ): ServerTransport {
     const port = createPortClient(endpoint, CONTROL_HOST, "server");
+    const objects = createObjectClient(endpoint);
     return {
         createMobilePair: () =>
-            port.request<ControlMobilePairResult>("createMobilePair"),
+            objects.invoke<ControlMobilePairResult>(
+                "/control/server",
+                "createMobilePair",
+            ),
         hello: () =>
             port.request<ControlProtocolHelloResponse>("hello", {
                 clientKind: options.clientKind,
                 protocolRange: CONTROL_PROTOCOL_RANGE,
             }),
-        ping: () => port.request<{ pong: boolean }>("ping"),
-        restart: (signal) => port.request<Record<string, JsonValue>>("restart", undefined, signal),
-        shutdown: () => port.request<Record<string, JsonValue>>("shutdown"),
+        ping: () => objects.invoke<{ pong: boolean }>("/control/server", "ping"),
+        restart: (signal) =>
+            objects.invoke<Record<string, JsonValue>>(
+                "/control/server",
+                "restart",
+                undefined,
+                { signal },
+            ),
+        shutdown: () =>
+            objects.invoke<Record<string, JsonValue>>(
+                "/control/server",
+                "shutdown",
+            ),
         status: (requestOptions) =>
-            port.request<ControlServerStatus>(
+            objects.invoke<ControlServerStatus>(
+                "/control/server",
                 "status",
                 requestOptions?.includeMemory === true
                     ? { includeMemory: true }

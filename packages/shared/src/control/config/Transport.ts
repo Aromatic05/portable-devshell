@@ -1,11 +1,10 @@
-import { CONTROL_HOST } from "../../client/Control.js";
+import { createObjectClient } from "../../client/Object.js";
 import {
     type EventStreamPort,
     EventStreamReader,
     readStreamGapPayload,
 } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
-import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type { JsonValue } from "../../types/Json.js";
 import {
     type ConfigChangeEvent,
@@ -22,6 +21,7 @@ import type {
 } from "./Model.js";
 export interface ConfigTransport {
     get(): Promise<ConfigView>;
+    schema?(domain?: string): Promise<JsonValue>;
     snapshot(): Promise<ConfigSnapshot>;
     subscribe(fromRevision: number): Promise<EventStreamPort<ConfigChangeEvent>>;
     update(request: ConfigBatchUpdateRequest, signal?: AbortSignal): Promise<ConfigView>;
@@ -31,23 +31,39 @@ export interface ConfigTransport {
 }
 
 export function createConfigTransport(endpoint: Endpoint): ConfigTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "config");
+    const objects = createObjectClient(endpoint);
     return {
-        get: () => port.request<ConfigView>("get"),
+        get: () => objects.invoke<ConfigView>("/control/config", "get"),
+        schema: (domain) =>
+            objects.invoke<JsonValue>(
+                "/control/config",
+                "schema",
+                domain === undefined ? undefined : { domain },
+            ),
         snapshot: async () =>
-            readConfigSnapshot(await port.request<JsonValue>("snapshot")),
+            readConfigSnapshot(
+                await objects.invoke<JsonValue>("/control/config", "snapshot"),
+            ),
         subscribe: async (fromRevision) =>
             new EventStreamReader<ConfigChangeEvent>(
-                await port.open("subscribe", { fromRevision }),
+                await objects.subscribe("/control/config", { fromRevision }),
                 {
                     decodeEvent: readConfigChangeEvent,
                     readGap: readStreamGapPayload,
                 },
             ),
-        update: (request, signal) => port.request<ConfigView>("update", request, signal),
+        update: (request, signal) =>
+            objects.invoke<ConfigView>("/control/config", "update", request, { signal }),
         updateMcpEndpoint: (request, signal) =>
-            port.request<ConfigView>("updateMcpEndpoint", request, signal),
-        updateWeb: (request, signal) => port.request<ConfigView>("updateWeb", request, signal),
-        validate: (draft) => port.request<ConfigView>("validate", draft),
+            objects.invoke<ConfigView>(
+                "/control/config",
+                "updateMcpEndpoint",
+                request,
+                { signal },
+            ),
+        updateWeb: (request, signal) =>
+            objects.invoke<ConfigView>("/control/config", "updateWeb", request, { signal }),
+        validate: (draft) =>
+            objects.invoke<ConfigView>("/control/config", "validate", draft),
     };
 }

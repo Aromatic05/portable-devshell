@@ -106,10 +106,16 @@ it("a catalog with a new same-name incarnation releases every old domain owner a
         messageHistory: new MessageHistoryViewModel({ transport: transport as never }),
     });
     let catalogStream!: MessageStream;
-    const catalogRpc = new Rpc(server.bind("instance", "@control"), {
-        snapshotInstances: () => ({ revision: replacement ? 2 : 0, instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] }),
+    const catalogRpc = new Rpc(server.bind("object", "@control"), {
+        invoke: (payload) => {
+            const { method } = payload as { method: string };
+            if (method === "snapshotInstances") {
+                return { revision: replacement ? 2 : 0, instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] };
+            }
+            return {};
+        },
     });
-    const catalogStreams = new Stream(server.bind("instance", "@control"));
+    const catalogStreams = new Stream(server.bind("object", "@control"));
     catalogStreams.onOpen((stream) => { catalogStream = stream; });
     const runtime = session.runtime("alpha"), approval = session.approval("alpha");
     const runtimeClose = vi.spyOn(runtime, "close"), approvalClose = vi.spyOn(approval, "close");
@@ -163,10 +169,16 @@ it("offline bootstrap then repeated reconnect establishes one Context and Artifa
     vi.useFakeTimers();
     const { server, session } = peer();
     let revision = 7, seq = 8;
-    const contextRpc = new Rpc(server.bind("context", "@control"), { snapshot: () => ({ revision, contexts: [] }) });
+    const contextRpc = new Rpc(server.bind("object", "@control"), {
+        invoke: (payload) => {
+            const { method, path } = payload as { method: string; path: string };
+            if (path === "/contexts" && method === "snapshot") return { revision, contexts: [] };
+            return {};
+        },
+    });
     const artifactRpc = new Rpc(server.bind("artifact", "@control"), { snapshot: () => ({ lastSeq: seq, shares: [], transfers: [] }) });
     const contextStreams: MessageStream[] = [], artifactStreams: MessageStream[] = [];
-    const contextStream = new Stream(server.bind("context", "@control"));
+    const contextStream = new Stream(server.bind("object", "@control"));
     const artifactStream = new Stream(server.bind("artifact", "@control"));
     contextStream.onOpen((stream) => { contextStreams.push(stream); });
     artifactStream.onOpen((stream) => { artifactStreams.push(stream); });
@@ -203,6 +215,9 @@ it("Artifact mutation completing across Session.close never reopens the real End
         snapshot: () => { reads++; return { lastSeq: 7, shares: [], transfers: [] }; },
         revokeShare: () => ({ revoked: true, shareId: "share" }),
     });
+    const objectService = new Rpc(server.bind("object", "@control"), {
+        invoke: () => ({ instanceCount: 1, ok: true }),
+    });
     try {
         await session.artifact.refresh();
         const revoke = session.artifactTransport.revokeShare;
@@ -215,7 +230,7 @@ it("Artifact mutation completing across Session.close never reopens the real End
         expect(connects()).toBe(1);
         expect(reads).toBe(1);
         expect(session.artifact.state.lastSeq).toBe(0);
-    } finally { session.close(); service.close(); server.close(); }
+    } finally { session.close(); service.close(); objectService.close(); server.close(); }
 });
 
 class MemoryChannel implements Channel {
@@ -245,11 +260,17 @@ for (const operation of ["start", "stop", "restart", "approval"] as const) {
         let replacement = false;
         const entered = deferred<void>(), response = deferred<unknown>();
         const writes: string[] = [];
-        const catalog = new Rpc(server.bind("instance", "@control"), {
-            snapshotInstances: () => ({ revision: replacement ? 2 : 1,
-                instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] }),
+        const catalog = new Rpc(server.bind("object", "@control"), {
+            invoke: (payload) => {
+                const { method } = payload as { method: string };
+                if (method === "snapshotInstances") {
+                    return { revision: replacement ? 2 : 1,
+                        instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] };
+                }
+                return {};
+            },
         });
-        const catalogStreams = new Stream(server.bind("instance", "@control"));
+        const catalogStreams = new Stream(server.bind("object", "@control"));
         catalogStreams.onOpen(() => {});
         const process = new Rpc(server.bind("process", "alpha"), {
             refresh: async () => { entered.resolve(); return await response.promise; },
@@ -289,11 +310,17 @@ it("restart does not send start after an already sent stop crosses replacement",
     const { server, session } = peer();
     let replacement = false, stops = 0, starts = 0;
     const entered = deferred<void>(), stopped = deferred<unknown>();
-    const catalog = new Rpc(server.bind("instance", "@control"), {
-        snapshotInstances: () => ({ revision: replacement ? 2 : 1,
-            instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] }),
+    const catalog = new Rpc(server.bind("object", "@control"), {
+        invoke: (payload) => {
+            const { method } = payload as { method: string };
+            if (method === "snapshotInstances") {
+                return { revision: replacement ? 2 : 1,
+                    instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] };
+            }
+            return {};
+        },
     });
-    const catalogStreams = new Stream(server.bind("instance", "@control"));
+    const catalogStreams = new Stream(server.bind("object", "@control"));
     catalogStreams.onOpen(() => {});
     const process = new Rpc(server.bind("process", "alpha"), {
         refresh: () => ({ lastSeq: 0, snapshot: processSnapshot }),
@@ -320,13 +347,22 @@ it("restart does not send start after an already sent stop crosses replacement",
 it("mounted Messages restores both projections and exactly one new stream each after replacement", async () => {
     const { server, session } = peer();
     let replacement = false;
-    const catalog = new Rpc(server.bind("instance", "@control"), {
-        snapshotInstances: () => ({ revision: replacement ? 2 : 1,
-            instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] }),
+    const catalog = new Rpc(server.bind("object", "@control"), {
+        invoke: (payload) => {
+            const { method, path } = payload as { method: string; path: string };
+            if (path === "/control/instances" && method === "snapshotInstances") {
+                return { revision: replacement ? 2 : 1,
+                    instances: [{ name: "alpha", incarnation: replacement ? "new" : "old" }] };
+            }
+            if (path === "/contexts" && method === "snapshot") {
+                return { revision: 0, contexts: [] };
+            }
+            return {};
+        },
     });
-    const catalogStreams = new Stream(server.bind("instance", "@control"));
+    const catalogStreams = new Stream(server.bind("object", "@control"));
     catalogStreams.onOpen(() => {});
-    const context = new Rpc(server.bind("context", "@control"), { snapshot: () => ({ revision: 0, contexts: [] }) });
+    const context = { close() {} };
     const preferences = new Rpc(server.bind("message", "@control"), { preferences: createEmptyMessagePreferences });
     const messages = new Rpc(server.bind("message", "alpha"), {
         listMessageEntries: () => ({ lastSeq: 1, entries: [{ id: replacement ? "new" : "old", ctxId: "ctx",
@@ -369,13 +405,19 @@ it("replacing another instance does not invalidate alpha's pending operation", a
     const { server, session } = peer();
     let replacement = false, stops = 0;
     const entered = deferred<void>(), response = deferred<unknown>();
-    const catalog = new Rpc(server.bind("instance", "@control"), {
-        snapshotInstances: () => ({ revision: replacement ? 2 : 1, instances: [
-            { name: "alpha", incarnation: "same" },
-            { name: "beta", incarnation: replacement ? "new" : "old" },
-        ] }),
+    const catalog = new Rpc(server.bind("object", "@control"), {
+        invoke: (payload) => {
+            const { method } = payload as { method: string };
+            if (method === "snapshotInstances") {
+                return { revision: replacement ? 2 : 1, instances: [
+                    { name: "alpha", incarnation: "same" },
+                    { name: "beta", incarnation: replacement ? "new" : "old" },
+                ] };
+            }
+            return { instanceCount: 2, ok: true };
+        },
     });
-    const catalogStreams = new Stream(server.bind("instance", "@control"));
+    const catalogStreams = new Stream(server.bind("object", "@control"));
     catalogStreams.onOpen(() => {});
     const process = new Rpc(server.bind("process", "alpha"), {
         refresh: async () => { entered.resolve(); return await response.promise; },

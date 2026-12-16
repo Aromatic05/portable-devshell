@@ -1,6 +1,5 @@
-import { CONTROL_HOST } from "../../client/Control.js";
+import { createObjectClient } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
-import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type { OperationalOverview } from "./Model.js";
 
 export interface OverviewTransport {
@@ -8,8 +7,11 @@ export interface OverviewTransport {
 }
 
 export function createOverviewTransport(endpoint: Endpoint): OverviewTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "overview");
+    const objects = createObjectClient(endpoint);
     return {
-        get: (signal) => port.request<OperationalOverview>("get", undefined, signal),
+        get: (signal) =>
+            objects.invoke<OperationalOverview>("/control/overview", "get", undefined, {
+                signal,
+            }),
     };
 }

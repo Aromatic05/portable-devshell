@@ -42,7 +42,9 @@ import type {
 import type { ConfigDomainSchemaProvider, ObjectCoreRuntime } from "../object/Api.js";
 import {
     bindControlPortHandlersToObjectCore,
+    createObjectCore,
     createObjectRouteModule,
+    registerBuiltInObjectCoreDefinitions,
 } from "../object/Public.js";
 import { createAuthRouteModule, resolveDowngradeSpace } from "./auth/Route.js";
 
@@ -232,6 +234,8 @@ export class ControlRouteRegistry {
     readonly #overview: OperationalOverviewApi;
     readonly #instanceChanges: InstanceChangeHub;
     readonly #options: ControlRouteRegistryOptions;
+    readonly #ownedObjectCore?: ObjectCoreRuntime;
+    readonly #objectCore: ObjectCoreRuntime;
     readonly #unsubscribeExtensions: () => void;
     readonly #unsubscribeInstances: () => void;
     readonly #listeners = new Set<() => void>();
@@ -240,6 +244,14 @@ export class ControlRouteRegistry {
 
     constructor(options: ControlRouteRegistryOptions) {
         this.#options = options;
+        if (options.objectCore !== undefined) {
+            this.#objectCore = options.objectCore;
+        } else {
+            const owned = createObjectCore();
+            registerBuiltInObjectCoreDefinitions(owned);
+            this.#ownedObjectCore = owned;
+            this.#objectCore = owned;
+        }
         this.#configChanges = options.configChanges ?? new ConfigChangeHub();
         this.#instanceChanges =
             options.instanceChanges ?? new InstanceChangeHub();
@@ -265,6 +277,7 @@ export class ControlRouteRegistry {
     dispose(): void {
         this.#disposeObjectHandlers?.();
         this.#disposeObjectHandlers = undefined;
+        this.#ownedObjectCore?.dispose();
         this.#unsubscribeExtensions();
         this.#unsubscribeInstances();
     }
@@ -325,52 +338,54 @@ export class ControlRouteRegistry {
             registry: this.#options.instances,
         });
         const contextPort = this.#options.controlPorts?.find((port) => port.name === "context");
-        let objectPort: ControlPortDefinition | undefined;
-        if (this.#options.objectCore !== undefined) {
-            const objectCore = this.#options.objectCore;
-            this.#disposeObjectHandlers = bindControlPortHandlersToObjectCore(objectCore, {
-                ...(this.#options.configRegistry === undefined ? {} : { configSchemaRegistry: this.#options.configRegistry }),
-                ports: {
-                    auth: authPort,
-                    config: configPort,
-                    context: contextPort,
-                    debug: debugPort,
-                    extension: extensionPort,
-                    instance: instancePort,
-                    overview: overviewPort,
-                    secret: secretPort,
-                    server: serverPort,
-                },
-            });
-            const subscriptions: NonNullable<Parameters<typeof createObjectRouteModule>[0]["subscriptions"]> = {
-                ...portStreamEntry("/control/config", configPort, "subscribe"),
-                ...portStreamEntry("/contexts", contextPort, "subscribe"),
-                ...portStreamEntry("/control/instances", instancePort, "subscribeInstances"),
-                ...portStreamEntry("/control/extensions", extensionPort, "subscribe"),
-            };
-            objectPort = createObjectRouteModule({
-                ...(this.#options.configRegistry === undefined ? {} : { configSchemaRegistry: this.#options.configRegistry }),
+        const objectCore = this.#objectCore;
+        this.#disposeObjectHandlers = bindControlPortHandlersToObjectCore(objectCore, {
+            ...(this.#options.configRegistry === undefined ? {} : { configSchemaRegistry: this.#options.configRegistry }),
+            ports: {
+                auth: authPort,
+                config: configPort,
+                context: contextPort,
+                debug: debugPort,
+                extension: extensionPort,
+                instance: instancePort,
+                overview: overviewPort,
+                secret: secretPort,
+                server: serverPort,
+            },
+        });
+        const subscriptions: NonNullable<Parameters<typeof createObjectRouteModule>[0]["subscriptions"]> = {
+            ...portStreamEntry("/control/config", configPort, "subscribe"),
+            ...portStreamEntry("/contexts", contextPort, "subscribe"),
+            ...portStreamEntry("/control/instances", instancePort, "subscribeInstances"),
+            ...portStreamEntry("/control/extensions", extensionPort, "subscribe"),
+        };
+        const objectPort = createObjectRouteModule({
+            ...(this.#options.configRegistry === undefined ? {} : { configSchemaRegistry: this.#options.configRegistry }),
+            objectCore,
+            resolveDowngradeSpace: (asSpace) => resolveDowngradeSpace(asSpace, {
+                ...(this.#options.contexts === undefined ? {} : { contexts: this.#options.contexts }),
                 objectCore,
-                resolveDowngradeSpace: (asSpace) => resolveDowngradeSpace(asSpace, {
-                    ...(this.#options.contexts === undefined ? {} : { contexts: this.#options.contexts }),
-                    objectCore,
-                    ...(this.#options.resolveContextEntryInstance === undefined
-                        ? {}
-                        : { resolveContextEntryInstance: this.#options.resolveContextEntryInstance }),
-                    sync: false,
-                }),
-                subscriptions,
-                ...(this.#options.syncObjectCore === undefined ? {} : { syncObjectCore: this.#options.syncObjectCore }),
-            });
-        }
+                ...(this.#options.resolveContextEntryInstance === undefined
+                    ? {}
+                    : { resolveContextEntryInstance: this.#options.resolveContextEntryInstance }),
+                sync: false,
+            }),
+            subscriptions,
+            ...(this.#options.syncObjectCore === undefined ? {} : { syncObjectCore: this.#options.syncObjectCore }),
+        });
+        const serverHandshakePort: ControlPortDefinition = {
+            name: serverPort.name,
+            operations: serverPort.operations.filter((operation) => operation.name === "hello"),
+        };
+        const remainingControlPorts = (this.#options.controlPorts ?? []).filter(
+            (port) => port.name !== "context",
+        );
         const definitions: ControlHostDefinition[] = [
             {
                 host: "@control",
                 ports: mergeControlPortsByName([
-                    serverPort,
-                    ...(objectPort === undefined ? [] : [objectPort]),
-                    ...(debugPort === undefined ? [] : [debugPort]),
-                    ...(secretPort === undefined ? [] : [secretPort]),
+                    serverHandshakePort,
+                    objectPort,
                     ...(this.#options.code === undefined
                         ? []
                         : [
@@ -393,7 +408,6 @@ export class ControlRouteRegistry {
                                       : { syncObjectCore: this.#options.syncObjectCore }),
                               }),
                           ]),
-                    ...(extensionPort === undefined ? [] : [extensionPort]),
                     ...(this.#options.cliCommands === undefined
                         ? []
                         : [
@@ -437,7 +451,6 @@ export class ControlRouteRegistry {
                                   this.#options.webPages,
                               ),
                           ]),
-                    authPort,
                     routeModule("mcp", {
                         status: () =>
                             this.#options.mcpStatus?.() ?? {
@@ -445,12 +458,9 @@ export class ControlRouteRegistry {
                                 reason: "MCP runtime is disabled.",
                             },
                     }),
-                    ...(this.#options.controlPorts ?? []),
+                    ...remainingControlPorts,
                     ...(this.#options.extensionRoutes?.modules("control") ??
                         []),
-                    overviewPort,
-                    configPort,
-                    instancePort,
                     createConnectionRouteModule(this.#options.reverse),
                     createArtifactRouteModule(this.#options.artifact),
                     ...(this.#options.peer === undefined

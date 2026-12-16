@@ -34,23 +34,27 @@ test("module CLI clients perform control rpc over unix socket", async (t) => {
                     };
                 },
             }),
-            new Rpc(endpoint.bind("instance", "@control"), {
-                listInstances: () => {
-                    methods.push("instance.listInstances");
-                    return [
-                        {
-                            mcpEnabled: true,
-                            name: "demo-local",
-                            snapshot: {
-                                connectionState: "disconnected",
-                                daemonState: "stopped",
-                                lastSeq: 0,
+            new Rpc(endpoint.bind("object", "@control"), {
+                invoke: (payload) => {
+                    const { method, path } = payload as { method: string; path: string };
+                    if (path === "/control/instances" && method === "listInstances") {
+                        methods.push("instance.listInstances");
+                        return [
+                            {
+                                mcpEnabled: true,
                                 name: "demo-local",
-                                ready: false,
-                                status: "stopped",
+                                snapshot: {
+                                    connectionState: "disconnected",
+                                    daemonState: "stopped",
+                                    lastSeq: 0,
+                                    name: "demo-local",
+                                    ready: false,
+                                    status: "stopped",
+                                },
                             },
-                        },
-                    ];
+                        ];
+                    }
+                    return {};
                 },
             }),
             new Rpc(endpoint.bind("process", "demo-local"), {
@@ -131,9 +135,13 @@ test("CliMain negotiates Control before a control-plane business request", async
                     return [];
                 },
             }),
-            new Rpc(endpoint.bind("overview", "@control"), {
-                get: () => {
-                    methods.push("overview.get");
+            new Rpc(endpoint.bind("object", "@control"), {
+                invoke: (payload) => {
+                    const { method, path } = payload as { method: string; path: string };
+                    if (path === "/control/overview" && method === "get") {
+                        methods.push("overview.get");
+                        return {};
+                    }
                     return {};
                 },
             }),

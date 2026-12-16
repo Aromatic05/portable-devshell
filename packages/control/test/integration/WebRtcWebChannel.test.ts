@@ -72,7 +72,9 @@ test(
                             capabilities: ["request", "stream"],
                             protocolVersion: CONTROL_PROTOCOL_VERSION,
                         }),
-                        status: () => ({ instanceCount: 2, ok: true }),
+                    }),
+                    routeModule("object", {
+                        invoke: () => ({ instanceCount: 2, ok: true }),
                     }),
                     routeModule("echo", {
                         bounce: (request) => request.payload ?? null,

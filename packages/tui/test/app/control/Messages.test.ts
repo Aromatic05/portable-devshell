@@ -750,52 +750,6 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                                     protocolVersion: CONTROL_PROTOCOL_VERSION,
                                 }),
                             },
-                            { name: "ping", handle: () => ({ pong: true }) },
-                            {
-                                name: "status",
-                                handle: () => ({ instanceCount: 1, ok: true }),
-                            },
-                        ],
-                    },
-                    {
-                        name: "config",
-                        operations: [
-                            {
-                                name: "snapshot",
-                                handle: () => ({
-                                    revision: 1,
-                                    view: configView,
-                                }),
-                            },
-                        ],
-                        streams: [
-                            { name: "subscribe", handle: emptySubscription },
-                        ],
-                    },
-                    {
-                        name: "instance",
-                        operations: [
-                            {
-                                name: "snapshotInstances",
-                                handle: () => ({
-                                    instances: [
-                                        {
-                                            enabled: true,
-                                            homeDirectory: "/workspace/alpha",
-                                            mcpEnabled: true,
-                                            name: "alpha",
-                                            snapshot,
-                                        },
-                                    ],
-                                    revision: 1,
-                                }),
-                            },
-                        ],
-                        streams: [
-                            {
-                                name: "subscribeInstances",
-                                handle: emptySubscription,
-                            },
                         ],
                     },
                     {
@@ -816,51 +770,99 @@ import { selectMainScreenModel } from "../../../src/view/projection/View.js";
                         ],
                     },
                     {
-                        name: "context",
+                        name: "object",
                         operations: [
                             {
-                                name: "snapshot",
-                                handle: () => ({
-                                    revision: 1,
-                                    contexts: [
-                                        {
-                                            createdAt: "2026-08-03T00:00:00.000Z",
-                                            ctxId: "ctx-alpha",
-                                            environments: [
-                                                {
-                                                    instance: "alpha",
-                                                    workspace: "/workspace/alpha",
-                                                },
-                                            ],
-                                            expiresAt: "2099-08-03T01:00:00.000Z",
-                                            instance: "alpha",
-                                            lastAccessedAt:
-                                                "2026-08-03T00:05:00.000Z",
-                                            principal: "client-alpha",
-                                            status: "active",
-                                            workspace: "/workspace/alpha",
-                                        },
-                                    ],
-                                }),
+                                name: "invoke",
+                                handle: (incoming) => {
+                                    const request = (incoming.payload ?? {}) as {
+                                        method: string;
+                                        path: string;
+                                    };
+                                    const key = `${request.path}:${request.method}`;
+                                    let value: JsonValue;
+                                    switch (key) {
+                                        case "/control/server:ping":
+                                            value = { pong: true };
+                                            break;
+                                        case "/control/server:status":
+                                            value = {
+                                                instanceCount: 1,
+                                                ok: true,
+                                            };
+                                            break;
+                                        case "/control/config:snapshot":
+                                            value = {
+                                                revision: 1,
+                                                view: configView,
+                                            };
+                                            break;
+                                        case "/control/instances:snapshotInstances":
+                                            value = {
+                                                instances: [
+                                                    {
+                                                        enabled: true,
+                                                        homeDirectory:
+                                                            "/workspace/alpha",
+                                                        mcpEnabled: true,
+                                                        name: "alpha",
+                                                        snapshot,
+                                                    },
+                                                ],
+                                                revision: 1,
+                                            };
+                                            break;
+                                        case "/contexts:snapshot":
+                                            value = {
+                                                revision: 1,
+                                                contexts: [
+                                                    {
+                                                        createdAt:
+                                                            "2026-08-03T00:00:00.000Z",
+                                                        ctxId: "ctx-alpha",
+                                                        environments: [
+                                                            {
+                                                                instance:
+                                                                    "alpha",
+                                                                workspace:
+                                                                    "/workspace/alpha",
+                                                            },
+                                                        ],
+                                                        expiresAt:
+                                                            "2099-08-03T01:00:00.000Z",
+                                                        instance: "alpha",
+                                                        lastAccessedAt:
+                                                            "2026-08-03T00:05:00.000Z",
+                                                        principal:
+                                                            "client-alpha",
+                                                        status: "active",
+                                                        workspace:
+                                                            "/workspace/alpha",
+                                                    },
+                                                ],
+                                            };
+                                            break;
+                                        case "/control/auth:status":
+                                            value = { running: false };
+                                            break;
+                                        case "/control/auth:listApprovals":
+                                            value = [];
+                                            break;
+                                        case "/control/overview:get":
+                                            value = overview();
+                                            break;
+                                        default:
+                                            throw new Error(
+                                                `Unexpected object invoke: ${key}`,
+                                            );
+                                    }
+                                    return value;
+                                },
                             },
                         ],
                         streams: [
                             { name: "subscribe", handle: emptySubscription },
                         ],
-                    },
-                    {
-                        name: "auth",
-                        operations: [
-                            {
-                                name: "status",
-                                handle: () => ({ running: false }),
-                            },
-                            { name: "listApprovals", handle: () => [] },
-                        ],
-                    },
-                    {
-                        name: "overview",
-                        operations: [{ name: "get", handle: () => overview() }],
                     },
                     {
                         name: "extension",

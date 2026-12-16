@@ -1,4 +1,5 @@
 import { CONTROL_HOST } from "../../client/Control.js";
+import { createObjectClient } from "../../client/Object.js";
 import { EventStreamReader, readStreamGapPayload, type EventStreamPort } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
 import { createPortClient } from "../../transport/endpoint/PortClient.js";
@@ -86,11 +87,12 @@ export interface WebPageTransport {
 export function createExtensionRuntimeTransport(
     endpoint: Endpoint,
 ): ExtensionRuntimeTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "extension");
+    const objects = createObjectClient(endpoint);
     return {
-        snapshot: () => port.request<ExtensionSnapshot>("snapshot"),
+        snapshot: () =>
+            objects.invoke<ExtensionSnapshot>("/control/extensions", "snapshot"),
         subscribe: async (fromRevision) => new EventStreamReader<ExtensionChangeEvent>(
-            await port.open("subscribe", { fromRevision }),
+            await objects.subscribe("/control/extensions", { fromRevision }),
             {
                 decodeEvent: (payload) => {
                     if (typeof payload !== "object" || payload === null || Array.isArray(payload) ||
@@ -104,23 +106,28 @@ export function createExtensionRuntimeTransport(
             },
         ),
         disable: (extensionId, options) =>
-            port.request<ExtensionRuntimeRecord>("disable", {
+            objects.invoke<ExtensionRuntimeRecord>("/control/extensions", "disable", {
                 extensionId,
                 ...(options?.cascade === true ? { cascade: true } : {}),
             }),
         enable: (extensionId) =>
-            port.request<ExtensionRuntimeRecord>("enable", { extensionId }),
+            objects.invoke<ExtensionRuntimeRecord>("/control/extensions", "enable", {
+                extensionId,
+            }),
         get: (extensionId) =>
-            port.request<ExtensionRuntimeRecord>("get", { extensionId }),
+            objects.invoke<ExtensionRuntimeRecord>("/control/extensions", "get", {
+                extensionId,
+            }),
         install: (sourcePath, options) =>
-            port.request<ExtensionRuntimeRecord>("install", {
+            objects.invoke<ExtensionRuntimeRecord>("/control/extensions", "install", {
                 ...(options?.expectedExtensionId === undefined
                     ? {}
                     : { expectedExtensionId: options.expectedExtensionId }),
                 sourcePath,
             }),
         installFromCatalog: (extensionId, options) =>
-            port.request<ExtensionCatalogInstallResult>(
+            objects.invoke<ExtensionCatalogInstallResult>(
+                "/control/extensions",
                 "installFromCatalog",
                 {
                     extensionId,
@@ -132,13 +139,16 @@ export function createExtensionRuntimeTransport(
                         ? {}
                         : { version: options.version }),
                 },
-                options?.signal,
+                { signal: options?.signal },
             ),
-        list: () => port.request<ExtensionRuntimeRecord[]>("list"),
+        list: () =>
+            objects.invoke<ExtensionRuntimeRecord[]>("/control/extensions", "list"),
         reload: (extensionId) =>
-            port.request<ExtensionRuntimeRecord>("reload", { extensionId }),
+            objects.invoke<ExtensionRuntimeRecord>("/control/extensions", "reload", {
+                extensionId,
+            }),
         remove: (extensionId, purge = false) =>
-            port.request<ExtensionRemoveResult>("remove", {
+            objects.invoke<ExtensionRemoveResult>("/control/extensions", "remove", {
                 extensionId,
                 purge,
             }),

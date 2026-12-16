@@ -10,9 +10,8 @@ import {
     type ContextChangeEvent,
 } from "./Revision.js";
 export type { ContextSnapshot, ContextChangeEvent } from "./Revision.js";
-import { CONTROL_HOST } from "../../client/Control.js";
+import { createObjectClient } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
-import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type {
     ContextExternalBinding,
     ContextInstanceReference,
@@ -77,24 +76,25 @@ export interface ContextTransport {
 }
 
 export function createContextTransport(endpoint: Endpoint): ContextTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "context");
+    const objects = createObjectClient(endpoint);
     return {
         snapshot: async (signal) =>
             readContextSnapshot(
-                await port.request("snapshot", undefined, signal),
+                await objects.invoke("/contexts", "snapshot", undefined, { signal }),
             ),
         subscribe: async (fromRevision) =>
             new EventStreamReader(
-                await port.open("subscribe", { fromRevision }),
+                await objects.subscribe("/contexts", { fromRevision }),
                 {
                     decodeEvent: readContextChangeEvent,
                     readGap: readStreamGapPayload,
                 },
             ),
         disable: (ctxId, signal) =>
-            port.request<ContextRecord>("disable", { ctxId }, signal),
+            objects.invoke<ContextRecord>("/contexts", "disable", { ctxId }, { signal }),
         ensureAutoSession: (input, signal) =>
-            port.request<ContextAutoSessionResult>(
+            objects.invoke<ContextAutoSessionResult>(
+                "/contexts",
                 "ensureAutoSession",
                 {
                     ...(input.autoRemote === undefined
@@ -104,34 +104,37 @@ export function createContextTransport(endpoint: Endpoint): ContextTransport {
                     ...(input.principal === undefined ? {} : { principal: input.principal }),
                     workspace: input.workspace,
                 },
-                signal,
+                { signal },
             ),
         list: (query, signal) =>
-            port.request<ContextRecord[]>("list", query, signal),
+            objects.invoke<ContextRecord[]>("/contexts", "list", query, { signal }),
         renew: (ctxId, signal) =>
-            port.request<ContextRecord>("renew", { ctxId }, signal),
+            objects.invoke<ContextRecord>("/contexts", "renew", { ctxId }, { signal }),
         resolve: (input, signal) =>
-            port.request<ContextRecord>("resolve", input, signal),
+            objects.invoke<ContextRecord>("/contexts", "resolve", input, { signal }),
         referenceInstance: (ctxId, instance, signal) =>
-            port.request<ContextInstanceReference | undefined>(
+            objects.invoke<ContextInstanceReference | undefined>(
+                "/contexts",
                 "referenceInstance",
                 { ctxId, instance },
-                signal,
+                { signal },
             ),
         validateForInstance: (ctxId, instance, signal) =>
-            port.request<ContextRecord>(
+            objects.invoke<ContextRecord>(
+                "/contexts",
                 "validateForInstance",
                 { ctxId, instance },
-                signal,
+                { signal },
             ),
         detachInstance: (instance, signal) =>
-            port.request<ContextRecord[]>(
+            objects.invoke<ContextRecord[]>(
+                "/contexts",
                 "detachInstance",
                 { instance },
-                signal,
+                { signal },
             ),
         reconcileInstance: async (instance, signal) => {
-            await port.request("reconcileInstance", { instance }, signal);
+            await objects.invoke("/contexts", "reconcileInstance", { instance }, { signal });
         },
     };
 }

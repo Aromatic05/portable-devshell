@@ -144,7 +144,7 @@ async function controlEndpoints(): Promise<{ client: Endpoint; server: Endpoint 
     });
     const server = new Endpoint({ host: CONTROL_HOST });
     const accepting = server.accept(right);
-    await client.connect(CONTROL_HOST, "context");
+    await client.connect(CONTROL_HOST, "object");
     await accepting;
     return { client, server };
 }
@@ -155,16 +155,24 @@ test("context transport decodes snapshots, seeded events, and stream gaps", asyn
         client.close();
         server.close();
     });
-    const serverRpc = new Rpc(server.bind("context"), {
+    const handlers: Record<string, () => unknown> = {
         snapshot: () => ({ contexts: [record("ctx-wire", "2026-01-01T00:00:00.000Z")], revision: 5 }),
         list: () => [record("ctx-wire", "2026-01-01T00:00:00.000Z")],
         disable: () => record("ctx-wire", "2026-01-02T00:00:00.000Z"),
         renew: () => record("ctx-wire", "2026-01-03T00:00:00.000Z"),
+    };
+    const serverRpc = new Rpc(server.bind("object"), {
+        invoke: (payload) => {
+            const { method, path } = payload as { method: string; path: string };
+            assert.equal(path, "/contexts");
+            return handlers[method]!() as never;
+        },
     });
-    const serverStreams = new Stream(server.bind("context"));
+    const serverStreams = new Stream(server.bind("object"));
     let requestedRevision = 0;
     serverStreams.onOpen(async (stream, name, payload) => {
         assert.equal(name, "subscribe");
+        assert.equal((payload as { path: string }).path, "/contexts");
         requestedRevision = (payload as { fromRevision: number }).fromRevision;
         await stream.send({ name: "seed", payload: { events: [{ ctxIds: ["ctx-wire"], revision: 6 }] } });
         await stream.send({ name: "event", payload: { ctxIds: ["ctx-wire"], revision: 7 } });

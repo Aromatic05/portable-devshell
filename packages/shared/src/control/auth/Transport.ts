@@ -1,6 +1,5 @@
-import { CONTROL_HOST } from "../../client/Control.js";
+import { createObjectClient } from "../../client/Object.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
-import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type {
     AuthExplainRequest,
     AuthExplainResult,
@@ -23,25 +22,34 @@ export interface AuthTransport {
 }
 
 export function createAuthTransport(endpoint: Endpoint): AuthTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "auth");
+    const objects = createObjectClient(endpoint);
     return {
         decideApproval: (approvalId, decision) =>
-            port.request<OAuthApprovalRequest>("decideApproval", {
+            objects.invoke<OAuthApprovalRequest>("/control/auth", "decideApproval", {
                 approvalId,
                 decision,
             }),
         explain: (input, signal) =>
-            port.request<AuthExplainResult>(
+            objects.invoke<AuthExplainResult>(
+                "/control/auth",
                 "explain",
                 {
                     ...(input.as === undefined ? {} : { as: input.as }),
                     method: input.method,
                     path: input.path,
                 },
-                signal,
+                { signal },
             ),
         listApprovals: (signal) =>
-            port.request<OAuthApprovalRequest[]>("listApprovals", undefined, signal),
-        status: (signal) => port.request<AuthStatus>("status", undefined, signal),
+            objects.invoke<OAuthApprovalRequest[]>(
+                "/control/auth",
+                "listApprovals",
+                undefined,
+                { signal },
+            ),
+        status: (signal) =>
+            objects.invoke<AuthStatus>("/control/auth", "status", undefined, {
+                signal,
+            }),
     };
 }

@@ -1,7 +1,6 @@
-import { CONTROL_HOST } from "../../client/Control.js";
+import { createObjectClient } from "../../client/Object.js";
 import { EventStreamReader } from "../../client/Stream.js";
 import type { Endpoint } from "../../transport/endpoint/Endpoint.js";
-import { createPortClient } from "../../transport/endpoint/PortClient.js";
 import type { MessageStream } from "../../transport/packet/Stream.js";
 import type { JsonValue } from "../../types/Json.js";
 import type {
@@ -53,55 +52,115 @@ export interface InstanceTransport {
 }
 
 export function createInstanceTransport(endpoint: Endpoint): InstanceTransport {
-    const port = createPortClient(endpoint, CONTROL_HOST, "instance");
+    const objects = createObjectClient(endpoint);
     return {
         createInstance: (draft, signal) =>
-            port.request<InstanceCreateResult>("createInstance", draft, signal),
+            objects.invoke<InstanceCreateResult>(
+                "/control/instances",
+                "createInstance",
+                draft,
+                { signal },
+            ),
         createInstanceSchema: () =>
-            port.request<InstanceCreateSchema>("createInstanceSchema"),
+            objects.invoke<InstanceCreateSchema>(
+                "/control/instances",
+                "createInstanceSchema",
+            ),
         deleteInstance: (instanceName, signal) =>
-            port.request<Record<string, JsonValue>>("deleteInstance", {
-                instanceName,
-            }, signal),
+            objects.invoke<Record<string, JsonValue>>(
+                "/control/instances",
+                "deleteInstance",
+                { instanceName },
+                { signal },
+            ),
         deleteWorkspaceEnv: (input) =>
-            port.request<{ deleted: boolean; key: string }>("deleteWorkspaceEnv", input),
+            objects.invoke<{ deleted: boolean; key: string }>(
+                "/control/instances",
+                "deleteWorkspaceEnv",
+                input,
+            ),
         disableInstance: (instanceName, signal) =>
-            port.request<Record<string, JsonValue>>("disableInstance", {
-                instanceName,
-            }, signal),
+            objects.invoke<Record<string, JsonValue>>(
+                "/control/instances",
+                "disableInstance",
+                { instanceName },
+                { signal },
+            ),
         enableInstance: (instanceName, signal) =>
-            port.request<Record<string, JsonValue>>("enableInstance", {
-                instanceName,
-            }, signal),
+            objects.invoke<Record<string, JsonValue>>(
+                "/control/instances",
+                "enableInstance",
+                { instanceName },
+                { signal },
+            ),
         getWorkspaceEnv: (input) =>
-            port.request<WorkspaceEnvRecord | null>("getWorkspaceEnv", input),
+            objects.invoke<WorkspaceEnvRecord | null>(
+                "/control/instances",
+                "getWorkspaceEnv",
+                input,
+            ),
         listCleanupDebts: () =>
-            port.request<Array<Record<string, string>>>("listCleanupDebts"),
+            objects.invoke<Array<Record<string, string>>>(
+                "/control/instances",
+                "listCleanupDebts",
+            ),
         listWorkspaceEnvs: () =>
-            port.request<WorkspaceEnvRecord[]>("listWorkspaceEnvs"),
+            objects.invoke<WorkspaceEnvRecord[]>(
+                "/control/instances",
+                "listWorkspaceEnvs",
+            ),
         retryCleanupDebt: (instanceName) =>
-            port.request<Array<Record<string, string>>>("retryCleanupDebt", { instanceName }),
+            objects.invoke<Array<Record<string, string>>>(
+                "/control/instances",
+                "retryCleanupDebt",
+                { instanceName },
+            ),
         setWorkspaceEnv: (input) =>
-            port.request<WorkspaceEnvRecord>("setWorkspaceEnv", input),
+            objects.invoke<WorkspaceEnvRecord>(
+                "/control/instances",
+                "setWorkspaceEnv",
+                input,
+            ),
         listInstances: () =>
-            port.request<InstanceListEnvelope["instances"]>("listInstances"),
+            objects.invoke<InstanceListEnvelope["instances"]>(
+                "/control/instances",
+                "listInstances",
+            ),
         snapshotInstances: (signal) =>
-            port.request<InstanceListEnvelope>("snapshotInstances", undefined, signal),
+            objects.invoke<InstanceListEnvelope>(
+                "/control/instances",
+                "snapshotInstances",
+                undefined,
+                { signal },
+            ),
         subscribeInstances: async (fromRevision) =>
             new InstanceChangeStream(
-                await port.open("subscribeInstances", { fromRevision }),
+                await objects.subscribe("/control/instances", { fromRevision }),
             ),
         unsetWorkspaceEnv: (input) =>
-            port.request<{ deleted: boolean; record: WorkspaceEnvRecord | null }>("unsetWorkspaceEnv", input),
+            objects.invoke<{ deleted: boolean; record: WorkspaceEnvRecord | null }>(
+                "/control/instances",
+                "unsetWorkspaceEnv",
+                input,
+            ),
         updateInstance: (request) =>
-            port.request<ConfigView>("updateInstance", request),
+            objects.invoke<ConfigView>(
+                "/control/instances",
+                "updateInstance",
+                request,
+            ),
         validateInstanceCreate: (draft) =>
-            port.request<InstanceCreateSummary>(
+            objects.invoke<InstanceCreateSummary>(
+                "/control/instances",
                 "validateInstanceCreate",
                 draft,
             ),
         validateWorkspaceEnv: (input) =>
-            port.request<WorkspaceEnvValidationResult>("validateWorkspaceEnv", input),
+            objects.invoke<WorkspaceEnvValidationResult>(
+                "/control/instances",
+                "validateWorkspaceEnv",
+                input,
+            ),
     };
 }
 

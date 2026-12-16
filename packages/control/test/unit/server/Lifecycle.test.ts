@@ -687,14 +687,21 @@ test("stop tolerates shutdown socket races in the real lifecycle rpc client", as
                 capabilities: ["request", "stream", "streamResume"],
                 protocolVersion: CONTROL_PROTOCOL_VERSION,
             }),
-            status: () => ({ instanceCount: 1 }),
-            shutdown: () => {
-                shutdownRequested = true;
-                socket.destroy();
-                return { stopping: true };
+        });
+        const objectRpc = new Rpc(endpoint.bind("object", "@control"), {
+            invoke: (payload) => {
+                const { method } = payload as { method: string };
+                if (method === "status") return { instanceCount: 1 };
+                if (method === "shutdown") {
+                    shutdownRequested = true;
+                    socket.destroy();
+                    return { stopping: true };
+                }
+                return {};
             },
         });
         socket.once("close", () => {
+            objectRpc.close();
             rpc.close();
             endpoint.close();
         });

@@ -676,37 +676,67 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
                             ready: () => true,
                             shutdown() {},
                         }),
-                        routeModule("auth", {
-                            decideApproval: (request, context) => {
-                                const approvalId = readString(
-                                    request.payload,
-                                    "approvalId",
-                                );
-                                const decision = readString(
-                                    request.payload,
-                                    "decision",
-                                );
-                                decisions.push({
-                                    approvalId,
-                                    decidedBy: context.peer,
-                                    decision,
-                                });
-                                return toJson({
-                                    ...pending,
-                                    decidedBy: context.peer,
-                                    status:
-                                        decision === "approve"
-                                            ? "approved"
-                                            : "denied",
-                                });
+                        routeModule("object", {
+                            invoke: (incoming, context) => {
+                                const request = (incoming.payload ?? {}) as {
+                                    input?: JsonValue;
+                                    method: string;
+                                    path: string;
+                                };
+                                const key = `${request.path}:${request.method}`;
+                                let value: JsonValue;
+                                switch (key) {
+                                    case "/control/server:status":
+                                        value = {
+                                            instanceCount: 0,
+                                            ok: true,
+                                            pid: process.pid,
+                                        };
+                                        break;
+                                    case "/control/server:ping":
+                                        value = { pong: true };
+                                        break;
+                                    case "/control/auth:decideApproval": {
+                                        const approvalId = readString(
+                                            request.input ?? null,
+                                            "approvalId",
+                                        );
+                                        const decision = readString(
+                                            request.input ?? null,
+                                            "decision",
+                                        );
+                                        decisions.push({
+                                            approvalId,
+                                            decidedBy: context.peer,
+                                            decision,
+                                        });
+                                        value = toJson({
+                                            ...pending,
+                                            decidedBy: context.peer,
+                                            status:
+                                                decision === "approve"
+                                                    ? "approved"
+                                                    : "denied",
+                                        });
+                                        break;
+                                    }
+                                    case "/control/auth:listApprovals":
+                                        value = toJson([pending]);
+                                        break;
+                                    case "/control/auth:status":
+                                        value = toJson({
+                                            authMode: "oauth2",
+                                            oauthReady: true,
+                                            running: true,
+                                        });
+                                        break;
+                                    default:
+                                        throw new Error(
+                                            `Unexpected object invoke: ${key}`,
+                                        );
+                                }
+                                return value;
                             },
-                            listApprovals: () => toJson([pending]),
-                            status: () =>
-                                toJson({
-                                    authMode: "oauth2",
-                                    oauthReady: true,
-                                    running: true,
-                                }),
                         }),
                     ],
                 },
@@ -872,68 +902,95 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
             createServerRouteModule({
                 instanceCount: () => 1,
                 ready: () => true,
-                ...(options.restartable
-                    ? {
-                          restart: async () => {
-                              restartCount += 1;
-                              await server.stop();
-                              server = new ControlSocketServer({
-                                  routes,
-                                  socketPath,
-                              });
-                              await server.start();
-                          },
-                      }
-                    : {}),
                 shutdown() {},
             }),
             routeModule(
-                "config",
+                "object",
                 {
-                    snapshot: () =>
-                        toJson({
-                            revision: getConfigVersion(),
-                            view: configView,
-                        }),
-                },
-                { subscribe: emptySubscription },
-            ),
-            routeModule(
-                "instance",
-                {
-                    snapshotInstances: () =>
-                        toJson({
-                            instances: [
-                                {
-                                    enabled: true,
-                                    homeDirectory:
-                                        worker.handshake?.homeDirectory,
-                                    mcpEnabled: false,
-                                    name: "alpha",
-                                    snapshot: worker.snapshot(),
-                                },
-                            ],
-                            revision: 1,
-                        }),
-                },
-                { subscribeInstances: emptySubscription },
-            ),
-            routeModule(
-                "context",
-                {
-                    snapshot: () => {
-                        contextReads += 1;
-                        return toJson({
-                            contexts: options.contextRecords?.() ?? [],
-                            revision: 0,
-                        });
+                    invoke: async (incoming, context) => {
+                        const request = (incoming.payload ?? {}) as {
+                            method: string;
+                            path: string;
+                        };
+                        const key = `${request.path}:${request.method}`;
+                        let value: JsonValue;
+                        switch (key) {
+                            case "/control/server:status":
+                                value = {
+                                    instanceCount: 1,
+                                    ok: true,
+                                    pid: process.pid,
+                                };
+                                break;
+                            case "/control/server:ping":
+                                value = { pong: true };
+                                break;
+                            case "/control/server:restart":
+                                if (!options.restartable) {
+                                    throw new Error("restart unsupported");
+                                }
+                                restartCount += 1;
+                                context.afterReply(async () => {
+                                    await server.stop();
+                                    server = new ControlSocketServer({
+                                        routes,
+                                        socketPath,
+                                    });
+                                    await server.start();
+                                });
+                                value = { restarted: true };
+                                break;
+                            case "/control/server:shutdown":
+                                value = { shuttingDown: true };
+                                break;
+                            case "/control/config:snapshot":
+                                value = toJson({
+                                    revision: getConfigVersion(),
+                                    view: configView,
+                                });
+                                break;
+                            case "/control/instances:snapshotInstances":
+                                value = toJson({
+                                    instances: [
+                                        {
+                                            enabled: true,
+                                            homeDirectory:
+                                                worker.handshake?.homeDirectory,
+                                            mcpEnabled: false,
+                                            name: "alpha",
+                                            snapshot: worker.snapshot(),
+                                        },
+                                    ],
+                                    revision: 1,
+                                });
+                                break;
+                            case "/contexts:snapshot":
+                                contextReads += 1;
+                                value = toJson({
+                                    contexts: options.contextRecords?.() ?? [],
+                                    revision: 0,
+                                });
+                                break;
+                            case "/control/overview:get":
+                                value = toJson(await overview());
+                                break;
+                            case "/control/auth:listApprovals":
+                                oauthApprovalReads += 1;
+                                value = toJson([]);
+                                break;
+                            case "/control/auth:status":
+                                value = toJson({ running: false });
+                                break;
+                            default:
+                                throw new Error(
+                                    `Unexpected object invoke: ${key}`,
+                                );
+                        }
+                        return value;
                     },
                 },
                 { subscribe: emptySubscription },
             ),
-            routeModule("overview", {
-                get: async () => toJson(await overview()),
-            }),
             routeModule("extension", {
                 tuiPage: () => ({}),
                 tuiPages: () => [],
@@ -950,13 +1007,6 @@ import { createTestTempDirectory } from "../../../../../test/TestTempDirectory.t
                 },
                 { subscribe: emptySubscription },
             ),
-            routeModule("auth", {
-                listApprovals: () => {
-                    oauthApprovalReads += 1;
-                    return toJson([]);
-                },
-                status: () => toJson({ running: false }),
-            }),
             routeModule("message", {
                 preferences: () => toJson(emptyPreferences()),
                 updatePreferences: (request) =>
