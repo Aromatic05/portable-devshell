@@ -20,8 +20,10 @@ import {
     createTuiPageRouteModule,
     createExtensionRouteModule,
 } from "../extension/Public.js";
+import type { ContextApi } from "../context/Api.js";
 import type {
     CliCommandPort,
+    DowngradedCliCommandExecutor,
     TuiPagePort,
     ExtensionControlPort,
 } from "../extension/Api.js";
@@ -37,6 +39,7 @@ import type {
     InstanceConfigRouteModuleOptions,
     WorkspaceEnvStore,
 } from "../instance/Api.js";
+import type { ObjectCoreRuntime } from "../object/Api.js";
 import { createAuthRouteModule } from "./auth/Route.js";
 import { createOperationalOverviewRouteModule } from "../overview/Public.js";
 import type { OperationalOverviewApi } from "../overview/Api.js";
@@ -168,6 +171,7 @@ export interface ControlRouteRegistryOptions {
     cliCommands?: CliCommandPort;
     config?: ConfigEditorPort;
     configChanges?: ConfigChangeHub;
+    contexts?: Pick<ContextApi, "registry">;
     controlPorts?: readonly ControlPortDefinition[];
     /**
      * Reports whether Control finished `startHosts` + `state.reconcile`.
@@ -193,13 +197,17 @@ export interface ControlRouteRegistryOptions {
     instances: InstanceRegistry;
     isRuntimeStale?: () => boolean;
     mcpStatus?: () => JsonValue;
+    modelCommands?: DowngradedCliCommandExecutor;
     oauthApprovals?: () => McpOAuthApprovalService | undefined;
+    objectCore?: ObjectCoreRuntime;
     overview: OperationalOverviewApi;
     peer?: PeerCoordinator;
+    resolveContextEntryInstance?: (ctxId: string) => string | undefined;
     restart?: () => Promise<void> | void;
     reverse?: ReverseCredentials;
     sandboxEnabled?: boolean;
     shutdown(): Promise<void> | void;
+    syncObjectCore?: () => void;
     tuiPages?: TuiPagePort;
     webApplications?: WebApplicationCatalogPort;
     webPages?: WebPagePort;
@@ -281,7 +289,26 @@ export class ControlRouteRegistry {
                         : [createSecretRouteModule(this.#options.secret)]),
                     ...(this.#options.code === undefined
                         ? []
-                        : [createCodeRouteModule(this.#options.code)]),
+                        : [
+                              createCodeRouteModule(this.#options.code, {
+                                  ...(this.#options.contexts === undefined
+                                      ? {}
+                                      : { contexts: this.#options.contexts }),
+                                  instances: this.#options.instances,
+                                  ...(this.#options.objectCore === undefined
+                                      ? {}
+                                      : { objectCore: this.#options.objectCore }),
+                                  ...(this.#options.resolveContextEntryInstance === undefined
+                                      ? {}
+                                      : {
+                                            resolveContextEntryInstance:
+                                                this.#options.resolveContextEntryInstance,
+                                        }),
+                                  ...(this.#options.syncObjectCore === undefined
+                                      ? {}
+                                      : { syncObjectCore: this.#options.syncObjectCore }),
+                              }),
+                          ]),
                     ...(this.#options.extension === undefined
                         ? []
                         : [
@@ -312,7 +339,25 @@ export class ControlRouteRegistry {
                                                 this.#options
                                                     .configuredDefaultInstance,
                                         }),
+                                  ...(this.#options.contexts === undefined
+                                      ? {}
+                                      : { contexts: this.#options.contexts }),
                                   instances: this.#options.instances,
+                                  ...(this.#options.modelCommands === undefined
+                                      ? {}
+                                      : { modelCommands: this.#options.modelCommands }),
+                                  ...(this.#options.objectCore === undefined
+                                      ? {}
+                                      : { objectCore: this.#options.objectCore }),
+                                  ...(this.#options.resolveContextEntryInstance === undefined
+                                      ? {}
+                                      : {
+                                            resolveContextEntryInstance:
+                                                this.#options.resolveContextEntryInstance,
+                                        }),
+                                  ...(this.#options.syncObjectCore === undefined
+                                      ? {}
+                                      : { syncObjectCore: this.#options.syncObjectCore }),
                               }),
                           ]),
                     ...(this.#options.tuiPages === undefined
@@ -329,12 +374,27 @@ export class ControlRouteRegistry {
                     createAuthRouteModule({
                         approvals:
                             this.#options.oauthApprovals ?? (() => undefined),
+                        ...(this.#options.contexts === undefined
+                            ? {}
+                            : { contexts: this.#options.contexts }),
+                        ...(this.#options.objectCore === undefined
+                            ? {}
+                            : { objectCore: this.#options.objectCore }),
+                        ...(this.#options.resolveContextEntryInstance === undefined
+                            ? {}
+                            : {
+                                  resolveContextEntryInstance:
+                                      this.#options.resolveContextEntryInstance,
+                              }),
                         status:
                             this.#options.mcpStatus ??
                             (() => ({
                                 running: false,
                                 reason: "MCP runtime is disabled.",
                             })),
+                        ...(this.#options.syncObjectCore === undefined
+                            ? {}
+                            : { syncObjectCore: this.#options.syncObjectCore }),
                     }),
                     routeModule("mcp", {
                         status: () =>

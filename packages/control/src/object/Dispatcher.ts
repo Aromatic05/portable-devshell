@@ -23,6 +23,7 @@ import {
     type CapabilityPermission,
     type ContextObjectRecord,
     type DelegationCeiling,
+    type ObjectAuthAuditEvent,
     type ObjectDefinition,
     type ObjectErrorCode,
     type ObjectHandle,
@@ -34,7 +35,11 @@ import {
 } from "./Types.js";
 
 export interface ObjectInvokeOptions { readonly signal?: AbortSignal; }
-export interface ObjectDispatcherOptions { readonly projection: SpaceProjection; readonly registry: ObjectRegistry; }
+export interface ObjectDispatcherOptions {
+    readonly onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
+    readonly projection: SpaceProjection;
+    readonly registry: ObjectRegistry;
+}
 
 type ParsedObjectPath =
     | { readonly kind: "control"; readonly objectId: string }
@@ -57,11 +62,13 @@ const notFound = (
 export class ObjectDispatcher {
     readonly #registry: ObjectRegistry;
     readonly #projection: SpaceProjection;
+    readonly #onAuthAudit?: (event: ObjectAuthAuditEvent) => void;
     readonly #handlers = new Map<string, ObjectMethodHandler>();
 
     constructor(options: ObjectDispatcherOptions) {
         this.#registry = options.registry;
         this.#projection = options.projection;
+        this.#onAuthAudit = options.onAuthAudit;
     }
 
     registerHandler(definitionId: string, handler: ObjectMethodHandler): () => void {
@@ -80,6 +87,10 @@ export class ObjectDispatcher {
         return resolved.ok ? this.#evaluateMethod(principal, resolved.handle, method) : { ...resolved.decision, method };
     }
 
+    recordAudit(principal: Principal, path: string, method: string, decision: AuthDecision): void {
+        this.#audit(principal, decision, path, method, decision.targetUuid);
+    }
+
     async invoke(
         principal: Principal,
         target: string | ObjectHandle,
@@ -87,24 +98,28 @@ export class ObjectDispatcher {
         input: JsonValue,
         options: ObjectInvokeOptions = {},
     ): Promise<JsonValue | undefined> {
+        const fallbackPath = typeof target === "string" ? target : (target.resolvedPath ?? target.path);
         const resolved = this.#resolveTarget(principal, target);
         if (!resolved.ok) {
-            const fallbackPath = typeof target === "string" ? target : (target.resolvedPath ?? target.path);
-            throw this.#toObjectError(principal, { ...resolved.decision, method }, fallbackPath);
+            const denied = { ...resolved.decision, method };
+            this.#audit(principal, denied, fallbackPath, method);
+            throw this.#toObjectError(principal, denied, fallbackPath);
         }
         const handle = resolved.handle;
         const displayPath = handle.resolvedPath ?? handle.path;
         const decision = this.#evaluateMethod(principal, handle, method);
-        if (!decision.allowed) throw this.#toObjectError(principal, decision, displayPath);
+        if (!decision.allowed) {
+            this.#audit(principal, decision, displayPath, method, handle.uuid);
+            throw this.#toObjectError(principal, decision, displayPath);
+        }
 
         const handler = this.#handlers.get(handle.definitionId);
         if (handler === undefined) {
-            throw this.#toObjectError(
-                principal,
-                notFound("path", `No handler registered for object definition "${handle.definitionId}".`, { method, path: displayPath, targetUuid: handle.uuid }),
-                displayPath,
-            );
+            const missing = notFound("path", `No handler registered for object definition "${handle.definitionId}".`, { method, path: displayPath, targetUuid: handle.uuid });
+            this.#audit(principal, missing, displayPath, method, handle.uuid);
+            throw this.#toObjectError(principal, missing, displayPath);
         }
+        this.#audit(principal, decision, displayPath, method, handle.uuid);
         return await handler(handle, method, input, { decision, principal, signal: options.signal ?? new AbortController().signal });
     }
 
@@ -382,7 +397,12 @@ export class ObjectDispatcher {
                 return this.#deny(principal, "mask", `Instance "${instanceName}" is masked in context "${principal.effectiveSpace.ctxId}".`, extra);
             }
             const ctx = this.#registry.getContext(principal.effectiveSpace.ctxId);
-            const entry = ctx ? this.#registry.getInstanceById(ctx.entryInstanceId) : undefined;
+            const entryId =
+                ctx?.entryInstanceId ??
+                (principal.effectiveSpace.stateless === true
+                    ? principal.effectiveSpace.entryInstanceId
+                    : undefined);
+            const entry = entryId ? this.#registry.getInstanceById(entryId) : undefined;
             if (entry && entry.id !== instanceId && !isRemoteInstanceAllowed(entry.name, instanceName, entry.remoteAcl)) {
                 return this.#deny(principal, "remote-acl", `Instance "${instanceName}" is not permitted by security.remote on entry instance "${entry.name}".`, extra);
             }
@@ -404,6 +424,22 @@ export class ObjectDispatcher {
             return this.#deny(principal, "bundle-permission", `Capability "${capabilityId}" is excluded by bundle permission on ${mount.path}.`, extra);
         }
         return notFound("status", `Capability "${capabilityId}" is unavailable on instance "${mount.instance.name}".`, extra);
+    }
+
+    #audit(principal: Principal, decision: AuthDecision, fallbackPath: string, method: string, targetUuid?: string): void {
+        if (this.#onAuthAudit === undefined) return;
+        const event = freezeCompact<ObjectAuthAuditEvent>({
+            actor: principal.actor,
+            decision: decision.allowed ? "allow" : "deny",
+            effectiveSpace: principal.effectiveSpace,
+            layer: decision.layer,
+            method: decision.method ?? method,
+            path: decision.path ?? fallbackPath,
+            reason: decision.reason,
+            targetUuid: decision.targetUuid ?? targetUuid,
+            timestamp: new Date().toISOString(),
+        });
+        try { this.#onAuthAudit(event); } catch { /* isolate audit sink failures */ }
     }
 
     #deny(principal: Principal, layer: AuthDecisionLayer, reason: string, extra: DecisionExtra = {}): AuthDecision {

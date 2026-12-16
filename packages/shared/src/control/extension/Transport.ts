@@ -53,6 +53,7 @@ export interface CliCommandTransport {
         commandId: string,
         argv: readonly string[],
         options?: {
+            asSpace?: string;
             defaultInstance?: string;
             signal?: AbortSignal;
             workingDirectory?: string;
@@ -154,6 +155,9 @@ export function createCliCommandTransport(
                 "cliCommand",
                 {
                     argv: [...argv],
+                    ...(options.asSpace === undefined
+                        ? {}
+                        : { asSpace: options.asSpace }),
                     commandId,
                     ...(options.defaultInstance === undefined
                         ? {}

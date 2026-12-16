@@ -154,7 +154,18 @@ export class ControlFactory {
         let webOwner: ControlWebRuntime | undefined;
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
-        const objectCore = createObjectCore();
+        const objectCore = createObjectCore({
+            onAuthAudit: (event) => {
+                requestLogTail = requestLogTail
+                    .catch(() => undefined)
+                    .then(() =>
+                        requestLog.info(`AUTH_AUDIT ${JSON.stringify(event)}`),
+                    );
+                void requestLogTail.catch((error) =>
+                    console.warn("Auth audit logging failed:", error),
+                );
+            },
+        });
         registerBuiltInObjectCoreDefinitions(objectCore);
         const objectCoreCleanups: Array<() => void> = [];
         const syncObjectCoreInstancesNow = () => {
@@ -832,6 +843,8 @@ export class ControlFactory {
                     endpoint: internalEndpoint,
                 },
                 mcp,
+                modelCommands: state.modelCommands,
+                objectCore,
                 restart: options.restart,
                 reverse: {
                     credentials: reverseCredentials,
@@ -840,6 +853,7 @@ export class ControlFactory {
                 },
                 shutdown: options.shutdown,
                 socketPath: options.socketPath,
+                syncObjectCore: syncObjectCoreContextsNow,
                 web,
             });
             server = composedServer;

@@ -22,7 +22,10 @@ import type {
 import type { ContextRuntime } from "../context/Api.js";
 import type { DebugRuntime } from "../debug/Api.js";
 import type { SecretServiceApi } from "../secret/Api.js";
-import type { ExtensionRuntime } from "../extension/Api.js";
+import type {
+    DowngradedCliCommandExecutor,
+    ExtensionRuntime,
+} from "../extension/Api.js";
 import {
     CliExtensionCommandService,
     ControlExtensionRouteService,
@@ -37,6 +40,7 @@ import type {
     WorkspaceEnvStore,
 } from "../instance/Api.js";
 import { isEntryInstanceAllowedTarget } from "../instance/Public.js";
+import type { ObjectCoreRuntime } from "../object/Api.js";
 import { createOperationalOverviewRuntime } from "../overview/index.js";
 import { OperationalOverviewInstanceCollector } from "../overview/Public.js";
 import { ControlRouteRegistry } from "./Route.js";
@@ -83,6 +87,8 @@ export interface ControlServerOptions {
         endpoint: Endpoint;
     };
     mcp: McpControlModule;
+    modelCommands?: DowngradedCliCommandExecutor;
+    objectCore?: ObjectCoreRuntime;
     restart: () => Promise<void>;
     reverse: {
         credentials?: ReverseCredentials;
@@ -91,6 +97,7 @@ export interface ControlServerOptions {
     };
     shutdown: () => Promise<void>;
     socketPath: string;
+    syncObjectCore?: () => void;
     web: ControlWebRuntime;
 }
 
@@ -247,6 +254,7 @@ export class ControlServer {
             }),
             config: options.configEditor,
             configChanges: options.configChanges,
+            contexts: options.contexts.api,
             ...(options.config === undefined
                 ? {}
                 : {
@@ -307,7 +315,9 @@ export class ControlServer {
             toolCallProvenance: options.mcp.toolProvenance,
             controlIngressHost: options.internalControl.endpoint.host,
             mcpStatus: () => options.mcp.status(),
+            ...(options.modelCommands === undefined ? {} : { modelCommands: options.modelCommands }),
             oauthApprovals: () => options.mcp.oauthApprovals,
+            ...(options.objectCore === undefined ? {} : { objectCore: options.objectCore }),
             overview: createOperationalOverviewRuntime({
                 instanceCollector: new OperationalOverviewInstanceCollector({
                     activityLimit: 20,
@@ -317,10 +327,13 @@ export class ControlServer {
                 oauthApprovals: () => options.mcp.oauthApprovals,
             }),
             peer: this.#peer,
+            resolveContextEntryInstance: (ctxId) =>
+                options.contexts.api.registry.getEntryInstance?.(ctxId),
             restart: options.restart,
             reverse: this.#reverseCredentials,
             ...(options.extensionSandbox === false ? { sandboxEnabled: false } : {}),
             shutdown: options.shutdown,
+            ...(options.syncObjectCore === undefined ? {} : { syncObjectCore: options.syncObjectCore }),
             tuiPages,
             webApplications,
             webPages,

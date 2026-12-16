@@ -10,8 +10,9 @@ import { fileURLToPath } from "node:url";
 import type { JsonValue } from "@portable-devshell/shared";
 import {
     CliParser,
+    applyAsSpace,
     applyInstancePrefix,
-    extractInstancePrefix,
+    extractCommandPrefixes,
     type CliParsedCommand,
 } from "../command/Parse.js";
 import {
@@ -107,8 +108,8 @@ export class CliMain {
             const global = splitGlobalFlags(argv);
             debug = global.debug;
             verbose = global.verbose;
-            const { commandArgs, outputFormat } = global;
-            const resolved = await this.#resolve(commandArgs);
+            const { asSpace, commandArgs, outputFormat } = global;
+            const resolved = await this.#resolve(commandArgs, asSpace);
             await dispatchCliCommand(resolved.command, {
                 clients: this.#clients,
                 controlNegotiated: resolved.controlNegotiated,
@@ -220,12 +221,24 @@ export class CliMain {
 
     async #resolve(
         argv: readonly string[],
+        leadingAsSpace?: string,
     ): Promise<{ command: CliParsedCommand; controlNegotiated: boolean }> {
-        const { argv: commandArgv, instance } = extractInstancePrefix(argv);
+        const {
+            argv: commandArgv,
+            asSpace: prefixAsSpace,
+            instance,
+        } = extractCommandPrefixes(argv);
+        if (leadingAsSpace !== undefined && prefixAsSpace !== undefined) {
+            throw CliRenderError.usage("--as may only be specified once");
+        }
+        const asSpace = leadingAsSpace ?? prefixAsSpace;
+        if (asSpace !== undefined && commandArgv.length === 0) {
+            throw CliRenderError.usage("Usage: devshell --as <space|ctx> <command...>");
+        }
         const commandId = commandArgv[0];
         if (commandId === undefined || !/^[a-z][a-z0-9-]*$/u.test(commandId)) {
             return {
-                command: this.#parser.parseNormalized(commandArgv, instance),
+                command: this.#parser.parseNormalized(commandArgv, instance, asSpace),
                 controlNegotiated: false,
             };
         }
@@ -237,7 +250,7 @@ export class CliMain {
                     commandArgv[1] === "help"))
         ) {
             return {
-                command: this.#parser.parseNormalized(commandArgv, instance),
+                command: this.#parser.parseNormalized(commandArgv, instance, asSpace),
                 controlNegotiated: false,
             };
         }
@@ -253,16 +266,19 @@ export class CliMain {
                         `Command "${commandId}" does not support the @<instance> prefix`,
                     );
                 }
-                const parsedOverlay: CliParsedCommand = {
+                let parsedOverlay: CliParsedCommand = {
                     args: normalizeExtensionCommandArgs(commandArgv.slice(1)),
                     commandId,
                     kind: "cli.command",
                 };
+                if (instance !== undefined) {
+                    parsedOverlay = applyInstancePrefix(parsedOverlay, instance);
+                }
+                if (asSpace !== undefined) {
+                    parsedOverlay = applyAsSpace(parsedOverlay, asSpace);
+                }
                 return {
-                    command:
-                        instance === undefined
-                            ? parsedOverlay
-                            : applyInstancePrefix(parsedOverlay, instance),
+                    command: parsedOverlay,
                     controlNegotiated: true,
                 };
             }
@@ -276,7 +292,7 @@ export class CliMain {
                 );
             }
             return {
-                command: this.#parser.parseNormalized(commandArgv, instance),
+                command: this.#parser.parseNormalized(commandArgv, instance, asSpace),
                 controlNegotiated: true,
             };
         } catch (error) {
@@ -292,6 +308,7 @@ export class CliMain {
                     command: this.#parser.parseNormalized(
                         commandArgv,
                         instance,
+                        asSpace,
                     ),
                     controlNegotiated: false,
                 };
@@ -425,6 +442,7 @@ async function readCliStdin(stdin: NodeJS.ReadableStream): Promise<string> {
 
 const builtinCliCommands = [
     "approval",
+    "auth",
     "code",
     "config",
     "context",
@@ -511,12 +529,14 @@ function normalizeExtensionCommandArgs(args: readonly string[]): string[] {
 }
 
 function splitGlobalFlags(argv: readonly string[]): {
+    asSpace?: string;
     commandArgs: string[];
     debug: boolean;
     outputFormat: CliOutputFormat;
     verbose: boolean;
 } {
     const commandArgs = [...argv];
+    let asSpace: string | undefined;
     let debug = false;
     let outputFormat: CliOutputFormat = "text";
     let verbose = false;
@@ -545,9 +565,39 @@ function splitGlobalFlags(argv: readonly string[]): {
             );
             continue;
         }
+        if (option === "--as") {
+            if (asSpace !== undefined) {
+                throw CliRenderError.usage("--as may only be specified once");
+            }
+            commandArgs.shift();
+            asSpace = parseCliAsSpace(commandArgs.shift());
+            continue;
+        }
+        if (option?.startsWith("--as=") === true) {
+            if (asSpace !== undefined) {
+                throw CliRenderError.usage("--as may only be specified once");
+            }
+            commandArgs.shift();
+            asSpace = parseCliAsSpace(option.slice("--as=".length));
+            continue;
+        }
         break;
     }
-    return { commandArgs, debug, outputFormat, verbose };
+    return {
+        ...(asSpace === undefined ? {} : { asSpace }),
+        commandArgs,
+        debug,
+        outputFormat,
+        verbose,
+    };
+}
+
+function parseCliAsSpace(value: string | undefined): string {
+    const trimmed = value?.trim();
+    if (!trimmed || trimmed.startsWith("-")) {
+        throw CliRenderError.usage("Specify a non-empty value for --as.");
+    }
+    return trimmed;
 }
 
 function parseCliOutputFormat(value: string | undefined): CliOutputFormat {

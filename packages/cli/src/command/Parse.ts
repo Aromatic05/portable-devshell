@@ -1,6 +1,7 @@
 import { isValidInstanceName } from "@portable-devshell/shared";
 
 import { CliRenderError } from "../app/Failure.js";
+import { parseAuthCommand } from "./auth/index.js";
 import { parseCodeCommand, type CliCodeCommand } from "./code/Parse.js";
 import { parseConfigCommand } from "./control/Parse.js";
 import { parseOAuthCommand } from "./control/OAuth.js";
@@ -48,6 +49,7 @@ export type CliParsedCommand =
           remember?: boolean;
       }
     | { approvalId: string; instance: string; kind: "approval.show" }
+    | { as?: string; json?: boolean; kind: "auth.explain"; method: string; path: string }
     | {
           after?: string;
           before?: string;
@@ -108,7 +110,7 @@ export type CliParsedCommand =
           version?: string;
       }
     | { extensionId: string; kind: "extension.remove"; purge: boolean; yes?: boolean }
-    | { args: string[]; commandId: string; instance?: string; kind: "cli.command" }
+    | { args: string[]; asSpace?: string; commandId: string; instance?: string; kind: "cli.command" }
     | {
           inputSource: string;
           instance: string;
@@ -170,9 +172,91 @@ export type CliParsedCommand =
     | { instance: string; kind: "watch.logs" }
     | { instance: string; kind: "watch.status" }
     | { command?: string; kind: "watch.help" }
-    | CliCodeCommand
+    | (CliCodeCommand & { asSpace?: string })
     | CliDoctorCommand
     | CliTerminalCommand;
+
+export function extractCommandPrefixes(argv: readonly string[]): {
+    argv: readonly string[];
+    asSpace?: string;
+    instance?: string;
+} {
+    let index = 0;
+    let asSpace: string | undefined;
+    let instance: string | undefined;
+    while (index < argv.length) {
+        const token = argv[index]!;
+        if (token === "--as") {
+            if (asSpace !== undefined) {
+                throw CliRenderError.usage("--as may only be specified once");
+            }
+            const value = argv[index + 1]?.trim();
+            if (!value || value.startsWith("-")) {
+                throw CliRenderError.usage("Specify a non-empty value for --as.");
+            }
+            asSpace = value;
+            index += 2;
+            continue;
+        }
+        if (token.startsWith("--as=")) {
+            if (asSpace !== undefined) {
+                throw CliRenderError.usage("--as may only be specified once");
+            }
+            const value = token.slice("--as=".length).trim();
+            if (!value || value.startsWith("-")) {
+                throw CliRenderError.usage("Specify a non-empty value for --as.");
+            }
+            asSpace = value;
+            index += 1;
+            continue;
+        }
+        if (token.startsWith("@")) {
+            if (instance !== undefined) {
+                throw CliRenderError.usage("@<instance> may only be specified once");
+            }
+            const candidate = token.slice(1);
+            if (!isValidInstanceName(candidate)) {
+                throw CliRenderError.usage(
+                    "Invalid instance prefix: expected @<instance> (letters, digits, and at least one '-')",
+                );
+            }
+            instance = candidate;
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    const rest = argv.slice(index);
+    if (rest.length === 0) {
+        if (asSpace !== undefined) {
+            throw CliRenderError.usage("Usage: devshell --as <space|ctx> <command...>");
+        }
+        if (instance !== undefined) {
+            throw CliRenderError.usage("Usage: devshell @<instance> <command...>");
+        }
+    }
+    return {
+        argv: rest,
+        ...(asSpace === undefined ? {} : { asSpace }),
+        ...(instance === undefined ? {} : { instance }),
+    };
+}
+
+export function applyAsSpace(
+    command: CliParsedCommand,
+    asSpace: string,
+): CliParsedCommand {
+    switch (command.kind) {
+        case "cli.command":
+        case "code.eval":
+        case "code.describe":
+            return { ...command, asSpace };
+        default:
+            throw CliRenderError.usage(
+                `Cannot use --as ${asSpace} with "${command.kind}"; --as is supported for extension commands and code.`,
+            );
+    }
+}
 
 export function extractInstancePrefix(argv: readonly string[]): {
     argv: readonly string[];
@@ -255,19 +339,24 @@ function hasExplicitInstanceFlag(args: readonly string[]): boolean {
 export class CliParser {
     parse(argv: readonly string[]): CliParsedCommand {
         if (argv.length === 0) return { kind: "control.status" };
-        const { argv: commandArgv, instance } = extractInstancePrefix(argv);
-        return this.parseNormalized(commandArgv, instance);
+        const { argv: commandArgv, asSpace, instance } = extractCommandPrefixes(argv);
+        return this.parseNormalized(commandArgv, instance, asSpace);
     }
 
     parseNormalized(
         argv: readonly string[],
         instance?: string,
+        asSpace?: string,
     ): CliParsedCommand {
         if (argv.length === 0) return { kind: "control.status" };
-        const parsed = this.#parseCommand(argv);
-        return instance === undefined
-            ? parsed
-            : applyInstancePrefix(parsed, instance);
+        let parsed = this.#parseCommand(argv);
+        if (instance !== undefined) {
+            parsed = applyInstancePrefix(parsed, instance);
+        }
+        if (asSpace !== undefined) {
+            parsed = applyAsSpace(parsed, asSpace);
+        }
+        return parsed;
     }
 
     #parseCommand(argv: readonly string[]): CliParsedCommand {
@@ -313,6 +402,8 @@ export class CliParser {
                 return parseConfigCommand(argv.slice(1));
             case "approval":
                 return parseApprovalCommand(argv.slice(1));
+            case "auth":
+                return parseAuthCommand(argv.slice(1));
             case "tool":
                 return parseToolCommand(argv.slice(1));
             case "terminal":
@@ -360,6 +451,7 @@ function trailingHelp(argv: readonly string[]): CliParsedCommand | undefined {
         }
         case "config":
         case "approval":
+        case "auth":
         case "oauth":
         case "context":
         case "debug":

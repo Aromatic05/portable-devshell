@@ -64,6 +64,10 @@ export class ControlState {
     readonly #onClose?: () => void;
     readonly #toolCallHookUnregister: Array<() => void>;
     readonly #modelCommands: ModelCommandBroker;
+
+    get modelCommands(): ModelCommandBroker {
+        return this.#modelCommands;
+    }
     #skillSyncChain: Promise<void> = Promise.resolve();
     #unsubscribeSkillSync?: () => void;
     #unsubscribeContextSecrets?: () => void;

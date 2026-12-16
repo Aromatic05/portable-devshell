@@ -2,6 +2,7 @@ import type { CliCommandDescriptor } from "@portable-devshell/shared";
 
 export type CliHelpTopic =
     | "approval"
+    | "auth"
     | "code"
     | "config"
     | "context"
@@ -19,7 +20,7 @@ export function renderCliUsage(
         "portable-devshell",
         "",
         "Usage:",
-        "  devshell [--verbose|--debug] [--output text|json|jsonl] [@<instance>] <command>",
+        "  devshell [--verbose|--debug] [--output text|json|jsonl] [--as <space|ctx>] [@<instance>] <command>",
         "  devshell --version",
         "",
         "Getting Started:",
@@ -51,6 +52,7 @@ export function renderCliUsage(
         "",
         "Security & Configuration:",
         "  config <command>               Read, validate, or update configuration",
+        "  auth <command>                 Diagnose object capability authorization decisions",
         "  approval <command>             Review or decide tool approvals",
         "  oauth <command>                Inspect MCP OAuth and decide approvals",
         "  artifact <command>             Manage artifact shares and transfers",
@@ -117,6 +119,11 @@ export function renderCliTopicUsage(
                     "Examples:",
                     "  devshell config mcp set enabled=true publicBaseUrl=https://devshell.example",
                     "  devshell config instance set local-pc mcp.enabled=true",
+                ].join("\n");
+            case "auth":
+                return [
+                    "Usage:",
+                    "  devshell auth explain <path> <method> [--as <space|ctx>] [--json]",
                 ].join("\n");
             case "approval":
                 return [

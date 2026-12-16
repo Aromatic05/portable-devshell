@@ -4,6 +4,7 @@ import { CliRenderError } from "../app/Failure.js";
 import { negotiateCliControl } from "../transport/Client.js";
 import type { CliLifecycleManagerLike } from "./control/server/Lifecycle.js";
 import { executeControlLifecycle } from "./control/server/Lifecycle.js";
+import { executeAuthCommand } from "./auth/index.js";
 import { executeCodeCommand } from "./code/Command.js";
 import { executeConfigCommand } from "./control/server/Config.js";
 import { executeOverviewCommand } from "./control/server/Overview.js";
@@ -12,7 +13,10 @@ import { executeOAuthCommand } from "./control/OAuth.js";
 import { executeContextLifecycle } from "./context/Lifecycle.js";
 import { executeContextMessage } from "./context/Message.js";
 import { executeDebugCommand } from "./context/Debug.js";
-import { executeExtensionCommand } from "./extension/Command.js";
+import {
+    executeExtensionCommand,
+    parseBrowserRuntimePrepareCommand,
+} from "./extension/Command.js";
 import { executeDoctorCommand } from "./doctor/Command.js";
 import { executeInstanceCreate } from "./instance/create/Command.js";
 import { executeInit } from "./Init.js";
@@ -61,8 +65,23 @@ export async function dispatchCliCommand(
     command: CliParsedCommand,
     context: CliDispatchContext,
 ): Promise<void> {
-    if (commandUsesControlClient(command) && !context.controlNegotiated)
-        await context.negotiate();
+    const asSpace = "asSpace" in command ? command.asSpace : undefined;
+    if (
+        asSpace !== undefined &&
+        command.kind === "cli.command" &&
+        command.commandId === "browser" &&
+        parseBrowserRuntimePrepareCommand(command.args) !== undefined
+    ) {
+        throw CliRenderError.usage(
+            "Cannot use --as with local browser runtime preparation.",
+        );
+    }
+    const effectiveContext =
+        asSpace === undefined
+            ? context
+            : withDowngradedSpaceClients(context, asSpace);
+    if (commandUsesControlClient(command) && !effectiveContext.controlNegotiated)
+        await effectiveContext.negotiate();
     if (command.kind === "version") {
         const version = context.version();
         context.writeValue({ version }, `devshell ${version}\n`);
@@ -108,6 +127,7 @@ export async function dispatchCliCommand(
         executeControlLifecycle,
         executeOverviewCommand,
         executeMobileCommand,
+        executeAuthCommand,
         executeCodeCommand,
         executeConfigCommand,
         executeOAuthCommand,
@@ -122,8 +142,37 @@ export async function dispatchCliCommand(
         executeToolCommand,
         executeTerminalCommand,
     ];
-    for (const handler of handlers) if (await handler(command, context)) return;
+    for (const handler of handlers) if (await handler(command, effectiveContext)) return;
     throw new Error(`Unhandled CLI command: ${command.kind}`);
+}
+
+function withDowngradedSpaceClients(
+    context: CliDispatchContext,
+    asSpace: string,
+): CliDispatchContext {
+    const { clients } = context;
+    return {
+        ...context,
+        clients: {
+            ...clients,
+            cli: {
+                ...clients.cli,
+                command: (commandId, argv, options = {}) =>
+                    clients.cli.command(commandId, argv, { ...options, asSpace }),
+            },
+            ...(clients.code === undefined
+                ? {}
+                : {
+                      code: {
+                          ...clients.code,
+                          describe: (request = {}, signal) =>
+                              clients.code!.describe({ ...request, asSpace }, signal),
+                          eval: (request, options) =>
+                              clients.code!.eval({ ...request, asSpace }, options),
+                      },
+                  }),
+        },
+    };
 }
 
 export function commandUsesControlClient(command: CliParsedCommand): boolean {
@@ -133,6 +182,7 @@ export function commandUsesControlClient(command: CliParsedCommand): boolean {
         command.kind.startsWith("code.") ||
         command.kind.startsWith("config.") ||
         command.kind.startsWith("approval.") ||
+        command.kind.startsWith("auth.") ||
         command.kind.startsWith("oauth.") ||
         command.kind.startsWith("context.") ||
         command.kind.startsWith("debug.") ||

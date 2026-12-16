@@ -120,6 +120,18 @@ export interface AuthDecision {
     readonly targetUuid?: string;
 }
 
+export interface ObjectAuthAuditEvent {
+    readonly actor: Actor;
+    readonly decision: "allow" | "deny";
+    readonly effectiveSpace: EffectiveSpace;
+    readonly layer?: AuthDecisionLayer;
+    readonly method?: string;
+    readonly path: string;
+    readonly reason: string;
+    readonly targetUuid?: string;
+    readonly timestamp: string;
+}
+
 export class ObjectError extends Error {
     readonly code: ObjectErrorCode;
     readonly details?: Readonly<Record<string, JsonValue>>;
@@ -151,6 +163,22 @@ export function ownerPrincipalFromControlSubject(subject?: ControlPeerSubject, a
         actor: Object.freeze({ channel, kind: "owner" as const, subjectId: subject.id }),
         audience,
         effectiveSpace: Object.freeze({ kind: "root" as const }),
+    });
+}
+
+export function downgradeOwnerPrincipal(principal: Principal, targetSpace: EffectiveSpace): Principal {
+    if (!isOwnerPrincipal(principal)) {
+        throw new ObjectError({ code: "object.permissionDenied", layer: "space", message: "Only an Owner root principal can downgrade into a target space." });
+    }
+    if (targetSpace.kind !== "context") {
+        throw new ObjectError({ code: "object.invalidTarget", layer: "space", message: "Target downgrade space must be a Context or Instance space." });
+    }
+    return freezeCompact<Principal>({
+        actor: principal.actor,
+        audience: "model",
+        delegationCeiling: principal.delegationCeiling,
+        effectiveSpace: Object.freeze({ ...targetSpace }),
+        requestId: principal.requestId,
     });
 }
 

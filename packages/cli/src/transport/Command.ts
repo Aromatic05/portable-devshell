@@ -15,6 +15,7 @@ export interface CliCommandTerminalRelay {
 }
 
 export interface CliClientCommandOptions {
+    asSpace?: string;
     defaultInstance?: string;
     relay?: CliCommandTerminalRelay;
     signal?: AbortSignal;
@@ -49,6 +50,9 @@ async function runCommandStream(
     const protocol = new Stream(await endpoint.connect("@control", "extension"));
     const stream = await protocol.open("cliCommandStream", {
         argv: [...argv],
+        ...(options.asSpace === undefined
+            ? {}
+            : { asSpace: options.asSpace }),
         commandId,
         ...(options.defaultInstance === undefined
             ? {}

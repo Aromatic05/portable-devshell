@@ -3,6 +3,7 @@ export {
     DEVSHELL_CONTEXT_NAMESPACE,
     ObjectError,
     containsExtensionActor,
+    downgradeOwnerPrincipal,
     intersectBundlePermissions,
     intersectCapabilityPermissions,
     intersectDelegationCeilings,

@@ -5,7 +5,7 @@ export { ControlPathHome, ControlPathRuntime, ControlSocketFile, hashWorkspaceEn
 export { withRequestTimeout } from "./client/Request.js";
 export { ServerSession } from "./client/Session.js";
 export { readStreamGap, type InstanceEventRecord, type InstanceEventSource, type InstanceEventStreamGap, type InstanceEventStreamPort, type InstanceEventStreamSlice, STREAM_GAP_CODE, type StreamMessage } from "./client/Stream.js";
-export { type AuthStatus, generateOAuth2ApprovalToken, type OAuthApprovalDecision, type OAuthApprovalKind, type OAuthApprovalRequest } from "./control/auth/Model.js";
+export { type AuthExplainActor, type AuthExplainEffectiveSpace, type AuthExplainRequest, type AuthExplainResult, type AuthStatus, generateOAuth2ApprovalToken, type OAuthApprovalDecision, type OAuthApprovalKind, type OAuthApprovalRequest } from "./control/auth/Model.js";
 export { type AuthTransport, createAuthTransport } from "./control/auth/Transport.js";
 export { AuthViewModel } from "./control/auth/ViewModel.js";
 export { type CodeDescribeRequest, type CodeDescribeResult, type CodeEvalMeta, type CodeEvalRequest, type CodeEvalResult, type CodeLogEntry, type CodeLogLevel } from "./control/code/Model.js";

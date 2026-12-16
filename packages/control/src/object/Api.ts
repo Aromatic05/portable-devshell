@@ -12,6 +12,7 @@ export type {
     EffectiveSpace,
     InstanceObjectRecord,
     ObjectAudience,
+    ObjectAuthAuditEvent,
     ObjectDefinition,
     ObjectErrorCode,
     ObjectHandle,
@@ -46,6 +47,7 @@ export type {
     ObjectDispatcherOptions,
     ObjectInvokeOptions,
 } from "./Dispatcher.js";
+export type { CreateObjectCoreOptions } from "./Runtime.js";
 export type {
     SyncObjectCoreCapabilityInput,
     SyncObjectCoreContextInput,

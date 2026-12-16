@@ -89,11 +89,14 @@ export class SpaceProjection {
 
         const targetId = assertValidTargetUuid(ref.targetInstanceId);
         if (ref.kind === "mask") {
+            const alreadyMasked = state.masks.has(targetId);
+            const removedBundle = state.bindBundles.delete(targetId);
+            const removedCaps = deleteInstanceCapabilities(state, targetId);
             state.masks.add(targetId);
-            state.bindBundles.delete(targetId);
-            deleteInstanceCapabilities(state, targetId);
             this.#addReverseIndex(targetId, ctxId);
-            this.#commitPolicyChange(ctxId, targetId);
+            if (!alreadyMasked || removedBundle || removedCaps) {
+                this.#commitPolicyChange(ctxId, targetId);
+            }
             return undefined;
         }
         if (state.masks.has(targetId)) {
@@ -203,8 +206,15 @@ export class SpaceProjection {
         const refState = this.#refsByContext.get(space.ctxId);
         const maskedInstanceIds = new Set<string>(refState?.masks ?? []);
         const normalizedEntryId = space.entryInstanceId.trim().toLowerCase();
-        const entryInstance = contextRecord?.status === "active" && contextRecord.entryInstanceId === normalizedEntryId
-            ? this.#registry.getInstanceById(contextRecord.entryInstanceId) : undefined;
+        const synthesizedStateless =
+            contextRecord === undefined &&
+            space.stateless === true &&
+            space.ctxId === `stateless-${normalizedEntryId}`;
+        const entryInstance =
+            (contextRecord?.status === "active" && contextRecord.entryInstanceId === normalizedEntryId) ||
+            synthesizedStateless
+                ? this.#registry.getInstanceById(normalizedEntryId)
+                : undefined;
         const contextActive = entryInstance !== undefined && entryInstance.enabled && entryInstance.status === "active";
         const authoritativeStateless = contextRecord?.stateless === true || space.stateless === true;
 
@@ -371,7 +381,16 @@ export class SpaceProjection {
 
 const objErr = (code: ObjectErrorCode, layer: AuthDecisionLayer, message: string, details?: Readonly<Record<string, JsonValue>>): ObjectError => new ObjectError({ code, details, layer, message });
 const contextCacheKey = (space: Extract<EffectiveSpace, { kind: "context" }>): string => `context:${space.ctxId}:${space.entryInstanceId.trim().toLowerCase()}:${space.stateless === true ? "stateless" : "stateful"}`;
-const deleteInstanceCapabilities = (state: ContextRefState, targetId: string): void => { for (const k of [...state.bindCapabilities.keys()]) if (k.startsWith(`${targetId}:`)) state.bindCapabilities.delete(k); };
+const deleteInstanceCapabilities = (state: ContextRefState, targetId: string): boolean => {
+    let removed = false;
+    for (const k of [...state.bindCapabilities.keys()]) {
+        if (k.startsWith(`${targetId}:`)) {
+            state.bindCapabilities.delete(k);
+            removed = true;
+        }
+    }
+    return removed;
+};
 const assertValidTargetUuid = (value: string): string => {
     const trimmed = value.trim().toLowerCase();
     if (!isValidInstanceUuid(trimmed)) throw objErr("object.invalidTarget", "path", `Invalid target instance UUID "${value}".`, { targetInstanceId: value });
