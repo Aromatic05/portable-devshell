@@ -1,4 +1,5 @@
 import type { ExtensionModule } from "@portable-devshell/extension";
+import { isRecord } from "../util/Input.js";
 
 export function readExtensionModule(
     value: unknown,
@@ -61,8 +62,4 @@ export function readExtensionModule(
                       >,
               }),
     };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -61,7 +61,7 @@ try {
                 provider: "reverse",
                 enabled: true,
                 mcp: { enabled: true, auth: "none" },
-                extensions: { model: ["artifact", "instance", "mcp", "secret", "skill"] },
+                extensions: {},
                 logs: { eventBufferSize: 100 },
             });
             instanceExists = true;
@@ -207,7 +207,7 @@ try {
                 provider: "reverse",
                 enabled: true,
                 mcp: { enabled: true, auth: "none" },
-                extensions: { model: ["artifact", "instance", "mcp", "secret", "skill"] },
+                extensions: {},
                 logs: { eventBufferSize: 100 },
             });
             const code = await shared.createConnectionTransport(endpointConnection).createCode(instanceName);

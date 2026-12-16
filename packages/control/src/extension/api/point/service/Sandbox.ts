@@ -69,6 +69,36 @@ export function createServiceSandboxBinding(
                     operation,
                 },
                 {
+                    scope: {
+                        ...(invocation.allowedExtensions === undefined
+                            ? {}
+                            : {
+                                  allowedExtensions: [
+                                      ...invocation.allowedExtensions,
+                                  ],
+                              }),
+                        ...(invocation.ctxId === undefined
+                            ? {}
+                            : { ctxId: invocation.ctxId }),
+                        ...(invocation.entryInstance !== undefined ||
+                        invocation.instance !== undefined
+                            ? {
+                                  entryInstance:
+                                      invocation.entryInstance ??
+                                      invocation.instance,
+                              }
+                            : {}),
+                        ...(invocation.instance === undefined
+                            ? {}
+                            : { instance: invocation.instance }),
+                        localOwner: invocation.localOwner === true,
+                        ...(invocation.requestId === undefined
+                            ? {}
+                            : { requestId: invocation.requestId }),
+                        ...(invocation.workspace === undefined
+                            ? {}
+                            : { workspace: invocation.workspace }),
+                    },
                     signal: invocation.signal,
                     timeoutLabel: `Service ${context.id}.${operation}`,
                 },

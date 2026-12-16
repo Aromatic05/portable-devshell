@@ -14,11 +14,13 @@ import type {
     ControlPortDefinition,
 } from "@portable-devshell/shared";
 import {
+    requireOwnerControlSubject,
     requirePort,
     routeModule,
     createRemoteError,
     controlErrorCodes,
 } from "@portable-devshell/shared";
+import { isRecord } from "../util/Input.js";
 
 
 type ContextAdminRegistryPort = Pick<
@@ -54,17 +56,36 @@ export function createContextRouteModule(
     return routeModule(
         "context",
         {
-            snapshot: async () =>
-                (await admin().registry.snapshot()) as unknown as JsonValue,
-            list: async (request) =>
-                (await admin().registry.list(
+            snapshot: async (_request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Managing /contexts requires Owner authority.",
+                );
+                return (await admin().registry.snapshot()) as unknown as JsonValue;
+            },
+            list: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Managing /contexts requires Owner authority.",
+                );
+                return (await admin().registry.list(
                     readContextQuery(request.payload),
-                )) as unknown as JsonValue,
-            disable: async (request) =>
-                (await admin().disable(
+                )) as unknown as JsonValue;
+            },
+            disable: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Disabling contexts under /contexts requires Owner authority.",
+                );
+                return (await admin().disable(
                     readCtxId(request.payload),
-                )) as unknown as JsonValue,
+                )) as unknown as JsonValue;
+            },
             ensureAutoSession: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Managing /contexts requires Owner authority.",
+                );
                 const port = admin();
                 if (port.ensureAutoSession === undefined) {
                     throw invalidContextRequest(
@@ -76,15 +97,29 @@ export function createContextRouteModule(
                     context.signal,
                 )) as unknown as JsonValue;
             },
-            renew: async (request) =>
-                (await admin().renew(
+            renew: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Renewing contexts under /contexts requires Owner authority.",
+                );
+                return (await admin().renew(
                     readCtxId(request.payload),
-                )) as unknown as JsonValue,
-            resolve: async (request) =>
-                (await admin().resolve(
+                )) as unknown as JsonValue;
+            },
+            resolve: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Resolving contexts under /contexts requires Owner authority.",
+                );
+                return (await admin().resolve(
                     readContextResolveInput(request.payload),
-                )) as unknown as JsonValue,
-            referenceInstance: async (request) => {
+                )) as unknown as JsonValue;
+            },
+            referenceInstance: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Managing /contexts requires Owner authority.",
+                );
                 const { ctxId, instance } = readContextInstanceTarget(
                     request.payload,
                 );
@@ -93,7 +128,11 @@ export function createContextRouteModule(
                     instance,
                 )) as unknown as JsonValue;
             },
-            validateForInstance: async (request) => {
+            validateForInstance: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Managing /contexts requires Owner authority.",
+                );
                 const { ctxId, instance } = readContextInstanceTarget(
                     request.payload,
                 );
@@ -102,17 +141,30 @@ export function createContextRouteModule(
                     instance,
                 )) as unknown as JsonValue;
             },
-            detachInstance: async (request) =>
-                (await admin().detachInstance(
+            detachInstance: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Detaching instances from /contexts requires Owner authority.",
+                );
+                return (await admin().detachInstance(
                     readInstance(request.payload),
-                )) as unknown as JsonValue,
-            reconcileInstance: async (request) => {
+                )) as unknown as JsonValue;
+            },
+            reconcileInstance: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Reconciling /contexts requires Owner authority.",
+                );
                 await admin().reconcileInstance(readInstance(request.payload));
                 return {};
             },
         },
         {
-            subscribe: (stream, request) => {
+            subscribe: (stream, request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Subscribing to /contexts requires Owner authority.",
+                );
                 new ContextChangeStream(
                     stream,
                     admin().registry.changes,
@@ -300,10 +352,4 @@ class ContextChangeStream {
         this.#unsubscribe();
         void this.#stream.close().catch((error: unknown) => console.warn(error));
     }
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

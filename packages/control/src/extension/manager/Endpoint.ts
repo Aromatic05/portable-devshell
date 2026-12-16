@@ -1,4 +1,6 @@
 import {
+    isLocalHostControlSubject,
+    isOwnerControlSubject,
     requirePort,
     routeModule,
     createRemoteError,
@@ -16,10 +18,16 @@ import { ExtensionChangeHub } from "./Change.js";
 import { installOfficialExtensionInControl } from "./CatalogInstall.js";
 import type { CliCommandPort, ExtensionControlPort } from "../Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
+import {
+    assertOnlyKeys as checkOnlyKeys,
+    readRecord as readInputRecord,
+    readString,
+} from "../../util/Input.js";
 
 export interface ExtensionRouteControlOptions {
     changes?: ExtensionChangeHub;
     cliCommands?: CliCommandPort;
+    configuredDefault?: () => string | undefined;
     fetchImpl?: typeof fetch;
     hostVersion?: string;
     instances?: InstanceRegistry;
@@ -87,8 +95,12 @@ export function createExtensionRouteModule(
         installFromCatalog: async (request, context) => {
             requireLifecycleManagement(context);
             const input = readInstallFromCatalog(request.payload);
+            const configuredDefault = control?.configuredDefault?.();
             return (await installOfficialExtensionInControl({
                 cliCommands: control?.cliCommands,
+                ...(configuredDefault === undefined
+                    ? {}
+                    : { configuredDefault }),
                 extensionId: input.extensionId,
                 fetchImpl: control?.fetchImpl,
                 hostVersion: control?.hostVersion,
@@ -175,30 +187,28 @@ class ExtensionChangeStream {
 }
 
 function requireLifecycleManagement(context: ControlPortContext): void {
-    if (isLocalOwnerInteractive(context) || context.peer === "web") return;
+    if (isOwnerControlSubject(context.subject)) return;
     throw createRemoteError({
         code: controlErrorCodes.extensionAccessDenied,
         message:
-            "Extension lifecycle mutations are restricted to the local owner (CLI/TUI) or authenticated WebUI.",
+            "Extension lifecycle mutations require Owner authority under /control.",
         retryable: false,
     });
 }
 
 function requireLocalInstallManagement(context: ControlPortContext): void {
-    if (isLocalOwnerInteractive(context)) return;
+    if (
+        (context.peer === "cli" || context.peer === "tui") &&
+        isLocalHostControlSubject(context.subject)
+    ) {
+        return;
+    }
     throw createRemoteError({
         code: controlErrorCodes.extensionAccessDenied,
         message:
             "Installing extensions from local host paths is restricted to the local owner CLI or TUI.",
         retryable: false,
     });
-}
-
-function isLocalOwnerInteractive(context: ControlPortContext): boolean {
-    return (
-        (context.peer === "cli" || context.peer === "tui") &&
-        context.subject?.kind === "local-owner"
-    );
 }
 
 function readExtensionId(payload: JsonValue | undefined): string {
@@ -217,16 +227,19 @@ function readInstallSource(payload: JsonValue | undefined): {
         ["expectedExtensionId", "sourcePath"],
         "extension.install",
     );
-    if (typeof value.sourcePath !== "string" || value.sourcePath.length === 0) {
-        throw invalid("extension.install sourcePath must be a non-empty string.");
-    }
+    const sourcePath = readString(
+        value.sourcePath,
+        "extension.install sourcePath",
+        undefined,
+        invalid,
+    );
     const expectedExtensionId =
         value.expectedExtensionId === undefined
             ? undefined
             : readExtensionIdValue(value.expectedExtensionId);
     return {
         ...(expectedExtensionId === undefined ? {} : { expectedExtensionId }),
-        sourcePath: value.sourcePath,
+        sourcePath,
     };
 }
 
@@ -243,22 +256,14 @@ function readInstallFromCatalog(payload: JsonValue | undefined): {
         "extension.installFromCatalog",
     );
     const extensionId = readExtensionIdValue(value.extensionId);
-    if (
-        value.version !== undefined &&
-        (typeof value.version !== "string" || value.version.trim().length === 0)
-    ) {
-        throw invalid(
-            "extension.installFromCatalog version must be a non-empty string.",
-        );
-    }
-    if (
-        value.instance !== undefined &&
-        (typeof value.instance !== "string" || value.instance.trim().length === 0)
-    ) {
-        throw invalid(
-            "extension.installFromCatalog instance must be a non-empty string.",
-        );
-    }
+    const version =
+        value.version === undefined
+            ? undefined
+            : readString(value.version, "extension.installFromCatalog version", { trim: true }, invalid);
+    const instance =
+        value.instance === undefined
+            ? undefined
+            : readString(value.instance, "extension.installFromCatalog instance", { trim: true }, invalid);
     if (
         value.noRuntime !== undefined &&
         typeof value.noRuntime !== "boolean"
@@ -269,11 +274,9 @@ function readInstallFromCatalog(payload: JsonValue | undefined): {
     }
     return {
         extensionId,
-        ...(value.instance === undefined
-            ? {}
-            : { instance: value.instance.trim() }),
+        ...(instance === undefined ? {} : { instance }),
         ...(value.noRuntime === true ? { noRuntime: true } : {}),
-        ...(value.version === undefined ? {} : { version: value.version.trim() }),
+        ...(version === undefined ? {} : { version }),
     };
 }
 
@@ -313,29 +316,14 @@ function readExtensionIdValue(value: JsonValue | undefined): string {
     throw invalid("extensionId must match [a-z][a-z0-9-]*.");
 }
 
-function readRecord(
-    payload: JsonValue | undefined,
-    operation: string,
-): Record<string, JsonValue> {
-    if (
-        typeof payload === "object" &&
-        payload !== null &&
-        !Array.isArray(payload)
-    )
-        return payload;
-    throw invalid(`${operation} requires an object payload.`);
-}
+const readRecord = (payload: JsonValue | undefined, operation: string) =>
+    readInputRecord<Record<string, JsonValue>>(payload, operation, invalid);
 
-function assertOnlyKeys(
+const assertOnlyKeys = (
     value: Record<string, JsonValue>,
     keys: readonly string[],
     operation: string,
-): void {
-    const allowed = new Set(keys);
-    const unknown = Object.keys(value).find((key) => !allowed.has(key));
-    if (unknown !== undefined)
-        throw invalid(`${operation} contains unknown field ${unknown}.`);
-}
+) => checkOnlyKeys(value, keys, operation, invalid);
 
 function invalid(message: string): Error {
     return createRemoteError({

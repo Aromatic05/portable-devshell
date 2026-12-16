@@ -1,4 +1,8 @@
-import type { JsonValue } from "@portable-devshell/shared";
+import {
+    controlErrorCodes,
+    createRemoteError,
+    type JsonValue,
+} from "@portable-devshell/shared";
 
 import type {
     CodeAudience,
@@ -10,6 +14,7 @@ import type {
     ControlNativeCodeObjectProviderOptions,
 } from "../../Api.js";
 import type { TargetResolver } from "../../TargetResolver.js";
+import { readRecord, readString } from "../../../util/Input.js";
 
 export interface ControlNamespaceDeps {
     readonly options: ControlNativeCodeObjectProviderOptions;
@@ -45,6 +50,10 @@ export interface DeclarativeMethodDefinition {
     readonly outputSchema?: JsonValue;
     readonly requireLocalOwner?: boolean;
     readonly summary: string;
+    readonly visible?: (
+        principal: CodeExecutionPrincipal,
+        deps: ControlNamespaceDeps,
+    ) => boolean;
 }
 
 export interface DeclarativeNamespaceDefinition {
@@ -74,13 +83,56 @@ export function defineNamespace(
     return definition;
 }
 
+export function buildGlobalNamespaceDescriptor(
+    namespace: DeclarativeNamespaceDefinition,
+): CodeObjectDescriptor {
+    return {
+        ...(namespace.callable === undefined
+            ? {}
+            : { callable: namespace.callable }),
+        ...(namespace.callableExample === undefined
+            ? {}
+            : { callableExample: namespace.callableExample }),
+        ...(namespace.callableInterface === undefined
+            ? {}
+            : { callableInterface: namespace.callableInterface }),
+        ...(namespace.callableSignature === undefined
+            ? {}
+            : { callableSignature: namespace.callableSignature }),
+        id: namespace.id,
+        methods: namespace.methods.map((method) => ({
+            audiences: method.audiences,
+            ...(method.description === undefined
+                ? {}
+                : { description: method.description }),
+            ...(method.example === undefined ? {} : { example: method.example }),
+            inputSchema: method.inputSchema,
+            name: method.name,
+            ...(method.outputSchema === undefined
+                ? {}
+                : { outputSchema: method.outputSchema }),
+            summary: method.summary,
+        })),
+        scopeLevel: namespace.scopeLevel,
+        summary: namespace.summary,
+    };
+}
+
 export function buildNamespaceDescriptor(
     namespace: DeclarativeNamespaceDefinition,
     principal: CodeExecutionPrincipal,
+    deps?: ControlNamespaceDeps,
 ): CodeObjectDescriptor | undefined {
     const methods: CodeMethodDescriptor[] = [];
     for (const method of namespace.methods) {
         if (!method.audiences.includes(principal.audience)) continue;
+        if (
+            method.visible !== undefined &&
+            deps !== undefined &&
+            !method.visible(principal, deps)
+        ) {
+            continue;
+        }
         const overrides = method.describe?.(principal);
         const description = overrides?.description ?? method.description;
         const example = overrides?.example ?? method.example;
@@ -138,31 +190,52 @@ export async function invokeNamespaceMethod(
             method.audiences.length === 1 && method.audiences[0] === "native"
                 ? "native"
                 : method.audiences.join("/");
-        throw new Error(`${operation} is only available in ${expected} Code Mode.`);
+        throw createRemoteError({
+            code: controlErrorCodes.ownerAccessDenied,
+            details: { audience: context.audience, operation },
+            message: `${operation} is only available in ${expected} Code Mode.`,
+            retryable: false,
+        });
     }
     if (method.requireLocalOwner === true && !context.localOwner) {
-        throw new Error(`${operation} requires local owner CLI authority.`);
+        throw createRemoteError({
+            code: controlErrorCodes.ownerAccessDenied,
+            details: { operation },
+            message: `${operation} requires Owner authority under /control.`,
+            retryable: false,
+        });
     }
     return await method.handler(record, context, deps);
 }
 
 export function asRecord(value: JsonValue): Record<string, JsonValue> {
-    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-        return value;
-    }
-    throw new TypeError("Arguments must be a JSON object.");
+    return readRecord<Record<string, JsonValue>>(
+        value,
+        "Arguments",
+        () => new TypeError("Arguments must be a JSON object."),
+    );
 }
 
 export function requireString(
     input: Record<string, JsonValue>,
     key: string,
 ): string {
-    const value = input[key];
-    if (typeof value === "string" && value.length > 0) return value;
-    throw new TypeError(`Missing required string field "${key}".`);
+    return readString(
+        input[key],
+        key,
+        undefined,
+        () => new TypeError(`Missing required string field "${key}".`),
+    );
 }
 
 export function requirePort<T>(value: T | undefined, label: string): T {
-    if (value === undefined) throw new Error(`${label} is unavailable.`);
+    if (value === undefined) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            details: { port: label },
+            message: `${label} is unavailable.`,
+            retryable: false,
+        });
+    }
     return value;
 }

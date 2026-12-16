@@ -92,6 +92,22 @@ export function createToolCallReviewSandboxBinding(
                 encodeReviewInvocation(input),
                 {
                     interfacePort: createReviewInterfacePort(invocation),
+                    scope: {
+                        ...(input.value.context.ctxId === undefined
+                            ? {}
+                            : { ctxId: input.value.context.ctxId }),
+                        entryInstance:
+                            input.value.context.entryInstance ??
+                            input.value.context.instance,
+                        instance: input.value.context.instance,
+                        localOwner: false,
+                        ...(input.value.context.requestId === undefined
+                            ? {}
+                            : { requestId: input.value.context.requestId }),
+                        ...(input.value.context.workspace === undefined
+                            ? {}
+                            : { workspace: input.value.context.workspace }),
+                    },
                     signal: invocation.signal,
                 },
             ),
@@ -115,6 +131,22 @@ export function createToolCallRewriteSandboxBinding(
                 encodeRewriteInvocation(input),
                 {
                     interfacePort: createRewriteInterfacePort(invocation),
+                    scope: {
+                        ...(input.value.context.ctxId === undefined
+                            ? {}
+                            : { ctxId: input.value.context.ctxId }),
+                        entryInstance:
+                            input.value.context.entryInstance ??
+                            input.value.context.instance,
+                        instance: input.value.context.instance,
+                        localOwner: false,
+                        ...(input.value.context.requestId === undefined
+                            ? {}
+                            : { requestId: input.value.context.requestId }),
+                        ...(input.value.context.workspace === undefined
+                            ? {}
+                            : { workspace: input.value.context.workspace }),
+                    },
                     signal: invocation.signal,
                 },
             )) as ExtensionJsonValue | undefined,

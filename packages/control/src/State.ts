@@ -1,6 +1,8 @@
 import {
     createEnvironmentTransport,
     createProcessTransport,
+    isInstanceExtensionEnabled,
+    resolveEffectiveInstanceId,
     type ControlConfig,
     type Endpoint,
 } from "@portable-devshell/shared";
@@ -27,6 +29,7 @@ import type { BuiltinExtensionSource } from "./extension/install/BuiltinSource.j
 import type { InstanceRegistry, WorkspaceEnvStore } from "./instance/Api.js";
 import type { InstanceChangeHub } from "./instance/Change.js";
 import { isEntryInstanceAllowedTarget } from "./instance/Public.js";
+import type { ObjectCoreRuntime } from "./object/Api.js";
 import type { ToolCallRegistry } from "./toolcall/Api.js";
 import { installInstanceToolDefinitions } from "./toolcall/index.js";
 
@@ -42,6 +45,8 @@ export interface ControlStateOptions {
     instanceEnvStore?: WorkspaceEnvStore;
     instances: InstanceRegistry;
     internalEndpoint: Endpoint;
+    objectCore?: ObjectCoreRuntime;
+    onClose?: () => void;
     persistentSecrets?: PersistentSecretStoreApi;
     toolRegistry: ToolCallRegistry;
 }
@@ -51,12 +56,18 @@ export class ControlState {
     readonly contexts: ContextRuntime;
     readonly debug: DebugRuntime;
     readonly extensions: ExtensionRuntime;
+    readonly objectCore?: ObjectCoreRuntime;
     readonly secrets: ContextSecretStore;
     readonly secretService: SecretService;
     readonly #builtinExtensionSources: readonly BuiltinExtensionSource[];
     readonly #homeDirectory?: string;
+    readonly #onClose?: () => void;
     readonly #toolCallHookUnregister: Array<() => void>;
     readonly #modelCommands: ModelCommandBroker;
+
+    get modelCommands(): ModelCommandBroker {
+        return this.#modelCommands;
+    }
     #skillSyncChain: Promise<void> = Promise.resolve();
     #unsubscribeSkillSync?: () => void;
     #unsubscribeContextSecrets?: () => void;
@@ -68,6 +79,10 @@ export class ControlState {
         this.contexts = options.contexts;
         this.debug = createDebugRuntime();
         this.extensions = options.extensions;
+        if (options.objectCore !== undefined) {
+            this.objectCore = options.objectCore;
+        }
+        this.#onClose = options.onClose;
         this.secrets = new ContextSecretStore();
         this.secretService = new SecretService({
             declaredSlots: () => this.extensions.listSecretSlots?.() ?? [],
@@ -97,8 +112,41 @@ export class ControlState {
                     this.secrets.clearContext(ctxId);
                 }
             });
-        const extensionMcpTools = new McpExtensionService(this.extensions);
+        const isExtensionEnabled =
+            options.config === undefined
+                ? undefined
+                : (instanceName: string, extensionId: string): boolean => {
+                      const found = options
+                          .config!()
+                          .instances.find((item) => item.name === instanceName);
+                      return found === undefined
+                          ? true
+                          : isInstanceExtensionEnabled(
+                                found.extensions,
+                                extensionId,
+                            );
+                  };
+        const resolveInstanceId = (instanceName: string): string | undefined => {
+            const runtime = options.instances.get(instanceName);
+            if (runtime?.config?.id !== undefined) return runtime.config.id;
+            const found = options
+                .config?.()
+                .instances.find((item) => item.name === instanceName);
+            return found === undefined
+                ? undefined
+                : resolveEffectiveInstanceId(found);
+        };
+        const extensionMcpTools = new McpExtensionService(this.extensions, {
+            ...(isExtensionEnabled === undefined
+                ? {}
+                : { isExtensionEnabled }),
+            resolveInstanceId,
+        });
         const modelCliCommands = new CliExtensionCommandService(this.extensions, {
+            ...(isExtensionEnabled === undefined
+                ? {}
+                : { isExtensionEnabled }),
+            resolveInstanceId,
             surface: "model",
             secretService: this.secretService,
         });
@@ -113,9 +161,15 @@ export class ControlState {
         this.#modelCommands = new ModelCommandBroker({
             changes: options.instanceChanges,
             commands: modelCliCommands,
+            ...(options.config === undefined
+                ? {}
+                : { configuredInstances: () => options.config!().instances }),
             contexts: options.contexts.api,
             endpoint: options.internalEndpoint,
             instances: options.instances,
+            ...(options.objectCore === undefined
+                ? {}
+                : { objectCore: options.objectCore }),
         });
 
         this.#toolCallHookUnregister = [
@@ -166,6 +220,7 @@ export class ControlState {
                           options.toolRegistry,
                           this.contexts.api,
                           this.extensions,
+                          options.objectCore,
                       ),
                   ]),
         ];
@@ -246,6 +301,8 @@ export class ControlState {
         const failures: unknown[] = [];
         this.#unsubscribeContextSecrets?.();
         this.#unsubscribeContextSecrets = undefined;
+        this.#onClose?.();
+        this.objectCore?.dispose();
         this.secrets.clearAll();
         this.#modelCommands.close();
         for (const unregister of this.#toolCallHookUnregister.splice(0).reverse()) {

@@ -1,6 +1,6 @@
 # 系统架构
 
-这份文档以 1.1.0 源码和运行时边界为基线；正式发行状态以 GitHub Release 为准。
+这份文档以 1.4.0 源码和运行时边界为基线；正式发行状态以 GitHub Release 为准。
 
 ## 总体结构
 
@@ -9,7 +9,8 @@ CLI / TUI / Web / MCP Host / Code Mode / Agent Adapter
           │
           ▼
 TypeScript Control daemon
-  ├── config + instance registry
+  ├── config + instance registry (UUIDv4 id)
+  ├── ObjectCore (Registry / Projection / Dispatcher / Lease / Sync)
   ├── audit / approval / goal
   ├── Context + Workspace state
   ├── physical HTTP Listener + revocable leases
@@ -33,7 +34,8 @@ Rust devshell-worker daemon
   ├── bash
   ├── file
   ├── process
-  └── artifact payload
+  ├── artifact payload
+  └── OperationLease registry
 ```
 
 CLI、TUI、Web 与 MCP 都是 Control 的 client。它们不各自维护真实 instance 状态，也不绕过 Control 直接管理 worker。
@@ -68,21 +70,34 @@ crates/devshell-worker  目标环境 Rust worker
 
 已识别 Domain 根和跨层边界由 `scripts/check-domain-imports.mjs` 检查；新增 Domain 时要同步维护该规则及其正反例测试，不通过生成空入口文件替代 Domain 组装。
 
+## ObjectCore 与对象能力架构
+
+Control 在 `packages/control/src/object/` 提供统一的对象能力授权与撤销内核（`ObjectCore`），由五个协作组件构成：
+
+- **`Registry`**：维护控制对象（`/control/*`）、Instance Bundle、Capability Object 与 Context 的权威注册表及递增 `policyEpoch`。
+- **`Projection`**：按调用方的 `EffectiveSpace`（Owner `root` 或 Context `context` 空间）投影可见对象视图；处理 `bind-bundle`、`bind-capability`、`bind-control` 权限交集与不可逆 `mask`，并对禁用对象仅向 Owner 保留声明了 `maintenanceWhenDisabled: true` 的维护切面（`disabledMaintenanceFacet`）。
+- **`Dispatcher`**：统一执行路径解析、可见性/状态/远程 ACL/委托边界校验、Owner `--as <space|ctx>` 降权执行、`explain` 诊断以及 `AUTH_AUDIT` 审计事件上报；未授权目标按无信息泄漏原则返回 `object.notFound`。
+- **`Lease`**：`RevocationLeaseManager` 监听 `Registry` 的策略与对象变更事件，对长生命周期操作（如 Artifact transfer）维护主动撤销租约状态机（`active` → `committed` → `notified` → `confirmed-stopped`）。
+- **`Sync`**：将持久化配置中的 Instance、运行中 Context 与所有 Extension 的 `capability.objects` 定义持续同步至 `ObjectRegistry`。
+
 ## Instance
 
 instance 是一个受 Control 管理的目标环境描述：
 
 ```text
+id (UUIDv4)
 name
 provider
 provider config
-security / approval config
+security / approval / [security.control] config
 execution environment / sandbox providers
 MCP endpoint config
-model Extension ACL
+per-instance [extensions.<id>] toggles
 Workspace feature switch
 enabled state
 ```
+
+每个 instance 拥有持久化 UUIDv4 `id`（由 Control 分配并写入配置）；重命名仅更新 `name`，ObjectCore 对象引用、撤销租约与策略归属均以 `id` 为稳定身份。
 
 instance **不持久化默认 workspace**。
 
@@ -168,7 +183,7 @@ Secret Extension 使用 Rewrite 展开输入引用并 mask 输出；Host interfa
 
 当前 MCP server 使用 SDK v2 `createMcpHandler`，提供 2026-07-28 stateless per-request handling；也通过 SDK 支持旧版 Streamable HTTP 握手；客户端协议版本不改变 MCP URL 所选的 Context 模式。除 `environ_info` 外的 `tools/call` 使用 SSE / 1 秒 keepalive，其他请求使用 auto / 15 秒 keepalive。Context 是独立应用状态。
 
-工具 catalog 合并 Worker schema、固定 Control runtime primitives 与 Extension `mcp.tools` 声明。Extension contribution 变化会同步目录和 executor；instance group/capability policy 不裁剪 `tools/list`。Context-bound `devshell` shim 的 `cli.model-commands` 则由 `[extensions].model` 单独授权。
+工具 catalog 合并 Worker schema、固定 Control runtime primitives 与 Extension 通过统一 `capability.objects` 声明且启用 `mcp.enabled: true` 的方法投影。Extension contribution 变化会同步目录和 executor；instance group/capability policy 不裁剪 `tools/list`。所有扩展的本机 CLI、模型 CLI shim、Code Mode 对象与 MCP 工具均由 `capability.objects` 单一定义并自动投影；已安装且启用的扩展默认对模型开放，可通过每实例 `[extensions.<id>].enabled = false` 按需关闭。
 
 Control 按 host:port 持有物理 HTTP Listener，MCP、Web、Artifact 与 Reverse 使用可撤销 lease。同地址可复用 Listener；最后一个 active lease stop 才关闭底层监听，`dispose` 永久撤销该 consumer 的 routes。单个 consumer 退役不等于关闭共享 Listener。
 
@@ -239,7 +254,7 @@ Control view/share
 cross-instance transfer
 ```
 
-stdout/stderr 等 worker-local artifact 通过 handle 延迟读取；bulk bytes 使用 `artifact` port 的 Packet Stream：`payload.read` 读取 bytes，再从 close message 获取 totalBytes、offset 和 EOF 等 metadata；`receive.write` 写 bytes、finish 输入并等待 close metadata。没有旧 8-byte totalBytes header。open/begin/finish/close 等生命周期仍使用该 port 的 RPC。图片可以由 Control 转成原生 MCP image content；公开 share 和跨实例 transfer 由 Control 管理配额、lease、hash 与 lifecycle。
+stdout/stderr 等 worker-local artifact 通过 handle 延迟读取；bulk bytes 使用 `artifact` port 的 Packet Stream：`payload.read` 读取 bytes，再从 close message 获取 totalBytes、offset 和 EOF 等 metadata；`receive.write` 写 bytes、finish 输入并等待 close metadata。没有旧 8-byte totalBytes header。open/begin/finish/close 等生命周期仍使用该 port 的 RPC。图片可以由 Control 转成原生 MCP image content；公开 share 和跨实例 transfer 由 Control 管理配额、主动撤销租约（`RevocationLease`）、hash 与 lifecycle，并在目标 Rust Worker 侧绑定 `OperationLease`（`OperationLeaseRegistry`）以在 `artifact.receive.finish` 提交前阻断已失效或被吊销的传输。受管终端（`terminal.open`）同样支持绑定 Worker `OperationLease`，租约到期或撤销时自动终止对应终端。
 
 详见 [Artifact](../tools/artifacts.md)。
 
@@ -296,7 +311,7 @@ Windows      \\.\pipe\portable-devshell-control-<user>
 
 ## 设计原则
 
-1.1.0 架构可以归纳为：
+1.4.0 架构可以归纳为：
 
 1. **Control owns lifecycle; Worker owns execution.**
 2. **Context owns Agent continuity; transport does not.**
@@ -307,9 +322,9 @@ Windows      \\.\pipe\portable-devshell-control-<user>
 7. **Agent adapters project tools; execution, lifecycle and authorization remain with Control/Worker.**
 8. **Code Mode composes existing authorities; it does not create a parallel execution boundary.**
 
-## 1.1.0 的程序化交互与模型投影
+## 1.4.0 的程序化交互与模型投影
 
-Code Mode 是 Control 内的独立 Domain。CLI 的 `devshell code` 与 MCP 的 `code_eval` 共用 QuickJS-NG runtime、对象注册、自省及调用边界；模型执行仍携带其 Context 和权限。Extension 通过 `code.objects` 声明原生对象，普通 Worker 工具则由现有 ToolCall 投影提供。详见 [Code Mode](../tools/code.md)。
+Code Mode 是 Control 内的独立 Domain。CLI 的 `devshell code` 与 MCP 的 `code_eval` 共用 QuickJS-NG runtime、对象注册、自省及调用边界；模型执行仍携带其 Context 和权限，本机 Owner 亦可通过 `--as <space|ctx>` 降权进入目标空间验证可见边界。所有 Extension 均通过统一的 `capability.objects` 声明对象能力并自动投影到 Code Mode、CLI 与 MCP，普通 Worker 工具则由现有 ToolCall 投影提供。详见 [Code Mode](../tools/code.md)。
 
 Agent Extension 是可独立安装的 adapter，而不是新的 Worker。Pi 原生工具与 explicit MCP Shim 共享 `packages/shared` 中的模型 Schema、结果投影和任务 handle 逻辑。模型可见参数或返回值的精简不会改变 Worker RPC、原始 ToolCall 执行和 Audit 的权威数据。
 

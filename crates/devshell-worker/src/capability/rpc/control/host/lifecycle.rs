@@ -72,6 +72,7 @@ pub mod handshake {
                     "tools": true,
                     "streaming": true,
                     "cancel": true,
+                    "operationLease": true,
                     "selfUpdate": !crate::host::lifecycle::update::self_update_disabled(),
                     "terminalPty": crate::capability::rpc::control::terminal::capabilities()
                 }
@@ -174,5 +175,52 @@ pub mod stop {
         let mut error = RpcError::new("worker.stopFailed", message);
         error.retryable = true;
         error
+    }
+}
+
+pub mod operation_lease {
+    use std::sync::Arc;
+
+    use serde::Deserialize;
+    use serde_json::json;
+
+    use crate::capability::rpc::error::RpcError;
+    use crate::capability::rpc::lease::OperationLeaseRegistry;
+    use crate::capability::rpc::router::{ControlHandler, control_handler, parse_params};
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct LeaseRenewInput {
+        lease_id: String,
+        ttl_ms: u64,
+    }
+
+    #[derive(Debug, Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct LeaseRevokeInput {
+        lease_id: String,
+    }
+
+    pub fn renew_handler(leases: Arc<OperationLeaseRegistry>) -> Arc<dyn ControlHandler> {
+        control_handler(move |request| {
+            let input: LeaseRenewInput = parse_params(request)?;
+            let expires_at_ms =
+                leases.renew(&input.lease_id, input.ttl_ms, request.owner.as_ref())?;
+            Ok(json!({ "leaseId": input.lease_id, "expiresAtMs": expires_at_ms }))
+        })
+    }
+
+    pub fn revoke_handler(leases: Arc<OperationLeaseRegistry>) -> Arc<dyn ControlHandler> {
+        control_handler(move |request| {
+            let input: LeaseRevokeInput = parse_params(request)?;
+            if input.lease_id.trim().is_empty() {
+                return Err(RpcError::new(
+                    "rpc.invalidParams",
+                    "leaseId must not be empty",
+                ));
+            }
+            let revoked = leases.revoke(&input.lease_id, request.owner.as_ref())?;
+            Ok(json!({ "leaseId": input.lease_id, "revoked": revoked }))
+        })
     }
 }

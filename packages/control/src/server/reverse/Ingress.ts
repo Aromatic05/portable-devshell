@@ -28,6 +28,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 import type { ReverseCredentials } from "../../instance/Api.js";
 import type { ReverseHttpHost } from "./Api.js";
+import { isRecord, readString } from "../../util/Input.js";
 
 const ENROLL_SUFFIX = "/reverse/v1/enroll";
 const ENROLL_COMMIT_SUFFIX = "/reverse/v1/enroll-commit";
@@ -1057,15 +1058,4 @@ export function reverseRoute(publicBaseUrl: string, suffix: string): string {
     const basePath =
         url.pathname === "/" ? "" : url.pathname.replace(/\/$/u, "");
     return `${basePath}/${suffix.replace(/^\//u, "")}`;
-}
-
-function isRecord(value: JsonValue): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readString(value: JsonValue | undefined, field: string): string {
-    if (typeof value !== "string" || value.length === 0) {
-        throw new Error(`${field} must be a non-empty string.`);
-    }
-    return value;
 }

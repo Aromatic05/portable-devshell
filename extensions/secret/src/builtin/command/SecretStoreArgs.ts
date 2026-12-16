@@ -59,27 +59,30 @@ export async function readAllStdin(
     await io.requestInput({ raw: true });
     const chunks: Uint8Array[] = [];
     let total = 0;
-    while (true) {
-        signal.throwIfAborted();
-        const chunk = await io.readInput();
-        if (chunk === undefined || chunk.byteLength === 0) break;
-        total += chunk.byteLength;
-        if (total > MAX_STDIN_BYTES) {
-            for (const c of chunks) c.fill(0);
-            throw new Error(
-                `Secret stdin input exceeds maximum limit of ${MAX_STDIN_BYTES} bytes.`,
-            );
+    try {
+        while (true) {
+            signal.throwIfAborted();
+            const chunk = await io.readInput();
+            if (chunk !== undefined && chunk.byteLength > 0) chunks.push(chunk);
+            signal.throwIfAborted();
+            if (chunk === undefined || chunk.byteLength === 0) break;
+            total += chunk.byteLength;
+            if (total > MAX_STDIN_BYTES) {
+                throw new Error(
+                    `Secret stdin input exceeds maximum limit of ${MAX_STDIN_BYTES} bytes.`,
+                );
+            }
         }
-        chunks.push(chunk);
+        const result = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+            result.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        return result;
+    } finally {
+        for (const chunk of chunks) chunk.fill(0);
     }
-    const result = new Uint8Array(total);
-    let offset = 0;
-    for (const chunk of chunks) {
-        result.set(chunk, offset);
-        offset += chunk.byteLength;
-        chunk.fill(0);
-    }
-    return result;
 }
 
 export function requireSecretStore(

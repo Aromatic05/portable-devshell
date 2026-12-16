@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 
+import { resolveInstanceControlPermissions } from "@portable-devshell/shared";
 import type {
     ExtensionContext,
     ExtensionJsonValue,
@@ -27,7 +28,7 @@ import {
     assertPlainDirectory,
     assertPlainFile,
     resolveContainedPath,
-} from "./Paths.js";
+} from "../../util/Fs.js";
 
 export interface ExtensionLoaderOptions
     extends ExtensionCapabilityAssemblerOptions,
@@ -50,7 +51,37 @@ export class ExtensionLoader {
 
     constructor(options: ExtensionLoaderOptions) {
         this.sandboxEnabled = options.sandboxEnabled !== false;
-        this.#activator = new ExtensionGenerationActivator(options);
+        const resolveInstancePolicy =
+            options.resolveInstancePolicy ??
+            (options.instances === undefined
+                ? undefined
+                : (entryInstance: string) => {
+                      const runtime = options.instances?.get(entryInstance);
+                      if (runtime === undefined) return undefined;
+                      return {
+                          controlInstances:
+                              runtime.config.controlInstances ??
+                              resolveInstanceControlPermissions({
+                                  remote: runtime.config.remoteAcl,
+                              }),
+                          ...(runtime.config.disabledExtensions === undefined
+                              ? {}
+                              : {
+                                    disabledExtensions:
+                                        runtime.config.disabledExtensions,
+                                }),
+                          ...(runtime.config.id === undefined
+                              ? {}
+                              : { instanceId: runtime.config.id }),
+                          remoteAcl: runtime.config.remoteAcl,
+                      };
+                  });
+        this.#activator = new ExtensionGenerationActivator({
+            ...options,
+            ...(resolveInstancePolicy === undefined
+                ? {}
+                : { resolveInstancePolicy }),
+        });
         this.#capabilities = new ExtensionCapabilityAssembler(options);
         this.#loggerFactory =
             options.loggerFactory ??

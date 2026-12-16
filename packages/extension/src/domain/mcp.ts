@@ -1,7 +1,6 @@
-import {
-    defineExtensionPoint,
-    type ExtensionJsonValue,
-    type ExtensionPointDeclaration,
+import type {
+    ExtensionJsonValue,
+    ExtensionPointDeclaration,
 } from "../ExtensionCore.js";
 
 export type McpToolActivity =
@@ -27,6 +26,8 @@ export interface McpToolDeclaration extends ExtensionPointDeclaration {
 export interface McpToolInvocationContext {
     readonly callId: string;
     readonly ctxId?: string;
+    /** Authoritative entry instance of the originating MCP session (preserved across remote routing). */
+    readonly entryInstance?: string;
     readonly instance: string;
     readonly requestId?: string;
     readonly signal: AbortSignal;
@@ -56,8 +57,3 @@ export type McpToolBinding = (
     input: ExtensionJsonValue,
     context: McpToolInvocationContext,
 ) => Promise<McpToolResult> | McpToolResult;
-
-/** Model-visible MCP tool contributed by one Extension generation. */
-export const tools = defineExtensionPoint<McpToolDeclaration, McpToolBinding>(
-    "mcp.tools",
-);

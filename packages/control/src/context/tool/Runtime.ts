@@ -11,6 +11,7 @@ import {
     readEnvironmentInfoInput,
     readRemoteEnvironmentInput,
 } from "./Input.js";
+import { isRecord as isJsonRecord } from "../../util/Input.js";
 
 type CurrentMemory = {
     name: string;
@@ -604,8 +605,4 @@ function invalidRemoteArguments(message: string) {
         message: `${message} Use command='help' for the current command catalog.`,
         retryable: false,
     });
-}
-
-function isJsonRecord(value: JsonValue): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

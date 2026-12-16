@@ -72,7 +72,7 @@ test("all four Control subscriptions end remote streams after send failure", asy
         } as unknown as MessageStream;
         await handle(stream, {
             id: "test", name: "subscribe", payload: { fromRevision: 1 },
-        } as never, {} as never);
+        } as never, { subject: { id: "local", kind: "local-owner" } } as never);
         await tick();
         failSend = true;
         publish();

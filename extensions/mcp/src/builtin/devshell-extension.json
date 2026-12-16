@@ -1,131 +1,20 @@
 {
-    "schemaVersion": "1.1.0",
-    "apiVersion": "5.0.0",
-    "activation": "lazy",
-    "id": "mcp",
-    "name": "portable-devshell MCP Client",
-    "version": "0.1.0",
-    "entry": "index.ts",
-    "hostDependencies": {
-        "@modelcontextprotocol/client": "^2.0.0"
-    },
-    "capabilities": [],
-    "extensions": {
-        "cli.native-commands": [
-            {
-                "id": "mcp",
-                "title": "MCP Client",
-                "summary": "Manage MCP client profiles and requests",
-                "usage": "mcp <command>"
-            }
-        ],
-        "cli.model-commands": [
-            {
-                "id": "mcp",
-                "title": "MCP Client",
-                "summary": "Inspect MCP profiles and call their tools",
-                "usage": "mcp <list|get|tools|call>"
-            }
-        ],
-        "code.objects": [
-            {
-                "id": "mcp",
-                "scopeLevel": "control",
-                "callable": true,
-                "callableSignature": "(target: string | { name: string }): McpProfileHandle",
-                "callableExample": "const remote = devshell.mcp(\"ops\"); await remote.help(); const res = await remote.some_tool({ arg: 1 });",
-                "callableInterface": "interface McpToolResult {\n  content: Array<{ type: string; text?: string; [k: string]: unknown }>;\n  structuredContent?: unknown;\n  isError?: boolean;\n}\ninterface McpProfileHandle {\n  /** Render TypeScript signatures for remote MCP tools (optional substring filter). */\n  help(filter?: string | { filter?: string }): Promise<string>;\n  /** List raw MCP tool definitions from the connected server. */\n  tools(): Promise<{ tools: unknown[] }>;\n  describe(filter?: string | { filter?: string }): Promise<string>;\n  listTools(): Promise<{ tools: unknown[] }>;\n  // Use handle.help() for remote methods. For help, describe, tools, listTools or then use devshell.mcp.call({ name, tool, arguments }).\n}",
-                "summary": "Manage MCP server profiles and invoke remote MCP tools; call devshell.mcp(name) to open a reusable scoped connection handle.",
-                "methods": [
-                    {
-                        "name": "list",
-                        "summary": "List configured MCP server profiles.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {},
-                            "additionalProperties": false
-                        },
-                        "example": "await devshell.mcp.list()"
-                    },
-                    {
-                        "name": "get",
-                        "summary": "Get one configured MCP server profile by name.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" }
-                            },
-                            "required": ["name"],
-                            "additionalProperties": false
-                        },
-                        "example": "await devshell.mcp.get({ name: 'github' })"
-                    },
-                    {
-                        "name": "add",
-                        "summary": "Add a Streamable HTTP MCP server profile (native local owner only).",
-                        "audiences": ["native"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" },
-                                "url": { "type": "string" }
-                            },
-                            "required": ["name", "url"],
-                            "additionalProperties": false
-                        },
-                        "example": "await devshell.mcp.add({ name: 'github', url: 'https://example.com/mcp' })"
-                    },
-                    {
-                        "name": "remove",
-                        "summary": "Remove a configured MCP server profile (native local owner only).",
-                        "audiences": ["native"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" }
-                            },
-                            "required": ["name"],
-                            "additionalProperties": false
-                        },
-                        "example": "await devshell.mcp.remove({ name: 'github' })"
-                    },
-                    {
-                        "name": "tools",
-                        "summary": "Connect to a configured MCP profile and list its available tools.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" }
-                            },
-                            "required": ["name"],
-                            "additionalProperties": false
-                        },
-                        "example": "await devshell.mcp.tools({ name: 'github' })"
-                    },
-                    {
-                        "name": "call",
-                        "summary": "Connect to a configured MCP profile and call one remote tool.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" },
-                                "tool": { "type": "string" },
-                                "arguments": {
-                                    "type": "object",
-                                    "additionalProperties": true
-                                }
-                            },
-                            "required": ["name", "tool"],
-                            "additionalProperties": false
-                        },
-                        "example": "await devshell.mcp.call({ name: 'github', tool: 'echo', arguments: { text: 'hello' } })"
-                    }
-                ]
-            }
-        ]
-    }
+  "schemaVersion": "1.1.0",
+  "apiVersion": "5.0.0",
+  "activation": "lazy",
+  "id": "mcp",
+  "name": "portable-devshell MCP Client",
+  "version": "0.1.0",
+  "entry": "index.ts",
+  "hostDependencies": {
+    "@modelcontextprotocol/client": "^2.0.0"
+  },
+  "capabilities": [],
+  "extensions": {
+    "capability.objects": [
+      {
+        "id": "mcp"
+      }
+    ]
+  }
 }

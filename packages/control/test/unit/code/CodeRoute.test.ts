@@ -46,6 +46,7 @@ test("code route enforces CLI peer and local-owner workingDirectory, streams log
                 summary: "Instances.",
             },
         ],
+        describeGlobal: () => provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "instance",
         invoke: async () => [{ name: "demo-local" }],
     };

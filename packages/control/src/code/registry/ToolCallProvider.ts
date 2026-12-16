@@ -7,6 +7,7 @@ import {
 
 import type { ToolCallRegistry } from "../../toolcall/Api.js";
 import type {
+    CodeAudience,
     CodeExecutionPrincipal,
     CodeMethodDescriptor,
     CodeMethodInvocationContext,
@@ -28,19 +29,24 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
     }
 
     describe(
-        _principal: CodeExecutionPrincipal,
+        principal: CodeExecutionPrincipal,
         instance?: string,
     ): readonly CodeObjectDescriptor[] {
-        const grouped = this.#collectObjects(instance);
+        const grouped = this.#collectObjects(instance, principal.audience);
+        return [...grouped.values()].map((entry) => entry.descriptor);
+    }
+
+    describeGlobal(): readonly CodeObjectDescriptor[] {
+        const grouped = this.#groupEntries(this.#toolRegistry.listAll(), false);
         return [...grouped.values()].map((entry) => entry.descriptor);
     }
 
     owns(
         objectId: string,
-        _principal: CodeExecutionPrincipal,
+        principal: CodeExecutionPrincipal,
         instance?: string,
     ): boolean {
-        return this.#collectObjects(instance).has(objectId);
+        return this.#collectObjects(instance, principal.audience).has(objectId);
     }
 
     async invoke(
@@ -54,7 +60,10 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
                 `devshell.${objectId}.${method}() requires an active instance and workspace.`,
             );
         }
-        const entry = this.#collectObjects(context.instance).get(objectId);
+        const entry = this.#collectObjects(
+            context.instance,
+            context.audience,
+        ).get(objectId);
         const toolName = entry?.toolNames.get(method);
         if (toolName === undefined) {
             throw new TypeError(`Worker method devshell.${objectId}.${method} is unavailable.`);
@@ -82,7 +91,26 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
     }
 
     #collectObjects(
-        instance?: string,
+        instance: string | undefined,
+        audience: CodeAudience,
+    ): Map<
+        string,
+        {
+            descriptor: CodeObjectDescriptor;
+            toolNames: Map<string, string>;
+        }
+    > {
+        if (instance === undefined) return new Map();
+        const includeDisabledMcp = audience === "native";
+        const entries = includeDisabledMcp
+            ? this.#toolRegistry.list(instance, { includeDisabledMcp: true })
+            : this.#toolRegistry.list(instance);
+        return this.#groupEntries(entries, includeDisabledMcp);
+    }
+
+    #groupEntries(
+        entries: ReturnType<ToolCallRegistry["list"]>,
+        includeDisabledMcp: boolean,
     ): Map<
         string,
         {
@@ -98,8 +126,7 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
             }
         >();
 
-        if (instance === undefined) return new Map();
-        for (const { definition } of this.#toolRegistry.list(instance)) {
+        for (const { definition } of entries) {
             const parsed = splitToolName(definition.name);
             if (parsed === undefined) continue;
             if (RESERVED_TOOL_NAMESPACES.has(parsed.namespace)) continue;
@@ -111,7 +138,7 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
             if (bucket.toolNames.has(parsed.method)) continue;
             bucket.toolNames.set(parsed.method, definition.name);
             bucket.methods.push({
-                audiences: ["native", "model"],
+                audiences: includeDisabledMcp ? ["native"] : ["native", "model"],
                 ...(definition.description !== undefined &&
                 definition.description.trim().length > 0
                     ? { description: definition.description.trim() }

@@ -67,13 +67,10 @@ test("builtin skill extension declares, registers, and mirrors the unified devsh
     };
 
     activate(context);
-    assert.ok(
-        registrations.some(
-            (entry) =>
-                entry.pointId === "skill.entries" &&
-                entry.id === "devshell-admin",
-        ),
-    );
+    assert.deepEqual(registrations, [
+        { id: "skill", pointId: "capability.objects" },
+        { id: "devshell-admin", pointId: "skill.entries" },
+    ]);
 
     const repoRoot = fileURLToPath(
         new URL("../../../../.agents/skills/devshell-admin", import.meta.url),

@@ -12,6 +12,7 @@ import type {
 import type { ContextApi } from "../context/Api.js";
 import type { ExtensionControlPort } from "../extension/Api.js";
 import type { InstanceCreatePort, InstanceEditorPort, InstanceRegistry } from "../instance/Api.js";
+import type { ObjectCoreRuntime } from "../object/Api.js";
 import type { ToolCallRegistry } from "../toolcall/Api.js";
 
 export type CodeAudience = "model" | "native";
@@ -38,6 +39,7 @@ export interface CodeMethodDescriptor {
     readonly inputSchema: JsonValue;
     readonly name: string;
     readonly outputSchema?: JsonValue;
+    readonly requiresWorkspace?: boolean;
     readonly summary: string;
 }
 
@@ -66,7 +68,11 @@ export interface CodeMethodInvocationContext {
     readonly autoRemote?: boolean;
     readonly ctxId?: string;
     readonly deadlineMs?: number;
+    /** Immutable entry instance of the originating Context (never overwritten by remote handle targets). */
+    readonly entryInstance?: string;
     readonly instance?: string;
+    /** Authoritative stable UUID of the target instance (when resolved by Control). */
+    readonly instanceId?: string;
     readonly localOwner: boolean;
     readonly parentCallId: string;
     readonly remoteAccess?: boolean;
@@ -86,6 +92,7 @@ export interface CodeObjectProvider {
         principal: CodeExecutionPrincipal,
         instance?: string,
     ): readonly CodeObjectDescriptor[];
+    describeGlobal(): readonly CodeObjectDescriptor[];
     invoke(
         objectId: string,
         method: string,
@@ -127,10 +134,7 @@ export interface CodePort {
         request: CodeEvalRequest,
         options: CodeEvalOptions,
     ): Promise<CodeEvalResult>;
-    larkGrammar?(
-        principal: CodeExecutionPrincipal,
-        instance?: string,
-    ): string;
+    larkGrammar?(): string;
 }
 
 export interface CodeRuntime extends CodePort {
@@ -143,6 +147,7 @@ export interface CodeServiceOptions {
     readonly endpoint?: Endpoint;
     readonly instances?: InstanceRegistry;
     readonly limits?: Partial<QuickJsEngineLimits>;
+    readonly objectCore?: ObjectCoreRuntime;
     readonly providers?: readonly CodeObjectProvider[];
 }
 
@@ -154,6 +159,7 @@ export interface ControlNativeCodeObjectProviderOptions {
     readonly instanceCreate?: InstanceCreatePort;
     readonly instanceEditor?: InstanceEditorPort;
     readonly instances: InstanceRegistry;
+    readonly objectCore?: ObjectCoreRuntime;
 }
 
 export interface ToolCallCodeObjectProviderOptions {

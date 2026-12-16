@@ -173,9 +173,12 @@ async function runRealWorkerSmoke(): Promise<void> {
         ]);
 
         assert.equal(await runCli(["instance", "list"]), 0);
-        assert.match(stdout.flush(), /aromatic-pc\tstopped/u);
+        assert.match(stdout.flush(), /aromatic-pc\tready\tready=true/u);
 
         assert.equal(await runCli(["instance", "status", "aromatic-pc"]), 0);
+        assert.match(stdout.flush(), /ready: true/u);
+
+        assert.equal(await runCli(["instance", "stop", "aromatic-pc"]), 0);
         assert.match(stdout.flush(), /status: stopped/u);
 
         assert.equal(await runCli(["instance", "start", "aromatic-pc"]), 0);
@@ -414,7 +417,7 @@ async function runControlStartupWithLockedAudit(): Promise<void> {
             BEGIN EXCLUSIVE;
         `);
 
-        const startCode = await runCli(["start"]);
+        const startCode = await runCli(["start", "--no-instances"]);
         assert.equal(startCode, 0, startCode === 0 ? undefined : stderr.flush());
         controlStarted = true;
         assert.match(stdout.flush(), /control: running/u);

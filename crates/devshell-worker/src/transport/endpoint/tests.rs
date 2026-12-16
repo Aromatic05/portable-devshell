@@ -1316,3 +1316,113 @@ fn invalid_stream_sequence_keeps_serve_link_alive_for_subsequent_rpc() {
     peer.shutdown(Shutdown::Both).unwrap();
     assert!(serving.join().unwrap().is_ok());
 }
+
+#[test]
+fn operation_lease_rpc_routes_on_core_artifact_and_terminal_ports() {
+    let root = crate::testing::temp_dir();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let context = context(root.path());
+    let (events, receiver) = mpsc::channel();
+
+    let call = |port: &str, id: &str, method: &str, message: serde_json::Value| {
+        dispatch_rpc(
+            Address {
+                host: "control".into(),
+                port: port.into(),
+            },
+            address(port),
+            RpcPacket::Request {
+                id: id.into(),
+                method: method.into(),
+                message: Some(message),
+            },
+            &events,
+            &context,
+            0,
+            None,
+        )
+        .unwrap();
+        let EndpointEvent::Outbound(Envelope {
+            packet: Packet::Rpc(packet),
+            ..
+        }) = receiver.recv_timeout(Duration::from_secs(2)).unwrap()
+        else {
+            panic!("expected RPC response");
+        };
+        packet
+    };
+
+    let payload = b"endpoint-lease";
+    let begin = call(
+        "artifact",
+        "begin-1",
+        "artifact.receive.begin",
+        serde_json::json!({
+            "workspace": workspace,
+            "targetPath": "./endpoint-lease.bin",
+            "operationLeaseId": "ep-lease-1",
+            "leaseTtlMs": 60_000,
+            "descriptor": {
+                "type": "file",
+                "name": "endpoint-lease.bin",
+                "mediaType": "application/octet-stream",
+                "payloadBytes": payload.len(),
+                "payloadBlake3": blake3::hash(payload).to_hex().to_string(),
+            }
+        }),
+    );
+    assert!(matches!(begin, RpcPacket::Reply { .. }), "{begin:?}");
+
+    // Renew works via worker.operationLease.renew on core, artifact, and terminal ports,
+    // as well as artifact.operationLease.renew and terminal.operationLease.renew.
+    for (idx, (port, method)) in [
+        ("core", "worker.operationLease.renew"),
+        ("artifact", "worker.operationLease.renew"),
+        ("terminal", "worker.operationLease.renew"),
+        ("artifact", "artifact.operationLease.renew"),
+        ("terminal", "terminal.operationLease.renew"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reply = call(
+            port,
+            &format!("renew-{idx}"),
+            method,
+            serde_json::json!({ "leaseId": "ep-lease-1", "ttlMs": 60_000 }),
+        );
+        assert!(
+            matches!(reply, RpcPacket::Reply { .. }),
+            "expected Reply for {port}/{method}, got {reply:?}"
+        );
+    }
+
+    // Revoke via artifact.operationLease.revoke succeeds and returns revoked: true.
+    let revoke = call(
+        "artifact",
+        "revoke-1",
+        "artifact.operationLease.revoke",
+        serde_json::json!({ "leaseId": "ep-lease-1" }),
+    );
+    match revoke {
+        RpcPacket::Reply {
+            message: Some(val), ..
+        } => assert_eq!(val["revoked"], true),
+        other => panic!("expected revoke reply, got {other:?}"),
+    }
+
+    // Subsequent renew returns worker.leaseExpired.
+    let after = call(
+        "core",
+        "renew-after",
+        "worker.operationLease.renew",
+        serde_json::json!({ "leaseId": "ep-lease-1", "ttlMs": 60_000 }),
+    );
+    match after {
+        RpcPacket::Error { error, .. } => {
+            assert_eq!(error.code.as_deref(), Some("worker.leaseExpired"));
+        }
+        other => panic!("expected leaseExpired error, got {other:?}"),
+    }
+}

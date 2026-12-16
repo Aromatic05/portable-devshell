@@ -1,8 +1,8 @@
 import type { ExtensionContext } from "@portable-devshell/extension";
-import { modelCommands, nativeCommands } from "@portable-devshell/extension/cli";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
 import { rewrite } from "@portable-devshell/extension/toolcall";
 
-import { executeMemoryModelCommand, executeMemoryNativeCommand } from "./Command.js";
+import { createMemoryCapabilityBinding } from "../CommentCapability.js";
 import { createMailingHook, createMemoryAutoHook } from "./Hook.js";
 import { MailingService, type MailingPort } from "./Service.js";
 
@@ -34,10 +34,5 @@ export function registerMailing(context: ExtensionContext, mailing: MailingRunti
     context.register(rewrite, "mailing-trigger", createMailingHook(mailing, (error) =>
         context.logger.warn("Mailing trigger failed", { message: String(error) }),
     ));
-    context.register(modelCommands, "memory", async (argv, invocation) =>
-        await executeMemoryModelCommand(mailing, argv, invocation),
-    );
-    context.register(nativeCommands, "memory", async (argv, invocation) =>
-        await executeMemoryNativeCommand(mailing, argv, invocation),
-    );
+    context.register(capabilityObjects, "memory", createMemoryCapabilityBinding(mailing));
 }

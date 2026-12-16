@@ -6,10 +6,13 @@ import {
 } from "@portable-devshell/shared";
 
 import type { ConfigTomlDocument } from "../TomlCodec.js";
+import { readRecord } from "../../../util/Input.js";
 
 export class ControlInstanceTomlDocument {
     decode(document: ConfigTomlDocument): ConfigInstanceDraft {
-        const record = asRecord(document);
+        const record = readRecord(document, "config", () =>
+            configInputError("parse", [], "config.document.object", "must be an object"),
+        );
         const version = readDocumentVersion(record.version);
         if (version !== 4) {
             throw configInputError(
@@ -27,21 +30,44 @@ export class ControlInstanceTomlDocument {
             "sshBinary",
             "is not supported; use ssh.command",
         );
-        const { version: _version, extensions: _retiredExtensions, ...versionless } = record;
-        // Retire persisted v4 selectors (mcp.contextMode and extensions.model) on read.
-        // The next write emits canonical TOML without these retired keys.
-        const { mcp } = versionless;
-        if (typeof mcp === "object" && mcp !== null && !Array.isArray(mcp) && "contextMode" in mcp) {
-            const { contextMode: _retired, ...settings } = mcp;
-            return parseConfigInstanceDraft({ ...versionless, mcp: settings });
+        const { version: _version, ...versionless } = record;
+        // Retire persisted v4 selectors (mcp.contextMode and legacy array extensions.model) on read
+        // while preserving per-instance `[extensions.<id>]` toggle tables.
+        const cleaned: Record<string, unknown> = { ...versionless };
+        const { extensions } = cleaned;
+        if (
+            typeof extensions === "object" &&
+            extensions !== null &&
+            !Array.isArray(extensions) &&
+            Array.isArray((extensions as Record<string, unknown>).model)
+        ) {
+            const { model: _retiredModel, ...remainingExtensions } =
+                extensions as Record<string, unknown>;
+            if (Object.keys(remainingExtensions).length === 0) {
+                delete cleaned.extensions;
+            } else {
+                cleaned.extensions = remainingExtensions;
+            }
         }
-        return parseConfigInstanceDraft(versionless);
+        const { mcp } = cleaned;
+        if (
+            typeof mcp === "object" &&
+            mcp !== null &&
+            !Array.isArray(mcp) &&
+            "contextMode" in mcp
+        ) {
+            const { contextMode: _retired, ...settings } = mcp;
+            cleaned.mcp = settings;
+        }
+        return parseConfigInstanceDraft(cleaned);
     }
 
     encode(instance: ControlInstanceConfig): ConfigTomlDocument {
         return compact({
             version: 4,
             name: instance.name,
+            id: instance.id,
+            createdAt: instance.createdAt,
             description: instance.description,
             tags: instance.tags,
             enabled: instance.enabled,
@@ -52,6 +78,7 @@ export class ControlInstanceTomlDocument {
             dockerBinary: instance.dockerBinary,
             podmanBinary: instance.podmanBinary,
             env: instance.env,
+            extensions: instance.extensions,
             alerts: instance.alerts,
             mcp: {
                 auth: instance.mcp.auth.mode,
@@ -100,18 +127,6 @@ function rejectLegacyField(
             message,
         );
     }
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        throw configInputError(
-            "parse",
-            [],
-            "config.document.object",
-            "must be an object",
-        );
-    }
-    return value as Record<string, unknown>;
 }
 
 function compact(value: unknown): ConfigTomlDocument {

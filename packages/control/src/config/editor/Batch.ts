@@ -1,4 +1,5 @@
 import {
+    applyConfigControlPatch,
     applyConfigMcpPatch,
     applyConfigWebPatch,
     normalizeConfigGlobalDraft,
@@ -61,6 +62,7 @@ export class ConfigBatchEditor {
         const request = this.#engine.readInput(() =>
             parseConfigBatchUpdateRequest(params),
         );
+        if (request.control !== undefined) this.#engine.requireDomain("control");
         if (request.mcp !== undefined) this.#engine.requireDomain("mcp");
         if (request.web !== undefined) this.#engine.requireDomain("web");
         const currentConfig = this.#engine.current;
@@ -75,7 +77,10 @@ export class ConfigBatchEditor {
 
         const global = this.#engine.readInput(() =>
             normalizeConfigGlobalDraft({
-                control: currentConfig.control,
+                control: applyConfigControlPatch(
+                    currentConfig.control,
+                    request.control ?? {},
+                ),
                 mcp: applyConfigMcpPatch(currentConfig.mcp, request.mcp ?? {}),
                 ...(currentConfig.network === undefined
                     ? {}
@@ -85,6 +90,7 @@ export class ConfigBatchEditor {
         );
         const nextConfig: ControlConfig = {
             ...currentConfig,
+            control: global.control,
             instances:
                 plan === undefined
                     ? currentConfig.instances
@@ -95,6 +101,9 @@ export class ConfigBatchEditor {
             web: global.web,
         };
         const changes = [
+            ...(request.control === undefined
+                ? []
+                : [{ kind: "control.updated" as const, target: "control" }]),
             ...(plan === undefined
                 ? []
                 : [{ kind: "instance.updated" as const, target: plan.target }]),

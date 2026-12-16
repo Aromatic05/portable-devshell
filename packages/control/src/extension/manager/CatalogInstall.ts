@@ -28,6 +28,7 @@ import type { InstanceRegistry } from "../../instance/Api.js";
 
 export interface ControlCatalogInstallOptions {
     readonly cliCommands?: CliCommandPort;
+    readonly configuredDefault?: string;
     readonly env?: NodeJS.ProcessEnv;
     readonly extensionId: string;
     readonly fetchImpl?: typeof fetch;
@@ -143,6 +144,9 @@ export async function installOfficialExtensionInControl(
 
         const runtimeInstall = await installReleaseRuntime({
             cliCommands: options.cliCommands,
+            ...(options.configuredDefault === undefined
+                ? {}
+                : { configuredDefault: options.configuredDefault }),
             entry,
             fetchImpl: options.fetchImpl,
             instance: options.instance,
@@ -182,6 +186,7 @@ export function buildOfficialRetryHint(
 
 async function installReleaseRuntime(input: {
     readonly cliCommands: CliCommandPort;
+    readonly configuredDefault?: string;
     readonly entry: OfficialExtensionCatalogEntry;
     readonly fetchImpl?: typeof fetch;
     readonly instance?: string;
@@ -193,12 +198,19 @@ async function installReleaseRuntime(input: {
     readonly stagingRoot: string;
 }): Promise<ExtensionCatalogRuntimeInstallResult> {
     input.signal?.throwIfAborted();
-    const defaults = resolveInstanceDefaults(input.instance, input.instances);
+    const defaults = resolveInstanceDefaults(input.instance, input.instances, {
+        ...(input.configuredDefault === undefined
+            ? {}
+            : { configuredDefault: input.configuredDefault }),
+    });
     const instance = defaults.defaultInstance;
     if (instance === undefined) {
         return {
             hint: input.retryHint,
-            reason: "No default instance is available. Specify --instance <name>.",
+            reason:
+                defaults.invalidConfiguredDefault !== undefined
+                    ? `Configured control.defaultInstance "${defaults.invalidConfiguredDefault}" is disabled or does not exist. Specify --instance <name>.`
+                    : "No default instance is available. Specify --instance <name>.",
             status: "skipped",
         };
     }

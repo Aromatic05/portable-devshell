@@ -25,6 +25,7 @@ import {
     type ExtensionPathLayoutOptions,
 } from "./state/Layout.js";
 import { ExtensionRegistryStore } from "./state/Store.js";
+import { isMissing } from "../util/Fs.js";
 
 type ExtensionRuntimeOptions = Omit<
     ExtensionLoaderOptions,
@@ -120,12 +121,7 @@ async function hasEnabledAccessEndpoints(
     try {
         source = await readFile(join(stateDirectory, "config.json"), "utf8");
     } catch (error) {
-        if (
-            typeof error === "object" &&
-            error !== null &&
-            "code" in error &&
-            error.code === "ENOENT"
-        ) {
+        if (isMissing(error)) {
             return false;
         }
         return true;

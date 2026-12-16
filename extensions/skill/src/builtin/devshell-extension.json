@@ -1,98 +1,28 @@
 {
-    "schemaVersion": "1.2.0",
-    "apiVersion": "5.0.0",
-    "activation": "lazy",
-    "idleTimeoutMs": 60000,
-    "id": "skill",
-    "name": "portable-devshell Skill",
-    "version": "0.1.0",
-    "entry": "index.ts",
-    "capabilities": ["assets", "instance.observe", "worker.execute"],
-    "extensions": {
-        "cli.native-commands": [
-            {
-                "id": "skill",
-                "title": "Skill",
-                "summary": "Inspect and project portable-devshell Skills",
-                "usage": "skill <command>"
-            }
-        ],
-        "cli.model-commands": [
-            {
-                "id": "skill",
-                "title": "Skill",
-                "summary": "Discover and read Skills for the current model workspace",
-                "usage": "skill <list|search|load|inspect|read>"
-            }
-        ],
-        "code.objects": [
-            {
-                "id": "skill",
-                "scopeLevel": "control",
-                "summary": "Discover, search, and read layered Agent Skills.",
-                "methods": [
-                    {
-                        "name": "list",
-                        "summary": "List available skills across project, managed, and global catalogs.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": { "workspace": { "type": "string" } },
-                            "additionalProperties": false
-                        },
-                        "example": "await devshell.skill.list()"
-                    },
-                    {
-                        "name": "search",
-                        "summary": "Search skills by name or description.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "query": { "type": "string" },
-                                "workspace": { "type": "string" }
-                            },
-                            "required": ["query"],
-                            "additionalProperties": false
-                        }
-                    },
-                    {
-                        "name": "load",
-                        "summary": "Load full SKILL.md content and related file list for a skill.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" },
-                                "workspace": { "type": "string" }
-                            },
-                            "required": ["name"],
-                            "additionalProperties": false
-                        }
-                    },
-                    {
-                        "name": "read",
-                        "summary": "Read an auxiliary file inside a skill directory.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" },
-                                "path": { "type": "string" },
-                                "workspace": { "type": "string" }
-                            },
-                            "required": ["name", "path"],
-                            "additionalProperties": false
-                        }
-                    }
-                ]
-            }
-        ],
-        "skill.entries": [
-            {
-                "id": "devshell-admin",
-                "directory": "skills/devshell-admin"
-            }
-        ]
-    }
+  "schemaVersion": "1.2.0",
+  "apiVersion": "5.0.0",
+  "activation": "lazy",
+  "idleTimeoutMs": 60000,
+  "id": "skill",
+  "name": "portable-devshell Skill",
+  "version": "0.1.0",
+  "entry": "index.ts",
+  "capabilities": [
+    "assets",
+    "instance.observe",
+    "worker.execute"
+  ],
+  "extensions": {
+    "capability.objects": [
+      {
+        "id": "skill"
+      }
+    ],
+    "skill.entries": [
+      {
+        "id": "devshell-admin",
+        "directory": "skills/devshell-admin"
+      }
+    ]
+  }
 }

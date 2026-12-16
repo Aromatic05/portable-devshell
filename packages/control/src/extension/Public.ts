@@ -8,3 +8,8 @@ export {
     createTuiPageRouteModule,
 } from "./api/point/tui/Service.js";
 export { createExtensionRouteModule } from "./manager/Endpoint.js";
+export {
+    isInstanceLive,
+    resolveDefaultLocalInstance,
+    resolveInstanceDefaults,
+} from "./InstanceDefaults.js";

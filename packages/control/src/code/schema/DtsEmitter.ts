@@ -5,6 +5,7 @@ import type {
     CodeMethodDescriptor,
     CodeObjectDescriptor,
 } from "../Api.js";
+import { isRecord } from "../../util/Input.js";
 
 const MAX_TYPE_DEPTH = 6;
 
@@ -437,8 +438,4 @@ function formatJsDocLines(text: string): string[] {
     const parts = cleaned.split(/\r?\n/u);
     if (parts.length === 1) return [`/** ${parts[0]} */`];
     return ["/**", ...parts.map((line) => (line.length === 0 ? " *" : ` * ${line}`)), " */"];
-}
-
-function isRecord(value: JsonValue | undefined): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -71,7 +71,14 @@ export function createTuiPageSandboxBinding(
                 },
                 request: request as unknown as ExtensionJsonValue,
             },
-            { signal: invocation.signal, timeoutLabel: "TUI page invocation" },
+            {
+                scope: {
+                    localOwner: invocation.localOwner,
+                    requestId: invocation.requestId,
+                },
+                signal: invocation.signal,
+                timeoutLabel: "TUI page invocation",
+            },
         )) as TuiPageSnapshot;
 }
 

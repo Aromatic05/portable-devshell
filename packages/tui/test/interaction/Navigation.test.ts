@@ -2039,7 +2039,7 @@ import {
                     mode: "existingImage",
                 },
                 enabled: true,
-                extensions: { model: ["instance"] },
+                extensions: {},
                 mcp: { auth: "none", enabled: true },
                 name: "choice-test",
                 provider: "local",
@@ -2574,7 +2574,7 @@ import {
                 ...((configView.instances as JsonValue[]) ?? []),
                 {
                     enabled: true,
-                    extensions: { model: ["instance"] },
+                    extensions: {},
                     logs: { retentionDays: 7 },
                     mcp: {
                         auth: "none",
@@ -2656,7 +2656,7 @@ import {
             },
             dockerBinary: "/usr/bin/docker",
             enabled: true,
-            extensions: { model: ["instance"] },
+            extensions: {},
             logs: {
                 eventBufferSize: 100,
                 maxBytes: 67_108_864,
@@ -4466,7 +4466,7 @@ import {
                 {
                     approvalPolicy: { mode: "ask" },
                     enabled: true,
-                    extensions: { model: ["instance"] },
+                    extensions: {},
                     mcp: {
                         auth: "none",
                         enabled: true,
@@ -4537,9 +4537,15 @@ import {
                 : { podmanBinary: draft.podmanBinary }),
             ...(draft.ssh === undefined ? {} : { ssh: draft.ssh }),
             enabled: draft.enabled ?? true,
-            extensions: {
-                model: [...(draft.extensions?.model ?? ["instance"])],
-            },
+            ...(draft.extensions === undefined
+                ? {}
+                : {
+                      extensions: Object.fromEntries(
+                          Object.entries(draft.extensions)
+                              .filter(([, v]) => v.enabled !== undefined)
+                              .map(([k, v]) => [k, { enabled: v.enabled! }]),
+                      ),
+                  }),
             mcp: {
                 auth:
                     draft.mcp?.auth === "oauth2"
@@ -4807,7 +4813,7 @@ import {
             instances: [
                 {
                     enabled: true,
-                    extensions: { model: ["instance"] },
+                    extensions: {},
                     mcp: {
                         auth: "none",
                         enabled: true,
@@ -4819,7 +4825,7 @@ import {
                 },
                 {
                     enabled: true,
-                    extensions: { model: ["instance"] },
+                    extensions: {},
                     mcp: {
                         auth: "none",
                         enabled: false,

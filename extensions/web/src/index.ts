@@ -1,10 +1,8 @@
 import type { ExtensionContext } from "@portable-devshell/extension";
-import { modelCommands, nativeCommands } from "@portable-devshell/extension/cli";
-import { objects as codeObjects } from "@portable-devshell/extension/code";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
 import { entries as skillEntries } from "@portable-devshell/extension/skill";
 import { WebStore } from "./Store.js";
-import { createWebCodeObject } from "./WebCodeObject.js";
-import { executeWebModelCommand, executeWebNativeCommand } from "./WebCommand.js";
+import { createWebCapabilityBinding } from "./WebCapability.js";
 import { WebRuntime } from "./WebRuntime.js";
 
 let runtime: WebRuntime | undefined;
@@ -22,13 +20,7 @@ export async function activate(context: ExtensionContext): Promise<void> {
     await store.initialize();
     const web = (runtime = new WebRuntime(context, store));
 
-    context.register(nativeCommands, "web", async (args, invocation) =>
-        await executeWebNativeCommand(web, args, invocation),
-    );
-    context.register(modelCommands, "web", async (args, invocation) =>
-        await executeWebModelCommand(web, args, invocation),
-    );
-    context.register(codeObjects, "web", createWebCodeObject(web));
+    context.register(capabilityObjects, "web", createWebCapabilityBinding(web));
     context.register(skillEntries, "devshell-web", {
         directory: "skills/devshell-web",
     });

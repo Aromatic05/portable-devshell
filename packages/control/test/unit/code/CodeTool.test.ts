@@ -108,6 +108,7 @@ test("installCodeTools registers code_eval on mcp-enabled instances and enforces
                 summary: "Secret scanner.",
             },
         ],
+        describeGlobal: () => provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "skill" || id === "secret",
         invoke: async (objectId, _method, input) => {
             allowedCalls.push({ ext: objectId, input });
@@ -331,6 +332,7 @@ test("installCodeTools forwards toolCtxId for cli callers without passing synthe
                 summary: "Probe provider.",
             },
         ],
+        describeGlobal: () => spyProvider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "probe",
         invoke: async (_objectId, _method, _input, context) => {
             receivedContexts.push({
@@ -406,6 +408,7 @@ test("code_eval accepts strict-mode nullable and empty-placeholder arguments", a
                 summary: "Skill catalog.",
             },
         ],
+        describeGlobal: () => provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "skill",
         invoke: async () => ({ ok: true }),
     };
@@ -523,6 +526,7 @@ test("installCodeTools derives autoRemote authoritatively from the Context recor
                 summary: "Probe.",
             },
         ],
+        describeGlobal: () => provider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "probe",
         invoke: async (_obj, _method, _input, ctx) => {
             seenAutoRemote.push(ctx.autoRemote);
@@ -603,8 +607,10 @@ test("worker discovery uses only the bound instance's registered tools, includin
     toolRegistry.register("alpha", [fileTool("file_read")]);
     toolRegistry.register("beta", [fileTool("file_grep")]);
     const provider = new ToolCallCodeObjectProvider({ endpoint, toolRegistry });
+    const instanceDescriptors = [{ id: "instance", callable: true, scopeLevel: "control" as const, methods: [], summary: "Instances" }];
     const code = new CodeService({ providers: [provider, {
-        describe: () => [{ id: "instance", callable: true, scopeLevel: "control", methods: [], summary: "Instances" }],
+        describe: () => instanceDescriptors,
+        describeGlobal: () => instanceDescriptors,
         owns: (id) => id === "instance",
         invoke: async () => undefined,
     }] });
@@ -656,13 +662,17 @@ test("code_eval grammar tracks worker and extension changes without instance eve
         worker.replace([fileTool("file_grep")]);
         await Promise.resolve();
         assert.match(grammar(), /"file".*"grep"/u);
-        assert.doesNotMatch(grammar(), /"read"/u);
+        // Global Lark CFG is monotonic with respect to worker disconnects/replacements:
+        // previously observed worker definitions stay in the static syntax grammar.
+        const grammarBeforeDisconnect = grammar();
         worker.dispose();
         await Promise.resolve();
-        assert.doesNotMatch(grammar(), /"file"/u);
+        assert.equal(grammar(), grammarBeforeDisconnect);
 
+        const browserDescriptors = [{ id: "browser", callable: true, scopeLevel: "instance" as const, methods: [], summary: "Browser" }];
         const remove = code.registerProvider({
-            describe: () => [{ id: "browser", callable: true, scopeLevel: "instance", methods: [], summary: "Browser" }],
+            describe: () => browserDescriptors,
+            describeGlobal: () => browserDescriptors,
             owns: (id) => id === "browser",
             invoke: async () => undefined,
         });

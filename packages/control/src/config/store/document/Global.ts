@@ -10,6 +10,7 @@ import {
     createCoreConfigRegistry,
 } from "../../domain/Registry.js";
 import type { ConfigTomlDocument } from "../TomlCodec.js";
+import { readRecord } from "../../../util/Input.js";
 
 export class ControlGlobalTomlDocument {
     readonly #registry: ConfigRegistry;
@@ -19,7 +20,9 @@ export class ControlGlobalTomlDocument {
     }
 
     decode(document: ConfigTomlDocument): ConfigGlobalDraft {
-        const record = asRecord(document);
+        const record = readRecord(document, "config", () =>
+            configInputError("parse", [], "config.document.object", "must be an object"),
+        );
         const version = readDocumentVersion(record.version);
         if (version !== 2) {
             throw configInputError(
@@ -47,6 +50,7 @@ export class ControlGlobalTomlDocument {
             version: 2,
             control: {
                 artifactDirectTransfer: config.control.artifactDirectTransfer,
+                defaultInstance: config.control.defaultInstance,
                 logLevel: config.control.logLevel,
             },
             mcp: {
@@ -124,18 +128,6 @@ function readDocumentVersion(value: unknown): number {
         );
     }
     return value;
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        throw configInputError(
-            "parse",
-            [],
-            "config.document.object",
-            "must be an object",
-        );
-    }
-    return value as Record<string, unknown>;
 }
 
 function compact(value: unknown): ConfigTomlDocument {

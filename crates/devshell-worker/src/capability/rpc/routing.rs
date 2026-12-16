@@ -15,6 +15,7 @@ use crate::capability::artifact::payload::ArtifactPayloadStore;
 use crate::capability::artifact::receive::ArtifactReceiveStore;
 use crate::capability::rpc::control::register_control_handlers;
 use crate::capability::rpc::error::RpcError;
+use crate::capability::rpc::lease::OperationLeaseRegistry;
 use crate::capability::rpc::notification::{
     DEFAULT_MAX_NOTIFICATION_BYTES, NotificationWakeGuard, WorkerNotificationQueue,
     tool_progress_emitter,
@@ -41,6 +42,7 @@ pub struct RpcRouter {
     notifications: Arc<WorkerNotificationQueue>,
     reverse_reconnect_requested: Arc<AtomicBool>,
     terminals: TerminalManager,
+    leases: Arc<OperationLeaseRegistry>,
 }
 
 impl RpcRouter {
@@ -67,6 +69,7 @@ impl RpcRouter {
         );
         terminals.spawn_control_watcher(Arc::clone(&shutdown_requested));
         let alerts = Arc::new(AlertService::new());
+        let leases = OperationLeaseRegistry::new(Arc::clone(&shutdown_requested));
         let mut control_handlers = HashMap::new();
         register_control_handlers(
             &mut control_handlers,
@@ -83,6 +86,7 @@ impl RpcRouter {
             alerts,
             Arc::clone(&notifications),
             Arc::clone(&reverse_reconnect_requested),
+            Arc::clone(&leases),
         );
 
         Self {
@@ -95,6 +99,7 @@ impl RpcRouter {
             notifications,
             reverse_reconnect_requested,
             terminals,
+            leases,
         }
     }
 
@@ -113,7 +118,10 @@ impl RpcRouter {
     pub fn is_cancellable_control_method(&self, method: &str) -> bool {
         matches!(
             method,
-            "artifact.payload.open" | "artifact.receive.begin" | "artifact.receive.direct.open"
+            "artifact.payload.open"
+                | "artifact.receive.begin"
+                | "artifact.receive.finish"
+                | "artifact.receive.direct.open"
         )
     }
 
@@ -284,5 +292,6 @@ impl RpcRouter {
 impl Drop for RpcRouter {
     fn drop(&mut self) {
         self.shutdown_requested.store(true, Ordering::SeqCst);
+        self.leases.shutdown();
     }
 }

@@ -7,6 +7,7 @@ import {
     type ExtensionContext,
     type ExtensionJsonValue,
 } from "@portable-devshell/extension";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
 import {
     routes as controlRoutes,
     streams as controlStreams,
@@ -19,10 +20,6 @@ import type {
     ExtensionInstanceGenerationRetiredEvent,
     ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
-import {
-    tools as mcpTools,
-    type McpToolBinding,
-} from "@portable-devshell/extension/mcp";
 import {
     review,
     rewrite,
@@ -61,7 +58,17 @@ import { mergeComments } from "./comment/Merge.js";
 import { CommentReportService } from "./comment/report/Service.js";
 import { createMailingService, registerMailing, type MailingRuntime } from "./mailing/index.js";
 import type { MailingNotificationIdentity } from "./mailing/Service.js";
+import { createProgressCapabilityBinding } from "./CommentCapability.js";
 import { TerminalHandoffWatcher } from "./handoff/Watcher.js";
+
+export {
+    createMemoryCapabilityBinding,
+    createProgressCapabilityBinding,
+    memoryCapability,
+    memoryCapabilityDescriptor,
+    progressCapability,
+    progressCapabilityDescriptor,
+} from "./CommentCapability.js";
 
 export type CommentControlDecision =
     | { readonly kind: "allow" }
@@ -484,9 +491,9 @@ export async function activate(context: ExtensionContext): Promise<void> {
     registerMailing(context, mailing);
     registerCommentRoutes(context, source, comment);
     context.register(
-        mcpTools,
-        "progress_report",
-        createProgressReportTool(source, comment.comment),
+        capabilityObjects,
+        "progress",
+        createProgressCapabilityBinding(source, comment.comment),
     );
     builtinRuntime = { comment, handoff, mailing, source, unsubscribeHandoff };
     // Resume pre-existing Context workspaces immediately; periodic polling
@@ -817,65 +824,6 @@ function createCommentRouteBinding(
             ? { lastSeq, messages: result }
             : { entries: result, lastSeq };
     };
-}
-
-function createProgressReportTool(
-    source: BuiltinCommentInstanceSource,
-    comment: Pick<CommentPort, "reportProgress">,
-): McpToolBinding {
-    return async (input, invocation) => {
-        await source.refresh();
-        const ctxId = invocation.ctxId;
-        if (ctxId === undefined || ctxId.length === 0) {
-            throw new ExtensionError({
-                code: "mcp.contextInvalid",
-                message: "progress_report requires a validated ctxId.",
-                retryable: false,
-            });
-        }
-        const message = readProgressReportMessage(input);
-        await comment.reportProgress(
-            invocation.instance,
-            ctxId,
-            message,
-            invocation.callId,
-        );
-        return {
-            content: [{ text: message, type: "text" }],
-            structuredContent: { reported: true },
-        };
-    };
-}
-
-const COMMENT_REPORT_MAX_TEXT_LENGTH = 4_000;
-
-function readProgressReportMessage(input: ExtensionJsonValue): string {
-    if (typeof input !== "object" || input === null || Array.isArray(input))
-        throw invalidProgressReportInput("progress_report requires an object input.");
-    const keys = Object.keys(input);
-    if (keys.length !== 1 || keys[0] !== "message")
-        throw invalidProgressReportInput("progress_report accepts only message.");
-    const value = input.message;
-    if (typeof value !== "string" || value.trim().length === 0)
-        throw invalidProgressReportInput(
-            "progress_report message must be a non-empty string.",
-        );
-    const message = value.trim();
-    if (message.length > COMMENT_REPORT_MAX_TEXT_LENGTH)
-        throw invalidProgressReportInput(
-            "progress_report message must be at most " +
-                COMMENT_REPORT_MAX_TEXT_LENGTH +
-                " characters.",
-        );
-    return message;
-}
-
-function invalidProgressReportInput(message: string): ExtensionError {
-    return new ExtensionError({
-        code: "control.invalidTarget",
-        message,
-        retryable: false,
-    });
 }
 
 class BuiltinCommentInstanceSource implements CommentInstanceSource {

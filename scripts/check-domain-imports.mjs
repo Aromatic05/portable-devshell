@@ -41,6 +41,7 @@ const controlDomains = [
     "context",
     "extension",
     "instance",
+    "object",
     "overview",
 ].map((name) => pathTarget(`packages/control/src/${name}`));
 
@@ -116,6 +117,7 @@ const controlPublicDomains = [
     "debug",
     "extension",
     "instance",
+    "object",
     "overview",
     "toolcall",
 ];
@@ -151,6 +153,7 @@ rules.push({
             "debug",
             "extension",
             "instance",
+            "object",
             "overview",
             "toolcall",
         ].some((target) => {

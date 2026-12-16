@@ -39,15 +39,31 @@ interface InstanceBinding {
     stopToolChanges?: () => void;
 }
 
+export interface ToolCallRegistryOptions {
+    readonly isExtensionEnabled?: (
+        instance: string,
+        extensionId: string,
+    ) => boolean;
+}
+
 export class ToolCallRegistryState implements ToolCallRegistry {
+    readonly #isExtensionEnabled?: (
+        instance: string,
+        extensionId: string,
+    ) => boolean;
     readonly #registrations = new Map<symbol, StoredRegistration>();
     readonly #hooks = new Set<HookRegistration>();
     readonly #executes = new Map<string, ExecuteRegistration>();
     readonly #bindings = new Map<string, InstanceBinding>();
+    readonly #knownWorkerDefinitions = new Map<string, ToolDefinition>();
     #bound = false;
     readonly #catalogListeners = new Set<() => void>();
     #catalogNotificationPending = false;
     #catalogRevision = 0;
+
+    constructor(options?: ToolCallRegistryOptions) {
+        this.#isExtensionEnabled = options?.isExtensionEnabled;
+    }
 
     bind(options: {
         changes: { onChange(listener: () => void): () => void };
@@ -174,9 +190,13 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         return this.register(allToolCallInstances, definitions);
     }
 
-    list(instance: string): readonly ToolCallDefinitionEntry[] {
+    list(
+        instance: string,
+        options?: { readonly includeDisabledMcp?: boolean },
+    ): readonly ToolCallDefinitionEntry[] {
         validateInstance(instance);
         const entries: ToolCallDefinitionEntry[] = [];
+        const source = this.#bindings.get(instance)?.instance;
         for (const registration of this.#registrations.values()) {
             if (
                 registration.scope !== allToolCallInstances &&
@@ -184,21 +204,76 @@ export class ToolCallRegistryState implements ToolCallRegistry {
             )
                 continue;
             for (const definition of registration.definitions.values()) {
+                if (this.#isToolDisabledOnInstance(instance, source, definition))
+                    continue;
                 entries.push({
                     definition: structuredClone(definition),
                     scope: registration.scope,
                 });
             }
         }
-        const source = this.#bindings.get(instance)?.instance;
-        if (source?.config.mcpEnabled) {
+        if (
+            source !== undefined &&
+            (source.config.mcpEnabled || options?.includeDisabledMcp === true)
+        ) {
             const registered = new Set(entries.map((entry) => entry.definition.name));
             for (const definition of source.toolDefinitions.list()) {
                 if (registered.has(definition.name)) continue;
+                if (this.#isToolDisabledOnInstance(instance, source, definition))
+                    continue;
                 entries.push({ definition: structuredClone(definition), scope: instance });
             }
         }
         return entries;
+    }
+
+    listAll(): readonly ToolCallDefinitionEntry[] {
+        const byName = new Map<string, ToolCallDefinitionEntry>();
+        for (const registration of this.#registrations.values()) {
+            for (const definition of registration.definitions.values()) {
+                if (byName.has(definition.name)) continue;
+                byName.set(definition.name, {
+                    definition: structuredClone(definition),
+                    scope: registration.scope,
+                });
+            }
+        }
+        // Snapshot any newly reported definitions from currently bound instances
+        // into the monotonic known-worker catalog, without ever deleting entries
+        // when a Worker disconnects or detaches (keeps global Lark CFG byte-stable).
+        for (const binding of this.#bindings.values()) {
+            this.#recordKnownWorkerDefinitions(binding.instance);
+        }
+        for (const definition of this.#knownWorkerDefinitions.values()) {
+            if (byName.has(definition.name)) continue;
+            byName.set(definition.name, {
+                definition: structuredClone(definition),
+                scope: allToolCallInstances,
+            });
+        }
+        return [...byName.values()].sort((a, b) =>
+            a.definition.name.localeCompare(b.definition.name),
+        );
+    }
+
+    #recordKnownWorkerDefinitions(source: InstanceToolCatalogSource): void {
+        const controlManaged = new Set<string>();
+        for (const definition of this.#definitions(source.config.name, source)) {
+            controlManaged.add(definition.name);
+        }
+        const binding = this.#bindings.get(source.config.name);
+        if (binding !== undefined) {
+            for (const definition of binding.current) {
+                controlManaged.add(definition.name);
+            }
+        }
+        for (const definition of source.toolDefinitions.list()) {
+            if (controlManaged.has(definition.name)) continue;
+            this.#knownWorkerDefinitions.set(
+                definition.name,
+                structuredClone(definition),
+            );
+        }
     }
 
     get(
@@ -206,6 +281,7 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         toolName: string,
     ): ToolCallDefinitionEntry | undefined {
         validateInstance(instance);
+        const source = this.#bindings.get(instance)?.instance;
         for (const registration of this.#registrations.values()) {
             if (
                 registration.scope !== allToolCallInstances &&
@@ -213,15 +289,23 @@ export class ToolCallRegistryState implements ToolCallRegistry {
             )
                 continue;
             const definition = registration.definitions.get(toolName);
-            if (definition !== undefined)
+            if (definition !== undefined) {
+                if (this.#isToolDisabledOnInstance(instance, source, definition))
+                    return undefined;
                 return { definition: structuredClone(definition), scope: registration.scope };
+            }
         }
-        const source = this.#bindings.get(instance)?.instance;
         if (!source?.config.mcpEnabled) return undefined;
         const definition =
             source.toolDefinitions.get !== undefined
                 ? source.toolDefinitions.get(toolName)
                 : source.toolDefinitions.list().find((entry) => entry.name === toolName);
+        if (
+            definition !== undefined &&
+            this.#isToolDisabledOnInstance(instance, source, definition)
+        ) {
+            return undefined;
+        }
         return definition === undefined
             ? undefined
             : { definition: structuredClone(definition), scope: instance };
@@ -253,7 +337,12 @@ export class ToolCallRegistryState implements ToolCallRegistry {
     revision(instance: string): string {
         validateInstance(instance);
         const source = this.#bindings.get(instance)?.instance;
-        return `${this.#catalogRevision}:${source?.config.mcpEnabled === true ? 1 : 0}`;
+        const disabledKey = source?.config.disabledExtensions?.join(",") ?? "";
+        return `${this.#catalogRevision}:${source?.config.mcpEnabled === true ? 1 : 0}:${disabledKey}`;
+    }
+
+    refreshCatalog(): void {
+        this.#refreshDefinitions();
     }
 
     #registerHook(install: HookRegistration["install"]): () => void {
@@ -276,14 +365,38 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         };
     }
 
-    #definitions(instance: string): readonly ToolDefinition[] {
+    #definitions(
+        instance: string,
+        sourceOverride?: InstanceToolCatalogSource,
+    ): readonly ToolDefinition[] {
+        const source = sourceOverride ?? this.#bindings.get(instance)?.instance;
         const definitions: ToolDefinition[] = [];
         for (const registration of this.#registrations.values()) {
             if (registration.scope !== allToolCallInstances && registration.scope !== instance)
                 continue;
-            definitions.push(...registration.definitions.values());
+            for (const definition of registration.definitions.values()) {
+                if (this.#isToolDisabledOnInstance(instance, source, definition))
+                    continue;
+                definitions.push(definition);
+            }
         }
         return definitions;
+    }
+
+    #isToolDisabledOnInstance(
+        instance: string,
+        source: InstanceToolCatalogSource | undefined,
+        definition: ToolDefinition,
+    ): boolean {
+        const extensionId = readToolExtensionId(definition);
+        if (extensionId === undefined) return false;
+        if (
+            this.#isExtensionEnabled !== undefined &&
+            !this.#isExtensionEnabled(instance, extensionId)
+        ) {
+            return true;
+        }
+        return source?.config.disabledExtensions?.includes(extensionId) === true;
     }
 
     #refreshDefinitions(): void {
@@ -337,7 +450,7 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         const existing = this.#bindings.get(name);
         if (existing?.instance === instance) return () => {};
         if (existing !== undefined) this.#detach(name, existing);
-        const current = this.#definitions(name);
+        const current = this.#definitions(name, instance);
         const definitions = instance.toolDefinitions.register(current);
         try {
             for (const hook of this.#hooks)
@@ -358,7 +471,9 @@ export class ToolCallRegistryState implements ToolCallRegistry {
             definitions.dispose();
             throw error;
         }
+        this.#recordKnownWorkerDefinitions(instance);
         const stopToolChanges = instance.toolDefinitions.onChange?.(() => {
+            this.#recordKnownWorkerDefinitions(instance);
             this.#catalogChanged();
         });
         const binding = { instance, definitions, current, stopToolChanges };
@@ -429,6 +544,23 @@ function validateDefinition(definition: ToolDefinition): void {
         throw new Error(
             `Tool ${definition.name} group ${definition.group} must match its namespace.`,
         );
+}
+
+function readToolExtensionId(definition: ToolDefinition): string | undefined {
+    const meta = definition._meta;
+    if (typeof meta !== "object" || meta === null || Array.isArray(meta)) {
+        return undefined;
+    }
+    const devshell = (meta as Record<string, unknown>).devshell;
+    if (
+        typeof devshell !== "object" ||
+        devshell === null ||
+        Array.isArray(devshell)
+    ) {
+        return undefined;
+    }
+    const extId = (devshell as Record<string, unknown>).extensionId;
+    return typeof extId === "string" && extId.length > 0 ? extId : undefined;
 }
 
 function validateScope(scope: string): void {

@@ -11,11 +11,19 @@ export class ControlConfigTomlCodec {
         try {
             return parse(source) as ConfigTomlDocument;
         } catch (error) {
+            const location = extractTomlLocation(error);
             throw createRemoteError({
                 code: controlErrorCodes.configParseFailed,
-                cause: error,
-                details: { phase: "decode" },
-                message: error instanceof Error ? error.message : String(error),
+                details: {
+                    phase: "decode",
+                    ...(location === undefined
+                        ? {}
+                        : { column: location.column, line: location.line }),
+                },
+                message:
+                    location === undefined
+                        ? "Invalid TOML document."
+                        : `Invalid TOML document: syntax error at line ${location.line}, column ${location.column}.`,
                 retryable: false,
             });
         }
@@ -34,4 +42,22 @@ export class ControlConfigTomlCodec {
             });
         }
     }
+}
+
+function extractTomlLocation(
+    error: unknown,
+): { readonly column: number; readonly line: number } | undefined {
+    if (typeof error !== "object" || error === null) return undefined;
+    const candidate = error as { column?: unknown; line?: unknown };
+    if (
+        typeof candidate.line === "number" &&
+        Number.isInteger(candidate.line) &&
+        candidate.line >= 1 &&
+        typeof candidate.column === "number" &&
+        Number.isInteger(candidate.column) &&
+        candidate.column >= 1
+    ) {
+        return { column: candidate.column, line: candidate.line };
+    }
+    return undefined;
 }

@@ -1,13 +1,25 @@
-import { copyFile, cp, mkdir, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { browserCapabilityDescriptor } from "../dist/BrowserCapability.js";
 import {
     playwrightCliVersion,
     playwrightCoreVersion,
     runtimeHelperFiles,
 } from "./Runtime.mjs";
 
-await copyFile(
-    new URL("../devshell-extension.json", import.meta.url),
+const source = JSON.parse(
+    await readFile(new URL("../devshell-extension.json", import.meta.url), "utf8"),
+);
+const distManifest = {
+    ...source,
+    extensions: {
+        ...source.extensions,
+        "capability.objects": [browserCapabilityDescriptor],
+    },
+};
+await writeFile(
     new URL("../dist/devshell-extension.json", import.meta.url),
+    `${JSON.stringify(distManifest, null, 2)}\n`,
+    "utf8",
 );
 await cp(
     new URL("../skills/", import.meta.url),
@@ -31,7 +43,7 @@ await writeFile(
             playwrightCoreVersion,
         },
         null,
-        4,
+        2,
     )}\n`,
     "utf8",
 );

@@ -80,3 +80,44 @@ test("network config changes mark restartControlRequired and do not hot-apply", 
     });
     assert.equal(hotApplied, false);
 });
+
+test("config mutation routes require Owner authority across all Owner channels", async () => {
+    const changes = new ConfigChangeHub();
+    const updates: string[] = [];
+    const module = createConfigRouteModule(
+        {
+            getConfigView: () => ({}),
+            updateConfig: async () => {
+                updates.push("update");
+                return {};
+            },
+            updateMcpConfig: async () => ({}),
+            updateWebConfig: async () => ({}),
+            validateConfigDraft: () => ({}),
+        } as never,
+        changes,
+    );
+    const updateOp = module.operations.find((entry) => entry.name === "update")!;
+
+    for (const kind of ["local-owner", "web-session", "bearer", "oauth2", "pair-code"]) {
+        await updateOp.handle(
+            { id: `u-${kind}`, name: "update", payload: {} },
+            { subject: { id: `sub-${kind}`, kind } } as never,
+        );
+    }
+    assert.equal(updates.length, 5);
+
+    for (const subject of [undefined, { id: "x", kind: "remote-client" }]) {
+        await assert.rejects(
+            async () =>
+                await updateOp.handle(
+                    { id: "deny", name: "update", payload: {} },
+                    { subject } as never,
+                ),
+            (error: unknown) =>
+                typeof error === "object" &&
+                error !== null &&
+                (error as { code?: unknown }).code === "control.ownerAccessDenied",
+        );
+    }
+});

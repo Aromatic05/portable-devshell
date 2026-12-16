@@ -91,6 +91,7 @@ test("workspace calls pass through Control callbacks and preserve worker present
             assert.equal(toolName, "bash_run");
             assert.deepEqual(context, {
                 ctxId: "ctx-alpha",
+                entryInstance: "alpha",
                 requestId: "request-1",
                 source: "mcp",
                 syncDeadlineMs: startedAt + 45_000,

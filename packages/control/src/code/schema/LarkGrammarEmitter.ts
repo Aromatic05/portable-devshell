@@ -29,10 +29,13 @@ function buildMemberRule(obj: CodeObjectDescriptor): string {
 }
 
 /**
- * Emits a compact island Lark CFG that leaves general JavaScript unconstrained
- * (preserving regexes, destructuring, arrow functions, variables, etc.) while
- * constraining every non-string, non-comment `devshell.<...>` access to the
- * real namespaces and methods in the current session's DescriptorCatalog.
+ * Emits a global static island Lark CFG that leaves general JavaScript
+ * unconstrained (preserving regexes, destructuring, arrow functions, variables,
+ * etc.) while constraining every non-string, non-comment `devshell.<...>`
+ * access to the global catalog of known object and method definitions.
+ *
+ * Intentionally decoupled from per-instance mounts, extension toggles, and
+ * caller permissions so KV-cache / prefix grammar state remains byte-stable.
  */
 export function emitCodeModeLarkGrammar(
     objects: readonly CodeObjectDescriptor[],
@@ -80,7 +83,7 @@ export function emitCodeModeLarkGrammar(
     }
 
     const lines: string[] = [
-        "// Dynamically generated DevShell Code Mode island grammar (llguidance-compatible Lark)",
+        "// Global static DevShell Code Mode island grammar (llguidance-compatible Lark)",
         "start: WS? first_item item*",
         "",
         "first_item: devshell_access | DOUBLE_STRING | SINGLE_STRING | LINE_COMMENT | BLOCK_COMMENT | OTHER_IDENT | FIRST_OTHER",

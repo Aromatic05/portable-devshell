@@ -4,6 +4,7 @@ import {
     type ControlRouteInvocationContext,
     type ControlRouteRequest,
 } from "@portable-devshell/extension/control";
+import { isOwnerControlSubject } from "@portable-devshell/shared";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 
 import type {
@@ -104,6 +105,10 @@ export function createControlRouteSandboxBinding(
                 request: request as unknown as ExtensionJsonValue,
             },
             {
+                scope: {
+                    localOwner: isOwnerControlSubject(invocation.subject),
+                    requestId: invocation.requestId,
+                },
                 signal: invocation.signal,
                 timeoutLabel: "Control route invocation",
             },

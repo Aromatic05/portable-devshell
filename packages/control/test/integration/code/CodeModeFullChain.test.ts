@@ -23,7 +23,7 @@ import { createToolCallRegistry } from "../../../src/toolcall/index.js";
 
 const mcpExtensionDirectory = () =>
     fileURLToPath(
-        new URL("../../../../../extensions/mcp/src/builtin", import.meta.url),
+        new URL("../../../../../extensions/mcp/dist/builtin", import.meta.url),
     );
 
 interface ExternalMcpServerFixture {
@@ -217,6 +217,7 @@ test("Full-chain Code Mode + real mcp extension + external HTTP MCP + code_eval 
         {
             principal: {
                 audience: "native",
+                instance: "local",
                 localOwner: true,
                 requestId: "req-native-1",
             },

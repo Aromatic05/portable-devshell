@@ -1,168 +1,89 @@
 import { randomUUID } from "node:crypto";
-
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
-import {
-    objects,
-    type CodeObjectBinding,
-    type CodeObjectDeclaration,
-} from "@portable-devshell/extension/code";
+import { compileCapabilityToCodeObject, objects as capabilityObjects } from "@portable-devshell/extension/capability";
+import type { CodeObjectBinding, CodeObjectDeclaration } from "@portable-devshell/extension/code";
 import type { JsonValue } from "@portable-devshell/shared";
-
-import type {
-    CodeExecutionPrincipal,
-    CodeMethodInvocationContext,
-    CodeObjectDescriptor,
-    CodeObjectProvider,
-} from "../../../../code/Api.js";
+import type { CodeExecutionPrincipal, CodeMethodInvocationContext, CodeObjectDescriptor, CodeObjectProvider } from "../../../../code/Api.js";
 import type { ExtensionRuntime } from "../../../Api.js";
 import type { ExtensionGenerationLease } from "../../../registration/Generation.js";
 import type { SecretServiceApi } from "../../../../secret/Api.js";
-import { dispatchSecretStoreRequest } from "../../../../secret/Public.js";
+import { evaluateCapabilityMethodAccess } from "../../../../object/Public.js";
+import { acquireAndInvokeCapability, assertCapabilityAccess, isCanonicalCapabilityRegistration, withResolvedInstanceId, type InstanceExtensionEnableCheck, type InstanceIdResolver } from "../capability/Guard.js";
 
 interface ActiveHandleEntry {
     readonly binding: CodeObjectBinding;
     readonly extensionHandleId: string;
+    readonly extensionId: string;
+    readonly instance?: string;
     readonly lease: ExtensionGenerationLease;
+    readonly scopeLevel: CodeObjectDeclaration["scopeLevel"];
 }
 
-/**
- * Projects Extension-contributed `code.objects` registrations into Code Mode
- * as native structured objects without activating lazy extensions until invoked.
- */
+/** Projects Extension-contributed `capability.objects` registrations into Code Mode without activating lazy extensions until invoked. */
 export class CodeExtensionObjectService implements CodeObjectProvider {
-    readonly #extensions: Pick<
-        ExtensionRuntime,
-        "acquireRegistration" | "listDeclarations"
-    >;
+    readonly #extensions: Pick<ExtensionRuntime, "acquireRegistration" | "listDeclarations">;
     readonly #handles = new Map<string, ActiveHandleEntry>();
+    readonly #isExtensionEnabled?: InstanceExtensionEnableCheck;
+    readonly #resolveInstanceId?: InstanceIdResolver;
     readonly #secretService?: () => SecretServiceApi | undefined;
 
     constructor(
-        extensions: Pick<
-            ExtensionRuntime,
-            "acquireRegistration" | "listDeclarations"
-        >,
+        extensions: Pick<ExtensionRuntime, "acquireRegistration" | "listDeclarations">,
         secretService?: () => SecretServiceApi | undefined,
+        options?: { readonly isExtensionEnabled?: InstanceExtensionEnableCheck; readonly resolveInstanceId?: InstanceIdResolver },
     ) {
         this.#extensions = extensions;
+        this.#isExtensionEnabled = options?.isExtensionEnabled;
+        this.#resolveInstanceId = options?.resolveInstanceId;
         this.#secretService = secretService;
     }
 
-    describe(principal: CodeExecutionPrincipal): readonly CodeObjectDescriptor[] {
+    describe(principal: CodeExecutionPrincipal, targetInstance?: string): readonly CodeObjectDescriptor[] {
         const result: CodeObjectDescriptor[] = [];
-        for (const registration of this.#extensions.listDeclarations(objects.id)) {
-            if (
-                principal.audience === "model" &&
-                principal.allowedExtensions !== undefined &&
-                !principal.allowedExtensions.includes(registration.extensionId)
-            ) {
-                continue;
-            }
-            const decl = registration.declaration as CodeObjectDeclaration;
-            const methods = decl.methods.filter((method) =>
-                method.audiences.includes(principal.audience),
+        const instanceName = targetInstance ?? principal.instance;
+        const isOwner = principal.audience === "native" && principal.localOwner === true;
+        for (const { codeDeclaration: decl, extensionId } of this.#listDeclarations()) {
+            if (principal.audience === "model" && principal.allowedExtensions !== undefined && !principal.allowedExtensions.includes(extensionId)) continue;
+            const enabled =
+                decl.scopeLevel !== "instance" || instanceName === undefined ||
+                this.#isExtensionEnabled === undefined || this.#isExtensionEnabled(instanceName, extensionId);
+            if (!enabled && !isOwner) continue;
+            const methods = decl.methods.filter(
+                (m) => m.audiences.includes(principal.audience) && evaluateCapabilityMethodAccess({ enabled, isOwner, method: m }).allowed,
             );
-            const handleMethods =
-                decl.handleMethods === undefined
-                    ? undefined
-                    : decl.handleMethods.filter((method) =>
-                          method.audiences.includes(principal.audience),
-                      );
-            if (methods.length === 0 && decl.callable !== true) continue;
-            result.push({
-                ...(decl.callable === undefined ? {} : { callable: decl.callable }),
-                ...(decl.callableExample === undefined
-                    ? {}
-                    : { callableExample: decl.callableExample }),
-                ...(decl.callableInterface === undefined
-                    ? {}
-                    : { callableInterface: decl.callableInterface }),
-                ...(decl.callableSignature === undefined
-                    ? {}
-                    : { callableSignature: decl.callableSignature }),
-                extensionId: registration.extensionId,
-                ...(handleMethods === undefined
-                    ? {}
-                    : {
-                          handleMethods: handleMethods.map((method) => ({
-                              audiences: method.audiences,
-                              ...("example" in method ? { example: method.example } : {}),
-                              inputSchema: method.inputSchema as JsonValue,
-                              name: method.name,
-                              ...("outputSchema" in method
-                                  ? { outputSchema: method.outputSchema as JsonValue }
-                                  : {}),
-                              summary: method.summary,
-                          })),
-                      }),
-                id: decl.id,
-                methods: methods.map((method) => ({
-                    audiences: method.audiences,
-                    ...("example" in method ? { example: method.example } : {}),
-                    inputSchema: method.inputSchema as JsonValue,
-                    name: method.name,
-                    ...("outputSchema" in method
-                        ? { outputSchema: method.outputSchema as JsonValue }
-                        : {}),
-                    summary: method.summary,
-                })),
-                ...(decl.requiresWorkspace === undefined
-                    ? {}
-                    : { requiresWorkspace: decl.requiresWorkspace }),
-                scopeLevel: decl.scopeLevel,
-                summary: decl.summary,
-            });
+            const handleMethods = !enabled || decl.handleMethods === undefined
+                ? undefined
+                : decl.handleMethods.filter((m) => m.audiences.includes(principal.audience) && evaluateCapabilityMethodAccess({ enabled: true, isOwner, method: m }).allowed);
+            const callable = !enabled ? undefined : decl.callable;
+            if (methods.length === 0 && callable !== true) continue;
+            result.push(toCodeObjectDescriptor(decl, extensionId, methods, handleMethods, callable));
         }
         return result;
     }
 
-    owns(objectId: string, principal: CodeExecutionPrincipal): boolean {
-        return this.describe(principal).some((entry) => entry.id === objectId);
+    describeGlobal(): readonly CodeObjectDescriptor[] {
+        return this.#listDeclarations()
+            .filter(({ codeDeclaration: decl }) => decl.methods.length > 0 || decl.callable === true)
+            .map(({ codeDeclaration: decl, extensionId }) => toCodeObjectDescriptor(decl, extensionId, decl.methods, decl.handleMethods, decl.callable));
     }
 
-    async invoke(
-        objectId: string,
-        method: string,
-        input: JsonValue,
-        context: CodeMethodInvocationContext,
-    ): Promise<JsonValue | undefined> {
-        const { lease, registration } =
-            await this.#extensions.acquireRegistration(objects.id, objectId);
-        try {
-            context.signal.throwIfAborted();
-            const binding = registration.binding as CodeObjectBinding;
-            const service =
-                objectId === "secret" ? this.#secretService?.() : undefined;
-            const invocationContext =
-                service === undefined
-                    ? context
-                    : Object.freeze({
-                          ...context,
-                          secretStore: async (request: ExtensionJsonValue) =>
-                              (await dispatchSecretStoreRequest(
-                                  service,
-                                  request,
-                                  context.signal,
-                                  { localOwner: context.localOwner === true },
-                              )) as ExtensionJsonValue,
-                      });
-            return (await binding.invoke(
-                method,
-                input as ExtensionJsonValue,
-                invocationContext,
-            )) as JsonValue | undefined;
-        } finally {
-            lease.release();
-        }
+    owns(objectId: string, principal: CodeExecutionPrincipal, targetInstance?: string): boolean {
+        return this.describe(principal, targetInstance).some((entry) => entry.id === objectId);
     }
 
-    async openHandle(
-        objectId: string,
-        target: JsonValue,
-        context: CodeMethodInvocationContext,
-    ): Promise<string> {
-        const { lease, registration } =
-            await this.#extensions.acquireRegistration(objects.id, objectId);
+    async invoke(objectId: string, method: string, input: JsonValue, context: CodeMethodInvocationContext): Promise<JsonValue | undefined> {
+        const declared = this.#findDeclaration(objectId);
+        return (await acquireAndInvokeCapability({
+            context, decl: declared?.codeDeclaration, extensionId: declared?.extensionId, extensions: this.#extensions, input: input as ExtensionJsonValue,
+            isExtensionEnabled: this.#isExtensionEnabled, method, objectId, resolveInstanceId: this.#resolveInstanceId,
+            secretService: this.#secretService, surfaceLabel: "Namespace",
+        })) as JsonValue | undefined;
+    }
+
+    async openHandle(objectId: string, target: JsonValue, context: CodeMethodInvocationContext): Promise<string> {
+        const declared = this.#findDeclaration(objectId);
+        if (declared !== undefined) this.#assertAccess(context, declared.extensionId, objectId, declared.codeDeclaration);
+        const { lease, registration } = await this.#extensions.acquireRegistration(capabilityObjects.id, objectId);
         const binding = registration.binding as CodeObjectBinding;
         if (typeof binding.openHandle !== "function") {
             lease.release();
@@ -170,12 +91,16 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
         }
         try {
             context.signal.throwIfAborted();
-            const extensionHandleId = await binding.openHandle(
-                target as ExtensionJsonValue,
-                context,
-            );
+            const resolvedDecl = declared?.codeDeclaration ?? (isCanonicalCapabilityRegistration(registration) ? compileCapabilityToCodeObject(registration.declaration) : undefined);
+            const resolvedScopeLevel: CodeObjectDeclaration["scopeLevel"] = resolvedDecl?.scopeLevel ?? "instance";
+            const resolvedExtensionId = (registration as { readonly extensionId?: string }).extensionId ?? declared?.extensionId ?? objectId;
+            this.#assertAccess(context, resolvedExtensionId, objectId, undefined, undefined, resolvedScopeLevel);
+            const extensionHandleId = await binding.openHandle(target as ExtensionJsonValue, withResolvedInstanceId(context, this.#resolveInstanceId));
             const handleId = randomUUID();
-            this.#handles.set(`${objectId}\0${handleId}`, { binding, extensionHandleId, lease });
+            this.#handles.set(`${objectId}\0${handleId}`, {
+                binding, extensionHandleId, extensionId: resolvedExtensionId, lease, scopeLevel: resolvedScopeLevel,
+                ...(context.instance === undefined ? {} : { instance: context.instance }),
+            });
             return handleId;
         } catch (error) {
             lease.release();
@@ -183,22 +108,12 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
         }
     }
 
-    async invokeHandle(
-        objectId: string,
-        handleId: string,
-        method: string,
-        input: JsonValue,
-        context: CodeMethodInvocationContext,
-    ): Promise<JsonValue | undefined> {
+    async invokeHandle(objectId: string, handleId: string, method: string, input: JsonValue, context: CodeMethodInvocationContext): Promise<JsonValue | undefined> {
         const entry = this.#handles.get(`${objectId}\0${handleId}`);
-        if (entry === undefined || typeof entry.binding.invokeHandle !== "function") {
-            throw new Error(`Code object handle ${objectId}/${handleId} is not open.`);
-        }
+        if (entry === undefined || typeof entry.binding.invokeHandle !== "function") throw new Error(`Code object handle ${objectId}/${handleId} is not open.`);
+        this.#assertAccess(context, entry.extensionId, objectId, undefined, undefined, entry.scopeLevel, entry.instance);
         return (await entry.binding.invokeHandle(
-            entry.extensionHandleId,
-            method,
-            input as ExtensionJsonValue,
-            context,
+            entry.extensionHandleId, method, input as ExtensionJsonValue, withResolvedInstanceId(context, this.#resolveInstanceId, entry.instance),
         )) as JsonValue | undefined;
     }
 
@@ -207,10 +122,60 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
         const entry = this.#handles.get(key);
         if (entry === undefined) return;
         this.#handles.delete(key);
-        try {
-            await entry.binding.closeHandle?.(entry.extensionHandleId);
-        } finally {
-            entry.lease.release();
-        }
+        try { await entry.binding.closeHandle?.(entry.extensionHandleId); } finally { entry.lease.release(); }
     }
+
+    #listDeclarations(): readonly { readonly codeDeclaration: CodeObjectDeclaration; readonly extensionId: string; readonly id: string }[] {
+        const entries: Array<{ readonly codeDeclaration: CodeObjectDeclaration; readonly extensionId: string; readonly id: string }> = [];
+        for (const registration of this.#extensions.listDeclarations(capabilityObjects.id)) {
+            if (!isCanonicalCapabilityRegistration(registration)) continue;
+            const id = registration.id ?? registration.declaration.id;
+            if (typeof id === "string" && id.length > 0) {
+                entries.push({ codeDeclaration: compileCapabilityToCodeObject(registration.declaration), extensionId: registration.extensionId, id });
+            }
+        }
+        return entries;
+    }
+
+    #findDeclaration(objectId: string) {
+        return this.#listDeclarations().find((entry) => entry.id === objectId);
+    }
+
+    #assertAccess(
+        context: CodeMethodInvocationContext, extensionId: string, objectId: string,
+        decl?: CodeObjectDeclaration, methodName?: string, scopeLevel?: CodeObjectDeclaration["scopeLevel"], boundInstance?: string,
+    ): void {
+        assertCapabilityAccess({
+            audience: context.audience, decl, extensionId, instance: context.instance ?? boundInstance,
+            isExtensionEnabled: this.#isExtensionEnabled, localOwner: context.localOwner, methodName, scopeLevel, subjectId: objectId, surfaceLabel: "Namespace",
+        });
+    }
+}
+
+function toCodeObjectDescriptor(
+    decl: CodeObjectDeclaration, extensionId: string, methods: CodeObjectDeclaration["methods"],
+    handleMethods: CodeObjectDeclaration["handleMethods"], callable: boolean | undefined,
+): CodeObjectDescriptor {
+    const mapMethod = (m: CodeObjectDeclaration["methods"][number]) => ({
+        audiences: m.audiences,
+        ...("example" in m ? { example: m.example } : {}),
+        inputSchema: m.inputSchema as JsonValue,
+        name: m.name,
+        ...("outputSchema" in m ? { outputSchema: m.outputSchema as JsonValue } : {}),
+        ...(m.requiresWorkspace === undefined ? {} : { requiresWorkspace: m.requiresWorkspace }),
+        summary: m.summary,
+    });
+    return {
+        ...(callable === undefined ? {} : { callable }),
+        ...(callable === true && decl.callableExample !== undefined ? { callableExample: decl.callableExample } : {}),
+        ...(callable === true && decl.callableInterface !== undefined ? { callableInterface: decl.callableInterface } : {}),
+        ...(callable === true && decl.callableSignature !== undefined ? { callableSignature: decl.callableSignature } : {}),
+        extensionId,
+        ...(handleMethods === undefined ? {} : { handleMethods: handleMethods.map(mapMethod) }),
+        id: decl.id,
+        methods: methods.map(mapMethod),
+        ...(decl.requiresWorkspace === undefined ? {} : { requiresWorkspace: decl.requiresWorkspace }),
+        scopeLevel: decl.scopeLevel,
+        summary: decl.summary,
+    };
 }

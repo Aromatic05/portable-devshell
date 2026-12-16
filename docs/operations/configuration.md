@@ -68,6 +68,7 @@ CLI 的主要 Control 管理面包括：
 ```text
 devshell overview
 devshell mobile
+devshell auth --help
 devshell config --help
 devshell approval --help
 devshell oauth --help
@@ -81,6 +82,12 @@ devshell artifact --help
 devshell secret --help
 devshell skill --help
 ```
+
+全局命令前缀简写与启动行为：
+
+- `--as <space|ctx>`：本机 Owner 降权执行前缀（支持 `<ctxId>`、`ctx:<ctxId>`、`instance:<name|uuid>`、`stateless:<name|uuid>`），可用于扩展命令、`devshell code` 与 `devshell code --dts`（例如 `devshell --as stateless:local-pc web status`）。
+- `@<instance>`：目标实例前缀简写（例如 `devshell @local-pc web status`、`devshell @local-pc code ...`），等价于传 `--instance <name>`，支持实例作用域扩展命令、`code`、`doctor`、`extension install/update` 及 `instance env`。
+- `devshell start`：启动 Control 后默认自动启动所有 `enabled = true` 的本地（`provider = "local"`）实例；传 `devshell start --no-instances` 可跳过本地实例自动启动。
 
 这些命令都通过 Control RPC 执行。各命令的完整参数以对应的 `--help` 输出为准。
 
@@ -106,6 +113,7 @@ version = 2
 
 [control]
 artifactDirectTransfer = false
+# defaultInstance = "local-pc"
 logLevel = "info"
 
 [mcp]
@@ -130,6 +138,14 @@ listenPort = 17890
 publicBaseUrl = "http://127.0.0.1:17890"
 auth = "none"
 ```
+
+`[control].defaultInstance` 与确定性默认本地实例 / cwd 绑定：
+
+- 未显式传入 `@<instance>`、`--instance <name>` 或 `DEVSHELL_INSTANCE` 时，Control 按确定性顺序解析默认目标实例：
+  1. 若配置了 `[control].defaultInstance`，优先使用该实例；若它指向不存在或已禁用的实例，Control 会明确报错而**不会**静默回退到其他实例；
+  2. 否则从所有已启用且在线（`live`）的 `provider = "local"` 实例中，按 `createdAt` 升序（相同则按 `name` 字典序）选择首个；
+  3. 仅在允许单实例回退的 CLI 命令中，若全局只存在唯一一个已启用的非本地实例，则自动选中该实例；存在多个候选时要求显式指定。
+- **本地 cwd 绑定**：针对 `provider = "local"` 实例执行本机 Owner 扩展命令或 `devshell code` 时，Control 接收 CLI 传入的 `workingDirectory`，在未显式传 `--workspace` 时作为本地默认工作目录上下文。
 
 Web 的默认 `listenHost` / `listenPort` 继承 MCP listener，因此两者默认都落在 `127.0.0.1:17890`。当 MCP 与 Web 同时启用且 endpoint 完全相同时，Control 复用同一个 HTTP host；只有显式把 Web 改到例如 `17891` 时才创建独立 listener。
 
@@ -241,6 +257,7 @@ Token 以明文保存在权限为 `0600` 的用户配置文件中。配置视图
 ```toml
 version = 4
 name = "demo-local"
+# id = "550e8400-e29b-41d4-a716-446655440000" # Control 管理的稳定 UUIDv4 标识
 # description = "Primary Linux workstation"
 # tags = ["local", "workstation"]
 enabled = true
@@ -251,8 +268,9 @@ enabled = true
 auth = "none"
 path = "/demo-local/mcp"
 
-[extensions]
-model = ["artifact", "comment", "instance", "mcp", "recall", "secret", "skill"]
+# 可选：按实例禁用指定 Extension 的能力对象（省略或 true 表示启用）
+# [extensions.browser]
+# enabled = false
 
 [workspace]
 enabled = false
@@ -260,6 +278,10 @@ enabled = false
 [security]
 mode = "workspace"
 remote = ["*"]
+
+# 可选：声明挂载到 Context Space 中 /control/instances 的实例管理操作
+# [security.control]
+# instances = ["create"]
 
 [alerts]
 intervalMs = 30000
@@ -275,6 +297,7 @@ timeoutMs = 5000
 常用字段：
 
 - `version`：全局配置当前为 `2`，实例配置当前为 `4`；
+- `id`：实例的持久化 UUIDv4 标识，由 Control 自动分配和维护；重命名仅改变 `name`，ObjectCore 引用、策略与租约归属基于 `id` 保持稳定；
 - `name`：必须包含连字符；
 - `description` / `tags`：可选的实例说明与标签数组，用于 `devshell instance list --tag <tag>` 筛选、`devshell skill push --tag <tag>` 批量推送及 Web/TUI 资产展示；
 - `provider`：`local`、`ssh`、`docker`、`podman`、`reverse`；
@@ -285,15 +308,14 @@ timeoutMs = 5000
 - MCP Context 模式由请求 URL 选择，不是实例配置开关。已有 version 4 TOML 中的 `contextMode` 在读取时移除，保存后不再输出；完整语义见 [Context](../concepts/context.md)；
 - `[mcp].token`：仅在 `auth = "token"` 时使用，至少 32 UTF-8 字节；
 - `[mcp].path`：固定为 `/<instance>/mcp`，不可自定义；它是模式路由的基路径，也是 OpenAI 会话别名；
-- `[extensions].model`：允许当前 instance 上的模型通过 `bash_run` 中 Context-bound `devshell` shim 调用的 Extension id allowlist（不是 command 名；例如 `comment` 授权它的 `memory`，`recall` 授权只读的 `recall`）。当前 bundled 默认是 `["artifact", "comment", "instance", "mcp", "recall", "secret", "skill"]`；独立安装的 Extension 需要显式加入；它不改变 MCP `tools/list`；
+- `[extensions.<id>].enabled`：按实例开关某个 Extension 在该实例上的能力对象（默认启用；设为 `false` 后，模型与普通调用均不可见该扩展在此实例上的能力，本机 Owner root 仍可通过维护切面调用声明了 `maintenanceWhenDisabled: true` 的只读/维护方法）。已安装且启用的扩展默认对模型开放，旧版 `[extensions].model` 白名单已退役，读取旧配置文件时会自动忽略并在写回时移除；
 - `[security].mode`：`disabled` 或 `workspace`；
-- `[security].remote`：跨 Instance 访问控制列表（ACL），配置可写 `"*"` 或字符串数组，归一化落盘为 `string[]`，默认 `["*"]`（允许访问所有受管 Instance）；可收窄为精确 Instance 白名单（例如 `["build-box", "gpu-node"]`）或 `[]`（禁止跨 Instance 访问）。ACL 非传递，始终按当前会话/请求入口 Instance 裁决，同时控制发现面（`devshell instance list/status/logs`、`devshell.instance.*`）与执行面（`environ_remote`、MCP/`stateless`/自动端点路由与 `code_eval`）；仅包含 `"*"` 时允许模型侧 `devshell instance create`；
+- `[security].remote`：跨 Instance 访问控制列表（ACL），配置可写 `"*"` 或字符串数组，归一化落盘为 `string[]`，默认 `["*"]`（允许访问所有受管 Instance）；可收窄为精确 Instance 白名单（例如 `["build-box", "gpu-node"]`）或 `[]`（禁止跨 Instance 访问）。ACL 非传递，始终按当前会话/请求入口 Instance 裁决，同时控制发现面（`devshell instance list/status/logs`、`devshell.instance.*`）与执行面（`environ_remote`、MCP/`stateless`/自动端点路由与 `code_eval`）；
+- `[security.control].instances`：声明挂载到该实例 Context Space 中 `/control/instances` 的实例管理操作，可写 `"*"`、`[]` 或 `["create", "delete", "disable", "enable", "rename", "update"]` 的子集。未显式配置时，若 `security.remote` 包含 `"*"` 则默认允许 `["create"]`，受限 `remote` 默认 `[]`；通过委托创建新实例时，其 `security.remote` 与有效 `security.control.instances` 均不得超出入口实例权限；
 - `[alerts].intervalMs`：活跃 workspace 的后台 alert probe 周期，至少 `1000` ms；MCP Context 的有效工具调用会刷新该 workspace 的活跃租约，连续 24 小时无有效调用后停止 probe 并移除状态；
 - `[alerts].maxUncommittedChanges`：Git 未提交条目数量阈值，必须为非负整数；
 - `[alerts].workerMemoryBytes`：worker RSS 阈值，配置时必须为正整数；
 - `[[alerts.scripts]]`：可选自定义 probe。`id` 与 `command` 必须非空，`timeoutMs` 必须为正整数。脚本工作目录为当前 workspace，并收到 `DEVSHELL_ALERT_WORKSPACE`；stdout 应输出由 `{code,text}` 对象组成的 JSON 数组。
-
-当前 Broker 还识别精确匹配旧生成默认值的 `["artifact", "instance", "mcp", "secret", "skill"]` 与 `["artifact", "comment", "instance", "mcp", "secret", "skill"]`（含顺序）：两者额外允许 `recall` 命令，前者还允许 Comment 的 `memory` 命令。其他自定义 allowlist 不会因此自动扩展；存量配置文件无需改写。
 
 Web auth 和 instance MCP auth 完全独立：修改 `[web]` 不会改变任何 instance endpoint；不同 instance 也可以使用不同认证模式和 token。
 
@@ -331,9 +353,6 @@ command = "ssh user@example-host"
 
 [mcp]
 enabled = true
-
-[extensions]
-model = ["instance"]
 ```
 
 worker 由 control 自动检测、上传并安装到远端用户目录。

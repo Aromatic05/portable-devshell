@@ -1,18 +1,39 @@
 import type { JsonValue } from "../../types/Json.js";
-import { type ApprovalPolicy } from "./Policy.js";
+import type { ApprovalPolicy } from "./Policy.js";
 
-export type ControlProviderKind =
-    "docker" | "local" | "podman" | "reverse" | "ssh";
+export type ControlProviderKind = "docker" | "local" | "podman" | "reverse" | "ssh";
 export type ControlMcpAuthMode = "none" | "oauth2" | "token";
 export type ControlMcpOAuth2ApprovalMode = "token" | "tui";
-export type ControlWebAuthMode = "none" | "oauth2" | "token";
+export type ControlWebAuthMode = ControlMcpAuthMode;
 export type ControlSecurityMode = "disabled" | "workspace";
 export type ControlSecurityRemoteInput = "*" | string[];
 export const DEFAULT_REMOTE_INSTANCE_ACL = ["*"] as const;
 
-export function resolveRemoteInstanceAcl(
-    remote?: readonly string[],
-): readonly string[] {
+export const CONTROL_INSTANCE_ADMIN_OPERATIONS = [
+    "create", "delete", "disable", "enable", "rename", "update",
+] as const;
+
+export type ControlInstanceAdminOperation = (typeof CONTROL_INSTANCE_ADMIN_OPERATIONS)[number];
+export type ControlSecurityControlInstancesInput = "*" | readonly ControlInstanceAdminOperation[];
+
+export interface ControlInstanceSecurityControlConfig {
+    instances?: ControlInstanceAdminOperation[];
+}
+
+export interface ControlInstanceSecurityControlDraft {
+    instances?: ControlSecurityControlInstancesInput;
+}
+
+type InstanceSecurityScope<TInstances = readonly ControlInstanceAdminOperation[]> = {
+    readonly control?: { readonly instances?: TInstances };
+    readonly remote?: readonly string[];
+};
+
+export function isControlInstanceAdminOperation(value: unknown): value is ControlInstanceAdminOperation {
+    return typeof value === "string" && (CONTROL_INSTANCE_ADMIN_OPERATIONS as readonly string[]).includes(value);
+}
+
+export function resolveRemoteInstanceAcl(remote?: readonly string[]): readonly string[] {
     return remote ?? DEFAULT_REMOTE_INSTANCE_ACL;
 }
 
@@ -30,81 +51,155 @@ export function hasRemoteInstanceAccess(remoteAcl?: readonly string[]): boolean 
     return resolveRemoteInstanceAcl(remoteAcl).length > 0;
 }
 
-export function canCreateRemoteInstance(remoteAcl?: readonly string[]): boolean {
-    return resolveRemoteInstanceAcl(remoteAcl).includes("*");
+/**
+ * Resolve `/control/instances` operations mounted into Context spaces:
+ * explicit `security.control.instances` always wins; otherwise `remote` containing
+ * `"*"` defaults to `["create"]` and restricted remote ACLs default to `[]`.
+ */
+export function resolveInstanceControlPermissions(
+    security?: InstanceSecurityScope,
+): readonly ControlInstanceAdminOperation[] {
+    if (security?.control?.instances !== undefined) return security.control.instances;
+    return resolveRemoteInstanceAcl(security?.remote).includes("*") ? ["create"] : [];
 }
+
+export function isInstanceControlOperationAllowed(
+    security: InstanceSecurityScope | undefined,
+    operation: ControlInstanceAdminOperation,
+): boolean {
+    return resolveInstanceControlPermissions(security).includes(operation);
+}
+
+/** Verify `childSecurity` effective `[security.control].instances` do not widen beyond `parentSecurity`. */
+export function isInstanceControlPermissionsSubsetOf(
+    childSecurity: InstanceSecurityScope<ControlSecurityControlInstancesInput> | undefined,
+    parentSecurity: InstanceSecurityScope | undefined,
+): boolean {
+    const parentAllowed = new Set(resolveInstanceControlPermissions(parentSecurity));
+    const rawChildInstances = childSecurity?.control?.instances;
+    const normalizedChildInstances =
+        rawChildInstances === "*" ? CONTROL_INSTANCE_ADMIN_OPERATIONS : rawChildInstances;
+    const childEffective = resolveInstanceControlPermissions({
+        ...(normalizedChildInstances === undefined ? {} : { control: { instances: normalizedChildInstances } }),
+        ...(childSecurity?.remote === undefined ? {} : { remote: childSecurity.remote }),
+    });
+    return childEffective.every((op) => parentAllowed.has(op));
+}
+
+/** Verify `childRemoteAcl` does not widen beyond `parentRemoteAcl`. */
+export function isRemoteAclSubsetOf(
+    childRemoteAcl: readonly string[] | undefined,
+    parentRemoteAcl: readonly string[] | undefined,
+): boolean {
+    const parent = resolveRemoteInstanceAcl(parentRemoteAcl);
+    if (parent.includes("*")) return true;
+    const child = resolveRemoteInstanceAcl(childRemoteAcl);
+    if (child.includes("*")) return false;
+    const allowed = new Set(parent);
+    return child.every((target) => allowed.has(target));
+}
+
 export interface ControlInstanceLogsConfig {
     eventBufferSize?: number;
     maxBytes?: number;
     retentionDays?: number;
 }
+
 export interface ControlInstanceAlertScriptConfig {
     command: string[];
     id: string;
     timeoutMs?: number;
 }
+
 export interface ControlInstanceAlertsConfig {
     intervalMs?: number;
     maxUncommittedChanges?: number;
     scripts?: ControlInstanceAlertScriptConfig[];
     workerMemoryBytes?: number;
 }
+
 export interface ControlToolSchedulerToolLimitConfig {
     maxRunning?: number;
     queueDepth?: number;
 }
-export interface ControlToolSchedulerConfig {
-    maxRunning?: number;
-    queueDepth?: number;
+
+export interface ControlToolSchedulerConfig extends ControlToolSchedulerToolLimitConfig {
     queueTimeoutMs?: number;
     maxRunningPerSession?: number;
     queueDepthPerSession?: number;
     byTool?: Record<string, ControlToolSchedulerToolLimitConfig>;
 }
+
 export interface ControlInstanceToolsConfig {
     scheduler?: ControlToolSchedulerConfig;
 }
+
 export interface ControlInstanceMcpConfig {
     auth: ControlMcpAuthConfig;
     enabled: boolean;
     path: string;
 }
-export interface ControlInstanceExtensionsConfig {
-    model: string[];
+
+export const INSTANCE_EXTENSION_ID_PATTERN = /^[a-z][a-z0-9-]*$/u;
+export interface ControlInstanceExtensionToggleConfig {
+    enabled: boolean;
 }
+export type ControlInstanceExtensionsConfig = Record<string, ControlInstanceExtensionToggleConfig>;
+
+export function isInstanceExtensionEnabled(
+    extensions: ControlInstanceExtensionsConfig | undefined,
+    extensionId: string,
+): boolean {
+    return extensions?.[extensionId]?.enabled !== false;
+}
+
+export function listDisabledInstanceExtensions(
+    extensions: ControlInstanceExtensionsConfig | undefined,
+): string[] {
+    if (extensions === undefined) return [];
+    return Object.entries(extensions)
+        .filter(([, cfg]) => cfg.enabled === false)
+        .map(([id]) => id)
+        .sort();
+}
+
 export interface ControlInstanceWorkspaceConfig {
     enabled: boolean;
     inlineToolCalls?: boolean;
 }
+
 export interface ControlInstanceSecurityConfig {
+    control?: ControlInstanceSecurityControlConfig;
     mode: ControlSecurityMode;
     remote?: string[];
 }
+
 export interface ControlExecutionConfig {
-    environment?: {
-        order: number;
-        name: string;
-        content: JsonValue;
-        phase?: "daemon" | "process";
-    }[];
-    sandbox?: {
-        name: string;
-        content: JsonValue;
-        phase?: "daemon" | "process";
-    };
+    environment?: { order: number; name: string; content: JsonValue; phase?: "daemon" | "process" }[];
+    sandbox?: { name: string; content: JsonValue; phase?: "daemon" | "process" };
 }
+
 export interface ControlInstanceSshConfig {
     command: string;
 }
+
+export const INSTANCE_NAME_PATTERN = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$/u;
+export function isValidInstanceName(value: string): boolean {
+    return INSTANCE_NAME_PATTERN.test(value);
+}
+
 export interface ControlInstanceConfigBase {
     alerts?: ControlInstanceAlertsConfig;
     approvalPolicy?: ApprovalPolicy;
+    createdAt?: string;
     description?: string;
     enabled: boolean;
     env?: Record<string, string>;
     execution?: ControlExecutionConfig;
-    /** @deprecated Model extension allowlists are retired; installed and enabled extensions are trusted. */
+    /** Per-instance extension capability enablement overrides (`[extensions.<id>]`). */
     extensions?: ControlInstanceExtensionsConfig;
+    /** Stable persistent UUIDv4 identity (absent only for unmigrated legacy TOML files). */
+    id?: string;
     logs?: ControlInstanceLogsConfig;
     mcp: ControlInstanceMcpConfig;
     name: string;
@@ -113,6 +208,7 @@ export interface ControlInstanceConfigBase {
     tools?: ControlInstanceToolsConfig;
     workspace: ControlInstanceWorkspaceConfig;
 }
+
 interface ControlNonContainerInstanceConfig {
     container?: undefined;
     dockerBinary?: undefined;
@@ -121,27 +217,25 @@ interface ControlNonContainerInstanceConfig {
 interface ControlNonSshInstanceConfig {
     ssh?: undefined;
 }
+
 export interface ControlLocalInstanceConfig
-    extends
-        ControlInstanceConfigBase,
-        ControlNonContainerInstanceConfig,
-        ControlNonSshInstanceConfig {
+    extends ControlInstanceConfigBase, ControlNonContainerInstanceConfig, ControlNonSshInstanceConfig {
     provider: "local";
 }
+
 export interface ControlReverseInstanceConfig
-    extends
-        ControlInstanceConfigBase,
-        ControlNonContainerInstanceConfig,
-        ControlNonSshInstanceConfig {
+    extends ControlInstanceConfigBase, ControlNonContainerInstanceConfig, ControlNonSshInstanceConfig {
     provider: "reverse";
     /** Durable ownership of an Instance created by an Invite reservation. */
     reverseInviteReservation?: string;
 }
+
 export interface ControlSshInstanceConfig
     extends ControlInstanceConfigBase, ControlNonContainerInstanceConfig {
     provider: "ssh";
     ssh: ControlInstanceSshConfig;
 }
+
 export interface ControlDockerInstanceConfig
     extends ControlInstanceConfigBase, ControlNonSshInstanceConfig {
     container: InstanceContainerConfig;
@@ -149,6 +243,7 @@ export interface ControlDockerInstanceConfig
     podmanBinary?: undefined;
     provider: "docker";
 }
+
 export interface ControlPodmanInstanceConfig
     extends ControlInstanceConfigBase, ControlNonSshInstanceConfig {
     container: InstanceContainerConfig;
@@ -156,35 +251,43 @@ export interface ControlPodmanInstanceConfig
     podmanBinary?: string;
     provider: "podman";
 }
+
 export type ControlInstanceConfig =
     | ControlDockerInstanceConfig
     | ControlLocalInstanceConfig
     | ControlPodmanInstanceConfig
     | ControlReverseInstanceConfig
     | ControlSshInstanceConfig;
+
 export interface ControlOAuth2Config {
     documentationUrl?: string;
     requiredScopes: string[];
     resourceName: string;
 }
 export type ControlWebOAuth2Config = ControlOAuth2Config;
+
 export type ControlMcpOAuth2ApprovalConfig =
     | { approval: "tui"; token?: undefined }
     | { approval: "token"; token?: string };
+
 export interface ControlMcpModelOutputBudget {
     defaultTokens?: number;
     maxTokens?: number;
     byTool?: Record<string, number>;
 }
+
 export type ControlMcpAuthConfig =
     | { mode: "none"; oauth2?: undefined }
     | { mode: "token"; oauth2?: undefined; token: string }
     | { mode: "oauth2"; oauth2: ControlOAuth2Config };
+
 export type ControlWebAuthConfig =
     | { mode: "none"; oauth2?: undefined; token?: undefined }
     | { mode: "token"; oauth2?: undefined; token: string }
     | { mode: "oauth2"; oauth2: ControlWebOAuth2Config; token?: undefined };
+
 export type ControlNetworkMode = "legacy" | "unified";
+
 export interface ControlNetworkConfig {
     advertisePorts: string[];
     direct: boolean;
@@ -199,9 +302,11 @@ export interface ControlNetworkConfig {
     udpPortMax?: number;
     udpPortMin?: number;
 }
+
 export interface ControlGlobalConfig {
     control: {
         artifactDirectTransfer: boolean;
+        defaultInstance?: string;
         logLevel: string;
     };
     mcp: {
@@ -222,13 +327,16 @@ export interface ControlGlobalConfig {
         publicBaseUrl: string;
     };
 }
+
 export interface ControlConfig extends ControlGlobalConfig {
     instances: ControlInstanceConfig[];
 }
+
 export interface ConfigPresetDefinition {
     image: string;
     preset: string;
 }
+
 export interface ConfigNormalizeContext {
     containerPresets: readonly ConfigPresetDefinition[];
     defaultEnabled: boolean;
@@ -238,6 +346,7 @@ export interface ConfigNormalizeContext {
     defaultSecurityMode: ControlSecurityMode;
     defaultSecurityRemote?: readonly string[];
 }
+
 export const defaultConfigNormalizeContext: ConfigNormalizeContext = {
     containerPresets: [
         { image: "archlinux:latest", preset: "arch" },
@@ -250,11 +359,9 @@ export const defaultConfigNormalizeContext: ConfigNormalizeContext = {
     defaultSecurityMode: "disabled",
     defaultSecurityRemote: DEFAULT_REMOTE_INSTANCE_ACL,
 };
+
 export const MASKED_CONFIG_TOKEN = "********";
 export const minimumAuditStorageBytes = 1024 * 1024;
-// Container configuration vocabulary shared by Control config editing and
-// instance creation. This is Control-owned because container settings are part
-// of the control-plane instance definition, not worker runtime state.
 
 export type InstanceContainerMode =
     | "preset"
@@ -264,67 +371,16 @@ export type InstanceContainerMode =
     | "existingStoppedContainer";
 export type InstanceContainerMountMode = "ro" | "rw";
 export type InstanceContainerMountSelinuxMode = "private" | "shared";
+
 export interface InstanceContainerMountConfig {
     mode: InstanceContainerMountMode;
     selinux?: InstanceContainerMountSelinuxMode;
     source: string;
     target: string;
 }
-export interface InstanceContainerPresetSchema {
-    image: string;
-    preset: string;
-}
-export interface InstanceContainerPresetConfig {
-    containerName: string;
-    env?: Record<string, string>;
-    image: string;
-    mode: "preset";
-    mounts?: InstanceContainerMountConfig[];
-    network?: string;
-    preset: string;
-    user?: string;
-}
-export interface InstanceContainerDockerfileConfig {
-    build: {
-        context: string;
-        dockerfile?: string;
-        tag?: string;
-    };
-    containerName: string;
-    env?: Record<string, string>;
-    mode: "dockerfile";
-    mounts?: InstanceContainerMountConfig[];
-    network?: string;
-    user?: string;
-}
-export interface InstanceContainerComposeConfig {
-    compose: {
-        file: string;
-        projectName?: string;
-        service: string;
-    };
-    mode: "compose";
-}
-export interface InstanceContainerExistingImageConfig {
-    containerName: string;
-    env?: Record<string, string>;
-    image: string;
-    mode: "existingImage";
-    mounts?: InstanceContainerMountConfig[];
-    network?: string;
-    user?: string;
-}
-export interface InstanceContainerExistingStoppedContainerConfig {
-    adoptLifecycle?: boolean;
-    containerName: string;
-    mode: "existingStoppedContainer";
-}
-export type InstanceContainerConfig =
-    | InstanceContainerPresetConfig
-    | InstanceContainerDockerfileConfig
-    | InstanceContainerComposeConfig
-    | InstanceContainerExistingImageConfig
-    | InstanceContainerExistingStoppedContainerConfig;
+
+export type InstanceContainerPresetSchema = ConfigPresetDefinition;
+
 export interface InstanceManagedContainerDraft {
     containerName?: string;
     env?: Record<string, string>;
@@ -332,37 +388,63 @@ export interface InstanceManagedContainerDraft {
     network?: string;
     user?: string;
 }
+
+interface InstanceManagedContainerConfig extends InstanceManagedContainerDraft {
+    containerName: string;
+}
+
+interface InstanceContainerBuildSpec {
+    context: string;
+    dockerfile?: string;
+    tag?: string;
+}
+
+interface InstanceContainerComposeSpec {
+    file: string;
+    projectName?: string;
+    service: string;
+}
+
+export interface InstanceContainerPresetConfig extends InstanceManagedContainerConfig {
+    image: string;
+    mode: "preset";
+    preset: string;
+}
+
+export interface InstanceContainerDockerfileConfig extends InstanceManagedContainerConfig {
+    build: InstanceContainerBuildSpec;
+    mode: "dockerfile";
+}
+
+export interface InstanceContainerComposeConfig {
+    compose: InstanceContainerComposeSpec;
+    mode: "compose";
+}
+
+export interface InstanceContainerExistingImageConfig extends InstanceManagedContainerConfig {
+    image: string;
+    mode: "existingImage";
+}
+
+export interface InstanceContainerExistingStoppedContainerConfig {
+    adoptLifecycle?: boolean;
+    containerName: string;
+    mode: "existingStoppedContainer";
+}
+
+export type InstanceContainerConfig =
+    | InstanceContainerPresetConfig
+    | InstanceContainerDockerfileConfig
+    | InstanceContainerComposeConfig
+    | InstanceContainerExistingImageConfig
+    | InstanceContainerExistingStoppedContainerConfig;
+
 export type InstanceContainerDraft =
-    | (InstanceManagedContainerDraft & {
-          image?: string;
-          mode: "preset";
-          preset: string;
-      })
-    | (InstanceManagedContainerDraft & {
-          build: {
-              context: string;
-              dockerfile?: string;
-              tag?: string;
-          };
-          mode: "dockerfile";
-      })
-    | {
-          compose: {
-              file: string;
-              projectName?: string;
-              service: string;
-          };
-          mode: "compose";
-      }
-    | (InstanceManagedContainerDraft & {
-          image: string;
-          mode: "existingImage";
-      })
-    | {
-          adoptLifecycle?: boolean;
-          containerName: string;
-          mode: "existingStoppedContainer";
-      };
+    | (InstanceManagedContainerDraft & { image?: string; mode: "preset"; preset: string })
+    | (InstanceManagedContainerDraft & { build: InstanceContainerBuildSpec; mode: "dockerfile" })
+    | InstanceContainerComposeConfig
+    | (InstanceManagedContainerDraft & { image: string; mode: "existingImage" })
+    | InstanceContainerExistingStoppedContainerConfig;
 
 export interface ConfigInstanceMcpDraft {
     auth?: ControlMcpAuthMode;
@@ -376,14 +458,14 @@ export interface ConfigInstanceDraft {
     alerts?: ControlInstanceAlertsConfig;
     approvalPolicy?: ApprovalPolicy;
     container?: InstanceContainerDraft;
+    createdAt?: string;
     description?: string;
     dockerBinary?: string;
     enabled?: boolean;
     env?: Record<string, string>;
     execution?: ControlExecutionConfig;
-    extensions?: {
-        model?: string[];
-    };
+    extensions?: Record<string, Partial<ControlInstanceExtensionToggleConfig>>;
+    id?: string;
     logs?: ControlInstanceLogsConfig;
     mcp?: ConfigInstanceMcpDraft;
     name: string;
@@ -391,18 +473,14 @@ export interface ConfigInstanceDraft {
     provider: ControlProviderKind;
     reverseInviteReservation?: string;
     security?: {
+        control?: ControlInstanceSecurityControlDraft;
         mode?: ControlSecurityMode;
         remote?: ControlSecurityRemoteInput;
     };
-    ssh?: {
-        command?: string;
-    };
+    ssh?: Partial<ControlInstanceSshConfig>;
     tags?: string[];
     tools?: ControlInstanceToolsConfig;
-    workspace?: {
-        enabled?: boolean;
-        inlineToolCalls?: boolean;
-    };
+    workspace?: Partial<ControlInstanceWorkspaceConfig>;
 }
 
 interface ConfigOAuth2Draft {
@@ -422,19 +500,32 @@ export type ConfigMcpAuthDraft =
     | { mode: "token"; token: string }
     | { mode: "oauth2"; oauth2: ConfigOAuth2Draft };
 
+type ConfigNullable<T> = T | null;
+
+export interface ConfigWebPatch {
+    auth?: ControlWebAuthMode;
+    enabled?: boolean;
+    listenHost?: string;
+    listenPort?: number;
+    oauth2?: ConfigWebOAuth2Draft;
+    publicBaseUrl?: ConfigNullable<string>;
+    token?: string;
+}
+
 export interface ConfigGlobalDraft {
     control?: {
         artifactDirectTransfer?: boolean;
+        defaultInstance?: string;
         logLevel?: string;
     };
     mcp?: {
-        additionalBaseUrls?: string[] | null;
+        additionalBaseUrls?: ConfigNullable<string[]>;
         enabled?: boolean;
         listenHost?: string;
         listenPort?: number;
         modelOutput?: ControlMcpModelOutputBudget;
         oauth2?: ConfigGlobalMcpOAuth2Draft;
-        publicBaseUrl?: string | null;
+        publicBaseUrl?: ConfigNullable<string>;
     };
     network?: {
         advertisePorts?: string[];
@@ -445,27 +536,17 @@ export interface ConfigGlobalDraft {
         listenHost?: string;
         listenPort?: number;
         mode?: ControlNetworkMode;
-        publicBaseUrl?: string | null;
+        publicBaseUrl?: ConfigNullable<string>;
         stunServers?: string[];
-        udpPortMax?: number | null;
-        udpPortMin?: number | null;
+        udpPortMax?: ConfigNullable<number>;
+        udpPortMin?: ConfigNullable<number>;
     };
-    web?: {
-        auth?: ControlWebAuthMode;
-        enabled?: boolean;
-        listenHost?: string;
-        listenPort?: number;
-        oauth2?: ConfigWebOAuth2Draft;
-        publicBaseUrl?: string | null;
-        token?: string;
-    };
+    web?: ConfigWebPatch;
 }
 
 export interface ConfigDraft extends ConfigGlobalDraft {
     instances?: ConfigInstanceDraft[];
 }
-
-type ConfigNullable<T> = T | null;
 
 export interface ConfigInstancePatch {
     alerts?: ConfigNullable<ControlInstanceAlertsConfig>;
@@ -476,32 +557,20 @@ export interface ConfigInstancePatch {
     enabled?: boolean;
     env?: ConfigNullable<Record<string, string>>;
     execution?: ConfigNullable<ControlExecutionConfig>;
-    extensions?: {
-        model?: string[];
-    };
+    extensions?: ConfigNullable<Record<string, ConfigNullable<Partial<ControlInstanceExtensionToggleConfig>>>>;
     logs?: ConfigNullable<ControlInstanceLogsConfig>;
-    mcp?: {
-        auth?: ControlMcpAuthMode;
-        enabled?: boolean;
-        oauth2?: ConfigOAuth2Draft;
-        path?: ConfigNullable<string>;
-        token?: string;
-    };
+    mcp?: Omit<ConfigInstanceMcpDraft, "path"> & { path?: ConfigNullable<string> };
     podmanBinary?: ConfigNullable<string>;
     provider?: ControlProviderKind;
     security?: {
+        control?: ConfigNullable<{ instances?: ConfigNullable<ControlSecurityControlInstancesInput> }>;
         mode?: ControlSecurityMode;
         remote?: ControlSecurityRemoteInput;
     };
-    ssh?: ConfigNullable<{
-        command?: string;
-    }>;
+    ssh?: ConfigNullable<Partial<ControlInstanceSshConfig>>;
     tags?: ConfigNullable<string[]>;
     tools?: ConfigNullable<ControlInstanceToolsConfig>;
-    workspace?: {
-        enabled?: boolean;
-        inlineToolCalls?: boolean;
-    };
+    workspace?: Partial<ControlInstanceWorkspaceConfig>;
 }
 
 export interface ConfigMcpPatch {
@@ -512,16 +581,6 @@ export interface ConfigMcpPatch {
     modelOutput?: ConfigNullable<ControlMcpModelOutputBudget>;
     oauth2?: ConfigGlobalMcpOAuth2Draft;
     publicBaseUrl?: ConfigNullable<string>;
-}
-
-export interface ConfigWebPatch {
-    auth?: ControlWebAuthMode;
-    enabled?: boolean;
-    listenHost?: string;
-    listenPort?: number;
-    oauth2?: ConfigWebOAuth2Draft;
-    publicBaseUrl?: ConfigNullable<string>;
-    token?: string;
 }
 
 export interface ConfigUpdateInstanceRequest {
@@ -537,39 +596,39 @@ export interface ConfigUpdateWebRequest {
     patch: ConfigWebPatch;
 }
 
+export interface ConfigControlPatch {
+    artifactDirectTransfer?: boolean;
+    defaultInstance?: ConfigNullable<string>;
+    logLevel?: string;
+}
+
 export interface ConfigBatchUpdateRequest {
+    control?: ConfigControlPatch;
     instance?: ConfigUpdateInstanceRequest;
     mcp?: ConfigMcpPatch;
     web?: ConfigWebPatch;
 }
 
 const configInstanceRestartPaths = [
-    "alerts",
-    "env",
-    "provider",
-    "ssh",
-    "container",
-    "dockerBinary",
-    "podmanBinary",
-    "logs",
-    "tools",
+    "alerts", "env", "provider", "ssh", "container", "dockerBinary", "podmanBinary", "logs", "tools",
 ] as const;
 
 type RestartConfig = ControlInstanceConfig | Readonly<Record<string, JsonValue>>;
 
+function isJsonRecord(value: JsonValue | undefined): value is Record<string, JsonValue> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function securityMode(config: RestartConfig): unknown {
     const security = config.security;
-    return typeof security === "object" && security !== null && !Array.isArray(security)
-        ? security.mode : undefined;
+    return isJsonRecord(security as JsonValue | undefined) ? (security as Record<string, JsonValue>).mode : undefined;
 }
 
 export function configInstanceRequiresRestart(previous: RestartConfig, next: RestartConfig): boolean {
     // Only controller-managed workers receive execution config in their startup environment.
     return securityMode(previous) !== securityMode(next) ||
         (next.provider !== "reverse" && JSON.stringify(previous.execution) !== JSON.stringify(next.execution)) ||
-        configInstanceRestartPaths.some(
-            (path) => JSON.stringify(previous[path]) !== JSON.stringify(next[path]),
-        );
+        configInstanceRestartPaths.some((path) => JSON.stringify(previous[path]) !== JSON.stringify(next[path]));
 }
 
 export function configInstanceChangedPaths(
@@ -589,12 +648,6 @@ export function configInstanceChangedPaths(
     });
 }
 
-function isJsonRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 export interface ConfigInstanceTargetRequest {
     instanceName: string;
 }
@@ -603,6 +656,7 @@ export type ConfigInstanceView = ControlInstanceConfig extends infer T
     ? T extends ControlInstanceConfig
         ? Omit<T, "security"> & {
               security: {
+                  control?: ControlInstanceSecurityControlConfig;
                   effectiveMode: ControlSecurityMode;
                   mode: ControlSecurityMode;
                   remote: string[];

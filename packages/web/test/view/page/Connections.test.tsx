@@ -436,7 +436,7 @@ function connectionView(): ConfigView {
         instances: [
             {
                 enabled: true,
-                extensions: { model: ["instance"] },
+                extensions: {},
                 mcp: {
                     auth: { mode: "none" },
                     enabled: true,

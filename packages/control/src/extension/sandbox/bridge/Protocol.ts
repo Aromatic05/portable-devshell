@@ -169,7 +169,7 @@ export interface SandboxSecretKeyInput {
 
 export type SandboxServiceCallContext = Omit<
     ExtensionServiceCallContext,
-    "signal"
+    "localOwner" | "signal"
 >;
 
 export interface SandboxServiceCallInput {
@@ -614,6 +614,7 @@ export interface SandboxCapabilityRequestMessage<
 > {
     id: string;
     input?: SandboxCapabilityInput<Op>;
+    invocationToken?: string;
     operation: Op;
     type: "capabilityRequest";
 }
@@ -644,6 +645,7 @@ export type ExtensionSandboxToHostMessage =
     | {
           id: string;
           input?: unknown;
+          invocationToken?: string;
           operation: SandboxCapabilityOp;
           type: "capabilityRequest";
       }
@@ -673,6 +675,7 @@ export type ExtensionSandboxToHostMessage =
 export type ExtensionHostToSandboxMessage =
     | {
           id: string;
+          invocationToken?: string;
           operation: ExtensionSandboxInvokeOperation;
           type: "invoke";
       }

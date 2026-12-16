@@ -15,7 +15,11 @@ export interface ToolCallDefinitionRegistration {
 }
 
 export interface InstanceToolCatalogSource {
-    readonly config: { readonly mcpEnabled: boolean; readonly name: string };
+    readonly config: {
+        readonly disabledExtensions?: readonly string[];
+        readonly mcpEnabled: boolean;
+        readonly name: string;
+    };
     readonly toolCallHooks: ToolCallHooks;
     readonly toolDefinitions: {
         register(definitions: readonly ToolDefinition[]): ToolCallDefinitionRegistration;
@@ -40,11 +44,16 @@ export interface ToolCallRegistry extends ToolCallRegistration {
     registerAll(
         definitions: readonly ToolDefinition[],
     ): ToolCallDefinitionRegistration;
-    list(instance: string): readonly ToolCallDefinitionEntry[];
+    list(
+        instance: string,
+        options?: { readonly includeDisabledMcp?: boolean },
+    ): readonly ToolCallDefinitionEntry[];
+    listAll(): readonly ToolCallDefinitionEntry[];
     get(
         instance: string,
         toolName: string,
     ): ToolCallDefinitionEntry | undefined;
     onCatalogChange(listener: () => void): () => void;
     revision(instance: string): string;
+    refreshCatalog?(): void;
 }

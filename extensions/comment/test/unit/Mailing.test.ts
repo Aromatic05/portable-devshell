@@ -4,8 +4,11 @@ import test from "node:test";
 import type { ExtensionContextObserveCapability } from "@portable-devshell/extension/context";
 import type { ExtensionWorkerExecuteCapability, ExtensionWorkerOpenInput } from "@portable-devshell/extension/worker";
 import type { CliModelCommandInvocationContext, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
+import {
+    createMemoryCapabilityBinding,
+    memoryCapability,
+} from "../../src/CommentCapability.ts";
 import { createMailingHook, createMemoryAutoHook } from "../../src/mailing/Hook.ts";
-import { executeMemoryModelCommand, executeMemoryNativeCommand } from "../../src/mailing/Command.ts";
 import { MailingService } from "../../src/mailing/Service.ts";
 import { parseOutbox, taskName } from "../../src/mailing/Protocol.ts";
 
@@ -346,24 +349,28 @@ test("Memory inherits legacy Mailing claims without losing accepted message stat
 test("Memory CLI uses the caller Context for model operations and explicit target for native operations", async (t) => {
     const { mailing, fs } = fixture();
     t.after(async () => mailing.close());
-    const caller = { ctxId: "ctx-a", instance, workspace } as CliModelCommandInvocationContext;
-    assert.deepEqual(await executeMemoryModelCommand(mailing, [], caller), { kind: "json", value: {} });
-    const initialized = await executeMemoryModelCommand(mailing, ["init", "cli-owned"], caller);
+    const binding = createMemoryCapabilityBinding(mailing);
+    const modelCli = memoryCapability.projectCli(binding, "model");
+    const nativeCli = memoryCapability.projectCli(binding, "native");
+    const signal = new AbortController().signal;
+    const caller = { ctxId: "ctx-a", instance, requestId: "req-model", signal, workspace } as CliModelCommandInvocationContext;
+    assert.deepEqual(await modelCli([], caller), { kind: "json", value: {} });
+    const initialized = await modelCli(["init", "cli-owned"], caller);
     assert.equal(initialized.kind, "json");
     assert.equal((initialized as unknown as { value: { name: string } }).value.name, "cli-owned");
     assert.equal(fs.files.get(root + "cli-owned/INDEX.md"), "# cli-owned\n");
-    const inherited = await executeMemoryModelCommand(mailing, ["inherit", A], caller);
+    const inherited = await modelCli(["inherit", A], caller);
     assert.equal((inherited as unknown as { value: { name: string } }).value.name, A);
-    const native = { localOwner: true } as CliNativeCommandInvocationContext;
-    const list = await executeMemoryNativeCommand(mailing, ["list", instance, workspace], native);
+    const native = { localOwner: true, requestId: "req-native", signal } as CliNativeCommandInvocationContext;
+    const list = await nativeCli(["list", instance, workspace], native);
     assert.deepEqual((list as unknown as { value: { memories: string[] } }).value.memories, [B, A, "cli-owned"].sort());
-    const result = await executeMemoryNativeCommand(mailing, ["inherit", instance, workspace, "ctx-b", A], native);
+    const result = await nativeCli(["inherit", instance, workspace, "ctx-b", A], native);
     assert.equal((result as unknown as { value: { name: string } }).value.name, A);
-    assert.deepEqual(await executeMemoryModelCommand(mailing, ["status"], caller), { kind: "json", value: {} });
+    assert.deepEqual(await modelCli(["status"], caller), { kind: "json", value: {} });
     assert.equal(fs.files.get(root + "cli-owned/INDEX.md"), "# cli-owned\n");
-    await assert.rejects(executeMemoryModelCommand(mailing, ["init"], caller), /Usage/u);
-    await assert.rejects(executeMemoryNativeCommand(mailing, ["list", instance, workspace], {
-        localOwner: false,
+    await assert.rejects(modelCli(["init"], caller), /Usage/u);
+    await assert.rejects(nativeCli(["list", instance, workspace], {
+        localOwner: false, requestId: "req-non-owner", signal,
     } as CliNativeCommandInvocationContext), /local Control owner/u);
 });
 

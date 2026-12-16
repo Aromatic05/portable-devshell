@@ -26,6 +26,8 @@ export type ToolTermination = "exited" | "signaled" | "timeout" | "running";
 
 export interface ToolCallContext {
     ctxId?: string;
+    /** Immutable entry instance of the originating Context, when distinct from execution instance. */
+    entryInstance?: string;
     instance: string;
     operationId?: string;
     requestId?: string;

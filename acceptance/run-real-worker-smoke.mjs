@@ -27,9 +27,13 @@ try {
     process.stdout.write(before.stdout);
     assertOutput(
         before,
-        /status: stopped/u,
-        "instance was not initially stopped",
+        /status: ready/u,
+        "local instance did not auto-start on devshell start",
     );
+
+    const stoppedInstance = runCli(["instance", "stop", "aromatic-pc"], fixture.env);
+    process.stdout.write(stoppedInstance.stdout);
+    assertOutput(stoppedInstance, /status: stopped/u, "instance did not stop");
 
     const instanceStarted = runCli(
         ["instance", "start", "aromatic-pc"],

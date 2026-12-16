@@ -1,10 +1,7 @@
 import { join } from "node:path";
 
 import type { ExtensionContext } from "@portable-devshell/extension";
-import {
-    modelCommands,
-    nativeCommands,
-} from "@portable-devshell/extension/cli";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
 import {
     pages as tuiPages,
     type TuiPageBinding,
@@ -17,8 +14,7 @@ import {
     type WebPageRow,
 } from "@portable-devshell/extension/web";
 
-import { executeAgentCommand } from "./AgentCommand.js";
-import { executeAgentModelCommand } from "./AgentModelCommand.js";
+import { createAgentCapabilityBinding } from "./AgentCapability.js";
 import { AgentExtensionRuntime } from "./AgentRuntime.js";
 import {
     AgentProviderManager,
@@ -46,6 +42,12 @@ import {
     OpenCodeAgentProvider,
 } from "../provider/opencode/OpenCodeAgentProvider.js";
 import { OPENCODE_PROVIDER_RUNTIME_DEPENDENCIES } from "../provider/opencode/OpenCodeProviderInstaller.js";
+
+export {
+    agentCapability,
+    agentCapabilityDescriptor,
+    createAgentCapabilityBinding,
+} from "./AgentCapability.js";
 
 let activeRuntime: AgentExtensionRuntime | undefined;
 let activeProviderManager: AgentProviderManager | undefined;
@@ -88,26 +90,9 @@ export async function activate(context: ExtensionContext): Promise<void> {
             await publishPiCommand(context);
         }
         context.register(
-            nativeCommands,
+            capabilityObjects,
             "agent",
-            async (argv, invocation) =>
-                await executeAgentCommand(
-                    runtime,
-                    providerManager,
-                    argv,
-                    invocation,
-                ),
-        );
-        context.register(
-            modelCommands,
-            "agent",
-            async (argv, invocation) =>
-                await executeAgentModelCommand(
-                    runtime,
-                    providerManager,
-                    argv,
-                    invocation,
-                ),
+            createAgentCapabilityBinding(runtime, providerManager),
         );
         context.register(
             applications,

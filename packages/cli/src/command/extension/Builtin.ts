@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+
 import { accessExtensionDirectory } from "@portable-devshell/access-extension";
 import { artifactExtensionDirectory } from "@portable-devshell/artifact-extension";
 import { instanceExtensionDirectory } from "@portable-devshell/instance-extension";
@@ -14,17 +17,36 @@ export interface CliBuiltinExtensionSource {
     readonly path: string;
 }
 
+export function resolveCompiledBuiltinDir(id: string, dir: string): string {
+    const parent = dirname(dir);
+    const resolved =
+        basename(dir) === "builtin" && basename(parent) === "src"
+            ? join(dirname(parent), "dist", "builtin")
+            : basename(dir) === "src"
+              ? join(parent, "dist")
+              : dir;
+    const manifestPath = join(resolved, "devshell-extension.json");
+    if (!existsSync(manifestPath)) {
+        throw new Error(
+            `Builtin extension "${id}" is not built; missing ${manifestPath}. Run "pnpm build" first.`,
+        );
+    }
+    return resolved;
+}
+
 export function cliBuiltinExtensionSources(): readonly CliBuiltinExtensionSource[] {
-    return Object.freeze([
-        Object.freeze({ id: "access", path: accessExtensionDirectory() }),
-        Object.freeze({ id: "artifact", path: artifactExtensionDirectory() }),
-        Object.freeze({ id: "instance", path: instanceExtensionDirectory() }),
-        Object.freeze({ id: "comment", path: commentExtensionDirectory() }),
-        Object.freeze({ id: "direnv", path: direnvExtensionDirectory() }),
-        Object.freeze({ id: "recall", path: recallExtensionDirectory() }),
-        Object.freeze({ id: "skill", path: skillExtensionDirectory() }),
-        Object.freeze({ id: "secret", path: secretExtensionDirectory() }),
-        Object.freeze({ id: "storage", path: storageExtensionDirectory() }),
-        Object.freeze({ id: "mcp", path: mcpExtensionDirectory() }),
-    ]);
+    return Object.freeze(
+        ([
+            ["access", accessExtensionDirectory()],
+            ["artifact", artifactExtensionDirectory()],
+            ["instance", instanceExtensionDirectory()],
+            ["comment", commentExtensionDirectory()],
+            ["direnv", direnvExtensionDirectory()],
+            ["recall", recallExtensionDirectory()],
+            ["skill", skillExtensionDirectory()],
+            ["secret", secretExtensionDirectory()],
+            ["storage", storageExtensionDirectory()],
+            ["mcp", mcpExtensionDirectory()],
+        ] as const).map(([id, dir]) => Object.freeze({ id, path: resolveCompiledBuiltinDir(id, dir) })),
+    );
 }

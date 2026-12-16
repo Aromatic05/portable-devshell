@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
     assertNoNativeBinaries,
@@ -29,6 +30,22 @@ import {
 } from "../extensions/agent/src/provider/pi/render/PiWebArchive.ts";
 
 const repoRoot = new URL("../", import.meta.url);
+const testTsconfigPath = fileURLToPath(new URL("../tsconfig.test.json", import.meta.url));
+
+async function loadExtensionValidators() {
+    const { tsImport } = await import("tsx/esm/api");
+    const [{ parseExtensionManifest }, { validateCanonicalCapabilityObjectDescriptor }] = await Promise.all([
+        tsImport("../packages/extension/src/ExtensionManifest.ts", {
+            parentURL: import.meta.url,
+            tsconfig: testTsconfigPath,
+        }),
+        tsImport("../packages/extension/src/domain/capability.ts", {
+            parentURL: import.meta.url,
+            tsconfig: testTsconfigPath,
+        }),
+    ]);
+    return { parseExtensionManifest, validateCanonicalCapabilityObjectDescriptor };
+}
 
 test("Agent Extension source package owns provider adapters without separate Agent workspace packages", async () => {
     const agentExtension = JSON.parse(
@@ -41,6 +58,7 @@ test("Agent Extension source package owns provider adapters without separate Age
     assert.equal(agentExtension.publishConfig, undefined);
     assert.equal(agentExtension.devDependencies.diff, "9.0.0");
     assert.equal(agentExtension.dependencies, undefined);
+    assert.ok(agentExtension.files.includes("dist/devshell-extension.json"));
     await assert.rejects(
         readFile(new URL("packages/agentd/package.json", repoRoot), "utf8"),
     );
@@ -96,17 +114,51 @@ test("thin Agent Extension shaping keeps provider adapter code and removes deplo
         "export {};\n",
         "utf8",
     );
+    const sourceManifest = JSON.parse(
+        await readFile(
+            new URL("extensions/agent/devshell-extension.json", repoRoot),
+            "utf8",
+        ),
+    );
     await writeFile(
         join(root, "devshell-extension.json"),
-        JSON.stringify({
-            apiVersion: 2,
-            capabilities: ["command"],
-            entry: "dist/builtin/index.js",
-            id: "agent",
-            name: "portable-devshell Agent",
-            schemaVersion: 1,
-            version: "0.2.1",
-        }),
+        `${JSON.stringify(sourceManifest, null, 2)}\n`,
+        "utf8",
+    );
+    await writeFile(
+        join(root, "dist", "devshell-extension.json"),
+        `${JSON.stringify(
+            {
+                ...sourceManifest,
+                entry: "builtin/index.js",
+                extensions: {
+                    ...sourceManifest.extensions,
+                    "capability.objects": [
+                        {
+                            id: "agent",
+                            irVersion: 1,
+                            methods: [
+                                {
+                                    audiences: ["model", "native"],
+                                    inputSchema: {
+                                        additionalProperties: false,
+                                        type: "object",
+                                    },
+                                    mutating: false,
+                                    name: "list",
+                                    summary: "List active Agents.",
+                                    visibility: "caller",
+                                },
+                            ],
+                            scopeLevel: "control",
+                            summary: "Manage DevShell Agents.",
+                        },
+                    ],
+                },
+            },
+            null,
+            2,
+        )}\n`,
         "utf8",
     );
     await mkdir(join(root, "node_modules", "@portable-devshell", "extension"), {
@@ -125,6 +177,10 @@ test("thin Agent Extension shaping keeps provider adapter code and removes deplo
     await shapeThinAgentExtensionTree(root);
     await assertThinAgentExtensionTree(root);
     await assert.rejects(() => lstat(join(root, "node_modules")), /ENOENT/u);
+    await assert.rejects(
+        () => lstat(join(root, "dist", "devshell-extension.json")),
+        /ENOENT/u,
+    );
     assert.equal(
         await readFile(join(root, "dist", "provider", "pi", "index.js"), "utf8"),
         "export {};\n",
@@ -134,10 +190,22 @@ test("thin Agent Extension shaping keeps provider adapter code and removes deplo
     );
     assert.equal(manifest.name, "@portable-devshell/agent-extension");
     assert.deepEqual(Object.keys(manifest.dependencies).sort(), []);
-    const extensionManifest = JSON.parse(
-        await readFile(join(root, "devshell-extension.json"), "utf8"),
+    const rawExtensionManifest = await readFile(
+        join(root, "devshell-extension.json"),
+        "utf8",
+    );
+    assert.ok(rawExtensionManifest.includes('\n  "'));
+    const { parseExtensionManifest, validateCanonicalCapabilityObjectDescriptor } =
+        await loadExtensionValidators();
+    const extensionManifest = parseExtensionManifest(
+        JSON.parse(rawExtensionManifest),
     );
     assert.equal(extensionManifest.entry, "dist/builtin/index.js");
+    const capabilityDescriptor = validateCanonicalCapabilityObjectDescriptor(
+        extensionManifest.extensions["capability.objects"]?.[0],
+    );
+    assert.equal(capabilityDescriptor.irVersion, 1);
+    assert.equal(capabilityDescriptor.id, "agent");
 });
 
 test("Agent artifact sanitizer removes pnpm deployment metadata and symlink guard remains strict", async (t) => {

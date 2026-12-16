@@ -19,6 +19,7 @@ import {
     resolveExtensionInstallLimits,
     type ExtensionInstallLimits,
 } from "../../../install/Policy.js";
+import { assertPlainDirectory, isMissing } from "../../../../util/Fs.js";
 
 export interface ExtensionAssetCapabilityControlOptions {
     allowed: boolean;
@@ -395,25 +396,6 @@ function assertBundleGeneration(value: string): void {
 
 function isBundleGeneration(value: string): boolean {
     return /^sha256-[0-9a-f]{64}$/u.test(value);
-}
-
-async function assertPlainDirectory(
-    path: string,
-    label: string,
-): Promise<void> {
-    const metadata = await lstat(path);
-    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
-        throw new TypeError(`${label} must be a plain directory.`);
-    }
-}
-
-function isMissing(error: unknown): boolean {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        (error as NodeJS.ErrnoException).code === "ENOENT"
-    );
 }
 
 function isGzipTarballPath(sourcePath: string): boolean {

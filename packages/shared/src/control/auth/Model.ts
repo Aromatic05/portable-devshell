@@ -32,6 +32,34 @@ export interface OAuthApprovalRequest {
     requestedScopes: string[];
     status: OAuthApprovalStatus;
 }
+
+export type AuthExplainEffectiveSpace =
+    | { readonly kind: "root" }
+    | { readonly ctxId: string; readonly entryInstanceId: string; readonly entryInstanceName: string; readonly kind: "context"; readonly stateless?: boolean };
+
+export interface AuthExplainActor {
+    readonly channel?: string;
+    readonly entryInstanceId?: string;
+    readonly entryInstanceName?: string;
+    readonly extensionId?: string;
+    readonly kind: string;
+    readonly subjectId?: string;
+}
+
+export interface AuthExplainRequest { readonly as?: string; readonly method: string; readonly path: string; }
+
+export interface AuthExplainResult {
+    readonly actor: AuthExplainActor;
+    readonly allowed: boolean;
+    readonly code?: string;
+    readonly effectiveSpace: AuthExplainEffectiveSpace;
+    readonly layer: string;
+    readonly method: string;
+    readonly path: string;
+    readonly reason: string;
+    readonly targetUuid?: string;
+}
+
 export interface OAuthApprovalTokenRandomSource {
     getRandomValues<T extends ArrayBufferView>(array: T): T;
 }

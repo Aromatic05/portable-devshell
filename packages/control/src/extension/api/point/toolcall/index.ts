@@ -197,18 +197,27 @@ function hookValue(
 ): ToolCallHookValue {
     const {
         autoRemote: _autoRemote,
+        entryInstance: _entryInstance,
         principal: _principal,
         externalBindings: _externalBindings,
         contextMode: _contextMode,
         extensionId: _extensionId,
         ...context
-    } = value.context as ToolCallHookValue["context"];
+    } = value.context as ToolCallHookValue["context"] & {
+        readonly entryInstance?: string;
+    };
+    const originalEntryInstance = (
+        original as { readonly entryInstance?: string }
+    ).entryInstance;
     return {
         context: {
             ...context,
             ...(original.autoRemote === undefined
                 ? {}
                 : { autoRemote: original.autoRemote }),
+            ...(originalEntryInstance === undefined
+                ? {}
+                : { entryInstance: originalEntryInstance }),
             ...(original.principal === undefined
                 ? {}
                 : { principal: original.principal }),

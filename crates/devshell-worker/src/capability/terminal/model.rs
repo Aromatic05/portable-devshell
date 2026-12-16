@@ -14,6 +14,10 @@ pub struct TerminalOpenInput {
     pub persistent: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_lease_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_ttl_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

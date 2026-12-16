@@ -188,6 +188,7 @@ export class McpEndpointDispatch {
         const context: ToolCallContext = resolvedContext === undefined ? {
             contextMode: "stateless",
             ctxId: statelessMcpContextId,
+            entryInstance: this.#instanceName,
             principal: requestContext.principal,
             requestId: requestContext.requestId,
             source: "mcp",
@@ -318,6 +319,7 @@ export class McpEndpointDispatch {
         const environment = contextEnvironment(record, instance);
         const context: ToolCallContext = {
             ctxId: record.ctxId,
+            entryInstance: this.#instanceName,
             requestId: requestContext.requestId,
             source: "mcp",
             ...(environment?.workspace === undefined

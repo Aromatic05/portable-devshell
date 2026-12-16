@@ -15,6 +15,7 @@ import type { Extract, Headers, Pack } from "tar-stream";
 import { createRemoteError } from "@portable-devshell/shared";
 
 import { createArtifactHasher, updateManifestHash } from "./host/Hash.js";
+import { assertPlainDirectory } from "../util/Fs.js";
 import type {
     ArtifactDirectoryArchiveLimits,
     ArtifactDirectoryManifestResult,
@@ -251,13 +252,9 @@ async function extractDirectoryArchive(
 
 async function collectEntries(root: string): Promise<SourceEntry[]> {
     const canonicalRoot = resolve(root);
-    const rootMetadata = await lstat(canonicalRoot);
-    if (rootMetadata.isSymbolicLink() || !rootMetadata.isDirectory()) {
-        throw artifactError(
-            "artifact.directoryUnsafe",
-            "Directory archive source must be a plain directory.",
-        );
-    }
+    await assertPlainDirectory(canonicalRoot, "Directory archive source", (msg) =>
+        artifactError("artifact.directoryUnsafe", msg),
+    );
     const entries: SourceEntry[] = [];
     await collectDirectory(canonicalRoot, canonicalRoot, entries);
     entries.sort((left, right) =>

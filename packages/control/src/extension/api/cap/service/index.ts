@@ -304,6 +304,9 @@ export class ExtensionServiceCapabilityControl
                     ...(input.context?.ctxId === undefined
                         ? {}
                         : { ctxId: input.context.ctxId }),
+                    ...(input.context?.entryInstance === undefined
+                        ? {}
+                        : { entryInstance: input.context.entryInstance }),
                     ...(input.context?.instance === undefined
                         ? {}
                         : { instance: input.context.instance }),

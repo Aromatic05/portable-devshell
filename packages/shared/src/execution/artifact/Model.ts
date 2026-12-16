@@ -53,11 +53,13 @@ export type ArtifactShareInput =
 export interface ArtifactShareResult {
     blake3: string;
     bytes: number;
+    createdByContextId?: string;
     downloadCount?: number;
     downloadName: string;
     expiresAtMs: number;
     maxDownloads?: number;
     mediaType: string;
+    ownerInstanceId?: string;
     shareId: string;
     source: ArtifactSourceDescriptor;
     state: "active" | "exhausted" | "expired" | "revoked";
@@ -166,16 +168,19 @@ export type ArtifactTransferStartInput = (
 export interface ArtifactTransferRecord {
     completedAt?: string;
     createdAt: string;
+    createdByContextId?: string;
     failure?: {
         code: string;
         message: string;
         retryable: boolean;
     };
+    ownerInstanceId?: string;
     payload?: ArtifactPayloadDescriptor;
     source: ArtifactSourceDescriptor;
     startedAt?: string;
     status: ArtifactTransferStatus;
     target: ArtifactTargetDescriptor;
+    targetInstanceId?: string;
     totalBytes?: number;
     transferId: string;
     transferredBytes: number;

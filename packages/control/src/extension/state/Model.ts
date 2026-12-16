@@ -1,3 +1,5 @@
+import { assertOnlyKeys, isRecord } from "../../util/Input.js";
+
 export const EXTENSION_REGISTRY_SCHEMA_VERSION = 1;
 
 export interface ExtensionRegistryEntry {
@@ -20,7 +22,7 @@ export function parseExtensionRegistry(
 ): ExtensionRegistrySnapshot {
     if (!isRecord(value))
         throw new TypeError("Extension registry must be an object.");
-    assertOnlyKeys(value, ["extensions", "schemaVersion"]);
+    assertOnlyKeys(value, ["extensions", "schemaVersion"], "Extension registry");
     if (value.schemaVersion !== EXTENSION_REGISTRY_SCHEMA_VERSION) {
         throw new TypeError(
             `Unsupported Extension registry schemaVersion: ${String(value.schemaVersion)}.`,
@@ -36,11 +38,11 @@ export function parseExtensionRegistry(
             throw new TypeError(
                 `Extension registry entry ${id} must be an object.`,
             );
-        assertOnlyKeys(rawEntry, [
-            "enabled",
-            "lastKnownGoodGeneration",
-            "selectedGeneration",
-        ]);
+        assertOnlyKeys(
+            rawEntry,
+            ["enabled", "lastKnownGoodGeneration", "selectedGeneration"],
+            `Extension registry entry ${id}`,
+        );
         if (typeof rawEntry.enabled !== "boolean") {
             throw new TypeError(
                 `Extension registry entry ${id}.enabled must be boolean.`,
@@ -103,18 +105,4 @@ function readGeneration(value: unknown, id: string): string {
     }
     assertExtensionGeneration(value);
     return value;
-}
-
-function assertOnlyKeys(
-    value: Record<string, unknown>,
-    allowed: readonly string[],
-): void {
-    const allowedSet = new Set(allowed);
-    const unknown = Object.keys(value).filter((key) => !allowedSet.has(key));
-    if (unknown.length > 0)
-        throw new TypeError(`Unknown Extension registry field: ${unknown[0]}.`);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

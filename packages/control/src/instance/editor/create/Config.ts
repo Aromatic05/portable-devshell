@@ -15,6 +15,7 @@ import {
     type InstanceCreateSummary,
     type JsonValue,
 } from "@portable-devshell/shared";
+import { randomUUID } from "node:crypto";
 import { globSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
@@ -76,9 +77,16 @@ export function resolveInstanceCreateSchema(options: {
 export function normalizeInstanceCreateDraft(
     params: JsonValue | undefined,
     platform = process.platform,
+    options: { readonly assignId?: boolean } = {},
 ): ControlInstanceConfig {
     try {
         const draft = parseConfigInstanceDraft(params);
+        if (draft.id !== undefined) {
+            throw configInputError("semantic", ["id"], "config.instance.internalField", "is managed by Control");
+        }
+        if (draft.createdAt !== undefined) {
+            throw configInputError("semantic", ["createdAt"], "config.instance.internalField", "is managed by Control");
+        }
         if (draft.reverseInviteReservation !== undefined) {
             throw configInputError("semantic", ["reverseInviteReservation"], "config.instance.internalField", "is assigned by Invite enrollment");
         }
@@ -104,7 +112,11 @@ export function normalizeInstanceCreateDraft(
                       },
                   }
                 : draft;
-        return normalizeConfigInstanceDraft(createDraft);
+        return normalizeConfigInstanceDraft({
+            ...createDraft,
+            createdAt: new Date().toISOString(),
+            ...(options.assignId === true ? { id: randomUUID() } : {}),
+        });
     } catch (error) {
         if (!(error instanceof ConfigInputError)) throw error;
         throw createRemoteError({
@@ -158,6 +170,19 @@ export function summarizeInstanceCreate(
         name: instance.name,
         provider: instance.provider,
         security: {
+            ...(instance.security.control === undefined
+                ? {}
+                : {
+                      control: {
+                          ...(instance.security.control.instances === undefined
+                              ? {}
+                              : {
+                                    instances: [
+                                        ...instance.security.control.instances,
+                                    ],
+                                }),
+                      },
+                  }),
             mode: instance.security.mode,
             remote: [...resolveRemoteInstanceAcl(instance.security.remote)],
         },

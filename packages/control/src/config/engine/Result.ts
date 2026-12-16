@@ -5,6 +5,7 @@ import {
 
 export interface ConfigApplyChange {
     kind:
+        | "control.updated"
         | "instance.deleted"
         | "instance.disabled"
         | "instance.enabled"

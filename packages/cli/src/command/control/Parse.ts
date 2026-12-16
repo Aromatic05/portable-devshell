@@ -29,6 +29,8 @@ export function parseConfigCommand(argv: readonly string[]): CliParsedCommand {
                 },
                 kind: "config.update",
             };
+        case "control":
+            return parsePatch(argv.slice(1), "control");
         case "instance":
             return parsePatch(argv.slice(1), "instance");
         case "mcp":
@@ -44,7 +46,7 @@ export function parseConfigCommand(argv: readonly string[]): CliParsedCommand {
 
 function parsePatch(
     argv: readonly string[],
-    target: "instance" | "mcp" | "web",
+    target: "control" | "instance" | "mcp" | "web",
 ): CliParsedCommand {
     if (target === "instance") {
         if (argv[0] === "set") {

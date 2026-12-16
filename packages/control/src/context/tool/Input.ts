@@ -3,6 +3,7 @@ import {
     controlErrorCodes,
     type JsonValue,
 } from "@portable-devshell/shared";
+import { isRecord, readString } from "../../util/Input.js";
 
 export function readEnvironmentInfoInput(
     input: JsonValue,
@@ -77,9 +78,7 @@ function optionalString(
     field: string,
 ): string | undefined {
     if (value === undefined || value === null) return undefined;
-    if (typeof value !== "string" || value.trim().length === 0)
-        throw invalidArguments(`${field} must be a non-empty string.`);
-    return value.trim();
+    return readString(value, field, { trim: true }, invalidArguments);
 }
 
 function invalidArguments(message: string) {
@@ -88,10 +87,4 @@ function invalidArguments(message: string) {
         message,
         retryable: false,
     });
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

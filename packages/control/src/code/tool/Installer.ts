@@ -7,6 +7,7 @@ import {
 
 import type { ContextApi } from "../../context/Api.js";
 import type { InstanceRegistry } from "../../instance/Api.js";
+import type { ObjectCoreRuntime } from "../../object/Api.js";
 import type {
     ToolCallDefinitionRegistration,
     ToolCallRegistry,
@@ -15,6 +16,7 @@ import type { CodeExecutionPrincipal, CodePort } from "../Api.js";
 import { isAbsoluteWorkerPath } from "../TargetResolver.js";
 import { parseCodeEvalTimeoutMs } from "../Timeout.js";
 import { codeEvalDefinition, codeEvalToolName } from "./Definition.js";
+import { isRecord, readString } from "../../util/Input.js";
 
 export function installCodeTools(
     code: CodePort,
@@ -23,11 +25,12 @@ export function installCodeTools(
     hooks: ToolCallRegistry,
     contexts?: Pick<ContextApi, "registry">,
     extensions?: { onChange(listener: () => void): () => void },
+    objectCore?: ObjectCoreRuntime,
 ): () => void {
-    const registrations = new Map<
-        string,
-        { grammar?: string; registration: ToolCallDefinitionRegistration }
-    >();
+    const registrations = new Map<string, ToolCallDefinitionRegistration>();
+    let currentGrammar: string | undefined;
+    let currentDefinition = codeEvalDefinition({});
+    let initialized = false;
 
     const sync = () => {
         const exposed = new Map(
@@ -36,37 +39,34 @@ export function installCodeTools(
                 .filter((instance) => instance.config.mcpEnabled)
                 .map((instance) => [instance.config.name, instance]),
         );
-        for (const [instance, entry] of registrations) {
+        for (const [instance, registration] of registrations) {
             if (exposed.has(instance)) continue;
-            entry.registration.dispose();
+            registration.dispose();
             registrations.delete(instance);
         }
+        const nextGrammar = code.larkGrammar?.();
+        const grammarChanged = !initialized || nextGrammar !== currentGrammar;
+        if (grammarChanged) {
+            currentGrammar = nextGrammar;
+            currentDefinition = codeEvalDefinition(
+                nextGrammar === undefined
+                    ? {}
+                    : { openaiLarkGrammar: nextGrammar },
+            );
+            initialized = true;
+        }
         for (const [instance] of exposed) {
-            const grammar = code.larkGrammar?.(
-                Object.freeze({
-                    audience: "model",
-                    instance,
-                    localOwner: false,
-                    requestId: "code-tool-sync",
-                }),
-                instance,
-            );
             const existing = registrations.get(instance);
-            if (existing !== undefined && existing.grammar === grammar) {
-                continue;
-            }
-            const definition = codeEvalDefinition(
-                grammar === undefined ? {} : { openaiLarkGrammar: grammar },
-            );
             if (existing !== undefined) {
-                existing.registration.replace([definition]);
-                existing.grammar = grammar;
+                if (grammarChanged) {
+                    existing.replace([currentDefinition]);
+                }
                 continue;
             }
-            registrations.set(instance, {
-                ...(grammar === undefined ? {} : { grammar }),
-                registration: hooks.register(instance, [definition]),
-            });
+            registrations.set(
+                instance,
+                hooks.register(instance, [currentDefinition]),
+            );
         }
     };
 
@@ -84,6 +84,12 @@ export function installCodeTools(
             });
             const instanceName = value.context.instance;
             const descriptor = instances.get(instanceName);
+            if (isStateless && objectCore !== undefined) {
+                const entryObj = objectCore.registry.getInstanceByName(instanceName);
+                if (entryObj !== undefined) {
+                    objectCore.registry.ensureStatelessContext(entryObj.id);
+                }
+            }
             const controlCtxId =
                 !isStateless &&
                 value.context.ctxId !== undefined &&
@@ -106,7 +112,8 @@ export function installCodeTools(
                 }
             }
             const autoRemote = isStateless
-                ? hasRemoteInstanceAccess(descriptor?.config.remoteAcl)
+                ? descriptor !== undefined &&
+                  hasRemoteInstanceAccess(descriptor.config.remoteAcl)
                 : (contextAutoRemote ?? (value.context.autoRemote === true));
             const effectiveWorkspace =
                 parsed.workspace ?? value.context.workspace;
@@ -183,7 +190,7 @@ export function installCodeTools(
         stopSync();
         stopCatalogSync();
         stopExtensionSync?.();
-        for (const entry of registrations.values()) entry.registration.dispose();
+        for (const registration of registrations.values()) registration.dispose();
         registrations.clear();
     };
 }
@@ -198,7 +205,7 @@ function readCodeEvalToolInput(
     timeoutMs?: number;
     workspace?: string;
 } {
-    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    if (!isRecord(input)) {
         throw invalid("code_eval input must be an object.");
     }
     const allowed = new Set([
@@ -277,8 +284,7 @@ function readCodeEvalToolInput(
 }
 
 function expectString(value: JsonValue, field: string): string {
-    if (typeof value === "string") return value;
-    throw invalid(`code_eval ${field} must be a string.`);
+    return readString(value, `code_eval ${field}`, { nonEmpty: false }, invalid);
 }
 
 function invalid(message: string): Error {

@@ -13,6 +13,7 @@ export interface PortClient {
         operation: string,
         payload?: unknown,
         signal?: AbortSignal,
+        options?: { awaitCancellationReply?: boolean },
     ): Promise<T>;
     open(
         operation: string,
@@ -27,8 +28,8 @@ export function createPortClient(
     port: PortName,
 ): PortClient {
     return {
-        request: (operation, payload, signal) =>
-            request(endpoint, host, port, operation, payload, signal),
+        request: (operation, payload, signal, options) =>
+            request(endpoint, host, port, operation, payload, signal, options),
         open: (operation, payload, signal) =>
             open(endpoint, host, port, operation, payload, signal),
     };
@@ -41,6 +42,7 @@ function request<T>(
     operation: string,
     payload?: unknown,
     signal?: AbortSignal,
+    options?: { awaitCancellationReply?: boolean },
 ): Promise<T> {
     const controller = new AbortController();
     const abort = () => controller.abort(signal?.reason);
@@ -56,6 +58,7 @@ function request<T>(
                     operation,
                     payload,
                     controller.signal,
+                    options,
                 );
             } finally {
                 rpc.close();

@@ -7,6 +7,7 @@ import type {
     InstanceEditorPort,
     InstanceRegistry,
 } from "../instance/Api.js";
+import type { ObjectCoreRuntime } from "../object/Api.js";
 import type { ToolCallRegistry } from "../toolcall/Api.js";
 import type { CodeObjectProvider, CodeRuntime, QuickJsEngineLimits } from "./Api.js";
 import { ControlNativeCodeObjectProvider } from "./registry/ControlNativeProvider.js";
@@ -22,6 +23,7 @@ export interface CreateCodeRuntimeOptions {
     readonly instanceEditor?: InstanceEditorPort;
     readonly instances: InstanceRegistry;
     readonly limits?: Partial<QuickJsEngineLimits>;
+    readonly objectCore?: ObjectCoreRuntime;
     readonly providers?: readonly CodeObjectProvider[];
     readonly toolRegistry: ToolCallRegistry;
 }
@@ -42,6 +44,9 @@ export function createCodeRuntime(
             instanceCreate: options.instanceCreate,
             instanceEditor: options.instanceEditor,
             instances: options.instances,
+            ...(options.objectCore === undefined
+                ? {}
+                : { objectCore: options.objectCore }),
         }),
         ...(options.providers ?? []),
     ];
@@ -51,6 +56,9 @@ export function createCodeRuntime(
         endpoint: options.endpoint,
         instances: options.instances,
         ...(options.limits === undefined ? {} : { limits: options.limits }),
+        ...(options.objectCore === undefined
+            ? {}
+            : { objectCore: options.objectCore }),
         providers,
     });
 }

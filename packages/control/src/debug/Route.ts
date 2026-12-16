@@ -2,6 +2,7 @@ import {
     routeModule,
     createRemoteError,
     controlErrorCodes,
+    isLocalHostControlSubject,
     type DebugPatchLoadRequest,
     type JsonValue,
     type ControlPortContext,
@@ -9,6 +10,7 @@ import {
 } from "@portable-devshell/shared";
 
 import type { DebugApi } from "./Api.js";
+import { readRecord, readString } from "../util/Input.js";
 
 export function createDebugRouteModule(
     port: DebugApi,
@@ -44,7 +46,10 @@ export function createDebugRouteModule(
 }
 
 function requireLocalDebug(context: ControlPortContext): void {
-    if (context.peer === "cli" && context.subject?.kind === "local-owner")
+    if (
+        context.peer === "cli" &&
+        isLocalHostControlSubject(context.subject)
+    )
         return;
     throw createRemoteError({
         code: controlErrorCodes.debugAccessDenied,
@@ -57,13 +62,9 @@ function requireLocalDebug(context: ControlPortContext): void {
 function readLoadRequest(
     payload: JsonValue | undefined,
 ): DebugPatchLoadRequest {
-    const value = readRecord(payload, "debug.load");
-    if (typeof value.target !== "string" || value.target.length === 0) {
-        throw invalid("debug.load target must be a non-empty string.");
-    }
-    if (typeof value.source !== "string" || value.source.length === 0) {
-        throw invalid("debug.load source must be a non-empty string.");
-    }
+    const value = readRecord<Record<string, JsonValue>>(payload, "debug.load", invalid);
+    const target = readString(value.target, "debug.load target", undefined, invalid);
+    const source = readString(value.source, "debug.load source", undefined, invalid);
     if (
         value.name !== undefined &&
         (typeof value.name !== "string" || value.name.length === 0)
@@ -75,13 +76,11 @@ function readLoadRequest(
     const scope =
         value.scope === undefined
             ? undefined
-            : readRecord(value.scope, "debug.load scope");
-    if (
-        scope !== undefined &&
-        (typeof scope.ctxId !== "string" || scope.ctxId.length === 0)
-    ) {
-        throw invalid("debug.load scope ctxId must be a non-empty string.");
-    }
+            : readRecord<Record<string, JsonValue>>(value.scope, "debug.load scope", invalid);
+    const scopeCtxId =
+        scope === undefined
+            ? undefined
+            : readString(scope.ctxId, "debug.load scope ctxId", undefined, invalid);
     if (
         scope?.toolName !== undefined &&
         (typeof scope.toolName !== "string" || scope.toolName.length === 0)
@@ -96,14 +95,14 @@ function readLoadRequest(
             ? {}
             : {
                   scope: {
-                      ctxId: scope.ctxId as string,
+                      ctxId: scopeCtxId!,
                       ...(scope.toolName === undefined
                           ? {}
                           : { toolName: scope.toolName as string }),
                   },
               }),
-        source: value.source,
-        target: value.target,
+        source,
+        target,
     };
 }
 
@@ -111,25 +110,8 @@ function readPatchId(
     payload: JsonValue | undefined,
     operation: string,
 ): string {
-    const value = readRecord(payload, operation);
-    if (typeof value.patchId !== "string" || value.patchId.length === 0) {
-        throw invalid(`${operation} patchId must be a non-empty string.`);
-    }
-    return value.patchId;
-}
-
-function readRecord(
-    payload: JsonValue | undefined,
-    operation: string,
-): Record<string, JsonValue> {
-    if (
-        typeof payload !== "object" ||
-        payload === null ||
-        Array.isArray(payload)
-    ) {
-        throw invalid(`${operation} requires an object payload.`);
-    }
-    return payload;
+    const value = readRecord<Record<string, JsonValue>>(payload, operation, invalid);
+    return readString(value.patchId, `${operation} patchId`, undefined, invalid);
 }
 
 function invalid(message: string) {

@@ -29,7 +29,10 @@ export class WorkerTerminal implements WorkerTerminalPort {
     }
 
     async open(
-        input: WorkerTerminalOpenInput,
+        input: WorkerTerminalOpenInput & {
+            leaseTtlMs?: number;
+            operationLeaseId?: string;
+        },
     ): Promise<WorkerTerminalDescriptor> {
         return await this.#request("terminal.open", input);
     }

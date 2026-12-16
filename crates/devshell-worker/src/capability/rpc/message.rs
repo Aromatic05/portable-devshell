@@ -47,6 +47,8 @@ pub mod error {
 pub mod request {
     use serde::{Deserialize, Serialize};
 
+    pub type RpcOwner = (String, String, String, String);
+
     #[derive(Clone, Debug, Default, Deserialize, Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct RpcRequestContext {
@@ -60,6 +62,10 @@ pub mod request {
         pub extension_id: Option<String>,
         pub source: Option<String>,
         pub workspace: Option<String>,
+        #[serde(default)]
+        pub operation_lease_id: Option<String>,
+        #[serde(default)]
+        pub lease_ttl_ms: Option<u64>,
     }
 
     #[derive(Debug, Deserialize, Serialize)]
@@ -75,7 +81,7 @@ pub mod request {
         pub context: Option<RpcRequestContext>,
         /// Internal transport identity, never deserialized from a request body.
         #[serde(skip)]
-        pub owner: Option<(String, String, String, String)>,
+        pub owner: Option<RpcOwner>,
     }
 
     impl RpcRequest {

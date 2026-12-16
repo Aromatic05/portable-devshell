@@ -14,6 +14,7 @@ use crate::capability::artifact::direct::ArtifactDirectTransfer;
 use crate::capability::artifact::payload::ArtifactPayloadStore;
 use crate::capability::artifact::receive::ArtifactReceiveStore;
 use crate::capability::rpc::command::server as devshell_command;
+use crate::capability::rpc::lease::OperationLeaseRegistry;
 use crate::capability::rpc::notification::WorkerNotificationQueue;
 use crate::capability::rpc::router::{ActiveToolCallRegistry, ControlHandler};
 use crate::capability::terminal::TerminalManager;
@@ -39,6 +40,7 @@ pub fn register_control_handlers(
     alerts: Arc<crate::instance::workspace::alert::AlertService>,
     notifications: Arc<WorkerNotificationQueue>,
     reverse_reconnect_requested: Arc<AtomicBool>,
+    leases: Arc<OperationLeaseRegistry>,
 ) {
     if config.reverse.is_some() {
         let instance = runtime.instance.clone();
@@ -108,17 +110,35 @@ pub fn register_control_handlers(
         "artifact.payload.direct.push".to_string(),
         artifact::direct_payload_push(direct),
     );
+    let receive_leases = artifact::new_receive_lease_bindings();
     handlers.insert(
         "artifact.receive.begin".to_string(),
-        artifact::receive_begin(Arc::clone(&receives), Arc::clone(&policy)),
+        artifact::receive_begin(
+            Arc::clone(&receives),
+            Arc::clone(&policy),
+            Arc::clone(&leases),
+            Arc::clone(&receive_leases),
+        ),
     );
     handlers.insert(
         "artifact.receive.finish".to_string(),
-        artifact::receive_finish(Arc::clone(&receives)),
+        artifact::receive_finish(
+            Arc::clone(&receives),
+            Arc::clone(&leases),
+            Arc::clone(&receive_leases),
+        ),
     );
     handlers.insert(
         "artifact.receive.abort".to_string(),
-        artifact::receive_abort(receives),
+        artifact::receive_abort(receives, Arc::clone(&leases), receive_leases),
+    );
+    handlers.insert(
+        "artifact.operationLease.renew".to_string(),
+        host::lifecycle::operation_lease::renew_handler(Arc::clone(&leases)),
+    );
+    handlers.insert(
+        "artifact.operationLease.revoke".to_string(),
+        host::lifecycle::operation_lease::revoke_handler(Arc::clone(&leases)),
     );
     handlers.insert(
         "artifact.payload.open".to_string(),
@@ -171,9 +191,14 @@ pub fn register_control_handlers(
         "process.wait.reconcile".to_string(),
         process_wait::handler(runtime.instance.clone(), "process.v1.reconcileWait"),
     );
+    let terminal_leases = terminal::new_terminal_lease_bindings();
     handlers.insert(
         "terminal.open".to_string(),
-        terminal::open(terminals.clone()),
+        terminal::open(
+            terminals.clone(),
+            Arc::clone(&leases),
+            Arc::clone(&terminal_leases),
+        ),
     );
     handlers.insert(
         "terminal.attach".to_string(),
@@ -189,7 +214,15 @@ pub fn register_control_handlers(
     );
     handlers.insert(
         "terminal.kill".to_string(),
-        terminal::kill(terminals.clone()),
+        terminal::kill(terminals.clone(), Arc::clone(&leases), terminal_leases),
+    );
+    handlers.insert(
+        "terminal.operationLease.renew".to_string(),
+        host::lifecycle::operation_lease::renew_handler(Arc::clone(&leases)),
+    );
+    handlers.insert(
+        "terminal.operationLease.revoke".to_string(),
+        host::lifecycle::operation_lease::revoke_handler(Arc::clone(&leases)),
     );
     handlers.insert(
         "terminal.control".to_string(),
@@ -221,6 +254,14 @@ pub fn register_control_handlers(
         host::lifecycle::stop::handler(shutdown_requested, active_tool_calls),
     );
     handlers.insert("worker.ping".to_string(), host::lifecycle::ping::handler());
+    handlers.insert(
+        "worker.operationLease.renew".to_string(),
+        host::lifecycle::operation_lease::renew_handler(Arc::clone(&leases)),
+    );
+    handlers.insert(
+        "worker.operationLease.revoke".to_string(),
+        host::lifecycle::operation_lease::revoke_handler(leases),
+    );
     handlers.insert(
         "workspace.prepare".to_string(),
         instance::workspace::prepare_handler(),

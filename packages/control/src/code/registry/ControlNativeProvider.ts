@@ -9,6 +9,7 @@ import type {
 } from "../Api.js";
 import { TargetResolver } from "../TargetResolver.js";
 import {
+    buildGlobalNamespaceDescriptor,
     buildNamespaceDescriptor,
     invokeNamespaceMethod,
     type ControlNamespaceDeps,
@@ -55,10 +56,28 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
             ) {
                 continue;
             }
-            const descriptor = buildNamespaceDescriptor(namespace, principal);
+            const descriptor = buildNamespaceDescriptor(
+                namespace,
+                principal,
+                this.#deps,
+            );
             if (descriptor !== undefined) {
                 descriptors.push(descriptor);
             }
+        }
+        return descriptors;
+    }
+
+    describeGlobal(): readonly CodeObjectDescriptor[] {
+        const descriptors: CodeObjectDescriptor[] = [];
+        for (const namespace of CONTROL_NAMESPACES) {
+            if (
+                namespace.available !== undefined &&
+                !namespace.available(this.#deps)
+            ) {
+                continue;
+            }
+            descriptors.push(buildGlobalNamespaceDescriptor(namespace));
         }
         return descriptors;
     }

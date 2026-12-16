@@ -9,7 +9,10 @@ import {
     Stream,
     type CliCommandTransport,
 } from "@portable-devshell/shared";
-import { executeAccessCommand } from "../../../../extensions/access/src/builtin/AccessCommand.js";
+import {
+    accessCapability,
+    createAccessCapabilityBinding,
+} from "../../../../extensions/access/src/builtin/AccessCapability.js";
 import { createCliCommandAdapter } from "../../src/transport/Command.js";
 import { executeInit } from "../../src/command/Init.js";
 import type { CliDispatchContext } from "../../src/command/Dispatch.js";
@@ -26,13 +29,16 @@ function fixture(stdin: Readable) {
         void (async () => {
             assert.equal(name, "cliCommandStream");
             try {
-                const result = await executeAccessCommand(
-                    {
+                const cliCommand = accessCapability.projectCli(
+                    createAccessCapabilityBinding({
                         async upsert(value: unknown) {
                             saved.push(value);
                             return { state: "running" };
                         },
-                    } as never,
+                    } as never),
+                    "native",
+                );
+                const result = await cliCommand(
                     (request as { argv: string[] }).argv,
                     {
                         localOwner: true,

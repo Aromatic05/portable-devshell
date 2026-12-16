@@ -1,30 +1,20 @@
 import type { ExtensionContext } from "@portable-devshell/extension";
-import {
-    modelCommands,
-    nativeCommands,
-} from "@portable-devshell/extension/cli";
-import { objects } from "@portable-devshell/extension/code";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
 
-import { createRecallCodeObject } from "./RecallCodeObject.js";
-import {
-    executeRecallModelCommand,
-    executeRecallNativeCommand,
-} from "./RecallCommand.js";
+import { createRecallCapabilityBinding } from "./RecallCapability.js";
 import { RecallService } from "./RecallService.js";
+
+export {
+    createRecallCapabilityBinding,
+    recallCapability,
+    recallCapabilityDescriptor,
+} from "./RecallCapability.js";
 
 export function activate(context: ExtensionContext): void {
     const service = new RecallService(context);
     context.register(
-        nativeCommands,
+        capabilityObjects,
         "recall",
-        async (argv, invocation) =>
-            await executeRecallNativeCommand(service, argv, invocation),
+        createRecallCapabilityBinding(service),
     );
-    context.register(
-        modelCommands,
-        "recall",
-        async (argv, invocation) =>
-            await executeRecallModelCommand(service, argv, invocation),
-    );
-    context.register(objects, "recall", createRecallCodeObject(service));
 }

@@ -7,66 +7,39 @@ import { afterEach, describe, it } from "node:test";
 
 import {
     parseExtensionManifest,
-    type ExtensionCapabilities,
-    type ExtensionContext,
-    type ExtensionJsonValue,
-    type ExtensionPoint,
-    type ExtensionPointDeclaration,
+    type ExtensionCapabilities, type ExtensionContext, type ExtensionJsonValue, type ExtensionPoint, type ExtensionPointDeclaration,
 } from "@portable-devshell/extension";
-import { modelCommands, nativeCommands, type CliModelCommandBinding, type CliNativeCommandBinding } from "@portable-devshell/extension/cli";
-import { objects as codeObjects, type CodeObjectBinding } from "@portable-devshell/extension/code";
-import type {
-    ExtensionDatabaseConnection,
-    ExtensionSqlRow,
-    ExtensionSqlValue,
-} from "@portable-devshell/extension/database";
+import { objects as capabilityObjects, validateCanonicalCapabilityObjectDescriptor } from "@portable-devshell/extension/capability";
+import type { CodeObjectBinding } from "@portable-devshell/extension/code";
+import type { ExtensionDatabaseConnection, ExtensionSqlRow, ExtensionSqlValue } from "@portable-devshell/extension/database";
 import type { ExtensionWorkerProcess } from "@portable-devshell/extension/worker";
 
 import { WebStore } from "../src/Store.js";
-import { parseFetchArgs, parseRepoArgs, parseSearchArgs } from "../src/WebCommand.js";
+import { webCapability, webCapabilityDescriptor } from "../src/WebCapability.js";
 import { WireDecoder, decodeMessage, encodeMessage } from "../src/Wire.js";
 import { activate, deactivate } from "../src/index.js";
 
 const tempDirs: string[] = [];
-
 afterEach(async () => {
     await deactivate();
-    while (tempDirs.length > 0) {
-        await rm(tempDirs.pop()!, { force: true, recursive: true }).catch(() => undefined);
-    }
+    while (tempDirs.length > 0) await rm(tempDirs.pop()!, { force: true, recursive: true }).catch(() => undefined);
 });
 
 function createSqliteConnection(): ExtensionDatabaseConnection {
     const db = new DatabaseSync(":memory:");
-    const connection: ExtensionDatabaseConnection = {
-        async exec(sql: string) {
-            db.exec(sql);
-        },
-        async get<T extends ExtensionSqlRow>(sql: string, parameters: readonly ExtensionSqlValue[] = []) {
-            return db.prepare(sql).get(...(parameters as SQLInputValue[])) as T | undefined;
-        },
-        async all<T extends ExtensionSqlRow>(sql: string, parameters: readonly ExtensionSqlValue[] = []) {
-            return db.prepare(sql).all(...(parameters as SQLInputValue[])) as T[];
-        },
-        async run(sql: string, parameters: readonly ExtensionSqlValue[] = []) {
-            return Number(db.prepare(sql).run(...(parameters as SQLInputValue[])).changes);
-        },
-        async transaction<T>(operation: (conn: ExtensionDatabaseConnection) => Promise<T>) {
+    const conn: ExtensionDatabaseConnection = {
+        exec: async (sql) => { db.exec(sql); },
+        get: async <T extends ExtensionSqlRow>(sql: string, p: readonly ExtensionSqlValue[] = []) => db.prepare(sql).get(...(p as SQLInputValue[])) as T | undefined,
+        all: async <T extends ExtensionSqlRow>(sql: string, p: readonly ExtensionSqlValue[] = []) => db.prepare(sql).all(...(p as SQLInputValue[])) as T[],
+        run: async (sql, p = []) => Number(db.prepare(sql).run(...(p as SQLInputValue[])).changes),
+        transaction: async (op) => {
             db.exec("BEGIN");
-            try {
-                const value = await operation(connection);
-                db.exec("COMMIT");
-                return value;
-            } catch (error) {
-                db.exec("ROLLBACK");
-                throw error;
-            }
+            try { const v = await op(conn); db.exec("COMMIT"); return v; }
+            catch (e) { db.exec("ROLLBACK"); throw e; }
         },
-        async close() {
-            db.close();
-        },
+        close: async () => { db.close(); },
     };
-    return connection;
+    return conn;
 }
 
 class FakeHelperProcess implements ExtensionWorkerProcess {
@@ -75,31 +48,24 @@ class FakeHelperProcess implements ExtensionWorkerProcess {
     readonly #decoder = new WireDecoder();
     closed = false;
 
-    constructor(
-        private readonly handler: (
-            message: { args: unknown; id: number; op: string },
-            reply: (value: unknown) => void,
-        ) => void,
-    ) {}
+    constructor(private readonly handler: (message: { args: unknown; id: number; op: string }, reply: (value: unknown) => void) => void) {}
 
     reply(value: unknown): void {
         if (this.closed) return;
         const bytes = encodeMessage(value);
         const waiter = this.#waiters.shift();
-        if (waiter) waiter(bytes);
-        else this.#incoming.push(bytes);
+        if (waiter) waiter(bytes); else this.#incoming.push(bytes);
     }
 
     async read(): Promise<Uint8Array | undefined> {
         if (this.#incoming.length > 0) return this.#incoming.shift();
         if (this.closed) return undefined;
-        return await new Promise<Uint8Array | undefined>((resolve) => this.#waiters.push(resolve));
+        return new Promise((resolve) => this.#waiters.push(resolve));
     }
 
     async write(bytes: Uint8Array): Promise<void> {
         for (const record of this.#decoder.push(bytes)) {
-            const msg = decodeMessage(record) as { args: unknown; id: number; op: string };
-            this.handler(msg, (value) => this.reply(value));
+            this.handler(decodeMessage(record) as { args: unknown; id: number; op: string }, (v) => this.reply(v));
         }
     }
 
@@ -112,89 +78,94 @@ class FakeHelperProcess implements ExtensionWorkerProcess {
     }
 }
 
-function createMockContext(
-    dir: string,
-    capabilities: ExtensionCapabilities,
-    configValues: Record<string, ExtensionJsonValue> = {},
-) {
-    const registrations = new Map<string, Map<string, unknown>>();
+function createMockContext(dir: string, capabilities: ExtensionCapabilities, configValues: Record<string, ExtensionJsonValue> = {}) {
+    const regs = new Map<string, Map<string, unknown>>();
     const context: ExtensionContext = {
         capabilities,
-        config: {
-            get: async (path: string) => configValues[path],
-            onChange: () => () => undefined,
-            update: async () => undefined,
-        },
-        generation: "gen-1",
-        id: "web",
+        config: { get: async (p) => configValues[p], onChange: () => () => undefined, update: async () => undefined },
+        generation: "gen-1", id: "web", version: "0.1.0",
         logger: { debug() {}, error() {}, info() {}, warn() {} },
-        paths: {
-            codeDirectory: dir,
-            dataDirectory: dir,
-            runtimeDirectory: dir,
-            stateDirectory: dir,
-        },
-        register<Declaration extends ExtensionPointDeclaration, Binding>(
-            point: ExtensionPoint<Declaration, Binding>,
-            id: string,
-            binding: Binding,
-        ) {
-            let bucket = registrations.get(point.id);
-            if (!bucket) {
-                bucket = new Map();
-                registrations.set(point.id, bucket);
-            }
+        paths: { codeDirectory: dir, dataDirectory: dir, runtimeDirectory: dir, stateDirectory: dir },
+        register<D extends ExtensionPointDeclaration, B>(point: ExtensionPoint<D, B>, id: string, binding: B) {
+            let bucket = regs.get(point.id);
+            if (!bucket) regs.set(point.id, bucket = new Map());
             bucket.set(id, binding);
         },
-        version: "0.1.0",
     };
     return {
         context,
         getBinding<T>(point: { id: string }, id: string): T {
-            const binding = registrations.get(point.id)?.get(id);
+            const binding = regs.get(point.id)?.get(id);
             assert.ok(binding !== undefined, `Missing registration ${point.id}/${id}`);
             return binding as T;
         },
+        registrationPoints: () => [...regs.keys()].sort(),
     };
 }
 
+const makeFetchStage = (rendered: boolean) => ({
+    files: ["index.md", "meta.json", "content.md", "source/original.html"],
+    meta: {
+        cached: false,
+        contentType: rendered ? "text/html; charset=utf-8" : "text/html",
+        fetchedAt: rendered ? "2026-12-06T00:00:01.000Z" : "2026-12-06T00:00:00.000Z",
+        files: ["index.md", "meta.json", "content.md", "source/original.html"],
+        finalUrl: "https://spa.example/",
+        markdownBytes: rendered ? 150 : 20,
+        needsBrowser: !rendered,
+        ...(rendered ? {} : { needsBrowserReason: "SPA root detected" }),
+        outline: rendered ? [{ level: 1, text: "Hydrated SPA" }] : [],
+        parser: rendered ? "readability+turndown" : "dom+turndown",
+        redirects: [],
+        renderedByBrowser: rendered,
+        sourceBytes: rendered ? 200 : 120,
+        status: 200,
+        title: rendered ? "Hydrated SPA" : "App",
+        url: "https://spa.example/",
+    },
+    stagingPath: rendered ? "/tmp/staging/rendered-spa" : "/tmp/staging/raw-spa",
+});
+
+const makeSearchStage = (backend: string, query: string, stagingPath: string) => ({
+    files: ["index.md", "meta.json", "results.json", "results.md"],
+    meta: { attempts: [{ backend, count: 1, durationMs: 12, ok: true }], backend, fetchedAt: "2026-12-06T00:00:02.000Z", query, resultCount: 1 },
+    results: [{ domain: "example.com", rank: 1, snippet: "Result snippet", source: backend, title: "Result 1", url: "https://example.com/1" }],
+    stagingPath,
+});
+
+const makeModelCliCtx = (signal: AbortSignal, instance = "local", requestId = "req-m") => ({
+    context: { instanceReference: async () => undefined }, instance, requestId, signal, workspace: "/repo",
+});
+
 describe("Web Extension manifest and CLI parsers", () => {
-    it("parses devshell-extension.json cleanly with optional browser dependency and secret slots", async () => {
-        const raw = JSON.parse(
-            await readFile(new URL("../devshell-extension.json", import.meta.url), "utf8"),
-        ) as unknown;
-        const manifest = parseExtensionManifest(raw);
+    it("declares capability.objects stub in devshell-extension.json and compiled descriptor in dist/devshell-extension.json", async () => {
+        const sourceText = await readFile(new URL("../devshell-extension.json", import.meta.url), "utf8");
+        assert.ok(sourceText.includes('\n  "id": "web"'), "source manifest must be 2-space indented");
+        const manifest = parseExtensionManifest(JSON.parse(sourceText) as unknown);
         assert.equal(manifest.id, "web");
         assert.equal(manifest.activation, "lazy");
         assert.deepEqual(manifest.optionalExtensionDependencies, { browser: "^0.1.0" });
-        assert.ok(manifest.capabilities.includes("secrets"));
-        assert.ok(manifest.capabilities.includes("services"));
-        assert.ok(manifest.capabilities.includes("artifacts"));
-        assert.ok(manifest.capabilities.includes("worker.process"));
-        assert.deepEqual(
-            manifest.secrets?.slots.map((slot) => slot.key),
-            ["BRAVE_API_KEY", "GITHUB_TOKEN", "EXA_API_KEY", "SEARXNG_URL"],
-        );
+        for (const cap of ["secrets", "services", "artifacts", "worker.process"] as const) assert.ok(manifest.capabilities.includes(cap));
+        assert.deepEqual(manifest.secrets?.slots.map((s) => s.key), ["BRAVE_API_KEY", "GITHUB_TOKEN", "EXA_API_KEY", "SEARXNG_URL"]);
+        assert.deepEqual(Object.keys(manifest.extensions).sort(), ["capability.objects", "skill.entries"]);
+        assert.deepEqual(manifest.extensions["capability.objects"], [{ id: "web" }]);
+
+        const distText = await readFile(new URL("../dist/devshell-extension.json", import.meta.url), "utf8");
+        assert.ok(distText.includes('\n  "id": "web"'), "dist manifest must be 2-space indented");
+        const distManifest = parseExtensionManifest(JSON.parse(distText) as unknown);
+        assert.deepEqual(Object.keys(distManifest.extensions).sort(), ["capability.objects", "skill.entries"]);
+        assert.deepEqual(validateCanonicalCapabilityObjectDescriptor(distManifest.extensions["capability.objects"]?.[0]), webCapabilityDescriptor);
     });
 
-    it("parses positional search, fetch, and repo CLI arguments", () => {
-        assert.deepEqual(
-            parseSearchArgs(["rust", "landlock", "--limit", "5", "--domain", "kernel.org"]),
-            { domains: ["kernel.org"], limit: 5, query: "rust landlock" },
-        );
-        assert.deepEqual(
-            parseFetchArgs(["https://arxiv.org/abs/2301.00001", "--format=pdf", "--no-cache"]),
-            { format: "pdf", noCache: true, url: "https://arxiv.org/abs/2301.00001" },
-        );
-        assert.deepEqual(
-            parseRepoArgs(["owner/repo", "how", "does", "routing", "work", "--artifact"]),
-            { asArtifact: true, question: "how does routing work", repo: "owner/repo" },
-        );
+    it("parses positional search, fetch, and repo CLI arguments via capability projection", () => {
+        assert.deepEqual(webCapability.parseCliArgs("search", ["rust", "landlock", "--limit", "5", "--domain", "kernel.org"]), { domains: ["kernel.org"], limit: 5, query: "rust landlock" });
+        assert.deepEqual(webCapability.parseCliArgs("fetch", ["https://arxiv.org/abs/2301.00001", "--format=pdf", "--no-cache"]), { format: "pdf", noCache: true, url: "https://arxiv.org/abs/2301.00001" });
+        assert.deepEqual(webCapability.parseCliArgs("repo", ["owner/repo", "how", "does", "routing", "work", "--artifact"]), { asArtifact: true, question: "how does routing work", repo: "owner/repo" });
     });
 });
 
 describe("Web Extension Control orchestration", () => {
-    it("commits real directory artifacts for fetch & search, injects secrets in-memory, and uses optional browser fallback", async () => {
+    it("commits directory artifacts, injects secrets in-memory, uses browser fallback, and enforces owner gates", async () => {
         const dir = await mkdtemp(join(tmpdir(), "devshell-web-ext-"));
         tempDirs.push(dir);
         const conn = createSqliteConnection();
@@ -207,296 +178,96 @@ describe("Web Extension Control orchestration", () => {
         let browserAvailable = true;
         const browserCalls: Array<{ input: unknown; operation: string; serviceId: string }> = [];
 
-        const { context, getBinding } = createMockContext(dir, {
+        const { context, getBinding, registrationPoints } = createMockContext(dir, {
             artifacts: {
-                cancelTransfer: async () => ({}) as never,
-                commitDirectory: async (input) => {
+                commitDirectory: async (input: { kind?: string; stagingPath?: string }) => {
                     committed.push({ kind: input.kind, stagingPath: input.stagingPath });
-                    return {
-                        artifactId: `art-${committed.length}`,
-                        blake3: "abc123",
-                        bytes: 2048,
-                        createdAtMs: 1000,
-                        expiresAtMs: 999999,
-                        fileCount: 4,
-                        kind: input.kind ?? "directory",
-                        path: `/var/devshell/artifacts/bundles/art-${committed.length}`,
-                    };
+                    return { artifactId: `art-${committed.length}`, blake3: "abc123", bytes: 2048, createdAtMs: 1000, expiresAtMs: 999999, fileCount: 4, kind: input.kind ?? "directory", path: `/var/devshell/artifacts/bundles/art-${committed.length}` };
                 },
-                createShare: async () => ({}) as never,
-                getTransfer: async () => ({}) as never,
-                inspectDirectory: async () => undefined,
-                listDirectories: async () => [],
-                listShares: async () => [],
-                listTransfers: async () => [],
-                retainText: async () => ({ expiresAtMs: 1, path: "/x", sourceBytes: 1 }),
-                revokeShare: async () => ({ revoked: true, shareId: "s" }),
-                startTransfer: async () => ({}) as never,
-                waitForTransfer: async () => ({}) as never,
-            },
+            } as unknown as ExtensionCapabilities["artifacts"],
             database: { open: async () => conn },
             secrets: {
-                get: async (key) =>
-                    key === "BRAVE_API_KEY"
-                        ? {
-                              base64: Buffer.from("brave-secret-123").toString("base64"),
-                              key,
-                              metadata: {
-                                  bytes: 16,
-                                  createdAtMs: 1,
-                                  key,
-                                  persistence: "persistent",
-                                  scope: "extension:web",
-                                  updatedAtMs: 1,
-                                  visibility: "model-hidden",
-                              },
-                              utf8: "brave-secret-123",
-                          }
-                        : undefined,
+                get: async (key) => key === "BRAVE_API_KEY" ? {
+                    base64: Buffer.from("brave-secret-123").toString("base64"), key, utf8: "brave-secret-123",
+                    metadata: { bytes: 16, createdAtMs: 1, key, persistence: "persistent", scope: "extension:web", updatedAtMs: 1, visibility: "model-hidden" },
+                } : undefined,
                 has: async (key) => key === "BRAVE_API_KEY",
                 list: async () => [],
             },
             services: {
                 call: async (input) => {
-                    browserCalls.push({
-                        input: input.input,
-                        operation: input.operation,
-                        serviceId: input.serviceId,
-                    });
-                    return {
-                        finalUrl: "https://spa.example/",
-                        html: "<html><body><h1>Hydrated SPA</h1><p>Full content</p></body></html>",
-                        status: 200,
-                        text: "Hydrated SPA Full content",
-                        title: "Hydrated SPA",
-                    };
+                    browserCalls.push({ input: input.input, operation: input.operation, serviceId: input.serviceId });
+                    return { finalUrl: "https://spa.example/", html: "<html><body><h1>Hydrated SPA</h1><p>Full content</p></body></html>", status: 200, text: "Hydrated SPA Full content", title: "Hydrated SPA" };
                 },
                 has: async () => browserAvailable,
                 list: async () => [],
             },
             workerProcesses: {
-                start: async () =>
-                    new FakeHelperProcess((msg, reply) => {
-                        helperRequests.push({ args: msg.args, op: msg.op });
-                        if (msg.op === "probe") {
-                            reply({ id: msg.id, result: { capabilities: ["fetch", "search", "repo"] } });
-                            return;
-                        }
-                        if (msg.op === "fetch") {
-                            reply({
-                                id: msg.id,
-                                result: {
-                                    files: ["index.md", "meta.json", "content.md", "source/original.html"],
-                                    meta: {
-                                        cached: false,
-                                        contentType: "text/html",
-                                        fetchedAt: "2026-12-06T00:00:00.000Z",
-                                        files: ["index.md", "meta.json", "content.md", "source/original.html"],
-                                        finalUrl: "https://spa.example/",
-                                        markdownBytes: 20,
-                                        needsBrowser: true,
-                                        needsBrowserReason: "SPA root detected",
-                                        outline: [],
-                                        parser: "dom+turndown",
-                                        redirects: [],
-                                        renderedByBrowser: false,
-                                        sourceBytes: 120,
-                                        status: 200,
-                                        title: "App",
-                                        url: "https://spa.example/",
-                                    },
-                                    stagingPath: "/tmp/staging/raw-spa",
-                                },
-                            });
-                            return;
-                        }
-                        if (msg.op === "stage-rendered-html") {
-                            reply({
-                                id: msg.id,
-                                result: {
-                                    files: ["index.md", "meta.json", "content.md", "source/original.html"],
-                                    meta: {
-                                        cached: false,
-                                        contentType: "text/html; charset=utf-8",
-                                        fetchedAt: "2026-12-06T00:00:01.000Z",
-                                        files: ["index.md", "meta.json", "content.md", "source/original.html"],
-                                        finalUrl: "https://spa.example/",
-                                        markdownBytes: 150,
-                                        needsBrowser: false,
-                                        outline: [{ level: 1, text: "Hydrated SPA" }],
-                                        parser: "readability+turndown",
-                                        redirects: [],
-                                        renderedByBrowser: true,
-                                        sourceBytes: 200,
-                                        status: 200,
-                                        title: "Hydrated SPA",
-                                        url: "https://spa.example/",
-                                    },
-                                    stagingPath: "/tmp/staging/rendered-spa",
-                                },
-                            });
-                            return;
-                        }
-                        if (msg.op === "search") {
-                            reply({
-                                id: msg.id,
-                                result: {
-                                    files: ["index.md", "meta.json", "results.json", "results.md"],
-                                    meta: {
-                                        attempts: [{ backend: "brave", count: 1, durationMs: 12, ok: true }],
-                                        backend: "brave",
-                                        fetchedAt: "2026-12-06T00:00:02.000Z",
-                                        query: "devshell",
-                                        resultCount: 1,
-                                    },
-                                    results: [
-                                        {
-                                            domain: "example.com",
-                                            rank: 1,
-                                            snippet: "Result snippet",
-                                            source: "brave",
-                                            title: "Result 1",
-                                            url: "https://example.com/1",
-                                        },
-                                    ],
-                                    stagingPath: "/tmp/staging/search-1",
-                                },
-                            });
-                            return;
-                        }
-                        reply({ id: msg.id, result: null });
-                    }),
+                start: async () => new FakeHelperProcess((msg, reply) => {
+                    helperRequests.push({ args: msg.args, op: msg.op });
+                    if (msg.op === "probe") return reply({ id: msg.id, result: { capabilities: ["fetch", "search", "repo"] } });
+                    if (msg.op === "fetch") return reply({ id: msg.id, result: makeFetchStage(false) });
+                    if (msg.op === "stage-rendered-html") return reply({ id: msg.id, result: makeFetchStage(true) });
+                    if (msg.op === "search") return reply({ id: msg.id, result: makeSearchStage("brave", "devshell", "/tmp/staging/search-1") });
+                    reply({ id: msg.id, result: null });
+                }),
             },
         });
 
         await activate(context);
-        const codeBinding = getBinding<CodeObjectBinding>(codeObjects, "web");
-        const modelCli = getBinding<CliModelCommandBinding>(modelCommands, "web");
-        const nativeCli = getBinding<CliNativeCommandBinding>(nativeCommands, "web");
-
+        assert.deepEqual(registrationPoints(), ["capability.objects", "skill.entries"]);
+        const binding = getBinding<CodeObjectBinding>(capabilityObjects, "web");
+        const modelCli = webCapability.projectCli(binding, "model");
+        const nativeCli = webCapability.projectCli(binding, "native");
         const signal = new AbortController().signal;
-        // 1. Fetch triggers automatic optional browser.render-extract@1 fallback and commits real directory artifact.
-        const fetchEnvelope = (await codeBinding.invoke(
-            "fetch",
-            { url: "https://spa.example/" },
-            {
-                audience: "model",
-                instance: "local",
-                localOwner: false,
-                parentCallId: "call-1",
-                requestId: "req-1",
-                signal,
-            },
-        )) as Record<string, unknown>;
+        const modelCodeCtx = { audience: "model" as const, instance: "local", localOwner: false, parentCallId: "call-1", requestId: "req-1", signal };
 
+        const fetchEnvelope = (await binding.invoke("fetch", { url: "https://spa.example/" }, modelCodeCtx)) as Record<string, unknown>;
         assert.equal(browserCalls.length, 1);
         assert.equal(browserCalls[0]?.serviceId, "browser.render-extract@1");
-        assert.equal(fetchEnvelope.renderedByBrowser, true);
-        assert.equal(fetchEnvelope.artifactId, "art-1");
-        assert.equal(fetchEnvelope.path, "/var/devshell/artifacts/bundles/art-1");
-        assert.equal(fetchEnvelope.indexPath, "/var/devshell/artifacts/bundles/art-1/index.md");
+        assert.deepEqual(
+            { artifactId: fetchEnvelope.artifactId, indexPath: fetchEnvelope.indexPath, path: fetchEnvelope.path, renderedByBrowser: fetchEnvelope.renderedByBrowser },
+            { artifactId: "art-1", indexPath: "/var/devshell/artifacts/bundles/art-1/index.md", path: "/var/devshell/artifacts/bundles/art-1", renderedByBrowser: true },
+        );
         assert.equal(committed[0]?.stagingPath, "/tmp/staging/rendered-spa");
 
-        // 2. When browser is unavailable, fetch degrades cleanly to HTTP artifact.
         browserAvailable = false;
-        const degraded = (await codeBinding.invoke(
-            "fetch",
-            { url: "https://spa.example/" },
-            {
-                audience: "model",
-                instance: "local",
-                localOwner: false,
-                parentCallId: "call-2",
-                requestId: "req-2",
-                signal,
-            },
-        )) as Record<string, unknown>;
+        const degraded = (await binding.invoke("fetch", { url: "https://spa.example/" }, modelCodeCtx)) as Record<string, unknown>;
         assert.equal(degraded.renderedByBrowser, false);
         assert.equal(degraded.needsBrowser, true);
         assert.match(String(degraded.browserFallbackNote ?? ""), /optional browser extension/u);
 
-        // 3. Search passes BRAVE_API_KEY in-memory to Helper, commits directory artifact, and never leaks secret in envelope.
-        const searchEnvelope = (await modelCli(["search", "devshell"], {
-            context: { instanceReference: async () => undefined },
-            instance: "local",
-            requestId: "req-3",
-            signal,
-            workspace: "/repo",
-        })) as { kind: string; value: Record<string, unknown> };
+        const searchEnvelope = (await modelCli(["search", "devshell"], makeModelCliCtx(signal, "local", "req-3"))) as { kind: string; value: Record<string, unknown> };
         assert.equal(searchEnvelope.kind, "json");
         assert.equal(searchEnvelope.value.backend, "brave");
         assert.equal(JSON.stringify(searchEnvelope).includes("brave-secret-123"), false);
-        const searchReq = helperRequests.find((r) => r.op === "search");
-        assert.equal(
-            (searchReq?.args as { secrets?: Record<string, string> })?.secrets?.BRAVE_API_KEY,
-            "brave-secret-123",
-        );
+        assert.equal((helperRequests.find((r) => r.op === "search")?.args as { secrets?: Record<string, string> })?.secrets?.BRAVE_API_KEY, "brave-secret-123");
 
-        // 4. Model CLI refuses runtime/cache management; native CLI exposes runtime list.
-        await assert.rejects(
-            async () =>
-                await modelCli(["runtime", "list"], {
-                    context: { instanceReference: async () => undefined },
-                    instance: "local",
-                    requestId: "req-4",
-                    signal,
-                    workspace: "/repo",
-                }),
-            /local Control owner/u,
-        );
-        const runtimes = await nativeCli(["runtime", "list"], {
-            localOwner: true,
-            requestId: "req-5",
-            signal,
-        });
-        assert.equal(runtimes.kind, "json");
+        await assert.rejects(() => modelCli(["runtime", "list"], makeModelCliCtx(signal, "local", "req-4")), /Unknown web subcommand/u);
+        await assert.rejects(async () => await binding.invoke("clearCache", {}, modelCodeCtx), (err: unknown) => err instanceof Error && /Owner authority/u.test(err.message) && (err as { code?: string }).code === "control.ownerAccessDenied");
+        for (const [argv, reqId] of [[["runtime", "list"], "req-4b"], [["status", "--instance", "local"], "req-4c"]] as const) {
+            await assert.rejects(() => nativeCli([...argv], { localOwner: false, requestId: reqId, signal }), /Owner authority/u);
+        }
 
-        // 5. GNU-style --instance works before or after subcommands, and omits when defaultInstance is provided.
-        const filteredLeading = await nativeCli(["--instance", "local", "runtime", "list"], {
-            localOwner: true,
-            requestId: "req-6",
-            signal,
-        });
-        assert.equal(filteredLeading.kind, "json");
-        assert.equal(Array.isArray(filteredLeading.value) && filteredLeading.value.length, 1);
+        assert.equal((await nativeCli(["runtime", "list"], { localOwner: true, requestId: "req-5", signal })).kind, "json");
+        const filteredLeading = await nativeCli(["--instance", "local", "runtime", "list"], { localOwner: true, requestId: "req-6", signal });
+        assert.ok(filteredLeading.kind === "json" && Array.isArray(filteredLeading.value) && filteredLeading.value.length === 1);
+        const filteredTrailing = await nativeCli(["runtime", "list", "--instance", "other"], { localOwner: true, requestId: "req-7", signal });
+        assert.deepEqual(filteredTrailing, { kind: "json", value: [] });
 
-        const filteredTrailing = await nativeCli(["runtime", "list", "--instance", "other"], {
-            localOwner: true,
-            requestId: "req-7",
-            signal,
-        });
-        assert.equal(filteredTrailing.kind, "json");
-        assert.deepEqual(filteredTrailing.value, []);
+        await assert.rejects(() => nativeCli(["--instance", "local", "config", "list"], { localOwner: true, requestId: "req-8", signal }), /global across instances/u);
+        const updatedCfg = await nativeCli(["config", "set", "defaultBrowserFallback", "false"], { defaultInstance: "local", localOwner: true, requestId: "req-8b", signal });
+        assert.equal(updatedCfg.kind, "json");
+        assert.equal((updatedCfg.value as { defaultBrowserFallback: boolean }).defaultBrowserFallback, false);
 
-        // 6. Global config rejects --instance with an explicit message instead of unknown subcommand.
-        await assert.rejects(
-            async () =>
-                await nativeCli(["--instance", "local", "config", "list"], {
-                    localOwner: true,
-                    requestId: "req-8",
-                    signal,
-                }),
-            /global across instances/u,
-        );
-
-        // 7. web doctor and web status work with defaultInstance (omitting --instance) and never leak secret values.
-        const doctorResult = (await nativeCli(["doctor"], {
-            defaultInstance: "local",
-            localOwner: true,
-            requestId: "req-9",
-            signal,
-        })) as { kind: string; value: Record<string, unknown> };
+        const doctorResult = (await nativeCli(["doctor"], { defaultInstance: "local", localOwner: true, requestId: "req-9", signal })) as { kind: string; value: Record<string, unknown> };
         assert.equal(doctorResult.kind, "json");
         assert.equal(doctorResult.value.ready, true);
         assert.equal(doctorResult.value.instance, "local");
         assert.equal(JSON.stringify(doctorResult.value).includes("brave-secret-123"), false);
         assert.equal((doctorResult.value.secrets as Record<string, boolean>).BRAVE_API_KEY, true);
 
-        const statusResult = (await nativeCli(["status", "--instance", "local"], {
-            localOwner: true,
-            requestId: "req-10",
-            signal,
-        })) as { kind: string; value: Record<string, unknown> };
+        const statusResult = (await nativeCli(["status", "--instance", "local"], { localOwner: true, requestId: "req-10", signal })) as { kind: string; value: Record<string, unknown> };
         assert.equal(statusResult.kind, "json");
         assert.equal(statusResult.value.ready, true);
         assert.equal(statusResult.value.instance, "local");
@@ -507,96 +278,32 @@ describe("Web Extension Control orchestration", () => {
         tempDirs.push(dir);
         const bundleDir = join(dir, "bundle");
         await mkdir(bundleDir, { recursive: true });
-        await writeFile(
-            join(bundleDir, "runtime.json"),
-            JSON.stringify({ executable: "bin/node" }),
-        );
+        await writeFile(join(bundleDir, "runtime.json"), JSON.stringify({ executable: "bin/node" }));
 
         const db = createSqliteConnection();
         const projectedTargets: string[] = [];
         const { context, getBinding } = createMockContext(dir, {
             artifacts: {
-                async commitDirectory(input: { instance: string; kind: string }) {
-                    return {
-                        artifactId: "art-auto",
-                        blake3: "deadbeef",
-                        bytes: 128,
-                        createdAtMs: Date.now(),
-                        expiresAtMs: Date.now() + 60_000,
-                        fileCount: 2,
-                        instance: input.instance,
-                        kind: input.kind,
-                        path: "/var/devshell/artifacts/bundles/art-auto",
-                    };
-                },
+                commitDirectory: async (input: { instance: string; kind: string }) => ({
+                    artifactId: "art-auto", blake3: "deadbeef", bytes: 128, createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000,
+                    fileCount: 2, instance: input.instance, kind: input.kind, path: "/var/devshell/artifacts/bundles/art-auto",
+                }),
             } as unknown as ExtensionCapabilities["artifacts"],
             assets: {
-                async installBundle() {
-                    return { directory: bundleDir, generation: "gen-cached" };
-                },
-                async installDirectory() {
-                    return { directory: bundleDir, generation: "gen-cached" };
-                },
-                async listBundles() {
-                    return [{ directory: bundleDir, generation: "gen-cached" }];
-                },
-                async projectBundle(input) {
-                    projectedTargets.push(input.target.instance);
-                    return { transferredBytes: 4096 };
-                },
-                async removeBundle() {},
-                async resolveBundle(generation: string) {
-                    return generation === "gen-cached"
-                        ? { directory: bundleDir, generation: "gen-cached" }
-                        : undefined;
-                },
+                installBundle: async () => ({ directory: bundleDir, generation: "gen-cached" }),
+                installDirectory: async () => ({ directory: bundleDir, generation: "gen-cached" }),
+                listBundles: async () => [{ directory: bundleDir, generation: "gen-cached" }],
+                projectBundle: async (input) => { projectedTargets.push(input.target.instance); return { transferredBytes: 4096 }; },
+                removeBundle: async () => {},
+                resolveBundle: async (g) => g === "gen-cached" ? { directory: bundleDir, generation: "gen-cached" } : undefined,
             },
-            database: {
-                async open() {
-                    return db;
-                },
-            },
+            database: { open: async () => db },
             workerProcesses: {
-                async start(input) {
-                    // Fail initial probe before projection so projectBundle runs, then succeed.
-                    const isProbe =
-                        Array.isArray(input.args) &&
-                        JSON.stringify(input.args).includes('"probe"');
-                    if (isProbe && projectedTargets.length === 0) {
-                        throw new Error("not projected yet");
-                    }
+                start: async (input) => {
+                    if (Array.isArray(input.args) && JSON.stringify(input.args).includes('"probe"') && projectedTargets.length === 0) throw new Error("not projected yet");
                     return new FakeHelperProcess((msg, reply) => {
-                        if (msg.op === "probe") {
-                            reply({ id: msg.id, result: { ok: true } });
-                            return;
-                        }
-                        if (msg.op === "search") {
-                            reply({
-                                id: msg.id,
-                                result: {
-                                    files: ["index.md"],
-                                    meta: {
-                                        attempts: [{ backend: "exa", count: 1, ok: true }],
-                                        backend: "exa",
-                                        fetchedAt: new Date().toISOString(),
-                                        query: "test",
-                                        resultCount: 1,
-                                    },
-                                    results: [
-                                        {
-                                            domain: "example.com",
-                                            rank: 1,
-                                            snippet: "ok",
-                                            source: "exa",
-                                            title: "Example",
-                                            url: "https://example.com",
-                                        },
-                                    ],
-                                    stagingPath: "/tmp/staging/auto",
-                                },
-                            });
-                            return;
-                        }
+                        if (msg.op === "probe") return reply({ id: msg.id, result: { ok: true } });
+                        if (msg.op === "search") return reply({ id: msg.id, result: makeSearchStage("exa", "test", "/tmp/staging/auto") });
                         reply({ id: msg.id, result: null });
                     });
                 },
@@ -604,19 +311,16 @@ describe("Web Extension Control orchestration", () => {
         });
 
         await activate(context);
-        const modelCli = getBinding<CliModelCommandBinding>(modelCommands, "web");
+        const binding = getBinding<CodeObjectBinding>(capabilityObjects, "web");
         const signal = new AbortController().signal;
 
-        const searchResult = (await modelCli(["search", "auto-project"], {
-            context: { instanceReference: async () => undefined },
-            instance: "second-box",
-            requestId: "req-auto-1",
-            signal,
-            workspace: "/repo",
-        })) as { kind: string; value: Record<string, unknown> };
-
+        const searchResult = (await webCapability.projectCli(binding, "model")(["search", "auto-project"], makeModelCliCtx(signal, "second-box", "req-auto-1"))) as { kind: string; value: Record<string, unknown> };
         assert.equal(searchResult.kind, "json");
         assert.equal(searchResult.value.artifactId, "art-auto");
         assert.deepEqual(projectedTargets, ["second-box"]);
+
+        const installed = await webCapability.projectCli(binding, "native")(["runtime", "install", "third-box", bundleDir], { defaultInstance: "local", localOwner: true, requestId: "req-auto-2", signal });
+        assert.equal(installed.kind, "json");
+        assert.equal((installed.value as { generation: string }).generation, "gen-cached");
     });
 });

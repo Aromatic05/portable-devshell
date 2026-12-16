@@ -6,7 +6,7 @@ import { createAcceptanceFixture, runCli } from "./AcceptanceSupport.mjs";
 const fixture = await createAcceptanceFixture();
 const instance = "aromatic-pc";
 const cli = (args) => runCli(args, fixture.env);
-const artifact = (args) => JSON.parse(cli(["artifact", ...args]).stdout);
+const artifact = (args) => JSON.parse(cli([`@${instance}`, "artifact", ...args]).stdout);
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 try {
@@ -15,7 +15,6 @@ try {
     const expected = await readFile(join(fixture.workspace, "README.md"));
     const share = artifact([
         "share",
-        instance,
         "path:./README.md",
         "--workspace",
         fixture.workspace,
@@ -107,7 +106,7 @@ try {
     assert.equal((await waitForCount(2)).state, "exhausted");
     await get(recovered.url, 410);
     assert.notEqual(
-        runCli(["artifact", "share-url", share.shareId], fixture.env, {
+        runCli([`@${instance}`, "artifact", "share-url", share.shareId], fixture.env, {
             allowFailure: true,
         }).status,
         0,

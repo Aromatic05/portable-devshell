@@ -1,23 +1,15 @@
-import {
-    defineExtensionPoint,
-    type ExtensionJsonValue,
-    type ExtensionPointDeclaration,
+import type {
+    ExtensionJsonValue,
+    ExtensionPointDeclaration,
 } from "../ExtensionCore.js";
 export {
-    extractGnuOptions,
-    parseGnuArgs,
     resolveCliInstance,
-    type CliOptionMap,
-    type CliOptionSpec,
-    type CliOptionValue,
-    type ExtractedGnuOptions,
-    type ParsedCliOptionValues,
-    type ParsedGnuArgs,
     type ResolveCliInstanceOptions,
-} from "../CliArgs.js";
+} from "./capability.js";
 
 export interface CliCommandDeclaration extends ExtensionPointDeclaration {
     readonly id: string;
+    readonly instanceScoped?: boolean;
     readonly summary?: string;
     readonly title: string;
     readonly usage?: string;
@@ -56,7 +48,7 @@ export interface CliModelCommandContext {
     ): Promise<CliModelInstanceReference | undefined>;
     resolveInstanceTarget?(
         target: string,
-        options?: { autoAttach?: boolean },
+        options?: { autoAttach?: boolean; includeDisabled?: boolean },
     ): Promise<CliModelInstanceTargetResolution | undefined>;
 }
 
@@ -64,8 +56,10 @@ export interface CliModelCommandContext {
 export interface CliNativeCommandInvocationContext {
     /** Enabled instance names on Control, for actionable disambiguation messages. */
     readonly availableInstances?: readonly string[];
-    /** Default target instance resolved by Control (from DEVSHELL_INSTANCE, single enabled instance, or single local instance). */
+    /** Default target instance resolved by Control (from DEVSHELL_INSTANCE, control.defaultInstance, live local createdAt ordering, or a single enabled non-local instance). */
     readonly defaultInstance?: string;
+    /** Set when `control.defaultInstance` is configured to a missing or disabled instance. */
+    readonly invalidDefaultInstance?: string;
     readonly io?: CliCommandIo;
     /** True only for a request authenticated as the local Control owner. */
     readonly localOwner: boolean;
@@ -87,6 +81,8 @@ export interface CliModelCommandInvocationContext {
     readonly ctxId?: string;
     /** Operations scoped to the authoritative MCP Context without exposing its internal id. */
     readonly context: CliModelCommandContext;
+    /** Authoritative entry instance of the originating Context (immutable across remote hops). */
+    readonly entryInstance?: string;
     /** Authoritative managed instance resolved by the model command broker. */
     readonly instance: string;
     readonly io?: CliCommandIo;
@@ -111,15 +107,3 @@ export type CliModelCommandBinding = (
     argv: readonly string[],
     context: CliModelCommandInvocationContext,
 ) => CliCommandResult | Promise<CliCommandResult>;
-
-/** Commands that may overlay the native builtin CLI command tree. */
-export const nativeCommands = defineExtensionPoint<
-    CliCommandDeclaration,
-    CliNativeCommandBinding
->("cli.native-commands");
-
-/** Commands visible to the restricted model-facing devshell command state. */
-export const modelCommands = defineExtensionPoint<
-    CliCommandDeclaration,
-    CliModelCommandBinding
->("cli.model-commands");

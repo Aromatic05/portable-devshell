@@ -9,6 +9,7 @@ export interface CodeLogEntry {
 }
 
 export interface CodeEvalRequest {
+    readonly asSpace?: string;
     readonly filename?: string;
     readonly instance?: string;
     readonly source: string;
@@ -33,6 +34,7 @@ export interface CodeEvalResult {
 }
 
 export interface CodeDescribeRequest {
+    readonly asSpace?: string;
     readonly filter?: string;
     readonly instance?: string;
     readonly target?: string;

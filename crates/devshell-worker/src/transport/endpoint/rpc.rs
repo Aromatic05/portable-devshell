@@ -123,7 +123,7 @@ fn route_rpc(
         return route_peer_rpc(context, id, &method, message);
     }
     if router.is_control_method(&method) {
-        if control_port(&method) != port {
+        if !matches_control_port(&method, port) {
             return RpcResponse::failure(
                 id,
                 WorkerRpcError::new("rpc.methodNotFound", "Control method not found."),
@@ -172,6 +172,16 @@ fn tool_request(id: String, method: String, message: Option<Value>) -> RpcReques
     let mut request = RpcRequest::request(id, method, params);
     request.context = context;
     request
+}
+
+fn matches_control_port(method: &str, port: &str) -> bool {
+    if matches!(
+        method,
+        "worker.operationLease.renew" | "worker.operationLease.revoke"
+    ) {
+        return matches!(port, "core" | "artifact" | "terminal");
+    }
+    control_port(method) == port
 }
 
 fn control_port(method: &str) -> &'static str {

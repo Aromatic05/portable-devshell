@@ -1,174 +1,113 @@
-import {
-    modelCommands,
-    nativeCommands,
-    type CliCommandDeclaration,
-    type CliCommandIo,
-    type CliCommandResult,
-    type CliModelCommandBinding,
-    type CliModelCommandInvocationContext,
-    type CliNativeCommandBinding,
-    type CliNativeCommandInvocationContext,
-} from "@portable-devshell/extension/cli";
-import {
-    createRemoteError,
-    controlErrorCodes,
-    type CliCommandDescriptor,
-} from "@portable-devshell/shared";
-
+import { compileCapabilityToCliDeclaration, objects as capabilityObjects, projectCapabilityObjectToCli, type CanonicalCapabilityObjectDescriptor } from "@portable-devshell/extension/capability";
+import type { CliCommandDeclaration, CliCommandIo, CliCommandResult, CliModelCommandInvocationContext, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
+import type { CodeObjectBinding } from "@portable-devshell/extension/code";
+import { controlErrorCodes, createRemoteError, type CliCommandDescriptor } from "@portable-devshell/shared";
 import type { ExtensionHost } from "../../../../host/index.js";
+import type { SecretServiceApi } from "../../../../../secret/Api.js";
+import { acquireAndInvokeCapability, isCanonicalCapabilityRegistration, type InstanceExtensionEnableCheck, type InstanceIdResolver } from "../../capability/Guard.js";
 
 export type CliExtensionCommandSurface = "model" | "native";
 
+export interface CliCommandExecutionOptions {
+    readonly authorizeMethod?: (canonicalMethod: string) => void;
+}
+
 export interface CliExtensionCommandServiceOptions {
+    isExtensionEnabled?: InstanceExtensionEnableCheck;
+    resolveInstanceId?: InstanceIdResolver;
     surface: CliExtensionCommandSurface;
     secretService?: SecretServiceApi;
 }
 
 export class CliExtensionCommandService {
-    readonly #extensions: Pick<
-        ExtensionHost,
-        "acquireRegistration" | "listDeclarations"
-    >;
-    readonly #pointId: string;
+    readonly #extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">;
+    readonly #isExtensionEnabled?: InstanceExtensionEnableCheck;
+    readonly #resolveInstanceId?: InstanceIdResolver;
     readonly #secretService?: SecretServiceApi;
     readonly #surface: CliExtensionCommandSurface;
 
     constructor(
-        extensions: Pick<
-            ExtensionHost,
-            "acquireRegistration" | "listDeclarations"
-        >,
+        extensions: Pick<ExtensionHost, "acquireRegistration" | "listDeclarations">,
         options: CliExtensionCommandServiceOptions,
     ) {
         this.#extensions = extensions;
+        this.#isExtensionEnabled = options.isExtensionEnabled;
+        this.#resolveInstanceId = options.resolveInstanceId;
         this.#secretService = options.secretService;
         this.#surface = options.surface;
-        this.#pointId =
-            options.surface === "native" ? nativeCommands.id : modelCommands.id;
     }
 
     async command(
         commandId: string,
         argv: readonly string[],
-        context:
-            | CliNativeCommandInvocationContext
-            | CliModelCommandInvocationContext,
+        context: CliNativeCommandInvocationContext | CliModelCommandInvocationContext,
         io?: CliCommandIo,
+        options?: CliCommandExecutionOptions,
     ): Promise<CliCommandResult> {
-        let acquired;
-        try {
-            acquired = await this.#extensions.acquireRegistration(
-                this.#pointId,
-                commandId,
-            );
-        } catch {
-            throw unavailable(commandId);
-        }
-        const { lease, registration } = acquired;
-        try {
-            if (typeof registration.binding !== "function") {
-                throw createRemoteError({
-                    code: controlErrorCodes.cliCommandFailed,
-                    details: { commandId, surface: this.#surface },
-                    message: `CLI ${this.#surface} command ${commandId} has an invalid binding.`,
-                    retryable: false,
+        const entry = this.#findCapabilityCommand(commandId);
+        if (entry === undefined) throw unavailable(commandId);
+        const { descriptor: capDecl, extensionId } = entry;
+        const secretService = this.#secretService === undefined ? undefined : () => this.#secretService;
+
+        // Lazy-activation binding: --help / usage, authorization, and disabled-extension rejections return without activating the worker.
+        const lazyBinding: CodeObjectBinding = {
+            invoke: async (method, input, invocation) => {
+                options?.authorizeMethod?.(method);
+                return await acquireAndInvokeCapability({
+                    context: invocation, decl: capDecl, extensionId, extensions: this.#extensions, input, isExtensionEnabled: this.#isExtensionEnabled,
+                    method, objectId: capDecl.id, onAcquireError: () => { throw unavailable(capDecl.id); },
+                    resolveInstanceId: this.#resolveInstanceId, secretService, surfaceLabel: "Command",
                 });
-            }
-            if (this.#surface === "native") {
-                const secretStore =
-                    commandId === "secret" && this.#secretService !== undefined
-                        ? async (request: ExtensionJsonValue) =>
-                              (await dispatchSecretStoreRequest(
-                                  this.#secretService!,
-                                  request,
-                                  context.signal,
-                                  {
-                                      localOwner:
-                                          (context as CliNativeCommandInvocationContext)
-                                              .localOwner === true,
-                                  },
-                              )) as ExtensionJsonValue
-                        : undefined;
-                return await (registration.binding as CliNativeCommandBinding)(
-                    argv,
-                    Object.freeze({
-                        ...(context as CliNativeCommandInvocationContext),
-                        ...(io === undefined ? {} : { io }),
-                        ...(secretStore === undefined ? {} : { secretStore }),
-                    }),
-                );
-            }
-            const secretStore =
-                commandId === "secret" && this.#secretService !== undefined
-                    ? async (request: ExtensionJsonValue) =>
-                          (await dispatchSecretStoreRequest(
-                              this.#secretService!,
-                              request,
-                              context.signal,
-                              { localOwner: false },
-                          )) as ExtensionJsonValue
-                    : undefined;
-            return await (registration.binding as CliModelCommandBinding)(
-                argv,
-                Object.freeze({
-                    ...(context as CliModelCommandInvocationContext),
-                    ...(io === undefined ? {} : { io }),
-                    ...(secretStore === undefined ? {} : { secretStore }),
-                }),
-            );
-        } finally {
-            lease.release();
-        }
+            },
+        };
+        const handler = projectCapabilityObjectToCli(capDecl, lazyBinding, this.#surface as "native") as (
+            args: readonly string[],
+            ctx: CliNativeCommandInvocationContext | CliModelCommandInvocationContext,
+        ) => Promise<CliCommandResult>;
+        return await handler(argv, Object.freeze({ ...context, ...(io === undefined ? {} : { io }) }));
     }
 
     has(commandId: string): boolean {
-        return this.#extensions
-            .listDeclarations(this.#pointId)
-            .some(({ id }) => id === commandId);
+        return this.#findCapabilityCommand(commandId) !== undefined;
     }
 
     list(): readonly CliCommandDescriptor[] {
-        return this.#extensions
-            .listDeclarations(this.#pointId)
-            .map((registration) =>
-                descriptor(
-                    registration.extensionId,
-                    registration.declaration as CliCommandDeclaration,
-                ),
-            )
-            .sort(
-                (left, right) =>
-                    left.id.localeCompare(right.id) ||
-                    left.extensionId.localeCompare(right.extensionId),
-            );
+        const items: CliCommandDescriptor[] = [];
+        for (const registration of this.#extensions.listDeclarations(capabilityObjects.id)) {
+            if (!isCanonicalCapabilityRegistration(registration) || !hasVisibleCliMethods(registration.declaration, this.#surface)) continue;
+            items.push(descriptor(registration.extensionId, compileCapabilityToCliDeclaration(registration.declaration, this.#surface)));
+        }
+        return items.sort((left, right) => left.id.localeCompare(right.id) || left.extensionId.localeCompare(right.extensionId));
+    }
+
+    #findCapabilityCommand(commandId: string): { readonly descriptor: CanonicalCapabilityObjectDescriptor; readonly extensionId: string } | undefined {
+        const entry = this.#extensions
+            .listDeclarations(capabilityObjects.id)
+            .find((registration) => registration.id === commandId && isCanonicalCapabilityRegistration(registration));
+        if (entry === undefined || !isCanonicalCapabilityRegistration(entry) || !hasVisibleCliMethods(entry.declaration, this.#surface)) {
+            return undefined;
+        }
+        return { descriptor: entry.declaration, extensionId: entry.extensionId };
     }
 }
 
-function unavailable(commandId: string): Error {
-    return createRemoteError({
+const hasVisibleCliMethods = (decl: CanonicalCapabilityObjectDescriptor, surface: CliExtensionCommandSurface): boolean =>
+    decl.methods.some((method) => method.audiences.includes(surface) && method.cli?.hidden !== true);
+
+const unavailable = (commandId: string): Error =>
+    createRemoteError({
         code: controlErrorCodes.cliCommandFailed,
         details: { commandId },
         message: `CLI command ${commandId} is unavailable.`,
         retryable: false,
     });
-}
 
-function descriptor(
-    extensionId: string,
-    declaration: CliCommandDeclaration,
-): CliCommandDescriptor {
-    return Object.freeze({
+const descriptor = (extensionId: string, declaration: CliCommandDeclaration): CliCommandDescriptor =>
+    Object.freeze({
         extensionId,
         id: declaration.id,
-        ...(declaration.summary === undefined
-            ? {}
-            : { summary: declaration.summary }),
+        ...(declaration.instanceScoped === true ? { instanceScoped: true } : {}),
+        ...(declaration.summary === undefined ? {} : { summary: declaration.summary }),
         title: declaration.title,
-        ...(declaration.usage === undefined
-            ? {}
-            : { usage: declaration.usage }),
+        ...(declaration.usage === undefined ? {} : { usage: declaration.usage }),
     });
-}
-import type { ExtensionJsonValue } from "@portable-devshell/extension";
-import type { SecretServiceApi } from "../../../../../secret/Api.js";
-import { dispatchSecretStoreRequest } from "../../../../../secret/Public.js";

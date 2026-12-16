@@ -110,7 +110,7 @@ import { selectMainScreenModel } from "../../src/view/projection/View.ts";
                     calls.push("instance.validate");
                     return {
                         enabled: true,
-                        extensions: { model: ["instance"] },
+                        extensions: {},
                         mcp: {
                             auth: { mode: "none" as const },
                             enabled: false,

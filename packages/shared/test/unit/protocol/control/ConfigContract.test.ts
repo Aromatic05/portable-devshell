@@ -5,16 +5,18 @@ import {
     ConfigInputError,
     applyConfigInstancePatch,
     applyConfigMcpPatch,
-    canCreateRemoteInstance,
     configInstanceChangedPaths,
     configInstanceRequiresRestart,
     hasRemoteInstanceAccess,
+    isInstanceControlOperationAllowed,
+    isRemoteAclSubsetOf,
     isRemoteInstanceAllowed,
     normalizeConfigDraft,
     normalizeConfigInstanceDraft,
     parseConfigDraft,
     parseConfigGlobalDraft,
     parseConfigInstancePatch,
+    resolveInstanceControlPermissions,
     toConfigView,
     validateConfigSemantics,
 } from "@portable-devshell/shared";
@@ -292,18 +294,24 @@ test("instance token auth requires a non-trivial configured secret", () => {
 
 
 
-test("config normalization ignores retired model Extension allowlists", () => {
+test("config normalization preserves per-instance extension toggles and omits empty maps", () => {
     const config = normalizeConfigDraft({
         instances: [
             {
-                extensions: { model: ["instance", "instance", "artifact"] },
+                extensions: {
+                    artifact: { enabled: false },
+                    browser: { enabled: true },
+                },
                 name: "local-one",
                 provider: "local",
             },
         ],
     });
 
-    assert.equal(config.instances[0]?.extensions, undefined);
+    assert.deepEqual(config.instances[0]?.extensions, {
+        artifact: { enabled: false },
+        browser: { enabled: true },
+    });
 
     const defaultInstance = normalizeConfigInstanceDraft({
         name: "default-model-extensions",
@@ -311,12 +319,30 @@ test("config normalization ignores retired model Extension allowlists", () => {
     });
     assert.equal(defaultInstance.extensions, undefined);
 
-    const emptyLegacy = normalizeConfigInstanceDraft({
-        extensions: { model: [] },
-        name: "model-disabled",
+    const emptyOverrides = normalizeConfigInstanceDraft({
+        extensions: {},
+        name: "empty-overrides",
         provider: "local",
     });
-    assert.equal(emptyLegacy.extensions, undefined);
+    assert.equal(emptyOverrides.extensions, undefined);
+
+    // Patching toggles individual overrides, deletes with null, or clears all with null.
+    const patched = normalizeConfigInstanceDraft(
+        applyConfigInstancePatch(config.instances[0]!, {
+            extensions: {
+                artifact: null,
+                computer: { enabled: false },
+            },
+        }),
+    );
+    assert.deepEqual(patched.extensions, {
+        browser: { enabled: true },
+        computer: { enabled: false },
+    });
+    const cleared = normalizeConfigInstanceDraft(
+        applyConfigInstancePatch(patched, { extensions: null }),
+    );
+    assert.equal(cleared.extensions, undefined);
 });
 
 test("execution config parses, clones, and sorts environment entries by order", () => {
@@ -420,19 +446,33 @@ test("instance config rejects the retired mcp.tools policy field", () => {
     );
 });
 
-test("config tolerates and strips legacy model Extension allowlist values during validation", () => {
-    const normalized = normalizeConfigDraft({
-        instances: [
-            {
-                extensions: { model: ["instance", "bad_extension"] },
-                name: "bad-extension",
-                provider: "local",
-            },
-        ],
-    });
-
-    assert.equal(normalized.instances[0]?.extensions, undefined);
-    assert.doesNotThrow(() => validateConfigSemantics(normalized));
+test("config rejects invalid per-instance extension toggle ids during parsing and normalization", () => {
+    assert.throws(
+        () =>
+            parseConfigDraft({
+                instances: [
+                    {
+                        extensions: { bad_extension: { enabled: false } },
+                        name: "bad-extension",
+                        provider: "local",
+                    },
+                ],
+            }),
+        /must match/u,
+    );
+    assert.throws(
+        () =>
+            normalizeConfigDraft({
+                instances: [
+                    {
+                        extensions: { bad_extension: { enabled: false } },
+                        name: "bad-extension",
+                        provider: "local",
+                    },
+                ],
+            }),
+        /must match/u,
+    );
 });
 
 test("provider changes discard stale provider-specific fields before normalization", () => {
@@ -677,9 +717,92 @@ test("security.remote parses wildcard or array, normalizes defaults, validates e
     assert.equal(isRemoteInstanceAllowed("local-one", "remote-b", ["*"]), true);
     assert.equal(hasRemoteInstanceAccess([]), false);
     assert.equal(hasRemoteInstanceAccess(["remote-a"]), true);
-    assert.equal(canCreateRemoteInstance(["*"]), true);
-    assert.equal(canCreateRemoteInstance(["remote-a"]), false);
-    assert.equal(canCreateRemoteInstance([]), false);
+
+    // Mounted [security.control].instances: defaults, explicit overrides, wildcard expansion, and subset guard.
+    assert.deepEqual(resolveInstanceControlPermissions({ remote: ["*"] }), ["create"]);
+    assert.deepEqual(resolveInstanceControlPermissions({ remote: ["remote-a"] }), []);
+    assert.deepEqual(resolveInstanceControlPermissions({ remote: [] }), []);
+    assert.deepEqual(
+        resolveInstanceControlPermissions({
+            control: { instances: [] },
+            remote: ["*"],
+        }),
+        [],
+    );
+    assert.deepEqual(
+        resolveInstanceControlPermissions({
+            control: { instances: ["create", "disable", "enable"] },
+            remote: ["remote-a"],
+        }),
+        ["create", "disable", "enable"],
+    );
+    assert.equal(
+        isInstanceControlOperationAllowed(
+            { control: { instances: ["disable"] }, remote: ["remote-a"] },
+            "disable",
+        ),
+        true,
+    );
+    assert.equal(
+        isInstanceControlOperationAllowed(
+            { control: { instances: ["disable"] }, remote: ["remote-a"] },
+            "delete",
+        ),
+        false,
+    );
+    assert.equal(isRemoteAclSubsetOf(undefined, ["*"]), true);
+    assert.equal(isRemoteAclSubsetOf(undefined, ["remote-a"]), false);
+    assert.equal(isRemoteAclSubsetOf(["*"], ["remote-a"]), false);
+    assert.equal(isRemoteAclSubsetOf(["remote-a"], ["remote-a", "remote-b"]), true);
+    assert.equal(isRemoteAclSubsetOf(["remote-c"], ["remote-a"]), false);
+
+    const parsedControl = parseConfigDraft({
+        instances: [
+            {
+                name: "local-one",
+                provider: "local",
+                security: {
+                    control: { instances: "*" },
+                    mode: "workspace",
+                    remote: ["remote-a"],
+                },
+            },
+        ],
+    });
+    const normalizedControl = normalizeConfigDraft(parsedControl);
+    assert.deepEqual(normalizedControl.instances[0]?.security.control?.instances, [
+        "create",
+        "delete",
+        "disable",
+        "enable",
+        "rename",
+        "update",
+    ]);
+    const clearedPatch = parseConfigInstancePatch({
+        security: { control: null },
+    });
+    const cleared = applyConfigInstancePatch(
+        normalizedControl.instances[0]!,
+        clearedPatch,
+    );
+    assert.equal(cleared.security?.control, undefined);
+    assertConfigIssue(
+        () =>
+            parseConfigDraft({
+                instances: [
+                    {
+                        name: "local-one",
+                        provider: "local",
+                        security: {
+                            control: { instances: ["purge-everything" as never] },
+                        },
+                    },
+                ],
+            }),
+        "parse",
+        ["instances", 0, "security", "control", "instances", 0],
+        "config.security.controlInstancesInvalid",
+    );
 
     assertConfigIssue(
         () =>

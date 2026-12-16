@@ -6,6 +6,7 @@ import { CONTROL_REMOTE_BEARER_SUBPROTOCOL_PREFIX } from "@portable-devshell/sha
 import type { ControlWebSessionService } from "./Session.js";
 
 export interface ControlWebSocketAccess {
+    authMethod?: "oauth2" | "session" | "token";
     expiresAtMs?: number;
     key: string;
     kind: "browser" | "native";
@@ -55,7 +56,11 @@ export class ControlWebSocketAccessService implements ControlWebSocketAccessAuth
     ): Promise<ControlWebSocketAccess | undefined> {
         const sessionToken = this.#sessions.authorizeToken(request);
         if (sessionToken !== undefined) {
-            return { key: sessionKey(sessionToken), kind: "browser" };
+            return {
+                authMethod: "session",
+                key: sessionKey(sessionToken),
+                kind: "browser",
+            };
         }
 
         const token = readBearerToken(request);
@@ -66,7 +71,7 @@ export class ControlWebSocketAccessService implements ControlWebSocketAccessAuth
         if (token === undefined) return undefined;
         if (auth.mode === "token") {
             return constantTimeEquals(token, auth.token)
-                ? { key: nativeKey(token), kind: "native" }
+                ? { authMethod: "token", key: nativeKey(token), kind: "native" }
                 : undefined;
         }
         if (this.#verifyBearer === undefined) return undefined;
@@ -74,7 +79,11 @@ export class ControlWebSocketAccessService implements ControlWebSocketAccessAuth
             const verified = await this.#verifyBearer(token);
             if (verified === false) return undefined;
             if (verified === true)
-                return { key: nativeKey(token), kind: "native" };
+                return {
+                    authMethod: "oauth2",
+                    key: nativeKey(token),
+                    kind: "native",
+                };
             if (
                 typeof verified.grantId !== "string" ||
                 verified.grantId.length === 0
@@ -88,6 +97,7 @@ export class ControlWebSocketAccessService implements ControlWebSocketAccessAuth
                     ? verified.expiresAt * 1_000
                     : undefined;
             return {
+                authMethod: "oauth2",
                 ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
                 key,
                 kind: "native",

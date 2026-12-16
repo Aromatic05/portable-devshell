@@ -6,8 +6,6 @@ import { normalizeConfigInstanceDraft } from "@portable-devshell/shared";
 import { ControlInstanceTomlDocument } from "../../../../src/config/store/document/Instance.js";
 import {
     assertEntryInstanceAllowedTarget,
-    assertEntryInstanceCanCreateInstance,
-    canEntryInstanceCreateInstance,
     filterAllowedRemoteInstances,
     isEntryInstanceAllowedTarget,
     isEntryInstanceRemoteEnabled,
@@ -28,7 +26,7 @@ function registryOf(entries: Record<string, readonly string[] | undefined>) {
     };
 }
 
-test("instance remote ACL enforces allowlists, wildcards, non-transitivity, and create gate", () => {
+test("instance remote ACL enforces allowlists, wildcards, and non-transitivity", () => {
     const registry = registryOf({
         "entry-wild": ["*"],
         "entry-tenant": ["worker-a"],
@@ -40,6 +38,12 @@ test("instance remote ACL enforces allowlists, wildcards, non-transitivity, and 
     assert.deepEqual(readInstanceRemoteAcl(registry, "entry-wild"), ["*"]);
     assert.deepEqual(readInstanceRemoteAcl(registry, "entry-tenant"), ["worker-a"]);
     assert.deepEqual(readInstanceRemoteAcl(registry, "entry-locked"), []);
+    // Disabled or removed entry instances MUST fail closed to [] (never widen to ["*"]).
+    assert.deepEqual(readInstanceRemoteAcl(registry, "missing-or-disabled"), []);
+    assert.equal(
+        isEntryInstanceAllowedTarget(registry, "missing-or-disabled", "worker-a"),
+        false,
+    );
 
     assert.equal(isEntryInstanceRemoteEnabled(registry, "entry-wild"), true);
     assert.equal(isEntryInstanceRemoteEnabled(registry, "entry-tenant"), true);
@@ -75,16 +79,6 @@ test("instance remote ACL enforces allowlists, wildcards, non-transitivity, and 
             { name: "worker-a" },
         ]).map((c) => c.name),
         ["entry-locked"],
-    );
-
-    // Only "*" grants instance creation authority.
-    assert.equal(canEntryInstanceCreateInstance(registry, "entry-wild"), true);
-    assert.equal(canEntryInstanceCreateInstance(registry, "entry-tenant"), false);
-    assert.equal(canEntryInstanceCreateInstance(registry, "entry-locked"), false);
-    assert.doesNotThrow(() => assertEntryInstanceCanCreateInstance(registry, "entry-wild"));
-    assert.throws(
-        () => assertEntryInstanceCanCreateInstance(registry, "entry-tenant"),
-        /security\.remote = \["\*"\]/u,
     );
 });
 

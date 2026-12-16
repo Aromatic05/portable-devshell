@@ -840,6 +840,81 @@ test("CliMain lets a native Extension overlay a builtin command root before buil
     ]);
 });
 
+test("CliMain routes @<instance> as explicit --instance for instanceScoped extensions and rejects non-instance-scoped commands", async () => {
+    const stdout = createBuffer();
+    const stderr = createBuffer();
+    const calls: Array<{
+        argv: readonly string[];
+        commandId: string;
+        options?: { defaultInstance?: string };
+    }> = [];
+    const cli = new CliMain({
+        createCliClients: () =>
+            testClients({
+                async cliCommands() {
+                    return [
+                        {
+                            extensionId: "web",
+                            id: "web",
+                            instanceScoped: true,
+                            title: "Web Research",
+                        },
+                        {
+                            extensionId: "artifact",
+                            id: "artifact",
+                            title: "Artifact",
+                        },
+                    ];
+                },
+                async cliCommand(
+                    commandId: string,
+                    argv: readonly string[],
+                    options?: { defaultInstance?: string },
+                ) {
+                    calls.push({ argv, commandId, options });
+                    return { kind: "text", text: "ok" };
+                },
+            }),
+        stderr,
+        stdout,
+    });
+
+    assert.equal(
+        await cli.run(["@aromatic-server", "web", "runtime", "list"]),
+        0,
+    );
+    assert.equal(stdout.flush(), "ok\n");
+    assert.equal(stderr.flush(), "");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.commandId, "web");
+    assert.deepEqual(calls[0]?.argv, [
+        "--instance",
+        "aromatic-server",
+        "runtime",
+        "list",
+    ]);
+    assert.equal(calls[0]?.options?.defaultInstance, undefined);
+
+    // Compact -i conflict is rejected before dispatch.
+    assert.equal(
+        await cli.run(["@aromatic-server", "web", "runtime", "list", "-iother-box"]),
+        2,
+    );
+    assert.match(stderr.flush(), /Cannot combine @<instance> prefix with -i\/--instance/u);
+    assert.equal(calls.length, 1);
+
+    // Commands that do not declare instanceScoped reject @<instance> rather than silently ignoring it.
+    assert.equal(
+        await cli.run(["@aromatic-server", "artifact", "shares"]),
+        2,
+    );
+    assert.match(
+        stderr.flush(),
+        /Command "artifact" does not support the @<instance> prefix/u,
+    );
+    assert.equal(calls.length, 1);
+});
+
 test("CliMain routes the tui command through the injected runtime", async () => {
     const stdout = createBuffer();
     const stderr = createBuffer();
@@ -1669,7 +1744,7 @@ test("CliMain runs interactive instance create through control rpc", async () =>
             assert.equal(draft.name, "demo-local");
             return {
                 enabled: true,
-                extensions: { model: ["instance"] },
+                extensions: {},
                 mcp: {
                     auth: { mode: "none" },
                     enabled: true,

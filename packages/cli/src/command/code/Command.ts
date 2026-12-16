@@ -30,12 +30,16 @@ export async function executeCodeCommand(
         );
     }
 
+    const targetInstance =
+        command.instance ??
+        (process.env.DEVSHELL_INSTANCE?.trim() || undefined);
+
     if (command.kind === "code.describe") {
         const result = await codeClient.describe({
             ...(command.filter === undefined ? {} : { filter: command.filter }),
-            ...(command.instance === undefined
+            ...(targetInstance === undefined
                 ? {}
-                : { instance: command.instance }),
+                : { instance: targetInstance }),
             ...(command.target === undefined ? {} : { target: command.target }),
         });
         context.writeValue(result, `${result.dts}\n`);
@@ -73,9 +77,9 @@ export async function executeCodeCommand(
                 ...(resolved.filename === undefined
                     ? {}
                     : { filename: resolved.filename }),
-                ...(command.instance === undefined
+                ...(targetInstance === undefined
                     ? {}
-                    : { instance: command.instance }),
+                    : { instance: targetInstance }),
                 source: resolved.source,
                 ...(command.timeoutMs === undefined
                     ? {}

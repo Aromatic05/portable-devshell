@@ -1,28 +1,28 @@
 {
-    "schemaVersion": "1.2.0",
-    "apiVersion": "5.0.0",
-    "activation": "lazy",
-    "idleTimeoutMs": 60000,
-    "id": "instance",
-    "name": "portable-devshell Instance",
-    "version": "0.1.1",
-    "entry": "index.ts",
-    "capabilities": ["instance.observe", "instance.manage"],
-    "extensions": {
-        "cli.model-commands": [
-            {
-                "id": "instance",
-                "title": "Instance",
-                "summary": "Inspect and create portable-devshell instances and obtain Context-scoped remote handles",
-                "usage": "instance <list|status|logs|env|create>"
-            }
-        ],
-        "skill.entries": [
-            {
-                "id": "devshell-remote",
-                "directory": "skills/devshell-remote",
-                "requiresRemoteAcl": true
-            }
-        ]
-    }
+  "schemaVersion": "1.2.0",
+  "apiVersion": "5.0.0",
+  "activation": "lazy",
+  "idleTimeoutMs": 60000,
+  "id": "instance",
+  "name": "portable-devshell Instance",
+  "version": "0.1.1",
+  "entry": "index.ts",
+  "capabilities": [
+    "instance.observe",
+    "instance.manage"
+  ],
+  "extensions": {
+    "capability.objects": [
+      {
+        "id": "instance"
+      }
+    ],
+    "skill.entries": [
+      {
+        "id": "devshell-remote",
+        "directory": "skills/devshell-remote",
+        "requiresRemoteAcl": true
+      }
+    ]
+  }
 }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { defineCapabilityObject, objects as capabilityObjects } from "@portable-devshell/extension/capability";
 import { presentToolCallResult, runtimeErrorCodes, type JsonValue, type ToolCallHookValue, type ToolDefinition } from "@portable-devshell/shared";
 import { McpExtensionService } from "../../../../src/extension/api/point/mcp/index.ts";
 import { createToolCallRegistry } from "../../../../src/toolcall/index.ts";
@@ -43,15 +44,26 @@ async function fixture(t: TestContext, rewrite?: (value: ToolCallHookValue) => T
             }],
         },
     });
+    const cap = defineCapabilityObject({
+        id: "sentinel",
+        methods: [{
+            audiences: ["model"],
+            mcp: { description: "Read a sentinel.", enabled: true, title: "Read sentinel", toolName: "sentinel_read" },
+            name: "read",
+            summary: "Read a sentinel.",
+        }],
+        scopeLevel: "control",
+        summary: "Sentinel.",
+    });
+    const capBinding = cap.bind({ read: async () => { effects++; return toolResult as never; } });
     const service = new McpExtensionService({
-        listDeclarations: () => [{ extensionId: "sentinel", id: "sentinel_read", declaration: {
-            id: "sentinel_read", title: "Read sentinel", description: "Read a sentinel.",
-            inputSchema: { type: "object" }, outputSchema: { type: "object" },
-        } }] as never,
+        listDeclarations: (pointId?: string) => (pointId === capabilityObjects.id
+            ? [{ declaration: cap.descriptor, extensionId: "sentinel", id: "sentinel", pointId: capabilityObjects.id }]
+            : []) as never,
         onChange: () => () => {},
         async acquireRegistration() {
             return { extensionId: "sentinel", lease: { release() {} }, registration: {
-                binding: async () => { effects++; return toolResult; },
+                binding: capBinding, declaration: cap.descriptor, extensionId: "sentinel", id: "sentinel", pointId: capabilityObjects.id,
             } } as never;
         },
     });

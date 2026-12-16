@@ -29,7 +29,9 @@ export interface TerminalOpenInput {
     cols: number;
     command?: string;
     cwd?: string;
+    leaseTtlMs?: number;
     name?: string;
+    operationLeaseId?: string;
     persistent?: boolean;
     rows: number;
     shell?: string;

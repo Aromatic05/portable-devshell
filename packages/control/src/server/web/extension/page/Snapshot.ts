@@ -1,4 +1,5 @@
 import type { WebPageSnapshot } from "@portable-devshell/extension/web";
+import { isRecord } from "../../../../util/Input.js";
 
 export function validateWebPageSnapshot(
     value: WebPageSnapshot,
@@ -101,8 +102,4 @@ function assertUnique(
 
 function invalid(pageId: string, label: string): never {
     throw new TypeError(`Web page ${pageId} returned invalid ${label}.`);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

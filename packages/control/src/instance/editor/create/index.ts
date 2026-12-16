@@ -65,9 +65,13 @@ export class InstanceCreateCoordinator {
     }
 
     validateDraft(params: JsonValue | undefined): InstanceCreateSummary {
+        // Assign an ephemeral UUIDv4 for semantic validation (never persisted or
+        // returned in summary) so pre-validation matches createInstance semantics
+        // instead of deriving a legacy:<name> fallback UUID.
         const normalized = normalizeInstanceCreateDraft(
             params,
             this.#platform,
+            { assignId: true },
         );
         this.#validateMergedConfig(normalized);
         return summarizeInstanceCreate(normalized);
@@ -80,6 +84,7 @@ export class InstanceCreateCoordinator {
         const normalized = normalizeInstanceCreateDraft(
             params,
             this.#platform,
+            { assignId: true },
         );
         if (inviteReservation !== undefined) {
             if (normalized.provider !== "reverse") throw new Error("Invite enrollment requires a Reverse Instance.");

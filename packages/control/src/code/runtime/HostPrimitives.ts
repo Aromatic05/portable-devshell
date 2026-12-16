@@ -9,6 +9,7 @@ import type { AsyncScheduler } from "./AsyncScheduler.js";
 
 export interface QuickJsHostBridge {
     readonly catalog: CodeBootstrapCatalog;
+    defaultWorkspace?(label: string): string | undefined;
     instanceObjects(label: string): CodeBootstrapCatalog["objects"];
     help(target?: string, filter?: string, label?: string, handleId?: string): string;
     invoke(request: {
@@ -79,6 +80,13 @@ export function installHostPrimitives(
     );
     vm.setProp(hostObj, "instanceObjects", objectsFn);
     objectsFn.dispose();
+
+    const defaultWorkspaceFn = vm.newFunction("defaultWorkspace", (label) => {
+        const workspace = options.bridge.defaultWorkspace?.(vm.getString(label));
+        return vm.newString(workspace ?? "");
+    });
+    vm.setProp(hostObj, "defaultWorkspace", defaultWorkspaceFn);
+    defaultWorkspaceFn.dispose();
 
     const helpFn = vm.newFunction("help", (targetHandle, filterHandle, labelHandle, idHandle) => {
         const target =

@@ -263,6 +263,20 @@ impl TerminalManager {
         )?)
     }
 
+    /// Authoritatively terminate a terminal on lease expiry or rollback,
+    /// bypassing controller ownership and version checks.
+    pub fn force_kill(&self, terminal_id: &str) -> Result<(), RpcError> {
+        self.direct_invalidate(terminal_id);
+        let Some(client) = self.connect()? else {
+            return Ok(());
+        };
+        match client.call_rpc("process.v1.kill", json!({"id": terminal_id}), TIMEOUT) {
+            Ok(_) => Ok(()),
+            Err(error) if error.code == "process.notFound" => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn list(&self) -> Result<Vec<TerminalDescriptor>, RpcError> {
         let Some(client) = self.connect()? else {
             return Ok(Vec::new());

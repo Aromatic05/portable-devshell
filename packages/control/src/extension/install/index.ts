@@ -32,6 +32,7 @@ import {
 } from "./Policy.js";
 import type { ExtensionPathLayout } from "../state/Layout.js";
 import { ExtensionRegistryStore } from "../state/Store.js";
+import { assertPlainDirectory as checkPlainDirectory, isMissing } from "../../util/Fs.js";
 
 export const BUILTIN_EXTENSION_IDS = new Set([
     "access",
@@ -116,7 +117,11 @@ export class ExtensionInstallService {
             );
         }
         await mkdir(this.#paths.codeRoot, { mode: 0o700, recursive: true });
-        await assertPlainDirectory(this.#paths.codeRoot, "Extension code root");
+        await checkPlainDirectory(
+            this.#paths.codeRoot,
+            "Extension code root",
+            extensionInstallError,
+        );
 
         const transactionId = randomUUID();
         const stagingDirectory = join(
@@ -196,9 +201,10 @@ export class ExtensionInstallService {
                 generation,
             );
             await mkdir(extensionDirectory, { mode: 0o700, recursive: true });
-            await assertPlainDirectory(
+            await checkPlainDirectory(
                 extensionDirectory,
                 `Extension directory for ${manifest.id}`,
+                extensionInstallError,
             );
 
             const existing = await lstat(installedDirectory).catch(
@@ -532,27 +538,6 @@ async function requireRuntimeRecord(
     if (record !== undefined) return record;
     throw extensionInstallError(
         `Extension ${id} activated but is missing from the runtime registry.`,
-    );
-}
-
-async function assertPlainDirectory(
-    path: string,
-    label: string,
-): Promise<void> {
-    const metadata = await lstat(path);
-    if (metadata.isSymbolicLink() || !metadata.isDirectory()) {
-        throw extensionInstallError(
-            `${label} must be a real directory, not a symlink.`,
-        );
-    }
-}
-
-function isMissing(error: unknown): boolean {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        (error as NodeJS.ErrnoException).code === "ENOENT"
     );
 }
 

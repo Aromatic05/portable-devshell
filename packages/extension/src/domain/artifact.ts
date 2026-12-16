@@ -43,11 +43,13 @@ export interface ExtensionArtifactShareInput {
 export interface ExtensionArtifactShareRecord {
     blake3: string;
     bytes: number;
+    createdByContextId?: string;
     downloadCount?: number;
     downloadName: string;
     expiresAtMs: number;
     maxDownloads?: number;
     mediaType: string;
+    ownerInstanceId?: string;
     shareId: string;
     source: ExtensionArtifactSource;
     state: ExtensionArtifactShareState;
@@ -79,12 +81,15 @@ export interface ExtensionArtifactTransferPayload {
 export interface ExtensionArtifactTransferRecord {
     completedAt?: string;
     createdAt: string;
+    createdByContextId?: string;
     failure?: ExtensionArtifactTransferFailure;
+    ownerInstanceId?: string;
     payload?: ExtensionArtifactTransferPayload;
     source: ExtensionArtifactSource;
     startedAt?: string;
     status: ExtensionArtifactTransferStatus;
     target: ExtensionArtifactTarget;
+    targetInstanceId?: string;
     totalBytes?: number;
     transferId: string;
     transferredBytes: number;

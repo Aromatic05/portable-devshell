@@ -1,6 +1,7 @@
 pub mod client;
 pub mod command;
 pub mod control;
+pub mod lease;
 pub mod message;
 pub mod notification;
 pub mod routing;

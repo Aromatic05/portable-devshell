@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
     createRemoteError,
     controlErrorCodes,
+    resolveEffectiveInstanceId,
     type ArtifactTargetDescriptor,
     type ArtifactTransferRecord,
 } from "@portable-devshell/shared";
@@ -40,6 +41,36 @@ class ArtifactRuntimeState implements ArtifactRuntime {
             directTransfer: options.config().control.artifactDirectTransfer,
             resolveEndpoint: (name, authorityInstance) =>
                 this.#resolveEndpoint(name, authorityInstance),
+            resolveInstanceId: (name) => {
+                if (name === "host") return undefined;
+                const runtime = this.#instances.get(name);
+                if (runtime?.config?.id !== undefined) return runtime.config.id;
+                const configured = options
+                    .config()
+                    ?.instances?.find((item) => item.name === name);
+                return configured === undefined
+                    ? undefined
+                    : resolveEffectiveInstanceId(configured);
+            },
+            resolveInstanceName: (instanceId) => {
+                const normalized = instanceId.trim().toLowerCase();
+                for (const runtime of this.#instances.list()) {
+                    if (
+                        runtime.config?.id?.trim().toLowerCase() === normalized
+                    ) {
+                        return runtime.config.name;
+                    }
+                }
+                const configured = options
+                    .config()
+                    ?.instances?.find(
+                        (item) =>
+                            resolveEffectiveInstanceId(item)
+                                .trim()
+                                .toLowerCase() === normalized,
+                    );
+                return configured?.name;
+            },
             shareUrl: (token) => artifactShareUrl(this.#shareHttpBaseUrl, token),
             storageDir: this.#controlPaths.artifactsDir,
         });

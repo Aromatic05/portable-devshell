@@ -736,7 +736,7 @@ export class TuiDomainHarness {
             }) =>
                 ({
                     enabled: true,
-                    extensions: { model: ["instance"] },
+                    extensions: {},
                     mcp: {
                         auth: { mode: "none" as const },
                         enabled: false,

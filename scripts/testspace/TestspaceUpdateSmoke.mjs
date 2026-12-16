@@ -106,19 +106,19 @@ async function exerciseInstanceUpdates(shared, endpoint, config, originalWorkers
     const instanceName = INSTANCES[0];
     const original = before.view.instances.find((entry) => entry.name === instanceName);
     assert.ok(original);
-    assert.ok(original.extensions.model.includes("skill"));
-    const reduced = original.extensions.model.filter((item) => item !== "skill");
+    const originalSkill = original.extensions?.skill;
+    const toggledEnabled = originalSkill?.enabled === false;
     let rejectedError;
     let updatedRevision;
     try {
         await config.update({ instance: {
             instanceName,
-            patch: { extensions: { model: reduced } },
+            patch: { extensions: { skill: { enabled: toggledEnabled } } },
         } });
         const updated = await config.snapshot();
         updatedRevision = updated.revision;
         assert.ok(updated.revision > before.revision);
-        assert.deepEqual(updated.view.instances.find((entry) => entry.name === instanceName).extensions.model, reduced);
+        assert.equal(updated.view.instances.find((entry) => entry.name === instanceName).extensions?.skill?.enabled, toggledEnabled);
 
         // A running Worker must reject a change requiring generation rebuild
         // before persistence or runtime mutation. Other instances stay ready.
@@ -143,10 +143,10 @@ async function exerciseInstanceUpdates(shared, endpoint, config, originalWorkers
         }
     } finally {
         const current = (await config.snapshot()).view.instances.find((entry) => entry.name === instanceName);
-        if (JSON.stringify(current?.extensions.model) !== JSON.stringify(original.extensions.model)) {
+        if (JSON.stringify(current?.extensions?.skill) !== JSON.stringify(originalSkill)) {
             await config.update({ instance: {
                 instanceName,
-                patch: { extensions: { model: original.extensions.model } },
+                patch: { extensions: { skill: originalSkill ?? { enabled: true } } },
             } });
         }
         assert.deepEqual((await config.snapshot()).view.instances.find((entry) => entry.name === instanceName), original);

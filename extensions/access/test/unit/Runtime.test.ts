@@ -16,7 +16,10 @@ import type {
     AccessProviderOpenInput,
     AccessProviderSession,
 } from "../../src/builtin/provider/AccessProvider.ts";
-import { executeAccessCommand } from "../../src/builtin/AccessCommand.ts";
+import {
+    accessCapability,
+    createAccessCapabilityBinding,
+} from "../../src/builtin/AccessCapability.ts";
 
 class MemoryConfig implements ExtensionConfig {
     readonly #listeners = new Set<(change: ExtensionConfigChange) => void>();
@@ -454,14 +457,15 @@ test("Access CLI restricts mutations to the local owner and exposes runtime stat
         requestId: "remote",
         signal: abort.signal,
     };
+    const runAccess = (runtime: AccessRuntime) =>
+        accessCapability.projectCli(createAccessCapabilityBinding(runtime), "native");
     await assert.rejects(
         async () =>
-            await executeAccessCommand(
-                {} as AccessRuntime,
+            await runAccess({} as AccessRuntime)(
                 ["set", JSON.stringify(sshEndpoint)],
                 remote,
             ),
-        /local owner/u,
+        /Owner authority/u,
     );
 
     const fake = {
@@ -475,7 +479,7 @@ test("Access CLI restricts mutations to the local owner and exposes runtime stat
             },
         ],
     } as unknown as AccessRuntime;
-    assert.deepEqual(await executeAccessCommand(fake, ["list"], remote), {
+    assert.deepEqual(await runAccess(fake)(["list"], remote), {
         kind: "json",
         value: [
             {
@@ -525,7 +529,10 @@ test("Access CLI configures Cloudflare from one interactive tunnel token", async
         signal: new AbortController().signal,
     };
 
-    const result = await executeAccessCommand(fake, ["cloudflare"], local);
+    const result = await accessCapability.projectCli(
+        createAccessCapabilityBinding(fake),
+        "native",
+    )(["cloudflare"], local);
     assert.equal(rawRequested, true);
     assert.equal(stderr, "Cloudflare tunnel token: \n");
     assert.deepEqual(configured, {
@@ -583,7 +590,10 @@ test("Access CLI configures SSH reverse interactively", async () => {
         signal: new AbortController().signal,
     };
 
-    const result = await executeAccessCommand(fake, ["ssh"], local);
+    const result = await accessCapability.projectCli(
+        createAccessCapabilityBinding(fake),
+        "native",
+    )(["ssh"], local);
     assert.deepEqual(configured, {
         enabled: true,
         host: "gateway.example.test",

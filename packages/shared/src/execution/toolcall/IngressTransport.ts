@@ -180,6 +180,7 @@ function readIngress(value: unknown): {
         "requestId",
         "operationId",
         "ctxId",
+        "entryInstance",
         "extensionId",
         "workspace",
         "principal",

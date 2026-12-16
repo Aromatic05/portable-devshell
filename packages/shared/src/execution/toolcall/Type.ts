@@ -44,6 +44,8 @@ export interface ToolCallContext {
     /** Serialized byte budget for a file_grep summary page, including its cursor. */
     grepPageBytes?: number;
     ctxId?: string;
+    /** Authoritative entry instance of the originating MCP session (preserved across remote routing). */
+    entryInstance?: string;
     extensionId?: string;
     workspace?: string;
     principal?: string;

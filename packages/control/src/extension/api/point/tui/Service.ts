@@ -12,7 +12,7 @@ import type {
     TuiPageSnapshot,
 } from "@portable-devshell/shared";
 
-import { routeModule } from "@portable-devshell/shared";
+import { isOwnerControlSubject, routeModule } from "@portable-devshell/shared";
 import type { ExtensionHost } from "../../../host/index.js";
 
 export interface TuiPagePort {
@@ -100,7 +100,7 @@ export function createTuiPageRouteModule(
             requireTui(context);
             const input = readPageRequest(request.payload);
             return (await port.invoke(input.pageId, input.request, {
-                localOwner: context.subject?.kind === "local-owner",
+                localOwner: isOwnerControlSubject(context.subject),
                 requestId: context.requestId,
                 signal: context.signal,
             })) as unknown as JsonValue;

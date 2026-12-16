@@ -7,6 +7,7 @@ import type {
 
 import { ExtensionPointRegistry } from "../registration/PointRegistry.js";
 import { readExtensionDeclarations } from "../registration/Registration.js";
+import { registrationKey } from "../../util/Input.js";
 
 export interface ExtensionCatalogRegistration {
     readonly declaration: ExtensionPointDeclaration;
@@ -161,8 +162,4 @@ export class ExtensionCatalog {
         }
         return registrations;
     }
-}
-
-function registrationKey(pointId: string, id: string): string {
-    return `${pointId}\u0000${id}`;
 }

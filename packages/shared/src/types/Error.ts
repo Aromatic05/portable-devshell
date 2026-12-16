@@ -35,6 +35,7 @@ export const controlErrorCodes = {
     modelReplyRequired: "control.modelReplyRequired",
     modelResumed: "control.modelResumed",
     modelStopped: "control.modelStopped",
+    ownerAccessDenied: "control.ownerAccessDenied",
     publicAuthRequired: "mcp.publicAuthRequired",
     restartFailed: "control.restartFailed",
     webAccessDenied: "control.webAccessDenied",

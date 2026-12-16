@@ -522,7 +522,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
                         connectionId: "conn-1",
                         sourceHost: "tui-1",
                         peer: "tui",
-                        subject: { id: "remote-user", kind: "bearer" },
+                        subject: { id: "remote-user", kind: "remote-client" },
                         signal: new AbortController().signal,
                         afterReply: () => undefined,
                     } as never,
@@ -1035,7 +1035,7 @@ describe("Control PeerCoordinator & Star-Switch Gateway Forwarding", () => {
             connectionId: "conn-remote",
             sourceHost: "remote-tui",
             peer: "tui",
-            subject: { id: "remote-user", kind: "bearer" },
+            subject: { id: "remote-user", kind: "remote-client" },
             signal: new AbortController().signal,
             afterReply: () => undefined,
         } as never;

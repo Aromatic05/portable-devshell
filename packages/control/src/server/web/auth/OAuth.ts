@@ -11,6 +11,7 @@ type HttpHost = Pick<ControlHttpLease, "registerRawRoute" | "registerMiddleware"
 import type { ControlWebOAuth2Config } from "@portable-devshell/shared";
 
 import type { ControlWebSessionService } from "./Session.js";
+import { normalizeBasePath } from "../../../util/Fs.js";
 
 const STATE_COOKIE_NAME = "devshell_web_oauth_state";
 const STATE_TTL_MS = 10 * 60 * 1_000;
@@ -347,15 +348,6 @@ export class ControlWebOAuthFlow {
             ...(this.#secureCookie ? ["Secure"] : []),
         ].join("; ");
     }
-}
-
-function normalizeBasePath(value: string): string {
-    if (!value.startsWith("/") || value === "/") {
-        throw new Error(
-            "Control web basePath must be an absolute non-root path.",
-        );
-    }
-    return value.replace(/\/+$/u, "");
 }
 
 function stripTrailingSlash(value: string): string {

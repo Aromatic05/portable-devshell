@@ -727,6 +727,35 @@ test("CliMain handles devshell code --help locally and routes code commands thro
     assert.equal(evalCalls[0]?.source, "'ok'");
     assert.equal(stdout.flush(), "ok\n");
     assert.equal(stderr.flush(), "");
+
+    // @<instance> prefix works after global flags and overrides DEVSHELL_INSTANCE.
+    const previousEnv = process.env.DEVSHELL_INSTANCE;
+    process.env.DEVSHELL_INSTANCE = "env-server";
+    try {
+        assert.equal(
+            await evalCli.run([
+                "--output",
+                "json",
+                "@aromatic-server",
+                "code",
+                'await devshell.bash.run({ command: "uname -a" })',
+            ]),
+            0,
+        );
+        assert.equal(evalCalls.length, 2);
+        assert.equal(evalCalls[1]?.instance, "aromatic-server");
+        assert.equal(JSON.parse(stdout.flush()).value, "ok");
+
+        // DEVSHELL_INSTANCE is honored when neither -i nor @<instance> is specified.
+        assert.equal(await evalCli.run(["code", "'from-env'"]), 0);
+        assert.equal(evalCalls.length, 3);
+        assert.equal(evalCalls[2]?.instance, "env-server");
+        assert.equal(stdout.flush(), "ok\n");
+    } finally {
+        if (previousEnv === undefined) delete process.env.DEVSHELL_INSTANCE;
+        else process.env.DEVSHELL_INSTANCE = previousEnv;
+    }
+    assert.equal(stderr.flush(), "");
 });
 
 test("text output reports truncation on stderr even when the log and value were dropped", async () => {

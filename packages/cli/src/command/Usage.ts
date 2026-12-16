@@ -2,6 +2,7 @@ import type { CliCommandDescriptor } from "@portable-devshell/shared";
 
 export type CliHelpTopic =
     | "approval"
+    | "auth"
     | "code"
     | "config"
     | "context"
@@ -19,7 +20,7 @@ export function renderCliUsage(
         "portable-devshell",
         "",
         "Usage:",
-        "  devshell [--verbose|--debug] [--output text|json|jsonl] <command>",
+        "  devshell [--verbose|--debug] [--output text|json|jsonl] [--as <space|ctx>] [@<instance>] <command>",
         "  devshell --version",
         "",
         "Getting Started:",
@@ -30,9 +31,11 @@ export function renderCliUsage(
         "",
         "Control & Operations:",
         "  status [--memory]              Show Control status (default)",
-        "  start [--no-sandbox]           Start Control",
+        "  start [--no-sandbox] [--no-instances]",
+        "                                 Start Control and enabled local instances",
         "  restart [--no-sandbox]         Restart Control and restore running instances",
         "                                 --no-sandbox: run trusted extensions in Control",
+        "                                 --no-instances: skip auto-starting local instances",
         "  stop                           Stop Control",
         "  logs                           Show Control logs",
         "  overview                       Show operational overview and alerts",
@@ -49,6 +52,7 @@ export function renderCliUsage(
         "",
         "Security & Configuration:",
         "  config <command>               Read, validate, or update configuration",
+        "  auth <command>                 Diagnose object capability authorization decisions",
         "  approval <command>             Review or decide tool approvals",
         "  oauth <command>                Inspect MCP OAuth and decide approvals",
         "  artifact <command>             Manage artifact shares and transfers",
@@ -84,6 +88,7 @@ export function renderCliTopicUsage(
                 return [
                     "Usage:",
                     "  devshell code [options] <source-or-file>",
+                    "  devshell @<instance> code [options] <source-or-file>",
                     "  devshell code [options] -f <file>",
                     "  devshell code [options] -",
                     "  devshell code --dts [target] [--filter <text>] [-i|--instance <name>]",
@@ -102,9 +107,11 @@ export function renderCliTopicUsage(
                     "  devshell config get",
                     "  devshell config validate <jsonDraft|@file|->",
                     "  devshell config update <jsonUpdate|@file|->",
+                    "  devshell config control set <key=value ...>",
                     "  devshell config instance set <instance> <key=value ...>",
                     "  devshell config mcp set <key=value ...>",
                     "  devshell config web set <key=value ...>",
+                    "  devshell config control patch <jsonPatch|@file|->",
                     "  devshell config instance patch <instance> <jsonPatch|@file|->",
                     "  devshell config mcp patch <jsonPatch|@file|->",
                     "  devshell config web patch <jsonPatch|@file|->",
@@ -112,6 +119,11 @@ export function renderCliTopicUsage(
                     "Examples:",
                     "  devshell config mcp set enabled=true publicBaseUrl=https://devshell.example",
                     "  devshell config instance set local-pc mcp.enabled=true",
+                ].join("\n");
+            case "auth":
+                return [
+                    "Usage:",
+                    "  devshell auth explain <path> <method> [--as <space|ctx>] [--json]",
                 ].join("\n");
             case "approval":
                 return [

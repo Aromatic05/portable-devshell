@@ -100,6 +100,15 @@ export interface ContextRegistryPort extends
     ContextRecordPort,
     ContextCleanupLedgerPort {
     visibleInstance(ctxId: string, target: { name: string } | { handle: string }): string;
+    getEntryInstance?(ctxId: string): string | undefined;
+    getMaskedInstances?(ctxId: string): readonly string[];
+    isInstanceMasked?(ctxId: string, instance: string): boolean;
+    snapshotObjectCoreContexts?(): readonly {
+        readonly ctxId: string;
+        readonly entryInstance: string;
+        readonly maskedInstances?: readonly string[];
+        readonly status: "active" | "disabled" | "expired";
+    }[];
 }
 
 export interface ContextCleanupPort {

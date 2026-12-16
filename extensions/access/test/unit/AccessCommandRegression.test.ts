@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import type { AccessRuntime } from "../../src/builtin/AccessRuntime.js";
-import { executeAccessCommand } from "../../src/builtin/AccessCommand.js";
+import {
+    accessCapability,
+    createAccessCapabilityBinding,
+} from "../../src/builtin/AccessCapability.js";
+
+const runAccess = (runtime: AccessRuntime) =>
+    accessCapability.projectCli(createAccessCapabilityBinding(runtime), "native");
 
 function fixture(chunks: string[], state = "running") {
     const saved: ExtensionJsonValue[] = [];
@@ -28,7 +34,7 @@ function fixture(chunks: string[], state = "running") {
 
 test("SSH wizard preserves pasted lines and CRLF split across chunks", async () => {
     const f = fixture(["gateway\r", "\nalice\r\n22\r\n127.0.0.1\r", "\n17890\nhttps://public.example\n"]);
-    await executeAccessCommand(f.runtime, ["ssh"], f.context);
+    await runAccess(f.runtime)(["ssh"], f.context);
     assert.deepEqual(f.saved, [{ enabled: true, host: "gateway", id: "ssh-mcp", port: 22,
         provider: "ssh", user: "alice", remoteBindHost: "127.0.0.1", remotePort: 17890,
         publicUrl: "https://public.example", target: "mcp" }]);
@@ -36,7 +42,7 @@ test("SSH wizard preserves pasted lines and CRLF split across chunks", async () 
 
 test("SSH wizard rejects whole invalid ports and retries the same field", async () => {
     const f = fixture(["gateway\n\n22oops\n17890.5\n0\n65536\n22\n\n1e3\n17890\n\n"]);
-    await executeAccessCommand(f.runtime, ["ssh"], f.context);
+    await runAccess(f.runtime)(["ssh"], f.context);
     assert.equal((f.saved[0] as Record<string, unknown>).port, 22);
     assert.equal((f.saved[0] as Record<string, unknown>).remotePort, 17890);
     assert.equal(f.stderr().match(/Please try again/gu)?.length, 5);
@@ -44,13 +50,13 @@ test("SSH wizard rejects whole invalid ports and retries the same field", async 
 
 test("SSH wizard fails on invalid port at EOF without saving or looping", async () => {
     const f = fixture(["gateway\n\n22oops"]);
-    await assert.rejects(executeAccessCommand(f.runtime, ["ssh"], f.context), /Port must be an integer/u);
+    await assert.rejects(runAccess(f.runtime)(["ssh"], f.context), /Port must be an integer/u);
     assert.deepEqual(f.saved, []);
 });
 
 test("SSH startup error reports saved configuration, failure and recovery", async () => {
     const f = fixture(["gateway\n\n\n\n17890\n\n"], "error");
-    await assert.rejects(executeAccessCommand(f.runtime, ["ssh"], f.context), (error: unknown) => {
+    await assert.rejects(runAccess(f.runtime)(["ssh"], f.context), (error: unknown) => {
         assert.ok(error instanceof Error);
         assert.match(error.message, /configuration saved, but the tunnel failed to connect/u);
         assert.match(error.message, /SSH authentication refused/u);
@@ -65,7 +71,7 @@ test("SSH startup error reports saved configuration, failure and recovery", asyn
 for (const state of ["running", "waiting"]) {
     test(`SSH setup reports current ${state} state separately from configuration`, async () => {
         const f = fixture(["gateway\n\n\n\n17890\n\n"], state);
-        const result = await executeAccessCommand(f.runtime, ["ssh"], f.context);
+        const result = await runAccess(f.runtime)(["ssh"], f.context);
         assert.equal(result.kind, "text");
         if (result.kind === "text") {
             assert.match(result.text, new RegExp(`Tunnel state: ${state}`, "u"));

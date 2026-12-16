@@ -21,7 +21,10 @@ import type {
     ArtifactTransferStartInput,
 } from "@portable-devshell/shared";
 
-import type { ArtifactManagementApi } from "../../../../artifact/Api.js";
+import type {
+    ArtifactManagementApi,
+    ArtifactOwnershipOptions,
+} from "../../../../artifact/Api.js";
 
 export interface ExtensionArtifactCapabilityControlOptions {
     allowed: boolean;
@@ -88,11 +91,16 @@ export class ExtensionArtifactCapabilityControl implements ExtensionArtifactCapa
 
     async createShare(
         input: ExtensionArtifactShareInput,
+        ownership?: ArtifactOwnershipOptions,
     ): Promise<ExtensionArtifactShareRecord> {
         this.#assertAllowed();
         const source = toShareInput(input);
         return toShareRecord(
-            await this.#service.createShare(source, input.authorityInstance),
+            await this.#service.createShare(
+                source,
+                input.authorityInstance,
+                ownership,
+            ),
         );
     }
 
@@ -110,12 +118,14 @@ export class ExtensionArtifactCapabilityControl implements ExtensionArtifactCapa
 
     async startTransfer(
         input: ExtensionArtifactTransferInput,
+        ownership?: ArtifactOwnershipOptions,
     ): Promise<ExtensionArtifactTransferResult> {
         this.#assertAllowed();
         return toTransferResult(
             await this.#service.startTransfer(
                 toTransferStartInput(input),
                 input.authorityInstance,
+                ownership,
             ),
         );
     }
@@ -227,6 +237,9 @@ function toShareRecord(
     return {
         blake3: value.blake3,
         bytes: value.bytes,
+        ...(value.createdByContextId === undefined
+            ? {}
+            : { createdByContextId: value.createdByContextId }),
         ...(value.downloadCount === undefined
             ? {}
             : { downloadCount: value.downloadCount }),
@@ -236,6 +249,9 @@ function toShareRecord(
             ? {}
             : { maxDownloads: value.maxDownloads }),
         mediaType: value.mediaType,
+        ...(value.ownerInstanceId === undefined
+            ? {}
+            : { ownerInstanceId: value.ownerInstanceId }),
         shareId: value.shareId,
         source: toSource(value.source),
         state: value.state,
@@ -260,9 +276,15 @@ function toTransferRecord(
             ? {}
             : { completedAt: value.completedAt }),
         createdAt: value.createdAt,
+        ...(value.createdByContextId === undefined
+            ? {}
+            : { createdByContextId: value.createdByContextId }),
         ...(value.failure === undefined
             ? {}
             : { failure: { ...value.failure } }),
+        ...(value.ownerInstanceId === undefined
+            ? {}
+            : { ownerInstanceId: value.ownerInstanceId }),
         ...(value.payload === undefined
             ? {}
             : { payload: { ...value.payload } }),
@@ -272,6 +294,9 @@ function toTransferRecord(
             : { startedAt: value.startedAt }),
         status: value.status,
         target: toTarget(value.target),
+        ...(value.targetInstanceId === undefined
+            ? {}
+            : { targetInstanceId: value.targetInstanceId }),
         ...(value.totalBytes === undefined
             ? {}
             : { totalBytes: value.totalBytes }),

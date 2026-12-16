@@ -73,6 +73,7 @@ export type WebPageRequest =
       };
 
 export interface WebPageInvocationContext {
+    readonly localOwner?: boolean;
     readonly requestId: string;
     readonly signal: AbortSignal;
 }

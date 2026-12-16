@@ -27,7 +27,7 @@ import {
 } from "./Share.js";
 import { ArtifactTransferService } from "./Transfer.js";
 import { requireArtifactEndpoint } from "./Source.js";
-import type { ArtifactApi } from "./Api.js";
+import type { ArtifactApi, ArtifactOwnershipOptions } from "./Api.js";
 
 export class ArtifactService implements ArtifactApi {
     readonly #resolveEndpoint: ArtifactServiceOptions["resolveEndpoint"];
@@ -72,6 +72,12 @@ export class ArtifactService implements ArtifactApi {
                 this.#recordEvent(instance, type, data),
             recordStore: this.#recordStore,
             resolveEndpoint: options.resolveEndpoint,
+            ...(options.resolveInstanceId === undefined
+                ? {}
+                : { resolveInstanceId: options.resolveInstanceId }),
+            ...(options.resolveInstanceName === undefined
+                ? {}
+                : { resolveInstanceName: options.resolveInstanceName }),
             shareUrl: options.shareUrl,
             terminalHistoryLimit,
         });
@@ -82,6 +88,12 @@ export class ArtifactService implements ArtifactApi {
                 this.#recordEvent(instance, type, data),
             recordStore: this.#recordStore,
             resolveEndpoint: options.resolveEndpoint,
+            ...(options.resolveInstanceId === undefined
+                ? {}
+                : { resolveInstanceId: options.resolveInstanceId }),
+            ...(options.resolveInstanceName === undefined
+                ? {}
+                : { resolveInstanceName: options.resolveInstanceName }),
             schedule: options.schedule,
             terminalHistoryLimit,
         });
@@ -199,8 +211,13 @@ export class ArtifactService implements ArtifactApi {
     async createShare(
         input: ArtifactShareInput,
         defaultInstance: string,
+        ownership?: ArtifactOwnershipOptions,
     ): Promise<ArtifactShareResult> {
-        return await this.#shareService.createShare(input, defaultInstance);
+        return await this.#shareService.createShare(
+            input,
+            defaultInstance,
+            ownership,
+        );
     }
 
     listShares(): ArtifactShareResult[] {
@@ -250,21 +267,23 @@ export class ArtifactService implements ArtifactApi {
         );
     }
 
-    async retireInstance(instance: string): Promise<void> {
+    async retireInstance(instance: string, instanceId?: string): Promise<void> {
         if (!this.#initialized) {
             throw new Error("ArtifactService is not initialized.");
         }
-        await this.#shareService.retireInstance(instance);
-        await this.#transferService.retireInstance(instance);
+        await this.#shareService.retireInstance(instance, instanceId);
+        await this.#transferService.retireInstance(instance, instanceId);
     }
 
     async startTransfer(
         input: ArtifactTransferStartInput,
         defaultInstance: string,
+        ownership?: ArtifactOwnershipOptions,
     ): Promise<ArtifactTransferResult> {
         return await this.#transferService.startTransfer(
             input,
             defaultInstance,
+            ownership,
         );
     }
 
@@ -424,6 +443,8 @@ interface ArtifactServiceOptions {
         instance: string,
         authorityInstance?: string,
     ) => WorkerArtifactApi | undefined;
+    resolveInstanceId?: (instanceName: string) => string | undefined;
+    resolveInstanceName?: (instanceId: string) => string | undefined;
     schedule?: (task: () => void) => void;
     shareUrl: (token: string) => string;
     storageDir: string;

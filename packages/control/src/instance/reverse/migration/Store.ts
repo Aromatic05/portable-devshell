@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import {
@@ -13,6 +13,7 @@ import {
     createReverseCredentialFileSecurity,
     type ReverseCredentialFileSecurity,
 } from "../credential/FileSecurity.js";
+import { atomicWriteJson, isMissing } from "../../../util/Fs.js";
 
 interface StoredMigrationFile {
     directive: ReverseMigrationDirective;
@@ -157,14 +158,7 @@ export class ReverseMigrationStore {
             }
             return parsed.directive;
         } catch (error) {
-            if (
-                typeof error === "object" &&
-                error !== null &&
-                "code" in error &&
-                error.code === "ENOENT"
-            ) {
-                return null;
-            }
+            if (isMissing(error)) return null;
             throw error;
         }
     }
@@ -173,25 +167,13 @@ export class ReverseMigrationStore {
         const dir = dirname(this.#filePath);
         await mkdir(dir, { mode: 0o700, recursive: true });
         await this.#fileSecurity.secureDirectory(dir);
-        const temporary = `${this.#filePath}.${randomUUID()}.tmp`;
         const payload: StoredMigrationFile = { directive, version: 1 };
-        const handle = await open(temporary, "wx", 0o600);
-        try {
-            await handle.writeFile(JSON.stringify(payload, null, 2), "utf8");
-            await handle.sync();
-        } catch (error) {
-            await handle.close().catch(() => undefined);
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
-        await handle.close();
-        await this.#fileSecurity.secureFile(temporary);
-        try {
-            await rename(temporary, this.#filePath);
-        } catch (error) {
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
+        await atomicWriteJson(this.#filePath, payload, {
+            beforeRename: (temp) => this.#fileSecurity.secureFile(temp),
+            spaces: 2,
+            syncDir: false,
+            trailingNewline: false,
+        });
     }
 
     async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
