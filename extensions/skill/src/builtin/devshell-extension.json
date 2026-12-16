@@ -7,85 +7,273 @@
     "name": "portable-devshell Skill",
     "version": "0.1.0",
     "entry": "index.ts",
-    "capabilities": ["assets", "instance.observe", "worker.execute"],
+    "capabilities": [
+        "assets",
+        "instance.observe",
+        "worker.execute"
+    ],
     "extensions": {
-        "cli.native-commands": [
+        "capability.objects": [
             {
+                "cli": {
+                    "summary": "Discover, read, and project Agent Skills",
+                    "title": "Skill"
+                },
                 "id": "skill",
-                "title": "Skill",
-                "summary": "Inspect and project portable-devshell Skills",
-                "usage": "skill <command>"
-            }
-        ],
-        "cli.model-commands": [
-            {
-                "id": "skill",
-                "title": "Skill",
-                "summary": "Discover and read Skills for the current model workspace",
-                "usage": "skill <list|search|load|inspect|read>"
-            }
-        ],
-        "code.objects": [
-            {
-                "id": "skill",
-                "scopeLevel": "control",
-                "summary": "Discover, search, and read layered Agent Skills.",
+                "irVersion": 1,
                 "methods": [
                     {
-                        "name": "list",
-                        "summary": "List available skills across project, managed, and global catalogs.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": { "workspace": { "type": "string" } },
-                            "additionalProperties": false
+                        "audiences": [
+                            "model",
+                            "native"
+                        ],
+                        "cli": {
+                            "optionalInstance": true,
+                            "shortFlags": {
+                                "w": "workspace"
+                            }
                         },
-                        "example": "await devshell.skill.list()"
+                        "example": "await devshell.skill.list()",
+                        "inputSchema": {
+                            "additionalProperties": false,
+                            "properties": {
+                                "workspace": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                }
+                            },
+                            "type": "object"
+                        },
+                        "mutating": false,
+                        "name": "list",
+                        "requiresWorkspace": true,
+                        "summary": "List available skills across project, managed, and global catalogs.",
+                        "visibility": "caller"
                     },
                     {
+                        "audiences": [
+                            "model",
+                            "native"
+                        ],
+                        "cli": {
+                            "optionalInstance": true,
+                            "positionals": [
+                                "query"
+                            ],
+                            "shortFlags": {
+                                "w": "workspace"
+                            }
+                        },
+                        "example": "await devshell.skill.search({ query: \"review\" })",
+                        "inputSchema": {
+                            "additionalProperties": false,
+                            "properties": {
+                                "query": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "workspace": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "query"
+                            ],
+                            "type": "object"
+                        },
+                        "mutating": false,
                         "name": "search",
+                        "requiresWorkspace": true,
                         "summary": "Search skills by name or description.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "query": { "type": "string" },
-                                "workspace": { "type": "string" }
-                            },
-                            "required": ["query"],
-                            "additionalProperties": false
-                        }
+                        "visibility": "caller"
                     },
                     {
+                        "audiences": [
+                            "model",
+                            "native"
+                        ],
+                        "cli": {
+                            "aliases": [
+                                "inspect"
+                            ],
+                            "optionalInstance": true,
+                            "positionals": [
+                                "name"
+                            ],
+                            "shortFlags": {
+                                "w": "workspace"
+                            }
+                        },
+                        "example": "await devshell.skill.load({ name: \"review\" })",
+                        "inputSchema": {
+                            "additionalProperties": false,
+                            "properties": {
+                                "name": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "workspace": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "name"
+                            ],
+                            "type": "object"
+                        },
+                        "mutating": false,
                         "name": "load",
+                        "requiresWorkspace": true,
                         "summary": "Load full SKILL.md content and related file list for a skill.",
-                        "audiences": ["native", "model"],
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "name": { "type": "string" },
-                                "workspace": { "type": "string" }
-                            },
-                            "required": ["name"],
-                            "additionalProperties": false
-                        }
+                        "visibility": "caller"
                     },
                     {
-                        "name": "read",
-                        "summary": "Read an auxiliary file inside a skill directory.",
-                        "audiences": ["native", "model"],
+                        "audiences": [
+                            "model",
+                            "native"
+                        ],
+                        "cli": {
+                            "optionalInstance": true,
+                            "positionals": [
+                                "name",
+                                "path"
+                            ],
+                            "shortFlags": {
+                                "w": "workspace"
+                            }
+                        },
+                        "example": "await devshell.skill.read({ name: \"review\", path: \"references/checklist.md\" })",
                         "inputSchema": {
-                            "type": "object",
+                            "additionalProperties": false,
                             "properties": {
-                                "name": { "type": "string" },
-                                "path": { "type": "string" },
-                                "workspace": { "type": "string" }
+                                "name": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "path": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "workspace": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                }
                             },
-                            "required": ["name", "path"],
-                            "additionalProperties": false
-                        }
+                            "required": [
+                                "name",
+                                "path"
+                            ],
+                            "type": "object"
+                        },
+                        "mutating": false,
+                        "name": "read",
+                        "requiresWorkspace": true,
+                        "summary": "Read an auxiliary file inside a skill directory.",
+                        "visibility": "caller"
+                    },
+                    {
+                        "audiences": [
+                            "native"
+                        ],
+                        "cli": {
+                            "optionalInstance": true,
+                            "positionals": [
+                                "name",
+                                "instance"
+                            ],
+                            "shortFlags": {
+                                "t": "tag",
+                                "w": "workspace"
+                            }
+                        },
+                        "example": "await devshell.skill.push({ instance: \"remote-one\", name: \"review\" })",
+                        "inputSchema": {
+                            "additionalProperties": false,
+                            "properties": {
+                                "all": {
+                                    "type": "boolean"
+                                },
+                                "instance": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "instances": {
+                                    "items": {
+                                        "minLength": 1,
+                                        "type": "string"
+                                    },
+                                    "minItems": 1,
+                                    "type": "array"
+                                },
+                                "name": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "tag": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "workspace": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                }
+                            },
+                            "type": "object"
+                        },
+                        "mutating": true,
+                        "name": "push",
+                        "requiresWorkspace": false,
+                        "summary": "Snapshot and project local skill(s) into target Worker instances' ~/.devshell/skills/ directory.",
+                        "visibility": "owner"
+                    },
+                    {
+                        "audiences": [
+                            "native"
+                        ],
+                        "cli": {
+                            "optionalInstance": true,
+                            "positionals": [
+                                "name",
+                                "instance"
+                            ],
+                            "shortFlags": {
+                                "w": "workspace"
+                            }
+                        },
+                        "example": "await devshell.skill.get({ instance: \"remote-one\", name: \"review\" })",
+                        "inputSchema": {
+                            "additionalProperties": false,
+                            "properties": {
+                                "instance": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "name": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                },
+                                "workspace": {
+                                    "minLength": 1,
+                                    "type": "string"
+                                }
+                            },
+                            "required": [
+                                "name"
+                            ],
+                            "type": "object"
+                        },
+                        "mutating": true,
+                        "name": "get",
+                        "requiresWorkspace": false,
+                        "summary": "Snapshot one local skill and project it into a target Worker instance's ~/.devshell/skills/ directory.",
+                        "visibility": "owner"
                     }
-                ]
+                ],
+                "requiresWorkspace": true,
+                "scopeLevel": "instance",
+                "summary": "Discover, search, read, and project layered Agent Skills."
             }
         ],
         "skill.entries": [

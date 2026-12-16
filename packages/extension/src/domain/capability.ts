@@ -303,10 +303,18 @@ export function parseCapabilityCliArgs(
     method: CanonicalCapabilityMethodDescriptor,
     label: string,
 ): Record<string, ExtensionJsonValue> {
+    return validateCapabilityMethodInput(label, method.inputSchema, parseRawCapabilityCliArgs(argv, method, label));
+}
+
+function parseRawCapabilityCliArgs(
+    argv: readonly string[],
+    method: CanonicalCapabilityMethodDescriptor,
+    label: string,
+): Record<string, ExtensionJsonValue> {
     if (argv.length === 1 && argv[0]!.startsWith("{")) {
         let parsed: unknown;
         try { parsed = JSON.parse(argv[0]!) as unknown; } catch { throw new TypeError(`${label} JSON argument is invalid.`); }
-        return validateCapabilityMethodInput(label, method.inputSchema, requirePlainObject(parsed, `${label} JSON argument must be an object.`) as Record<string, ExtensionJsonValue>);
+        return requirePlainObject(parsed, `${label} JSON argument must be an object.`) as Record<string, ExtensionJsonValue>;
     }
 
     const properties = readSchemaProperties(method.inputSchema);
@@ -362,7 +370,7 @@ export function parseCapabilityCliArgs(
         assert(out[field] === undefined, `${label} received "${field}" both positionally and as a flag.`);
         assignParsedCliField(out, field, positionalValues[i]!, properties[field]);
     }
-    return validateCapabilityMethodInput(label, method.inputSchema, out);
+    return out;
 }
 
 export function validateCapabilityMethodInput(
@@ -401,6 +409,7 @@ export function projectCapabilityObjectToCli(
         if (audience === "native" && descriptor.scopeLevel === "instance") {
             ({ instance: nativeInstance, rest: effectiveArgv } = extractNativeInstanceFlag(effectiveArgv));
         }
+        const hasExplicitInstanceFlag = nativeInstance !== undefined;
         if (effectiveArgv.length === 0 || effectiveArgv[0] === "--help" || effectiveArgv[0] === "-h") return { kind: "text", text: usage };
         if (effectiveArgv[0] === "help") return { kind: "text", text: renderCapabilityCliHelp(descriptor, audience, effectiveArgv[1]) };
 
@@ -422,7 +431,18 @@ export function projectCapabilityObjectToCli(
             }
         }
 
-        const input = parseCapabilityCliArgs(subArgv, method, `${descriptor.id} ${method.name}`);
+        const label = `${descriptor.id} ${method.name}`;
+        const rawInput = parseRawCapabilityCliArgs(subArgv, method, label);
+        if (audience === "native" && hasExplicitInstanceFlag && nativeInstance !== undefined) {
+            const props = readSchemaProperties(method.inputSchema);
+            if (Object.hasOwn(props, "instance")) {
+                if (rawInput.instance !== undefined && rawInput.instance !== nativeInstance) {
+                    throw new TypeError("Duplicate --instance option.");
+                }
+                rawInput.instance = nativeInstance;
+            }
+        }
+        const input = validateCapabilityMethodInput(label, method.inputSchema, rawInput);
         const context = buildCliInvocationContext(audience, invocation, nativeInstance);
 
         if (method.visibility === "owner" && !context.localOwner) {
@@ -662,6 +682,7 @@ function extractNativeInstanceFlag(argv: readonly string[]): { readonly instance
         if (!afterTerminator && (token === "--instance" || token === "-i")) {
             const value = argv[i + 1];
             assert(value !== undefined && value !== "--" && value.trim().length > 0, `Option ${token} requires a non-empty value.`);
+            assert(instance === undefined, "Duplicate --instance option.");
             instance = value.trim();
             i += 1;
             continue;
@@ -670,6 +691,7 @@ function extractNativeInstanceFlag(argv: readonly string[]): { readonly instance
         if (inlinePrefix) {
             const value = token.slice(inlinePrefix.length).trim();
             assert(value.length > 0, `Option ${inlinePrefix.slice(0, -1)} requires a non-empty value.`);
+            assert(instance === undefined, "Duplicate --instance option.");
             instance = value;
             continue;
         }
