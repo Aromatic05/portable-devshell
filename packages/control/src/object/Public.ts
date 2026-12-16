@@ -1,0 +1,25 @@
+export {
+    CONTROL_ROOT_UUID,
+    DEVSHELL_CONTEXT_NAMESPACE,
+    ObjectError,
+    containsExtensionActor,
+    intersectBundlePermissions,
+    intersectCapabilityPermissions,
+    intersectDelegationCeilings,
+    isOwnerActor,
+    isOwnerPrincipal,
+    spaceKeyOf,
+} from "./Types.js";
+export { ObjectRegistry } from "./Registry.js";
+export { SpaceProjection } from "./Projection.js";
+export { ObjectDispatcher } from "./Dispatcher.js";
+export { createObjectCore } from "./Runtime.js";
+export {
+    BUILTIN_CONTEXT_DEFINITION,
+    BUILTIN_CONTROL_INSTANCES_DEFINITION,
+    registerBuiltInObjectCoreDefinitions,
+    resolveConfiguredInstanceObjectId,
+    syncObjectCoreConfiguredInstances,
+    syncObjectCoreContexts,
+    syncObjectCoreInstances,
+} from "./Sync.js";
