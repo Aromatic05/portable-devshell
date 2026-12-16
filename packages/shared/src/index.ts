@@ -253,3 +253,4 @@ export {
     type QrErrorCorrectionLevel,
     type QrMatrix,
 } from "./mobile/QrCode.js";
+export { CONTROL_CONFIG_CORE_JSON_SCHEMA, getControlConfigCoreJsonSchema, type ControlConfigJsonSchemaSection } from "./control/config/Schema.js";

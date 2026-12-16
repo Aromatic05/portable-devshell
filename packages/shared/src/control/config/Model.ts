@@ -1,17 +1,52 @@
+import type { z } from "zod";
 import type { JsonValue } from "../../types/Json.js";
 import type { ApprovalPolicy } from "./Policy.js";
+import {
+    CONTROL_INSTANCE_ADMIN_OPERATIONS,
+    INSTANCE_EXTENSION_ID_PATTERN,
+    INSTANCE_NAME_PATTERN,
+    type ConfigBatchUpdateRequestSchema,
+    type ConfigControlPatchSchema,
+    type ConfigDraftSchema,
+    type ConfigGlobalDraftSchema,
+    type ConfigGlobalMcpOAuth2DraftSchema,
+    type ConfigInstanceDraftSchema,
+    type ConfigInstanceMcpDraftSchema,
+    type ConfigInstancePatchSchema,
+    type ConfigInstanceTargetRequestSchema,
+    type ConfigMcpPatchSchema,
+    type ConfigOAuth2DraftSchema,
+    type ConfigUpdateInstanceRequestSchema,
+    type ConfigUpdateMcpRequestSchema,
+    type ConfigUpdateWebRequestSchema,
+    type ConfigWebPatchSchema,
+    type ControlExecutionSchema,
+    type ControlInstanceAlertsSchema,
+    type ControlInstanceAlertScriptSchema,
+    type ControlInstanceLogsSchema,
+    type ControlInstanceToolsSchema,
+    type ControlMcpAuthModeSchema,
+    type ControlMcpModelOutputBudgetSchema,
+    type ControlMcpOAuth2ApprovalModeSchema,
+    type ControlNetworkModeSchema,
+    type ControlProviderKindSchema,
+    type ControlSecurityModeSchema,
+    type ControlToolSchedulerSchema,
+    type ControlToolSchedulerToolLimitSchema,
+    type InstanceContainerDraftSchema,
+    type InstanceContainerMountSchema,
+} from "./Schema.js";
 
-export type ControlProviderKind = "docker" | "local" | "podman" | "reverse" | "ssh";
-export type ControlMcpAuthMode = "none" | "oauth2" | "token";
-export type ControlMcpOAuth2ApprovalMode = "token" | "tui";
+export { CONTROL_INSTANCE_ADMIN_OPERATIONS, INSTANCE_EXTENSION_ID_PATTERN, INSTANCE_NAME_PATTERN };
+
+export type ControlProviderKind = z.infer<typeof ControlProviderKindSchema>;
+export type ControlMcpAuthMode = z.infer<typeof ControlMcpAuthModeSchema>;
+export type ControlMcpOAuth2ApprovalMode = z.infer<typeof ControlMcpOAuth2ApprovalModeSchema>;
 export type ControlWebAuthMode = ControlMcpAuthMode;
-export type ControlSecurityMode = "disabled" | "workspace";
+export type ControlSecurityMode = z.infer<typeof ControlSecurityModeSchema>;
+export type ControlNetworkMode = z.infer<typeof ControlNetworkModeSchema>;
 export type ControlSecurityRemoteInput = "*" | string[];
 export const DEFAULT_REMOTE_INSTANCE_ACL = ["*"] as const;
-
-export const CONTROL_INSTANCE_ADMIN_OPERATIONS = [
-    "create", "delete", "disable", "enable", "rename", "update",
-] as const;
 
 export type ControlInstanceAdminOperation = (typeof CONTROL_INSTANCE_ADMIN_OPERATIONS)[number];
 export type ControlSecurityControlInstancesInput = "*" | readonly ControlInstanceAdminOperation[];
@@ -99,40 +134,20 @@ export function isRemoteAclSubsetOf(
     return child.every((target) => allowed.has(target));
 }
 
-export interface ControlInstanceLogsConfig {
-    eventBufferSize?: number;
-    maxBytes?: number;
-    retentionDays?: number;
-}
-
-export interface ControlInstanceAlertScriptConfig {
-    command: string[];
-    id: string;
-    timeoutMs?: number;
-}
-
-export interface ControlInstanceAlertsConfig {
-    intervalMs?: number;
-    maxUncommittedChanges?: number;
-    scripts?: ControlInstanceAlertScriptConfig[];
-    workerMemoryBytes?: number;
-}
-
-export interface ControlToolSchedulerToolLimitConfig {
-    maxRunning?: number;
-    queueDepth?: number;
-}
-
-export interface ControlToolSchedulerConfig extends ControlToolSchedulerToolLimitConfig {
-    queueTimeoutMs?: number;
-    maxRunningPerSession?: number;
-    queueDepthPerSession?: number;
-    byTool?: Record<string, ControlToolSchedulerToolLimitConfig>;
-}
-
-export interface ControlInstanceToolsConfig {
-    scheduler?: ControlToolSchedulerConfig;
-}
+// Schema-derived sub-configs
+export type ControlInstanceLogsConfig = z.infer<typeof ControlInstanceLogsSchema>;
+export type ControlInstanceAlertScriptConfig = z.infer<typeof ControlInstanceAlertScriptSchema>;
+export type ControlInstanceAlertsConfig = z.infer<typeof ControlInstanceAlertsSchema>;
+export type ControlToolSchedulerToolLimitConfig = z.infer<typeof ControlToolSchedulerToolLimitSchema>;
+export type ControlToolSchedulerConfig = z.infer<typeof ControlToolSchedulerSchema>;
+export type ControlInstanceToolsConfig = z.infer<typeof ControlInstanceToolsSchema>;
+export type ControlExecutionConfig = z.infer<typeof ControlExecutionSchema>;
+export type ControlMcpModelOutputBudget = z.infer<typeof ControlMcpModelOutputBudgetSchema>;
+export type InstanceContainerMountConfig = z.infer<typeof InstanceContainerMountSchema>;
+export type InstanceContainerDraft = z.infer<typeof InstanceContainerDraftSchema>;
+export type InstanceContainerMode = InstanceContainerDraft["mode"];
+export type InstanceContainerMountMode = InstanceContainerMountConfig["mode"];
+export type InstanceContainerMountSelinuxMode = NonNullable<InstanceContainerMountConfig["selinux"]>;
 
 export interface ControlInstanceMcpConfig {
     auth: ControlMcpAuthConfig;
@@ -140,7 +155,6 @@ export interface ControlInstanceMcpConfig {
     path: string;
 }
 
-export const INSTANCE_EXTENSION_ID_PATTERN = /^[a-z][a-z0-9-]*$/u;
 export interface ControlInstanceExtensionToggleConfig {
     enabled: boolean;
 }
@@ -174,20 +188,15 @@ export interface ControlInstanceSecurityConfig {
     remote?: string[];
 }
 
-export interface ControlExecutionConfig {
-    environment?: { order: number; name: string; content: JsonValue; phase?: "daemon" | "process" }[];
-    sandbox?: { name: string; content: JsonValue; phase?: "daemon" | "process" };
-}
-
 export interface ControlInstanceSshConfig {
     command: string;
 }
 
-export const INSTANCE_NAME_PATTERN = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+$/u;
 export function isValidInstanceName(value: string): boolean {
     return INSTANCE_NAME_PATTERN.test(value);
 }
 
+// Normalized instance discriminated union
 export interface ControlInstanceConfigBase {
     alerts?: ControlInstanceAlertsConfig;
     approvalPolicy?: ApprovalPolicy;
@@ -259,6 +268,7 @@ export type ControlInstanceConfig =
     | ControlReverseInstanceConfig
     | ControlSshInstanceConfig;
 
+// Normalized global config
 export interface ControlOAuth2Config {
     documentationUrl?: string;
     requiredScopes: string[];
@@ -270,12 +280,6 @@ export type ControlMcpOAuth2ApprovalConfig =
     | { approval: "tui"; token?: undefined }
     | { approval: "token"; token?: string };
 
-export interface ControlMcpModelOutputBudget {
-    defaultTokens?: number;
-    maxTokens?: number;
-    byTool?: Record<string, number>;
-}
-
 export type ControlMcpAuthConfig =
     | { mode: "none"; oauth2?: undefined }
     | { mode: "token"; oauth2?: undefined; token: string }
@@ -285,8 +289,6 @@ export type ControlWebAuthConfig =
     | { mode: "none"; oauth2?: undefined; token?: undefined }
     | { mode: "token"; oauth2?: undefined; token: string }
     | { mode: "oauth2"; oauth2: ControlWebOAuth2Config; token?: undefined };
-
-export type ControlNetworkMode = "legacy" | "unified";
 
 export interface ControlNetworkConfig {
     advertisePorts: string[];
@@ -336,6 +338,7 @@ export interface ConfigPresetDefinition {
     image: string;
     preset: string;
 }
+export type InstanceContainerPresetSchema = ConfigPresetDefinition;
 
 export interface ConfigNormalizeContext {
     containerPresets: readonly ConfigPresetDefinition[];
@@ -363,24 +366,7 @@ export const defaultConfigNormalizeContext: ConfigNormalizeContext = {
 export const MASKED_CONFIG_TOKEN = "********";
 export const minimumAuditStorageBytes = 1024 * 1024;
 
-export type InstanceContainerMode =
-    | "preset"
-    | "dockerfile"
-    | "compose"
-    | "existingImage"
-    | "existingStoppedContainer";
-export type InstanceContainerMountMode = "ro" | "rw";
-export type InstanceContainerMountSelinuxMode = "private" | "shared";
-
-export interface InstanceContainerMountConfig {
-    mode: InstanceContainerMountMode;
-    selinux?: InstanceContainerMountSelinuxMode;
-    source: string;
-    target: string;
-}
-
-export type InstanceContainerPresetSchema = ConfigPresetDefinition;
-
+// Normalized container configs
 export interface InstanceManagedContainerDraft {
     containerName?: string;
     env?: Record<string, string>;
@@ -393,18 +379,6 @@ interface InstanceManagedContainerConfig extends InstanceManagedContainerDraft {
     containerName: string;
 }
 
-interface InstanceContainerBuildSpec {
-    context: string;
-    dockerfile?: string;
-    tag?: string;
-}
-
-interface InstanceContainerComposeSpec {
-    file: string;
-    projectName?: string;
-    service: string;
-}
-
 export interface InstanceContainerPresetConfig extends InstanceManagedContainerConfig {
     image: string;
     mode: "preset";
@@ -412,12 +386,12 @@ export interface InstanceContainerPresetConfig extends InstanceManagedContainerC
 }
 
 export interface InstanceContainerDockerfileConfig extends InstanceManagedContainerConfig {
-    build: InstanceContainerBuildSpec;
+    build: { context: string; dockerfile?: string; tag?: string };
     mode: "dockerfile";
 }
 
 export interface InstanceContainerComposeConfig {
-    compose: InstanceContainerComposeSpec;
+    compose: { file: string; projectName?: string; service: string };
     mode: "compose";
 }
 
@@ -439,176 +413,56 @@ export type InstanceContainerConfig =
     | InstanceContainerExistingImageConfig
     | InstanceContainerExistingStoppedContainerConfig;
 
-export type InstanceContainerDraft =
-    | (InstanceManagedContainerDraft & { image?: string; mode: "preset"; preset: string })
-    | (InstanceManagedContainerDraft & { build: InstanceContainerBuildSpec; mode: "dockerfile" })
-    | InstanceContainerComposeConfig
-    | (InstanceManagedContainerDraft & { image: string; mode: "existingImage" })
-    | InstanceContainerExistingStoppedContainerConfig;
+// Schema-derived Draft / Patch / Request types
+export type ConfigWebOAuth2Draft = z.infer<typeof ConfigOAuth2DraftSchema>;
+export type ConfigGlobalMcpOAuth2Draft = z.infer<typeof ConfigGlobalMcpOAuth2DraftSchema>;
+export type ConfigInstanceMcpDraft = z.infer<typeof ConfigInstanceMcpDraftSchema>;
 
-export interface ConfigInstanceMcpDraft {
-    auth?: ControlMcpAuthMode;
-    enabled?: boolean;
-    oauth2?: ConfigOAuth2Draft;
-    path?: string;
-    token?: string;
-}
+export type ConfigMcpAuthDraft =
+    | { mode: "none" }
+    | { mode: "token"; token: string }
+    | { mode: "oauth2"; oauth2: ConfigWebOAuth2Draft };
 
-export interface ConfigInstanceDraft {
-    alerts?: ControlInstanceAlertsConfig;
+export type ConfigWebPatch = z.infer<typeof ConfigWebPatchSchema>;
+export type ConfigControlPatch = z.infer<typeof ConfigControlPatchSchema>;
+export type ConfigMcpPatch = z.infer<typeof ConfigMcpPatchSchema>;
+export type ConfigGlobalDraft = z.infer<typeof ConfigGlobalDraftSchema>;
+
+type RawConfigInstanceDraft = z.infer<typeof ConfigInstanceDraftSchema>;
+export type ConfigInstanceDraft = Omit<RawConfigInstanceDraft, "approvalPolicy" | "security"> & {
     approvalPolicy?: ApprovalPolicy;
-    container?: InstanceContainerDraft;
-    createdAt?: string;
-    description?: string;
-    dockerBinary?: string;
-    enabled?: boolean;
-    env?: Record<string, string>;
-    execution?: ControlExecutionConfig;
-    extensions?: Record<string, Partial<ControlInstanceExtensionToggleConfig>>;
-    id?: string;
-    logs?: ControlInstanceLogsConfig;
-    mcp?: ConfigInstanceMcpDraft;
-    name: string;
-    podmanBinary?: string;
-    provider: ControlProviderKind;
-    reverseInviteReservation?: string;
     security?: {
         control?: ControlInstanceSecurityControlDraft;
         mode?: ControlSecurityMode;
         remote?: ControlSecurityRemoteInput;
     };
-    ssh?: Partial<ControlInstanceSshConfig>;
-    tags?: string[];
-    tools?: ControlInstanceToolsConfig;
-    workspace?: Partial<ControlInstanceWorkspaceConfig>;
-}
+};
 
-interface ConfigOAuth2Draft {
-    documentationUrl?: string;
-    requiredScopes?: string[];
-    resourceName: string;
-}
-export type ConfigWebOAuth2Draft = ConfigOAuth2Draft;
-
-export interface ConfigGlobalMcpOAuth2Draft {
-    approval?: ControlMcpOAuth2ApprovalMode;
-    token?: string;
-}
-
-export type ConfigMcpAuthDraft =
-    | { mode: "none" }
-    | { mode: "token"; token: string }
-    | { mode: "oauth2"; oauth2: ConfigOAuth2Draft };
-
-type ConfigNullable<T> = T | null;
-
-export interface ConfigWebPatch {
-    auth?: ControlWebAuthMode;
-    enabled?: boolean;
-    listenHost?: string;
-    listenPort?: number;
-    oauth2?: ConfigWebOAuth2Draft;
-    publicBaseUrl?: ConfigNullable<string>;
-    token?: string;
-}
-
-export interface ConfigGlobalDraft {
-    control?: {
-        artifactDirectTransfer?: boolean;
-        defaultInstance?: string;
-        logLevel?: string;
-    };
-    mcp?: {
-        additionalBaseUrls?: ConfigNullable<string[]>;
-        enabled?: boolean;
-        listenHost?: string;
-        listenPort?: number;
-        modelOutput?: ControlMcpModelOutputBudget;
-        oauth2?: ConfigGlobalMcpOAuth2Draft;
-        publicBaseUrl?: ConfigNullable<string>;
-    };
-    network?: {
-        advertisePorts?: string[];
-        direct?: boolean;
-        excludeInterfaces?: string[];
-        iceCandidates?: string[];
-        includeInterfaces?: string[];
-        listenHost?: string;
-        listenPort?: number;
-        mode?: ControlNetworkMode;
-        publicBaseUrl?: ConfigNullable<string>;
-        stunServers?: string[];
-        udpPortMax?: ConfigNullable<number>;
-        udpPortMin?: ConfigNullable<number>;
-    };
-    web?: ConfigWebPatch;
-}
-
-export interface ConfigDraft extends ConfigGlobalDraft {
-    instances?: ConfigInstanceDraft[];
-}
-
-export interface ConfigInstancePatch {
-    alerts?: ConfigNullable<ControlInstanceAlertsConfig>;
-    approvalPolicy?: ConfigNullable<ApprovalPolicy>;
-    container?: ConfigNullable<InstanceContainerDraft>;
-    description?: ConfigNullable<string>;
-    dockerBinary?: ConfigNullable<string>;
-    enabled?: boolean;
-    env?: ConfigNullable<Record<string, string>>;
-    execution?: ConfigNullable<ControlExecutionConfig>;
-    extensions?: ConfigNullable<Record<string, ConfigNullable<Partial<ControlInstanceExtensionToggleConfig>>>>;
-    logs?: ConfigNullable<ControlInstanceLogsConfig>;
-    mcp?: Omit<ConfigInstanceMcpDraft, "path"> & { path?: ConfigNullable<string> };
-    podmanBinary?: ConfigNullable<string>;
-    provider?: ControlProviderKind;
+type RawConfigInstancePatch = z.infer<typeof ConfigInstancePatchSchema>;
+export type ConfigInstancePatch = Omit<RawConfigInstancePatch, "approvalPolicy" | "security"> & {
+    approvalPolicy?: ApprovalPolicy | null;
     security?: {
-        control?: ConfigNullable<{ instances?: ConfigNullable<ControlSecurityControlInstancesInput> }>;
+        control?: { instances?: ControlSecurityControlInstancesInput | null } | null;
         mode?: ControlSecurityMode;
         remote?: ControlSecurityRemoteInput;
     };
-    ssh?: ConfigNullable<Partial<ControlInstanceSshConfig>>;
-    tags?: ConfigNullable<string[]>;
-    tools?: ConfigNullable<ControlInstanceToolsConfig>;
-    workspace?: Partial<ControlInstanceWorkspaceConfig>;
-}
+};
 
-export interface ConfigMcpPatch {
-    additionalBaseUrls?: ConfigNullable<string[]>;
-    enabled?: boolean;
-    listenHost?: string;
-    listenPort?: number;
-    modelOutput?: ConfigNullable<ControlMcpModelOutputBudget>;
-    oauth2?: ConfigGlobalMcpOAuth2Draft;
-    publicBaseUrl?: ConfigNullable<string>;
-}
+export type ConfigDraft = Omit<z.infer<typeof ConfigDraftSchema>, "instances"> & {
+    instances?: ConfigInstanceDraft[];
+};
 
-export interface ConfigUpdateInstanceRequest {
-    instanceName: string;
+export type ConfigUpdateInstanceRequest = Omit<z.infer<typeof ConfigUpdateInstanceRequestSchema>, "patch"> & {
     patch: ConfigInstancePatch;
-}
-
-export interface ConfigUpdateMcpRequest {
-    patch: ConfigMcpPatch;
-}
-
-export interface ConfigUpdateWebRequest {
-    patch: ConfigWebPatch;
-}
-
-export interface ConfigControlPatch {
-    artifactDirectTransfer?: boolean;
-    defaultInstance?: ConfigNullable<string>;
-    logLevel?: string;
-}
-
-export interface ConfigBatchUpdateRequest {
-    control?: ConfigControlPatch;
+};
+export type ConfigUpdateMcpRequest = z.infer<typeof ConfigUpdateMcpRequestSchema>;
+export type ConfigUpdateWebRequest = z.infer<typeof ConfigUpdateWebRequestSchema>;
+export type ConfigBatchUpdateRequest = Omit<z.infer<typeof ConfigBatchUpdateRequestSchema>, "instance"> & {
     instance?: ConfigUpdateInstanceRequest;
-    mcp?: ConfigMcpPatch;
-    web?: ConfigWebPatch;
-}
+};
+export type ConfigInstanceTargetRequest = z.infer<typeof ConfigInstanceTargetRequestSchema>;
 
+// Diff & restart helpers
 const configInstanceRestartPaths = [
     "alerts", "env", "provider", "ssh", "container", "dockerBinary", "podmanBinary", "logs", "tools",
 ] as const;
@@ -648,10 +502,7 @@ export function configInstanceChangedPaths(
     });
 }
 
-export interface ConfigInstanceTargetRequest {
-    instanceName: string;
-}
-
+// Config views
 export type ConfigInstanceView = ControlInstanceConfig extends infer T
     ? T extends ControlInstanceConfig
         ? Omit<T, "security"> & {

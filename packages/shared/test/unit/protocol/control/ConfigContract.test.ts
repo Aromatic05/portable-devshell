@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+    CONTROL_CONFIG_CORE_JSON_SCHEMA,
     ConfigInputError,
+    getControlConfigCoreJsonSchema,
     applyConfigInstancePatch,
     applyConfigMcpPatch,
     configInstanceChangedPaths,
@@ -56,7 +58,6 @@ test("config parser trims values and preserves explicit patch removals", () => {
     assert.equal(parsed.mcp?.enabled, true);
     assert.equal(parsed.instances?.[0]?.mcp?.auth, "oauth2");
     assert.deepEqual(parsed.instances?.[0]?.mcp?.oauth2, {
-        documentationUrl: undefined,
         requiredScopes: ["mcp", "artifacts"],
         resourceName: "aromatic",
     });
@@ -71,23 +72,10 @@ test("config parser trims values and preserves explicit patch removals", () => {
         tools: null,
     });
     assert.deepEqual(patch, {
-        alerts: undefined,
-        approvalPolicy: undefined,
         container: null,
-        description: undefined,
-        dockerBinary: undefined,
-        enabled: undefined,
         env: null,
-        extensions: undefined,
-        logs: undefined,
-        mcp: undefined,
-        podmanBinary: undefined,
-        provider: undefined,
-        security: undefined,
         ssh: null,
-        tags: undefined,
         tools: null,
-        workspace: undefined,
     });
 });
 
@@ -905,6 +893,26 @@ test("instance description and tags parse, normalize, clear via patch, and valid
         ["instances", 0, "description"],
         "config.instance.descriptionTooLong",
     );
+});
+
+test("Zod config schema emits Draft 2020-12 JSON Schema for core and individual sections", () => {
+    assert.equal(CONTROL_CONFIG_CORE_JSON_SCHEMA.type, "object");
+    assert.equal(CONTROL_CONFIG_CORE_JSON_SCHEMA.additionalProperties, false);
+    const props = CONTROL_CONFIG_CORE_JSON_SCHEMA.properties as Record<string, unknown>;
+    assert.deepEqual(Object.keys(props).sort(), ["control", "instances", "mcp", "network", "web"]);
+
+    const fullCopy = getControlConfigCoreJsonSchema();
+    assert.deepEqual(fullCopy, CONTROL_CONFIG_CORE_JSON_SCHEMA);
+    assert.notEqual(fullCopy, CONTROL_CONFIG_CORE_JSON_SCHEMA);
+
+    const webSchema = getControlConfigCoreJsonSchema("web");
+    assert.equal(webSchema.type, "object");
+    assert.equal(webSchema.additionalProperties, false);
+    assert.ok("listenPort" in (webSchema.properties as Record<string, unknown>));
+
+    const instanceSchema = getControlConfigCoreJsonSchema("instance");
+    assert.equal(instanceSchema.type, "object");
+    assert.ok("provider" in (instanceSchema.properties as Record<string, unknown>));
 });
 
 function assertConfigIssue(
