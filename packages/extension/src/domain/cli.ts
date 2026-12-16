@@ -18,6 +18,7 @@ export {
 
 export interface CliCommandDeclaration extends ExtensionPointDeclaration {
     readonly id: string;
+    readonly instanceScoped?: boolean;
     readonly summary?: string;
     readonly title: string;
     readonly usage?: string;

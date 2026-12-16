@@ -19,7 +19,7 @@ export function renderCliUsage(
         "portable-devshell",
         "",
         "Usage:",
-        "  devshell [--verbose|--debug] [--output text|json|jsonl] <command>",
+        "  devshell [--verbose|--debug] [--output text|json|jsonl] [@<instance>] <command>",
         "  devshell --version",
         "",
         "Getting Started:",
@@ -86,6 +86,7 @@ export function renderCliTopicUsage(
                 return [
                     "Usage:",
                     "  devshell code [options] <source-or-file>",
+                    "  devshell @<instance> code [options] <source-or-file>",
                     "  devshell code [options] -f <file>",
                     "  devshell code [options] -",
                     "  devshell code --dts [target] [--filter <text>] [-i|--instance <name>]",

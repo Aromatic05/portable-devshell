@@ -72,6 +72,7 @@ export interface ExtensionSnapshot extends ExtensionCatalogSnapshot {
 export interface CliCommandDescriptor {
     extensionId: string;
     id: string;
+    instanceScoped?: boolean;
     summary?: string;
     title: string;
     usage?: string;

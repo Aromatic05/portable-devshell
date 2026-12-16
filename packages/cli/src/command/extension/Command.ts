@@ -392,13 +392,23 @@ export async function executeExtensionCommand(
                     command.args,
                 );
                 if (prepareArgs !== undefined) {
+                    if (
+                        command.instance !== undefined &&
+                        prepareArgs.instance !== undefined
+                    ) {
+                        throw CliRenderError.usage(
+                            "Cannot combine @<instance> prefix with an explicit instance argument",
+                        );
+                    }
+                    const targetInstance =
+                        prepareArgs.instance ?? command.instance;
                     const result = await executeBrowserRuntimePrepare(
-                        prepareArgs.instance,
+                        targetInstance,
                         context,
                         options,
                     );
-                    const targetLabel = prepareArgs.instance
-                        ? ` on instance "${prepareArgs.instance}"`
+                    const targetLabel = targetInstance
+                        ? ` on instance "${targetInstance}"`
                         : " on default instance";
                     context.writeValue(
                         result,
@@ -407,7 +417,16 @@ export async function executeExtensionCommand(
                     return true;
                 }
             }
-            const label = ["devshell", command.commandId, ...command.args]
+            const isHelpInvocation =
+                command.args.length === 1 &&
+                (command.args[0] === "help" ||
+                    command.args[0] === "--help" ||
+                    command.args[0] === "-h");
+            const forwardedArgs =
+                command.instance !== undefined && !isHelpInvocation
+                    ? ["--instance", command.instance, ...command.args]
+                    : command.args;
+            const label = ["devshell", command.commandId, ...forwardedArgs]
                 .slice(0, 5)
                 .join(" ");
             const result = await withTtySpinner(
@@ -421,10 +440,12 @@ export async function executeExtensionCommand(
                         },
                     });
                     const envDefaultInstance =
-                        process.env.DEVSHELL_INSTANCE?.trim();
+                        command.instance === undefined
+                            ? process.env.DEVSHELL_INSTANCE?.trim()
+                            : undefined;
                     return await context.clients.cli.command(
                         command.commandId,
-                        command.args,
+                        forwardedArgs,
                         {
                             ...(envDefaultInstance
                                 ? { defaultInstance: envDefaultInstance }
@@ -656,6 +677,16 @@ export function parseBrowserRuntimePrepareCommand(
             instance = value;
             continue;
         }
+        if (token.startsWith("-i") && token.length > 2) {
+            const value = token.slice(2).trim();
+            if (!value) {
+                throw CliRenderError.usage(
+                    "Specify a non-empty value for --instance.",
+                );
+            }
+            instance = value;
+            continue;
+        }
         if (token.startsWith("-")) {
             return undefined;
         }
@@ -673,7 +704,12 @@ export function parseBrowserRuntimePrepareCommand(
         positionals[0] === "runtime" &&
         positionals[1] === "prepare"
     ) {
-        return { instance: instance ?? positionals[2] };
+        if (instance !== undefined) {
+            throw CliRenderError.usage(
+                "Cannot specify both --instance and a positional instance name",
+            );
+        }
+        return { instance: positionals[2] };
     }
     return undefined;
 }

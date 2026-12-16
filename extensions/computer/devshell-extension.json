@@ -21,6 +21,7 @@
         "cli.native-commands": [
             {
                 "id": "computer",
+                "instanceScoped": true,
                 "title": "Computer",
                 "summary": "Manage and operate graphical desktops on a Worker",
                 "usage": "computer --instance <name> <command>"

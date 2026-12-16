@@ -812,3 +812,101 @@ test("CliParser rejects invalid instance invite and migration arguments", () => 
         ]),
     );
 });
+
+test("CliParser supports @<instance> prefix shorthand and enforces canonical names, help, and conflict rules", () => {
+    const parser = new CliParser();
+
+    assert.deepEqual(
+        parser.parse([
+            "@aromatic-server",
+            "code",
+            'await devshell.bash.run({ command: "uname -a" })',
+        ]),
+        parser.parse([
+            "code",
+            "-i",
+            "aromatic-server",
+            'await devshell.bash.run({ command: "uname -a" })',
+        ]),
+    );
+
+    assert.deepEqual(parser.parse(["@aromatic-server", "code", "--dts"]), {
+        instance: "aromatic-server",
+        kind: "code.describe",
+    });
+
+    assert.deepEqual(parser.parse(["@aromatic-server", "code", "--help"]), {
+        kind: "help",
+        topic: "code",
+    });
+
+    assert.deepEqual(parser.parse(["@aromatic-server", "doctor", "--quick"]), {
+        fix: false,
+        instance: "aromatic-server",
+        kind: "doctor",
+        quick: true,
+        strict: false,
+    });
+
+    assert.deepEqual(
+        parser.parse(["@aromatic-server", "extension", "install", "browser"]),
+        {
+            instance: "aromatic-server",
+            kind: "extension.install",
+            source: "browser",
+        },
+    );
+
+    assert.deepEqual(
+        parser.parse(["@aromatic-server", "instance", "env", "show"]),
+        {
+            instance: "aromatic-server",
+            kind: "instance.env.show",
+        },
+    );
+
+    // @file arguments in non-leading positions remain untouched.
+    assert.deepEqual(parser.parse(["config", "validate", "@draft.json"]), {
+        draftSource: "@draft.json",
+        kind: "config.validate",
+    });
+
+    // Rejects invalid instance names (unified with Control config grammar).
+    assert.throws(() => parser.parse(["@"]), /Invalid instance prefix/u);
+    assert.throws(() => parser.parse(["@singleword", "code", "1"]), /Invalid instance prefix/u);
+    assert.throws(() => parser.parse(["@bad/name", "code", "1"]), /Invalid instance prefix/u);
+    assert.throws(() => parser.parse(["@bad_name", "code", "1"]), /Invalid instance prefix/u);
+    assert.throws(() => parser.parse(["@aromatic-server"]), /Usage: devshell @<instance> <command\.\.\.>/u);
+
+    // Rejects duplicate -i/--instance and compact -i<val> conflicts.
+    assert.throws(
+        () => parser.parse(["code", "-i", "alpha-1", "-i", "beta-2", "1"]),
+        /--instance may only be specified once/u,
+    );
+    assert.throws(
+        () => parser.parse(["@aromatic-server", "code", "-i", "other-box", "1"]),
+        /Cannot combine @<instance> prefix with -i\/--instance/u,
+    );
+    assert.throws(
+        () => parser.parse(["@aromatic-server", "web", "runtime", "list", "-iother-box"]),
+        /Cannot combine @<instance> prefix with -i\/--instance/u,
+    );
+
+    // Rejects unsupported commands and bare/unsupported help forms.
+    assert.throws(
+        () => parser.parse(["@aromatic-server", "start"]),
+        /Cannot use @aromatic-server prefix with this command/u,
+    );
+    assert.throws(
+        () => parser.parse(["@aromatic-server", "start", "--help"]),
+        /Cannot use @aromatic-server prefix with this command/u,
+    );
+    assert.throws(
+        () => parser.parse(["@aromatic-server", "help"]),
+        /Cannot use @aromatic-server prefix with this command/u,
+    );
+    assert.throws(
+        () => parser.parse(["@aromatic-server", "--help"]),
+        /Cannot use @aromatic-server prefix with this command/u,
+    );
+});

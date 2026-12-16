@@ -160,6 +160,9 @@ function descriptor(
     return Object.freeze({
         extensionId,
         id: declaration.id,
+        ...(declaration.instanceScoped === true
+            ? { instanceScoped: true }
+            : {}),
         ...(declaration.summary === undefined
             ? {}
             : { summary: declaration.summary }),

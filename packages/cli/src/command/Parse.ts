@@ -1,3 +1,5 @@
+import { isValidInstanceName } from "@portable-devshell/shared";
+
 import { CliRenderError } from "../app/Failure.js";
 import { parseCodeCommand, type CliCodeCommand } from "./code/Parse.js";
 import { parseConfigCommand } from "./control/Parse.js";
@@ -106,7 +108,7 @@ export type CliParsedCommand =
           version?: string;
       }
     | { extensionId: string; kind: "extension.remove"; purge: boolean; yes?: boolean }
-    | { args: string[]; commandId: string; kind: "cli.command" }
+    | { args: string[]; commandId: string; instance?: string; kind: "cli.command" }
     | {
           inputSource: string;
           instance: string;
@@ -172,9 +174,103 @@ export type CliParsedCommand =
     | CliDoctorCommand
     | CliTerminalCommand;
 
+export function extractInstancePrefix(argv: readonly string[]): {
+    argv: readonly string[];
+    instance?: string;
+} {
+    const first = argv[0];
+    if (first === undefined || !first.startsWith("@")) {
+        return { argv };
+    }
+    const instance = first.slice(1);
+    if (!isValidInstanceName(instance)) {
+        throw CliRenderError.usage(
+            "Invalid instance prefix: expected @<instance> (letters, digits, and at least one '-')",
+        );
+    }
+    const rest = argv.slice(1);
+    if (rest.length === 0) {
+        throw CliRenderError.usage("Usage: devshell @<instance> <command...>");
+    }
+    return { argv: rest, instance };
+}
+
+export function applyInstancePrefix(
+    command: CliParsedCommand,
+    instance: string,
+): CliParsedCommand {
+    switch (command.kind) {
+        case "help":
+            if (command.topic === "code" || command.topic === "doctor") {
+                return command;
+            }
+            throw CliRenderError.usage(
+                `Cannot use @${instance} prefix with this command`,
+            );
+        case "code.describe":
+        case "code.eval":
+        case "doctor":
+        case "extension.install":
+        case "extension.updateAll":
+        case "instance.env.show":
+        case "instance.env.set":
+        case "instance.env.unset":
+        case "instance.env.delete":
+        case "instance.env.validate":
+            if (command.instance !== undefined) {
+                throw CliRenderError.usage(
+                    "Cannot combine @<instance> prefix with -i/--instance",
+                );
+            }
+            return { ...command, instance };
+        case "cli.command":
+            if (hasExplicitInstanceFlag(command.args)) {
+                throw CliRenderError.usage(
+                    "Cannot combine @<instance> prefix with -i/--instance",
+                );
+            }
+            return { ...command, instance };
+        default:
+            throw CliRenderError.usage(
+                `Cannot use @${instance} prefix with this command`,
+            );
+    }
+}
+
+function hasExplicitInstanceFlag(args: readonly string[]): boolean {
+    for (const arg of args) {
+        if (arg === "--") break;
+        if (
+            arg === "-i" ||
+            arg === "--instance" ||
+            arg.startsWith("--instance=") ||
+            (arg.startsWith("-i") && arg.length > 2)
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
 export class CliParser {
     parse(argv: readonly string[]): CliParsedCommand {
         if (argv.length === 0) return { kind: "control.status" };
+        const { argv: commandArgv, instance } = extractInstancePrefix(argv);
+        return this.parseNormalized(commandArgv, instance);
+    }
+
+    parseNormalized(
+        argv: readonly string[],
+        instance?: string,
+    ): CliParsedCommand {
+        if (argv.length === 0) return { kind: "control.status" };
+        const parsed = this.#parseCommand(argv);
+        return instance === undefined
+            ? parsed
+            : applyInstancePrefix(parsed, instance);
+    }
+
+    #parseCommand(argv: readonly string[]): CliParsedCommand {
         const trailing = trailingHelp(argv);
         if (trailing !== undefined) return trailing;
         switch (argv[0]) {

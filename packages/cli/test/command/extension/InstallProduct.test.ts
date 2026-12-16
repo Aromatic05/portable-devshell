@@ -392,6 +392,57 @@ test("extension install browser reports on-demand runtime hint and supports brow
         },
     ]);
     assert.match(mock.writtenValues[1]!.text, /Prepared and installed Browser runtime/u);
+
+    // @<instance> prefix routes browser runtime prepare to the prefixed target even when DEVSHELL_INSTANCE is set.
+    cliCalls.length = 0;
+    const previousEnv = process.env.DEVSHELL_INSTANCE;
+    process.env.DEVSHELL_INSTANCE = "other-server";
+    try {
+        await executeExtensionCommand(
+            {
+                args: ["runtime", "prepare"],
+                commandId: "browser",
+                instance: "aromatic-server",
+                kind: "cli.command",
+            },
+            mock.context as never,
+            {
+                prepareBrowserRuntime: async () => ({
+                    cleanup: async () => undefined,
+                    playwrightCliVersion: "0.1.25",
+                    runtimeDirectory: "/tmp/staged-browser-runtime",
+                }),
+            },
+        );
+        assert.deepEqual(cliCalls, [
+            {
+                argv: [
+                    "runtime",
+                    "install",
+                    "aromatic-server",
+                    "/tmp/staged-browser-runtime",
+                ],
+                commandId: "browser",
+            },
+        ]);
+
+        // Conflicting positional instance with @<instance> prefix is rejected.
+        await assert.rejects(
+            executeExtensionCommand(
+                {
+                    args: ["runtime", "prepare", "other-server"],
+                    commandId: "browser",
+                    instance: "aromatic-server",
+                    kind: "cli.command",
+                },
+                mock.context as never,
+            ),
+            /Cannot combine @<instance> prefix with an explicit instance argument/u,
+        );
+    } finally {
+        if (previousEnv === undefined) delete process.env.DEVSHELL_INSTANCE;
+        else process.env.DEVSHELL_INSTANCE = previousEnv;
+    }
 });
 
 test("local Browser bundles prepare on the selected instance and official retries retain it", async () => {

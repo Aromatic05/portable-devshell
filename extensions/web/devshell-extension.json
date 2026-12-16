@@ -50,6 +50,7 @@
         "cli.native-commands": [
             {
                 "id": "web",
+                "instanceScoped": true,
                 "title": "Web Research",
                 "summary": "Search the web, fetch pages/PDFs into directory artifacts, and research repositories on a Worker",
                 "usage": "web [--instance <name>] <search|fetch|repo|runtime|cache>"

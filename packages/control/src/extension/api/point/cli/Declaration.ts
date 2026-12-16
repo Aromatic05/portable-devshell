@@ -52,14 +52,29 @@ function parseCliCommandDeclaration(
 ): CliCommandDeclaration {
     const record = value as ExtensionPointDeclaration &
         Record<string, ExtensionJsonValue | undefined>;
-    const allowed = new Set(["id", "summary", "title", "usage"]);
+    const allowed = new Set([
+        "id",
+        "instanceScoped",
+        "summary",
+        "title",
+        "usage",
+    ]);
     const unknown = Object.keys(record).find((key) => !allowed.has(key));
     if (unknown !== undefined)
         throw new TypeError(
             `${pointId} declaration has unknown field ${unknown}.`,
         );
+    if (
+        record.instanceScoped !== undefined &&
+        typeof record.instanceScoped !== "boolean"
+    ) {
+        throw new TypeError(
+            `${pointId} declaration instanceScoped must be a boolean.`,
+        );
+    }
     return Object.freeze({
         id: value.id,
+        ...(record.instanceScoped === true ? { instanceScoped: true } : {}),
         ...(record.summary === undefined
             ? {}
             : { summary: readString(record.summary, "summary", pointId) }),

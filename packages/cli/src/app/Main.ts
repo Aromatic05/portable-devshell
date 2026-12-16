@@ -8,7 +8,12 @@ import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 import type { JsonValue } from "@portable-devshell/shared";
-import { CliParser, type CliParsedCommand } from "../command/Parse.js";
+import {
+    CliParser,
+    applyInstancePrefix,
+    extractInstancePrefix,
+    type CliParsedCommand,
+} from "../command/Parse.js";
 import {
     dispatchCliCommand,
     type CliOutputFormat,
@@ -216,22 +221,23 @@ export class CliMain {
     async #resolve(
         argv: readonly string[],
     ): Promise<{ command: CliParsedCommand; controlNegotiated: boolean }> {
-        const commandId = argv[0];
+        const { argv: commandArgv, instance } = extractInstancePrefix(argv);
+        const commandId = commandArgv[0];
         if (commandId === undefined || !/^[a-z][a-z0-9-]*$/u.test(commandId)) {
             return {
-                command: this.#parser.parse(argv),
+                command: this.#parser.parseNormalized(commandArgv, instance),
                 controlNegotiated: false,
             };
         }
         if (
             (localCliCommands as readonly string[]).includes(commandId) ||
             ((builtinCliCommands as readonly string[]).includes(commandId) &&
-                (argv.at(-1) === "--help" ||
-                    argv.at(-1) === "-h" ||
-                    argv[1] === "help"))
+                (commandArgv.at(-1) === "--help" ||
+                    commandArgv.at(-1) === "-h" ||
+                    commandArgv[1] === "help"))
         ) {
             return {
-                command: this.#parser.parse(argv),
+                command: this.#parser.parseNormalized(commandArgv, instance),
                 controlNegotiated: false,
             };
         }
@@ -242,12 +248,21 @@ export class CliMain {
                 (candidate) => candidate.id === commandId,
             );
             if (overlay !== undefined) {
+                if (instance !== undefined && overlay.instanceScoped !== true) {
+                    throw CliRenderError.usage(
+                        `Command "${commandId}" does not support the @<instance> prefix`,
+                    );
+                }
+                const parsedOverlay: CliParsedCommand = {
+                    args: normalizeExtensionCommandArgs(commandArgv.slice(1)),
+                    commandId,
+                    kind: "cli.command",
+                };
                 return {
-                    command: {
-                        args: normalizeExtensionCommandArgs(argv.slice(1)),
-                        commandId,
-                        kind: "cli.command",
-                    },
+                    command:
+                        instance === undefined
+                            ? parsedOverlay
+                            : applyInstancePrefix(parsedOverlay, instance),
                     controlNegotiated: true,
                 };
             }
@@ -261,7 +276,7 @@ export class CliMain {
                 );
             }
             return {
-                command: this.#parser.parse(argv),
+                command: this.#parser.parseNormalized(commandArgv, instance),
                 controlNegotiated: true,
             };
         } catch (error) {
@@ -274,7 +289,10 @@ export class CliMain {
                     error.code === "control.notRunning")
             ) {
                 return {
-                    command: this.#parser.parse(argv),
+                    command: this.#parser.parseNormalized(
+                        commandArgv,
+                        instance,
+                    ),
                     controlNegotiated: false,
                 };
             }

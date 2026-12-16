@@ -65,10 +65,20 @@ export function parseCodeCommand(argv: readonly string[]): CliParsedCommand {
             continue;
         }
         if (arg === "-i" || arg === "--instance") {
+            if (instance !== undefined) {
+                throw CliRenderError.usage(
+                    "--instance may only be specified once",
+                );
+            }
             instance = requireOptionValue(argv, ++index, arg);
             continue;
         }
         if (arg.startsWith("--instance=")) {
+            if (instance !== undefined) {
+                throw CliRenderError.usage(
+                    "--instance may only be specified once",
+                );
+            }
             instance = requireInlineOptionValue(arg, "--instance");
             continue;
         }
