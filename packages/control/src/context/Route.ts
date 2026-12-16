@@ -20,6 +20,7 @@ import {
     createRemoteError,
     controlErrorCodes,
 } from "@portable-devshell/shared";
+import { isRecord } from "../util/Input.js";
 
 
 type ContextAdminRegistryPort = Pick<
@@ -351,10 +352,4 @@ class ContextChangeStream {
         this.#unsubscribe();
         void this.#stream.close().catch((error: unknown) => console.warn(error));
     }
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

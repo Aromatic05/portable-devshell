@@ -6,7 +6,7 @@ import {
 } from "@portable-devshell/extension";
 
 import type { ExtensionPathLayout } from "../state/Layout.js";
-import { assertPlainDirectory, assertPlainFile } from "./Paths.js";
+import { assertPlainDirectory, assertPlainFile } from "../../util/Fs.js";
 
 export async function readExtensionManifest(
     paths: ExtensionPathLayout,

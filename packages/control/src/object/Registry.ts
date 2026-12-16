@@ -1,52 +1,14 @@
 import { deriveCapabilityUuid, isValidInstanceUuid, uuidv5 } from "@portable-devshell/shared";
-
 import {
-    CONTROL_ROOT_UUID,
-    DEVSHELL_CONTEXT_NAMESPACE,
-    defineOwn,
-    freezeCompact,
-    isValidSegment,
-    type ContextObjectRecord,
-    type DevObject,
-    type DevObjectStatus,
-    type InstanceObjectRecord,
-    type ObjectDefinition,
+    CONTROL_ROOT_UUID, DEVSHELL_CONTEXT_NAMESPACE, defineOwn, freezeCompact, isValidSegment,
+    type ContextObjectRecord, type DevObject, type DevObjectStatus, type InstanceObjectRecord, type ObjectDefinition,
 } from "./Types.js";
 
 export type ObjectRegistryChangeKind = "capability" | "context" | "control" | "definition" | "instance" | "policy";
-
-export interface ObjectRegistryChangeEvent {
-    readonly ctxId?: string;
-    readonly epoch: number;
-    readonly instanceId?: string;
-    readonly kind: ObjectRegistryChangeKind;
-    readonly removed?: boolean;
-    readonly targetUuid?: string;
-}
-
-export interface UpsertInstanceObjectInput {
-    readonly controlMounts?: Readonly<Record<string, readonly string[]>>;
-    readonly enabled: boolean;
-    readonly id: string;
-    readonly name: string;
-    readonly provider: InstanceObjectRecord["provider"];
-    readonly remoteAcl: readonly string[];
-    readonly status?: DevObjectStatus;
-}
-
-export interface UpsertCapabilityObjectInput {
-    readonly capabilityId: string;
-    readonly definitionId: string;
-    readonly instanceId: string;
-    readonly status?: DevObjectStatus;
-}
-
-export interface UpsertContextObjectInput {
-    readonly ctxId: string;
-    readonly entryInstanceId: string;
-    readonly stateless?: boolean;
-    readonly status?: DevObjectStatus;
-}
+export interface ObjectRegistryChangeEvent { readonly ctxId?: string; readonly epoch: number; readonly instanceId?: string; readonly kind: ObjectRegistryChangeKind; readonly removed?: boolean; readonly targetUuid?: string; }
+export interface UpsertInstanceObjectInput { readonly controlMounts?: Readonly<Record<string, readonly string[]>>; readonly enabled: boolean; readonly id: string; readonly name: string; readonly provider: InstanceObjectRecord["provider"]; readonly remoteAcl: readonly string[]; readonly status?: DevObjectStatus; }
+export interface UpsertCapabilityObjectInput { readonly capabilityId: string; readonly definitionId: string; readonly instanceId: string; readonly status?: DevObjectStatus; }
+export interface UpsertContextObjectInput { readonly ctxId: string; readonly entryInstanceId: string; readonly stateless?: boolean; readonly status?: DevObjectStatus; }
 
 export class ObjectRegistry {
     readonly #definitions = new Map<string, ObjectDefinition>();
@@ -62,11 +24,16 @@ export class ObjectRegistry {
 
     get definitionRevision(): number { return this.#definitionRevision; }
     get policyEpoch(): number { return this.#policyEpoch; }
-
-    onChange(listener: (event: ObjectRegistryChangeEvent) => void): () => void {
-        this.#listeners.add(listener);
-        return () => this.#listeners.delete(listener);
-    }
+    onChange(listener: (event: ObjectRegistryChangeEvent) => void): () => void { this.#listeners.add(listener); return () => this.#listeners.delete(listener); }
+    getDefinition(definitionId: string): ObjectDefinition | undefined { return this.#definitions.get(definitionId); }
+    getControlObject(objectId: string): DevObject | undefined { return this.#controlObjects.get(objectId); }
+    listControlObjects(): readonly DevObject[] { return sorted(this.#controlObjects.values(), (o) => o.objectId); }
+    getInstanceById(id: string): InstanceObjectRecord | undefined { return this.#instancesById.get(id.toLowerCase()); }
+    getInstanceByName(name: string): InstanceObjectRecord | undefined { const id = this.#instanceIdByName.get(name); return id === undefined ? undefined : this.#instancesById.get(id); }
+    listInstances(): readonly InstanceObjectRecord[] { return sorted(this.#instancesById.values(), (i) => i.name); }
+    getStatelessContext(entryInstanceId: string): ContextObjectRecord | undefined { return this.#contextsById.get(statelessContextIdForInstance(normalizeUuid(entryInstanceId))); }
+    getContext(ctxId: string): ContextObjectRecord | undefined { return this.#contextsById.get(ctxId); }
+    listContexts(): readonly ContextObjectRecord[] { return sorted(this.#contextsById.values(), (c) => c.ctxId); }
 
     bumpPolicyEpoch(event?: Omit<ObjectRegistryChangeEvent, "epoch">): number {
         this.#policyEpoch += 1;
@@ -88,43 +55,25 @@ export class ObjectRegistry {
         return true;
     }
 
-    getDefinition(definitionId: string): ObjectDefinition | undefined { return this.#definitions.get(definitionId); }
-    listDefinitions(): readonly ObjectDefinition[] { return sorted(this.#definitions.values(), (d) => d.id); }
-
     upsertControlObject(objectId: string, definitionId: string, status: DevObjectStatus = "active"): DevObject {
         assertSegment(objectId, "control objectId");
-        const existing = this.#controlObjects.get(objectId);
         const uuid = deriveCapabilityUuid(CONTROL_ROOT_UUID, `control:${objectId}`);
-        const next: DevObject = Object.freeze({ definitionId, kind: "control", objectId, revision: (existing?.revision ?? 0) + 1, status, uuid });
-        this.#controlObjects.set(objectId, next);
-        this.bumpPolicyEpoch({ kind: "control", targetUuid: uuid });
-        return next;
+        return this.#commit(this.#controlObjects, objectId, Object.freeze({ definitionId, kind: "control" as const, objectId, revision: (this.#controlObjects.get(objectId)?.revision ?? 0) + 1, status, uuid }), { kind: "control", targetUuid: uuid });
     }
-
-    getControlObject(objectId: string): DevObject | undefined { return this.#controlObjects.get(objectId); }
-    listControlObjects(): readonly DevObject[] { return sorted(this.#controlObjects.values(), (o) => o.objectId); }
 
     upsertInstance(input: UpsertInstanceObjectInput): InstanceObjectRecord {
         const id = normalizeUuid(input.id);
         assertSegment(input.name, "instance name");
         if (input.name === "current") throw new Error('Instance name "current" is reserved.');
-        const existingById = this.#instancesById.get(id);
+        const existing = this.#instancesById.get(id);
         const ownerByName = this.#instanceIdByName.get(input.name);
         if (ownerByName !== undefined && ownerByName !== id) throw new Error(`Instance name ${input.name} is already owned by ${ownerByName}.`);
-        const renamed = existingById !== undefined && existingById.name !== input.name;
-        if (renamed) this.#instanceIdByName.delete(existingById.name);
-
+        const renamed = existing !== undefined && existing.name !== input.name;
+        if (renamed) this.#instanceIdByName.delete(existing.name);
         const next = freezeCompact<InstanceObjectRecord>({
-            controlMounts: freezeControlMounts(input.controlMounts),
-            enabled: input.enabled,
-            id,
-            name: input.name,
-            provider: input.provider,
-            remoteAcl: Object.freeze([...input.remoteAcl]),
-            revision: (existingById?.revision ?? 0) + 1,
-            status: input.status ?? (input.enabled ? "active" : "disabled"),
+            controlMounts: freezeControlMounts(input.controlMounts), enabled: input.enabled, id, name: input.name, provider: input.provider,
+            remoteAcl: Object.freeze([...input.remoteAcl]), revision: (existing?.revision ?? 0) + 1, status: input.status ?? (input.enabled ? "active" : "disabled"),
         });
-        this.#instancesById.set(id, next);
         this.#instanceIdByName.set(input.name, id);
         if (renamed) {
             for (const capUuid of this.#capabilitiesByInstance.get(id)?.values() ?? []) {
@@ -132,8 +81,7 @@ export class ObjectRegistry {
                 if (cap) this.#capabilitiesByUuid.set(capUuid, Object.freeze({ ...cap, instanceName: input.name, revision: cap.revision + 1 }));
             }
         }
-        this.bumpPolicyEpoch({ instanceId: id, kind: "instance", targetUuid: id });
-        return next;
+        return this.#commit(this.#instancesById, id, next, { instanceId: id, kind: "instance", targetUuid: id });
     }
 
     renameInstance(id: string, newName: string): InstanceObjectRecord {
@@ -157,41 +105,25 @@ export class ObjectRegistry {
         return true;
     }
 
-    getInstanceById(id: string): InstanceObjectRecord | undefined { return this.#instancesById.get(id.toLowerCase()); }
-    getInstanceByName(name: string): InstanceObjectRecord | undefined {
-        const id = this.#instanceIdByName.get(name);
-        return id === undefined ? undefined : this.#instancesById.get(id);
-    }
-    listInstances(): readonly InstanceObjectRecord[] { return sorted(this.#instancesById.values(), (i) => i.name); }
-
     upsertCapability(input: UpsertCapabilityObjectInput): DevObject {
         const instanceId = normalizeUuid(input.instanceId);
         assertSegment(input.capabilityId, "capabilityId");
         const instance = this.#instancesById.get(instanceId);
         if (instance === undefined) throw new Error(`Cannot register capability ${input.capabilityId} on unknown instance ${instanceId}.`);
         const uuid = deriveCapabilityUuid(instanceId, input.capabilityId);
-        const existing = this.#capabilitiesByUuid.get(uuid);
-        const next: DevObject = Object.freeze({
-            definitionId: input.definitionId, instanceId, instanceName: instance.name, kind: "capability",
-            objectId: input.capabilityId, revision: (existing?.revision ?? 0) + 1, status: input.status ?? "active", uuid,
-        });
-        this.#capabilitiesByUuid.set(uuid, next);
-        let capMap = this.#capabilitiesByInstance.get(instanceId);
-        if (capMap === undefined) this.#capabilitiesByInstance.set(instanceId, (capMap = new Map()));
-        capMap.set(input.capabilityId, uuid);
-        this.bumpPolicyEpoch({ instanceId, kind: "capability", targetUuid: uuid });
-        return next;
+        (this.#capabilitiesByInstance.get(instanceId) ?? this.#capabilitiesByInstance.set(instanceId, new Map()).get(instanceId)!).set(input.capabilityId, uuid);
+        return this.#commit(
+            this.#capabilitiesByUuid, uuid,
+            Object.freeze({ definitionId: input.definitionId, instanceId, instanceName: instance.name, kind: "capability" as const, objectId: input.capabilityId, revision: (this.#capabilitiesByUuid.get(uuid)?.revision ?? 0) + 1, status: input.status ?? "active", uuid }),
+            { instanceId, kind: "capability", targetUuid: uuid },
+        );
     }
 
     setCapabilityStatus(instanceId: string, capabilityId: string, status: DevObjectStatus): DevObject | undefined {
         const normalizedId = normalizeUuid(instanceId);
         const uuid = deriveCapabilityUuid(normalizedId, capabilityId);
         const existing = this.#capabilitiesByUuid.get(uuid);
-        if (existing === undefined) return undefined;
-        const next: DevObject = Object.freeze({ ...existing, revision: existing.revision + 1, status });
-        this.#capabilitiesByUuid.set(uuid, next);
-        this.bumpPolicyEpoch({ instanceId: normalizedId, kind: "capability", targetUuid: uuid });
-        return next;
+        return existing && this.#commit(this.#capabilitiesByUuid, uuid, Object.freeze({ ...existing, revision: existing.revision + 1, status }), { instanceId: normalizedId, kind: "capability", targetUuid: uuid });
     }
 
     removeCapability(instanceId: string, capabilityId: string): boolean {
@@ -209,11 +141,9 @@ export class ObjectRegistry {
         const uuid = this.#capabilitiesByInstance.get(instanceId.toLowerCase())?.get(capabilityId);
         return uuid === undefined ? undefined : this.#capabilitiesByUuid.get(uuid);
     }
-    getCapabilityByUuid(uuid: string): DevObject | undefined { return this.#capabilitiesByUuid.get(uuid.toLowerCase()); }
     listCapabilities(instanceId: string): readonly DevObject[] {
         const capMap = this.#capabilitiesByInstance.get(instanceId.toLowerCase());
-        if (capMap === undefined) return [];
-        return sorted([...capMap.values()].map((u) => this.#capabilitiesByUuid.get(u)).filter((e): e is DevObject => e !== undefined), (c) => c.objectId);
+        return capMap ? sorted([...capMap.values()].map((u) => this.#capabilitiesByUuid.get(u)).filter((e): e is DevObject => e !== undefined), (c) => c.objectId) : [];
     }
 
     upsertContext(input: UpsertContextObjectInput): ContextObjectRecord {
@@ -226,12 +156,11 @@ export class ObjectRegistry {
             if (existing.stateless !== stateless) throw new Error(`Cannot change immutable stateless mode for context "${input.ctxId}".`);
         }
         const uuid = uuidv5(DEVSHELL_CONTEXT_NAMESPACE, input.ctxId);
-        const next: ContextObjectRecord = Object.freeze({
-            ctxId: input.ctxId, entryInstanceId, revision: (existing?.revision ?? 0) + 1, stateless, status: input.status ?? "active", uuid,
-        });
-        this.#contextsById.set(input.ctxId, next);
-        this.bumpPolicyEpoch({ ctxId: input.ctxId, instanceId: entryInstanceId, kind: "context", targetUuid: uuid });
-        return next;
+        return this.#commit(
+            this.#contextsById, input.ctxId,
+            Object.freeze({ ctxId: input.ctxId, entryInstanceId, revision: (existing?.revision ?? 0) + 1, stateless, status: input.status ?? "active", uuid }),
+            { ctxId: input.ctxId, instanceId: entryInstanceId, kind: "context", targetUuid: uuid },
+        );
     }
 
     removeContext(ctxId: string): boolean {
@@ -249,47 +178,26 @@ export class ObjectRegistry {
         return this.#contextsById.get(ctxId) ?? this.upsertContext({ ctxId, entryInstanceId: normalizedId, stateless: true, status: "active" });
     }
 
-    getStatelessContext(entryInstanceId: string): ContextObjectRecord | undefined { return this.#contextsById.get(statelessContextIdForInstance(normalizeUuid(entryInstanceId))); }
-    getContext(ctxId: string): ContextObjectRecord | undefined { return this.#contextsById.get(ctxId); }
-    listContexts(): readonly ContextObjectRecord[] { return sorted(this.#contextsById.values(), (c) => c.ctxId); }
-
-    getByUuid(uuid: string): DevObject | InstanceObjectRecord | ContextObjectRecord | undefined {
-        const id = uuid.toLowerCase();
-        return this.#instancesById.get(id) ?? this.#capabilitiesByUuid.get(id) ??
-            [...this.#controlObjects.values()].find((c) => c.uuid === id) ??
-            [...this.#contextsById.values()].find((c) => c.uuid === id);
-    }
-
+    #commit<K, V>(map: Map<K, V>, key: K, value: V, event: Omit<ObjectRegistryChangeEvent, "epoch">): V { map.set(key, value); this.bumpPolicyEpoch(event); return value; }
     #emit(event: Omit<ObjectRegistryChangeEvent, "epoch">): void {
         const payload = freezeCompact<ObjectRegistryChangeEvent>({ ...event, epoch: this.#policyEpoch });
-        for (const listener of [...this.#listeners]) {
-            try { listener(payload); } catch { /* isolate listener failures */ }
-        }
+        for (const listener of [...this.#listeners]) try { listener(payload); } catch { /* isolate listener failures */ }
     }
 }
 
 export const statelessContextIdForInstance = (instanceId: string): string => `stateless-${normalizeUuid(instanceId)}`;
 const sorted = <T>(values: Iterable<T>, key: (v: T) => string): readonly T[] => [...values].sort((a, b) => key(a).localeCompare(key(b)));
+const assertSegment = (value: string, label: string): void => { if (!isValidSegment(value)) throw new Error(`Invalid ${label}: "${value}".`); };
+const normalizeUuid = (value: string): string => { const t = value.trim().toLowerCase(); if (!isValidInstanceUuid(t)) throw new Error(`Invalid object UUID: ${value}`); return t; };
 
-function freezeControlMounts(source: Readonly<Record<string, readonly string[]>> | undefined): Readonly<Record<string, readonly string[]>> | undefined {
-    if (source === undefined) return undefined;
+function freezeControlMounts(source?: Readonly<Record<string, readonly string[]>>): Readonly<Record<string, readonly string[]>> | undefined {
+    const entries = source ? Object.entries(source) : [];
+    if (entries.length === 0) return undefined;
     const out = Object.create(null) as Record<string, readonly string[]>;
-    let count = 0;
-    for (const [objectId, methods] of Object.entries(source)) {
+    for (const [objectId, methods] of entries) {
         if (objectId === "contexts") throw new Error('Control mount "contexts" cannot be delegated into Context spaces.');
         assertSegment(objectId, "control mount objectId");
         defineOwn(out, objectId, Object.freeze([...new Set(methods)]));
-        count += 1;
     }
-    return count === 0 ? undefined : Object.freeze(out);
-}
-
-function normalizeUuid(value: string): string {
-    const trimmed = value.trim().toLowerCase();
-    if (!isValidInstanceUuid(trimmed)) throw new Error(`Invalid object UUID: ${value}`);
-    return trimmed;
-}
-
-function assertSegment(value: string, label: string): void {
-    if (!isValidSegment(value)) throw new Error(`Invalid ${label}: "${value}".`);
+    return Object.freeze(out);
 }

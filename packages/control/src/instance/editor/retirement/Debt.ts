@@ -1,6 +1,6 @@
 import type { InstanceRegistry } from "../../Registry.js";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import {
     createRemoteError,
@@ -16,6 +16,8 @@ import type { InstanceEditorCoordinatorOptions } from "../Options.js";
 import { InstanceChangeHub } from "../../Change.js";
 import { closeDescriptorResourcesBestEffort } from "./State.js";
 import type { InstanceRetirementHooks } from "./Hooks.js";
+import { atomicWriteJson, isMissing, syncDirectory } from "../../../util/Fs.js";
+import { isRecord } from "../../../util/Input.js";
 
 export interface InstanceCleanupDebtRecord {
     /** Controller retirement record identity; not a remote Worker identifier. */
@@ -178,7 +180,7 @@ class InstanceCleanupDebtStore {
         try {
             source = await readFile(this.#filePath, "utf8");
         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+            if (isMissing(error)) return;
             this.#loaded = false;
             throw error;
         }
@@ -204,43 +206,21 @@ class InstanceCleanupDebtStore {
 
     async #persist(onReplaced?: () => void): Promise<void> {
         if (this.#filePath === undefined) return;
-        const directory = dirname(this.#filePath);
-        await mkdir(directory, { mode: 0o700, recursive: true });
-        const temporary = `${this.#filePath}.${process.pid}.${randomUUID()}.tmp`;
-        const file = await open(temporary, "wx", 0o600);
-        try {
-            const persisted = [...this.#records.values()].map((record) => ({
-                ...record,
-                instance: toConfigInstanceDraft(record.instance),
-            }));
-            await file.writeFile(`${JSON.stringify(persisted)}\n`, "utf8");
-            await file.sync();
-        } catch (error) {
-            await file.close().catch(() => undefined);
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
-        await file.close();
-        try {
-            await rename(temporary, this.#filePath);
-        } catch (error) {
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
+        const persisted = [...this.#records.values()].map((record) => ({
+            ...record,
+            instance: toConfigInstanceDraft(record.instance),
+        }));
+        await atomicWriteJson(this.#filePath, persisted, {
+            ensureDir: true,
+            syncDir: false,
+        });
         onReplaced?.();
-        if (process.platform !== "win32") {
-            const parent = await open(directory, "r");
-            try {
-                await parent.sync();
-            } finally {
-                await parent.close();
-            }
-        }
+        await syncDirectory(dirname(this.#filePath));
     }
 }
 
 function parseCleanupDebtRecord(value: unknown): InstanceCleanupDebtRecord {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    if (!isRecord(value)) {
         throw new Error("Invalid lifecycle cleanup record.");
     }
     const record = value as Record<string, unknown>;

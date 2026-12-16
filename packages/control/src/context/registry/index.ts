@@ -1,47 +1,23 @@
 import { randomUUID } from "node:crypto";
-
 import {
-    controlErrorCodes,
-    createRemoteError,
-    isRemoteInstanceAllowed,
-    type ContextBinding,
-    type ContextEnvironment,
-    type ContextEnvironmentBinding,
-    type ContextEnvironmentCleanup,
-    type ContextExternalBinding,
-    type ContextInstanceReference,
-    type ContextMaskedInstance,
-    type ContextQuery,
-    type ContextRecord,
-    type ContextSnapshot,
-    type ContextValidationBinding,
+    controlErrorCodes, createRemoteError, isRemoteInstanceAllowed,
+    type ContextBinding, type ContextEnvironment, type ContextEnvironmentBinding,
+    type ContextEnvironmentCleanup, type ContextExternalBinding, type ContextInstanceReference,
+    type ContextMaskedInstance, type ContextQuery, type ContextRecord,
+    type ContextSnapshot, type ContextValidationBinding,
 } from "@portable-devshell/shared";
-
-import type { ContextRegistryPort } from "../Api.js";
+import type { ContextEnvironmentRetiredEvent, ContextRegistryPort } from "../Api.js";
 import {
-    defaultContextTerminalHistory,
-    defaultContextTtlMs,
-    parseContextEnvironments,
-    type ContextRegistryOptions,
-    type ContextStoredRecord,
+    defaultContextTerminalHistory, defaultContextTtlMs, parseContextEnvironments,
+    type ContextRegistryOptions, type ContextStoredRecord,
 } from "../Model.js";
 import { ContextChangeHub } from "./Change.js";
 import { ContextCleanupLedger } from "./Ledger.js";
 import { ContextRegistryPersistence } from "./Persistence.js";
 import {
-    appendEnvironmentCleanup,
-    bindExternalRecord,
-    cloneRecord,
-    cloneRecordForRead,
-    contextEntryInstance,
-    contextEnvironment,
-    disabledContext,
-    invalidContext,
-    invalidExternalBinding,
-    isCtxId,
-    isExternalBinding,
-    maskedInstance,
-    sameExternalBinding,
+    appendEnvironmentCleanup, bindExternalRecord, cloneRecord, cloneRecordForRead,
+    contextEntryInstance, contextEnvironment, disabledContext, invalidContext,
+    invalidExternalBinding, isCtxId, isExternalBinding, maskedInstance, sameExternalBinding,
 } from "./Record.js";
 import { ContextRemoteHandleStore } from "./RemoteHandles.js";
 
@@ -60,22 +36,12 @@ export class ContextRegistry implements ContextRegistryPort {
     #operation: Promise<void> = Promise.resolve();
 
     constructor(options: ContextRegistryOptions = {}) {
-        const maxTerminalContexts =
-            options.maxTerminalContexts ?? defaultContextTerminalHistory;
+        const maxTerminalContexts = options.maxTerminalContexts ?? defaultContextTerminalHistory;
         this.#ttlMs = options.ttlMs ?? defaultContextTtlMs;
-        if (
-            !Number.isSafeInteger(maxTerminalContexts) ||
-            maxTerminalContexts < 0
-        ) {
-            throw new Error(
-                "MCP context maxTerminalContexts must be a non-negative safe integer.",
-            );
-        }
-        if (!Number.isFinite(this.#ttlMs) || this.#ttlMs <= 0) {
-            throw new Error(
-                "MCP context ttlMs must be a positive finite number.",
-            );
-        }
+        if (!Number.isSafeInteger(maxTerminalContexts) || maxTerminalContexts < 0)
+            throw new Error("MCP context maxTerminalContexts must be a non-negative safe integer.");
+        if (!Number.isFinite(this.#ttlMs) || this.#ttlMs <= 0)
+            throw new Error("MCP context ttlMs must be a positive finite number.");
 
         this.#idFactory = options.idFactory ?? (() => `ctx-${randomUUID()}`);
         this.#now = options.now ?? Date.now;
@@ -84,104 +50,65 @@ export class ContextRegistry implements ContextRegistryPort {
 
         this.#persistence = new ContextRegistryPersistence({
             contexts: this.#contexts,
-            ...(options.filePath === undefined
-                ? {}
-                : { filePath: options.filePath }),
-            maxTerminalContexts,
-            now: this.#now,
-            ttlMs: this.#ttlMs,
+            ...(options.filePath === undefined ? {} : { filePath: options.filePath }),
+            maxTerminalContexts, now: this.#now, ttlMs: this.#ttlMs,
         });
         this.#ledger = new ContextCleanupLedger({
             records: this.#contexts,
             assertInitialized: () => this.#assertInitialized(),
-            run: <Result>(operation: () => Promise<Result>) =>
-                this.#runWrite(operation),
-            runRead: <Result>(operation: () => Promise<Result>) =>
-                this.#runRead(operation),
-            mutate: (operation: () => void) =>
-                this.#persistence.mutateAndPersist(operation),
+            run: (op) => this.#enqueue(op, true),
+            runRead: (op) => this.#enqueue(op),
+            mutate: (op) => this.#persistence.mutateAndPersist(op),
         });
         this.#remoteHandles = new ContextRemoteHandleStore({
             contexts: this.#contexts,
             activeRecord: (ctxId, warm) => this.#activeRecord(ctxId, warm),
-            archivedByInstance: (instance) =>
-                this.#persistence.archivedByInstance(instance),
+            archivedByInstance: (instance) => this.#persistence.archivedByInstance(instance),
             assertInitialized: () => this.#assertInitialized(),
-            isRemoteAllowed: (entryInstance, targetInstance) =>
-                this.#isRemoteAllowed(entryInstance, targetInstance),
-            mutate: (operation) =>
-                this.#persistence.mutateAndPersist(operation),
+            isRemoteAllowed: (entry, target) => this.#isRemoteAllowed(entry, target),
+            mutate: (op) => this.#persistence.mutateAndPersist(op),
             now: this.#now,
-            runRead: <Result>(operation: () => Promise<Result>) =>
-                this.#runRead(operation),
-            runWrite: <Result>(operation: () => Promise<Result>) =>
-                this.#runWrite(operation),
+            runRead: (op) => this.#enqueue(op),
+            runWrite: (op) => this.#enqueue(op, true),
         });
     }
 
-    async initialize(): Promise<void> {
-        await this.#runWrite(async () => {
+    initialize(): Promise<void> {
+        return this.#enqueue(async () => {
             if (this.#initialized) return;
             await this.#persistence.initialize();
             this.#initialized = true;
-        });
+        }, true);
     }
 
-    close(): void {
-        this.#persistence.close();
-    }
+    close(): void { this.#persistence.close(); }
 
-    async create(binding: ContextBinding): Promise<ContextRecord> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
-            const environments = parseContextEnvironments(
-                binding.environments === undefined ? [] : binding.environments,
-            );
-            if (environments === undefined) {
-                throw new Error(
-                    "Invalid Context environments: each instance must have at most one valid environment.",
-                );
-            }
+    create(binding: ContextBinding): Promise<ContextRecord> {
+        return this.#write(async () => {
+            const environments = parseContextEnvironments(binding.environments ?? []);
+            if (environments === undefined)
+                throw new Error("Invalid Context environments: each instance must have at most one valid environment.");
             const now = this.#now();
             let ctxId = this.#idFactory();
-            while (
-                this.#contexts.has(ctxId) ||
-                this.#persistence.hasArchived(ctxId)
-            ) {
-                ctxId = `ctx-${randomUUID()}`;
-            }
+            while (this.#contexts.has(ctxId) || this.#persistence.hasArchived(ctxId)) ctxId = `ctx-${randomUUID()}`;
             const at = new Date(now).toISOString();
             const entryInstance = environments[0]?.instance;
             const record: ContextStoredRecord = {
                 ...(binding.autoRemote === true ? { autoRemote: true } : {}),
-                principal: binding.principal,
-                createdAt: at,
-                ctxId,
+                principal: binding.principal, createdAt: at, ctxId,
                 ...(entryInstance === undefined ? {} : { entryInstance }),
-                environments,
-                expiresAt: new Date(now + this.#ttlMs).toISOString(),
-                lastAccessedAt: at,
-                status: "active",
+                environments, expiresAt: new Date(now + this.#ttlMs).toISOString(),
+                lastAccessedAt: at, status: "active",
             };
-            for (const env of environments.slice(1)) {
-                this.#assertRemoteAclAllowed(record, env.instance);
-            }
-            await this.#persistence.mutateAndPersist(() => {
-                this.#contexts.set(ctxId, record);
-            });
+            for (const env of environments.slice(1)) this.#assertRemoteAclAllowed(record, env.instance);
+            await this.#persistence.mutateAndPersist(() => { this.#contexts.set(ctxId, record); });
             return cloneRecord(record);
         });
     }
 
-    async lookupExternal(
-        external: ContextExternalBinding,
-        binding: ContextValidationBinding,
-    ): Promise<ContextRecord | undefined> {
-        return await this.#runRead(async () => {
-            this.#assertInitialized();
-            if (!isExternalBinding(external)) {
-                throw invalidExternalBinding();
-            }
+    lookupExternal(external: ContextExternalBinding, binding: ContextValidationBinding): Promise<ContextRecord | undefined> {
+        return this.#read(() => {
+            if (!isExternalBinding(external)) throw invalidExternalBinding();
             const matches = this.#externalMatches(external, binding.principal);
             if (matches.length === 0) return undefined;
             if (matches.length !== 1) throw invalidExternalBinding();
@@ -189,488 +116,238 @@ export class ContextRegistry implements ContextRegistryPort {
         });
     }
 
-    lookupContextByRemoteHandle(
-        handle: string,
-        binding: ContextValidationBinding,
-        instance: string,
-    ): Promise<ContextRecord | undefined> {
-        return this.#remoteHandles.lookupContextByRemoteHandle(
-            handle,
-            binding,
-            instance,
-        );
+    lookup(ctxId: string, binding: ContextValidationBinding): Promise<ContextRecord> {
+        return this.#read(() => cloneRecordForRead(this.#record(ctxId, binding.principal, false), this.#now()));
     }
 
-    async lookup(
-        ctxId: string,
-        binding: ContextValidationBinding,
-    ): Promise<ContextRecord> {
-        return await this.#runRead(async () => {
-            this.#assertInitialized();
-            return cloneRecordForRead(
-                this.#record(ctxId, binding.principal, false),
-                this.#now(),
-            );
-        });
-    }
-
-    async validateAndTouch(
-        ctxId: string,
-        binding: ContextValidationBinding,
-    ): Promise<ContextRecord> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
+    validateAndTouch(ctxId: string, binding: ContextValidationBinding): Promise<ContextRecord> {
+        return this.#write(async () => {
             const record = this.#record(ctxId);
-            if (record.principal !== binding.principal) {
-                throw invalidContext(ctxId);
-            }
-            if (
-                record.status === "expired" ||
-                Date.parse(record.expiresAt) <= this.#now()
-            ) {
+            if (record.principal !== binding.principal) throw invalidContext(ctxId);
+            if (record.status === "expired" || Date.parse(record.expiresAt) <= this.#now())
                 return await this.#renew(record);
-            }
-            const now = await this.#requireActive(record);
+            const now = this.#requireActive(record);
             await this.#persistence.touchRecord(record, now);
             return cloneRecord(record);
         });
     }
 
-    async validate(
-        ctxId: string,
-        binding: ContextValidationBinding,
-    ): Promise<ContextRecord> {
+    async validate(ctxId: string, binding: ContextValidationBinding): Promise<ContextRecord> {
         const record = await this.lookup(ctxId, binding);
         if (record.status === "disabled") throw disabledContext(ctxId);
         return record;
     }
 
-    async validateForInstance(
-        ctxId: string,
-        instance: string,
-    ): Promise<ContextRecord> {
-        return await this.#runRead(async () => {
-            this.#assertInitialized();
+    validateForInstance(ctxId: string, instance: string): Promise<ContextRecord> {
+        return this.#read(() => {
             const record = this.#record(ctxId, undefined, false);
-            await this.#requireActive(record);
-            if ((record.maskedInstances ?? []).includes(instance)) {
-                throw maskedInstance(ctxId, instance);
-            }
-            this.#assertRemoteAclAllowed(record, instance);
-            if (contextEnvironment(record, instance) === undefined) {
-                throw invalidContext(ctxId);
-            }
+            this.#requireActive(record);
+            this.#assertAllowedForRecord(record, instance);
+            if (contextEnvironment(record, instance) === undefined) throw invalidContext(ctxId);
             return cloneRecord(record);
         });
     }
 
-    async resolveEnvironment(
-        ctxId: string,
-        instance: string,
-    ): Promise<ContextEnvironment | undefined> {
-        return await this.#runRead(async () => {
-            this.#assertInitialized();
+    resolveEnvironment(ctxId: string, instance: string): Promise<ContextEnvironment | undefined> {
+        return this.#read(() => {
             const record = this.#activeRecord(ctxId, false);
-            if ((record.maskedInstances ?? []).includes(instance)) {
-                return undefined;
-            }
             const entryInstance = contextEntryInstance(record);
             if (
-                entryInstance !== undefined &&
-                instance !== entryInstance &&
-                !this.#isRemoteAllowed(entryInstance, instance)
-            ) {
-                return undefined;
-            }
-            const environment = contextEnvironment(record, instance);
-            return environment === undefined ? undefined : { ...environment };
+                (record.maskedInstances ?? []).includes(instance) ||
+                (entryInstance !== undefined && instance !== entryInstance && !this.#isRemoteAllowed(entryInstance, instance))
+            ) return undefined;
+            const env = contextEnvironment(record, instance);
+            return env === undefined ? undefined : { ...env };
         });
     }
 
-    async assertInstanceAvailable(
-        ctxId: string,
-        instance: string,
-    ): Promise<void> {
-        await this.#runRead(async () => {
-            this.#assertInitialized();
-            const record = this.#activeRecord(ctxId, false);
-            if ((record.maskedInstances ?? []).includes(instance)) {
-                throw maskedInstance(ctxId, instance);
-            }
-            this.#assertRemoteAclAllowed(record, instance);
-        });
+    assertInstanceAvailable(ctxId: string, instance: string): Promise<void> {
+        return this.#read(() => { this.#assertAllowedForRecord(this.#activeRecord(ctxId, false), instance); });
     }
 
-    async detachInstance(instance: string): Promise<ContextRecord[]> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
-            for (const archived of this.#persistence.archivedByInstance(
-                instance,
-            )) {
-                this.#record(archived.ctxId);
-            }
+    detachInstance(instance: string): Promise<ContextRecord[]> {
+        return this.#write(async () => {
+            for (const archived of this.#persistence.archivedByInstance(instance)) this.#record(archived.ctxId);
             const affected = [...this.#contexts.values()].filter(
-                (record) =>
-                    record.environments.some(
-                        (environment) => environment.instance === instance,
-                    ) ||
-                    record.remoteInstanceHandles?.some(
-                        (reference) => reference.instance === instance,
-                    ) === true,
+                (r) => r.environments.some((e) => e.instance === instance) ||
+                    r.remoteInstanceHandles?.some((ref) => ref.instance === instance) === true,
             );
             if (affected.length === 0) return [];
             await this.#persistence.mutateAndPersist(() => {
                 for (const record of affected) {
-                    const environment = record.environments.find(
-                        (candidate) => candidate.instance === instance,
-                    );
-                    if (environment !== undefined) {
-                        appendEnvironmentCleanup(record, {
-                            instance,
-                            kind: "instance_reference",
-                        });
-                        if (environment.workspace !== undefined) {
-                            appendEnvironmentCleanup(record, {
-                                instance,
-                                kind: "alerts",
-                                workspace: environment.workspace,
-                            });
-                        }
+                    const env = record.environments.find((c) => c.instance === instance);
+                    if (env !== undefined) {
+                        appendEnvironmentCleanup(record, { instance, kind: "instance_reference" });
+                        if (env.workspace !== undefined)
+                            appendEnvironmentCleanup(record, { instance, kind: "alerts", workspace: env.workspace });
                     }
-                    record.environments = record.environments.filter(
-                        (environment) => environment.instance !== instance,
-                    );
-                    record.remoteInstanceHandles =
-                        record.remoteInstanceHandles?.filter(
-                            (reference) => reference.instance !== instance,
-                        );
-                    if (record.remoteInstanceHandles?.length === 0) {
-                        record.remoteInstanceHandles = undefined;
-                    }
+                    record.environments = record.environments.filter((e) => e.instance !== instance);
+                    const remaining = record.remoteInstanceHandles?.filter((ref) => ref.instance !== instance);
+                    record.remoteInstanceHandles = remaining?.length ? remaining : undefined;
                 }
             });
             return affected.map(cloneRecord);
         });
     }
 
-    async attachEnvironment(
+    attachEnvironment(
         ctxId: string,
         binding: ContextEnvironmentBinding,
-        external?: {
-            bindings: readonly ContextExternalBinding[];
-            principal: string;
-        },
+        external?: { bindings: readonly ContextExternalBinding[]; principal: string },
         workspaceSwitch?: { signal?: AbortSignal },
     ): Promise<ContextRecord> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
+        return this.#write(async () => {
             const record = this.#record(ctxId);
-            await this.#requireActive(record);
-            if ((record.maskedInstances ?? []).includes(binding.instance)) {
-                throw maskedInstance(ctxId, binding.instance);
-            }
-            this.#assertRemoteAclAllowed(record, binding.instance);
-            if (
-                external !== undefined &&
-                (record.principal !== external.principal ||
-                    external.bindings.some(
-                        (candidate) => !isExternalBinding(candidate),
-                    ))
-            ) {
-                throw invalidExternalBinding();
-            }
+            this.#requireActive(record);
+            this.#assertAllowedForRecord(record, binding.instance);
             if (external !== undefined) {
-                for (const externalBinding of external.bindings) {
-                    for (const previous of this.#persistence.archivedByExternal(
-                        externalBinding,
-                        external.principal,
-                    )) {
-                        this.#record(previous.ctxId);
-                    }
-                }
+                if (record.principal !== external.principal || external.bindings.some((c) => !isExternalBinding(c)))
+                    throw invalidExternalBinding();
+                for (const ext of external.bindings)
+                    for (const prev of this.#persistence.archivedByExternal(ext, external.principal))
+                        this.#record(prev.ctxId);
             }
             await this.#persistence.mutateAndPersist(() => {
                 workspaceSwitch?.signal?.throwIfAborted();
-                if (record.entryInstance === undefined) {
-                    record.entryInstance = binding.instance;
-                }
-                const index = record.environments.findIndex(
-                    (environment) => environment.instance === binding.instance,
-                );
-                const current =
-                    index < 0 ? undefined : record.environments[index];
-                if (
-                    current?.workspace !== undefined &&
-                    binding.workspace !== undefined &&
-                    current.workspace !== binding.workspace
-                ) {
-                    appendEnvironmentCleanup(record, {
-                        instance: binding.instance,
-                        kind: "alerts",
-                        workspace: current.workspace,
-                    });
-                }
+                record.entryInstance ??= binding.instance;
+                const index = record.environments.findIndex((e) => e.instance === binding.instance);
+                const current = index < 0 ? undefined : record.environments[index];
+                this.#queueWorkspaceAlertsCleanup(record, binding.instance, current?.workspace, binding.workspace);
                 const { workspaceEnvEntry: _previousEntry, ...currentBinding } = current ?? {};
-                const next: ContextEnvironment =
-                    binding.workspace === undefined
-                        ? { ...currentBinding, instance: binding.instance }
-                        : {
-                              instance: binding.instance,
-                              ...(binding.temporaryDirectory === undefined
-                                  ? {}
-                                  : {
-                                        temporaryDirectory:
-                                            binding.temporaryDirectory,
-                                    }),
-                              workspace: binding.workspace,
-                              ...(binding.workspaceEnvEntry === undefined
-                                  ? {}
-                                  : { workspaceEnvEntry: binding.workspaceEnvEntry }),
-                          };
-                if (index < 0) {
-                    record.environments.push(next);
-                } else {
-                    record.environments[index] = next;
-                }
+                const next: ContextEnvironment = binding.workspace === undefined
+                    ? { ...currentBinding, instance: binding.instance }
+                    : {
+                          instance: binding.instance,
+                          ...(binding.temporaryDirectory === undefined ? {} : { temporaryDirectory: binding.temporaryDirectory }),
+                          workspace: binding.workspace,
+                          ...(binding.workspaceEnvEntry === undefined ? {} : { workspaceEnvEntry: binding.workspaceEnvEntry }),
+                      };
+                if (index < 0) record.environments.push(next);
+                else record.environments[index] = next;
                 if (workspaceSwitch !== undefined && binding.workspace !== undefined && current?.workspace !== binding.workspace) {
                     // The new entry workspace and retirement of its old peers are one commit.
-                    this.#retireWorkspaceEnv(record, record.environments.filter(
-                        (environment) => environment.workspaceEnvEntry === binding.instance,
-                    ));
+                    this.#retireDeferredEnvironments(
+                        record,
+                        record.environments.filter((e) => e.workspaceEnvEntry === binding.instance),
+                    );
                 }
                 if (external !== undefined) {
-                    for (const externalBinding of external.bindings) {
-                        bindExternalRecord(
-                            this.#contexts.values(),
-                            record,
-                            externalBinding,
-                            external.principal,
-                        );
-                    }
+                    for (const ext of external.bindings)
+                        bindExternalRecord(this.#contexts.values(), record, ext, external.principal);
                 }
             });
             return cloneRecord(record);
         });
     }
 
-    async detachEnvironment(
-        ctxId: string,
-        instance: string,
-    ): Promise<ContextRecord> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
+    detachEnvironment(ctxId: string, instance: string): Promise<ContextRecord> {
+        return this.#write(async () => {
             const record = this.#record(ctxId, undefined, false);
-            if (
-                !record.environments.some(
-                    (environment) => environment.instance === instance,
-                )
-            ) {
-                return cloneRecord(record);
-            }
+            if (!record.environments.some((e) => e.instance === instance)) return cloneRecord(record);
             await this.#persistence.mutateAndPersist(() => {
-                if (!this.#contexts.has(ctxId)) {
-                    this.#contexts.set(ctxId, record);
-                }
-                record.environments = record.environments.filter(
-                    (environment) => environment.instance !== instance,
-                );
+                if (!this.#contexts.has(ctxId)) this.#contexts.set(ctxId, record);
+                record.environments = record.environments.filter((e) => e.instance !== instance);
             });
             return cloneRecord(record);
         });
     }
 
-    async pruneWorkspaceEnv(
-        ctxId: string,
-        entryInstance: string,
-        retained: ReadonlySet<string>,
-    ): Promise<void> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
+    pruneWorkspaceEnv(ctxId: string, entryInstance: string, retained: ReadonlySet<string>): Promise<void> {
+        return this.#write(async () => {
             const record = this.#record(ctxId);
-            const stale = record.environments.filter(({ instance, workspaceEnvEntry }) =>
-                workspaceEnvEntry === entryInstance && !retained.has(instance),
+            const stale = record.environments.filter(
+                ({ instance, workspaceEnvEntry }) => workspaceEnvEntry === entryInstance && !retained.has(instance),
             );
             if (stale.length === 0) return;
-            await this.#persistence.mutateAndPersist(() => {
-                this.#retireWorkspaceEnv(record, stale);
-            });
+            await this.#persistence.mutateAndPersist(() => this.#retireDeferredEnvironments(record, stale));
         });
     }
 
-    #retireWorkspaceEnv(record: ContextStoredRecord, stale: readonly ContextEnvironment[]): void {
-        record.environments = record.environments.filter((environment) => !stale.includes(environment));
-        for (const { instance, workspace } of stale) {
-            if (workspace !== undefined) {
-                appendEnvironmentCleanup(record, { deferWhileActive: true, instance, kind: "alerts", workspace });
-            }
-            appendEnvironmentCleanup(record, { deferWhileActive: true, instance, kind: "instance_reference" });
-        }
-    }
-
-    referenceInstance(
-        ctxId: string,
-        instance: string,
-    ): Promise<ContextInstanceReference | undefined> {
-        return this.#remoteHandles.referenceInstance(ctxId, instance);
-    }
-
-    visibleInstance(ctxId: string, target: { name: string } | { handle: string }): string {
-        return this.#remoteHandles.visibleInstance(ctxId, target);
-    }
+    lookupContextByRemoteHandle = (h: string, b: ContextValidationBinding, i: string): Promise<ContextRecord | undefined> =>
+        this.#remoteHandles.lookupContextByRemoteHandle(h, b, i);
+    referenceInstance = (ctxId: string, instance: string): Promise<ContextInstanceReference | undefined> =>
+        this.#remoteHandles.referenceInstance(ctxId, instance);
+    visibleInstance = (ctxId: string, target: { name: string } | { handle: string }): string =>
+        this.#remoteHandles.visibleInstance(ctxId, target);
+    resolveRemoteInstanceHandle = (ctxId: string, handle: string): Promise<string> =>
+        this.#remoteHandles.resolveRemoteInstanceHandle(ctxId, handle);
+    maskRemoteInstance = (ctxId: string, handle: string): Promise<ContextMaskedInstance> =>
+        this.#remoteHandles.maskRemoteInstance(ctxId, handle);
+    listRetiredEnvironmentInstances = (ctxId: string): Promise<string[]> =>
+        this.#ledger.listRetiredEnvironmentInstances(ctxId);
+    settleEnvironmentRetirement = (event: ContextEnvironmentRetiredEvent): Promise<void> =>
+        this.#ledger.settleEnvironmentRetirement(event);
+    listEnvironmentCleanup = (ctxId?: string) => this.#ledger.listEnvironmentCleanup(ctxId);
 
     isInstanceMasked(ctxId: string, instance: string): boolean {
-        if (!this.#initialized || !isCtxId(ctxId)) return false;
-        const record =
-            this.#contexts.get(ctxId) ?? this.#persistence.getArchived(ctxId);
-        return (record?.maskedInstances ?? []).includes(instance);
+        return (this.#peekRecord(ctxId)?.maskedInstances ?? []).includes(instance);
     }
 
     getEntryInstance(ctxId: string): string | undefined {
-        if (!this.#initialized || !isCtxId(ctxId)) return undefined;
-        const record =
-            this.#contexts.get(ctxId) ?? this.#persistence.getArchived(ctxId);
+        const record = this.#peekRecord(ctxId);
         return record === undefined ? undefined : contextEntryInstance(record);
     }
 
     getMaskedInstances(ctxId: string): readonly string[] {
-        if (!this.#initialized || !isCtxId(ctxId)) return [];
-        const record =
-            this.#contexts.get(ctxId) ?? this.#persistence.getArchived(ctxId);
-        return [...(record?.maskedInstances ?? [])];
+        return [...(this.#peekRecord(ctxId)?.maskedInstances ?? [])];
     }
 
-    resolveRemoteInstanceHandle(
-        ctxId: string,
-        handle: string,
-    ): Promise<string> {
-        return this.#remoteHandles.resolveRemoteInstanceHandle(ctxId, handle);
-    }
-
-    maskRemoteInstance(
-        ctxId: string,
-        handle: string,
-    ): Promise<ContextMaskedInstance> {
-        return this.#remoteHandles.maskRemoteInstance(ctxId, handle);
-    }
-
-    async snapshot(): Promise<ContextSnapshot> {
-        return this.#runRead(async () => {
-            this.#assertInitialized();
+    snapshot(): Promise<ContextSnapshot> {
+        return this.#read(() => {
             const now = this.#now();
             this.#publishPublicChanges(now);
             return {
-                contexts: this.#persistence
-                    .allRecords()
-                    .map((record) => cloneRecordForRead(record, now)),
+                contexts: this.#persistence.allRecords().map((r) => cloneRecordForRead(r, now)),
                 revision: this.changes.revision,
             };
         });
     }
 
-    async list(query: ContextQuery = {}): Promise<ContextRecord[]> {
-        return await this.#runRead(async () => {
-            this.#assertInitialized();
+    list(query: ContextQuery = {}): Promise<ContextRecord[]> {
+        return this.#read(() => {
             const now = this.#now();
-            return (
-                query.status === "active"
-                    ? [...this.#contexts.values()]
-                    : this.#persistence.allRecords()
-            )
-                .map((record) => cloneRecordForRead(record, now))
-                .filter(
-                    (record) =>
-                        (query.instance === undefined &&
-                            query.workspace === undefined) ||
-                        record.environments.some(
-                            (environment) =>
-                                (query.instance === undefined ||
-                                    environment.instance === query.instance) &&
-                                (query.workspace === undefined ||
-                                    environment.workspace === query.workspace),
-                        ),
+            const source = query.status === "active" ? [...this.#contexts.values()] : this.#persistence.allRecords();
+            return source
+                .map((r) => cloneRecordForRead(r, now))
+                .filter((r) =>
+                    (query.status === undefined || r.status === query.status) &&
+                    ((query.instance === undefined && query.workspace === undefined) ||
+                        r.environments.some((e) =>
+                            (query.instance === undefined || e.instance === query.instance) &&
+                            (query.workspace === undefined || e.workspace === query.workspace),
+                        )),
                 )
-                .filter(
-                    (record) =>
-                        query.status === undefined ||
-                        record.status === query.status,
-                )
-                .sort((left, right) =>
-                    left.createdAt.localeCompare(right.createdAt),
-                );
+                .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
         });
     }
 
     async listCleanupPending(): Promise<ContextRecord[]> {
-        await this.#runWrite(async () => {
-            this.#assertInitialized();
-            if (
-                [...this.#contexts.values()].some(
-                    (record) =>
-                        (record.status === "active" &&
-                            Date.parse(record.expiresAt) <= this.#now()) ||
-                        (record.status !== "active" &&
-                            record.cleanupPending === undefined),
-                )
-            ) {
-                await this.#persistence.mutateAndPersist(() => {
-                    this.#persistence.expireOverdue(this.#now());
-                    for (const record of this.#contexts.values()) {
-                        if (
-                            record.status !== "active" &&
-                            record.cleanupPending === undefined
-                        ) {
-                            record.cleanupPending = true;
-                        }
-                    }
-                });
-            }
+        await this.#write(async () => {
+            const now = this.#now();
+            if (![...this.#contexts.values()].some((r) =>
+                (r.status === "active" && Date.parse(r.expiresAt) <= now) ||
+                (r.status !== "active" && r.cleanupPending === undefined),
+            )) return;
+            await this.#persistence.mutateAndPersist(() => {
+                this.#persistence.expireOverdue(this.#now());
+                for (const r of this.#contexts.values())
+                    if (r.status !== "active" && r.cleanupPending === undefined) r.cleanupPending = true;
+            });
         });
         return this.#ledger.listCleanupPending();
     }
 
-    listRetiredEnvironmentInstances(
-        ...args: Parameters<
-            ContextCleanupLedger["listRetiredEnvironmentInstances"]
-        >
-    ) {
-        return this.#ledger.listRetiredEnvironmentInstances(...args);
-    }
-
-    settleEnvironmentRetirement(
-        ...args: Parameters<ContextCleanupLedger["settleEnvironmentRetirement"]>
-    ) {
-        return this.#ledger.settleEnvironmentRetirement(...args);
-    }
-
-    listEnvironmentCleanup(
-        ...args: Parameters<ContextCleanupLedger["listEnvironmentCleanup"]>
-    ): ReturnType<ContextCleanupLedger["listEnvironmentCleanup"]> {
-        return this.#ledger.listEnvironmentCleanup(...args);
-    }
-
-    async recordEnvironmentCleanup(
-        ctxId: string,
-        cleanup: ContextEnvironmentCleanup,
-    ): Promise<void> {
-        await this.#runWrite(async () => {
-            this.#assertInitialized();
-            this.#record(ctxId);
-        });
+    async recordEnvironmentCleanup(ctxId: string, cleanup: ContextEnvironmentCleanup): Promise<void> {
+        await this.#write(() => { this.#record(ctxId); });
         await this.#ledger.recordEnvironmentCleanup(ctxId, cleanup);
     }
 
-    async disable(ctxId: string): Promise<ContextRecord> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
+    disable(ctxId: string): Promise<ContextRecord> {
+        return this.#write(async () => {
             const record = this.#record(ctxId, undefined, false);
-            if (
-                record.status !== "disabled" ||
-                record.cleanupPending === undefined
-            ) {
+            if (record.status !== "disabled" || record.cleanupPending === undefined) {
                 await this.#persistence.mutateAndPersist(() => {
-                    if (!this.#contexts.has(ctxId)) {
-                        this.#contexts.set(ctxId, record);
-                    }
+                    if (!this.#contexts.has(ctxId)) this.#contexts.set(ctxId, record);
                     record.status = "disabled";
                     record.cleanupPending = true;
                 });
@@ -684,85 +361,71 @@ export class ContextRegistry implements ContextRegistryPort {
         await this.#collectSettled(ctxId);
     }
 
-    async park(ctxId: string): Promise<void> {
-        await this.#collectSettled(ctxId);
-    }
+    park(ctxId: string): Promise<void> { return this.#collectSettled(ctxId); }
 
-    async settleEnvironmentCleanup(
-        ctxId: string,
-        cleanup: ContextEnvironmentCleanup,
-    ): Promise<void> {
+    async settleEnvironmentCleanup(ctxId: string, cleanup: ContextEnvironmentCleanup): Promise<void> {
         await this.#ledger.settleEnvironmentCleanup(ctxId, cleanup);
         await this.#collectSettled(ctxId);
     }
 
-    async discard(ctxId: string): Promise<ContextRecord> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
+    discard(ctxId: string): Promise<ContextRecord> {
+        return this.#write(async () => {
             const record = this.#record(ctxId, undefined, false);
-            if (this.#contexts.has(ctxId)) {
-                await this.#persistence.mutateAndPersist(() => {
-                    this.#contexts.delete(ctxId);
-                });
-            }
+            if (this.#contexts.has(ctxId))
+                await this.#persistence.mutateAndPersist(() => { this.#contexts.delete(ctxId); });
             this.#persistence.forget(ctxId);
             return cloneRecord(record);
         });
     }
 
-    async renewForPrincipal(
-        ctxId: string,
-        binding: ContextValidationBinding,
-    ): Promise<ContextRecord> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
-            return await this.#renew(this.#record(ctxId, binding.principal));
-        });
+    renewForPrincipal(ctxId: string, binding: ContextValidationBinding): Promise<ContextRecord> {
+        return this.#write(() => this.#renew(this.#record(ctxId, binding.principal)));
     }
 
-    async renew(ctxId: string): Promise<ContextRecord> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
-            return await this.#renew(this.#record(ctxId));
-        });
+    renew(ctxId: string): Promise<ContextRecord> {
+        return this.#write(() => this.#renew(this.#record(ctxId)));
     }
 
-    async updateWorkerState(
+    updateWorkerState(
         ctxId: string,
         instance: string,
-        binding: Pick<
-            ContextEnvironmentBinding,
-            "temporaryDirectory" | "workspace"
-        >,
+        binding: Pick<ContextEnvironmentBinding, "temporaryDirectory" | "workspace">,
     ): Promise<ContextRecord> {
-        return await this.#runWrite(async () => {
-            this.#assertInitialized();
+        return this.#write(async () => {
             const record = this.#record(ctxId);
-            await this.#requireActive(record);
-            if ((record.maskedInstances ?? []).includes(instance)) {
-                throw maskedInstance(ctxId, instance);
-            }
-            this.#assertRemoteAclAllowed(record, instance);
-            const environment = contextEnvironment(record, instance);
-            if (environment === undefined) {
-                throw invalidContext(ctxId);
-            }
+            this.#requireActive(record);
+            this.#assertAllowedForRecord(record, instance);
+            const env = contextEnvironment(record, instance);
+            if (env === undefined) throw invalidContext(ctxId);
             await this.#persistence.mutateAndPersist(() => {
-                if (
-                    environment.workspace !== undefined &&
-                    environment.workspace !== binding.workspace
-                ) {
-                    appendEnvironmentCleanup(record, {
-                        instance,
-                        kind: "alerts",
-                        workspace: environment.workspace,
-                    });
-                }
-                environment.workspace = binding.workspace;
-                environment.temporaryDirectory = binding.temporaryDirectory;
+                this.#queueWorkspaceAlertsCleanup(record, instance, env.workspace, binding.workspace);
+                env.workspace = binding.workspace;
+                env.temporaryDirectory = binding.temporaryDirectory;
             });
             return cloneRecord(record);
         });
+    }
+
+    snapshotObjectCoreContexts(): readonly {
+        readonly ctxId: string; readonly entryInstance: string;
+        readonly maskedInstances?: readonly string[]; readonly status: "active" | "disabled" | "expired";
+    }[] {
+        return [...this.#contexts.values()].flatMap((record) => {
+            const entryInstance = contextEntryInstance(record);
+            if (entryInstance === undefined) return [];
+            const maskedInstances = record.maskedInstances?.length ? [...record.maskedInstances].sort() : undefined;
+            return [{
+                ctxId: record.ctxId, entryInstance,
+                ...(maskedInstances === undefined ? {} : { maskedInstances }),
+                status: record.status,
+            }];
+        });
+    }
+
+    #peekRecord(ctxId: string): ContextStoredRecord | undefined {
+        return this.#initialized && isCtxId(ctxId)
+            ? (this.#contexts.get(ctxId) ?? this.#persistence.getArchived(ctxId))
+            : undefined;
     }
 
     #activeRecord(ctxId: string, warm = true): ContextStoredRecord {
@@ -771,25 +434,32 @@ export class ContextRegistry implements ContextRegistryPort {
         return record;
     }
 
-    #record(
-        ctxId: string,
-        principal?: string,
-        warm = true,
-    ): ContextStoredRecord {
-        const record = isCtxId(ctxId)
-            ? (this.#contexts.get(ctxId) ??
-              this.#persistence.getArchived(ctxId))
-            : undefined;
-        if (
-            record === undefined ||
-            (principal !== undefined && record.principal !== principal)
-        ) {
+    #record(ctxId: string, principal?: string, warm = true): ContextStoredRecord {
+        const record = isCtxId(ctxId) ? (this.#contexts.get(ctxId) ?? this.#persistence.getArchived(ctxId)) : undefined;
+        if (record === undefined || (principal !== undefined && record.principal !== principal))
             throw invalidContext(ctxId);
-        }
-        if (warm && !this.#contexts.has(ctxId)) {
-            this.#contexts.set(ctxId, record);
-        }
+        if (warm && !this.#contexts.has(ctxId)) this.#contexts.set(ctxId, record);
         return record;
+    }
+
+    #queueWorkspaceAlertsCleanup(
+        record: ContextStoredRecord,
+        instance: string,
+        previousWorkspace: string | undefined,
+        nextWorkspace: string | undefined,
+    ): void {
+        if (previousWorkspace !== undefined && nextWorkspace !== undefined && previousWorkspace !== nextWorkspace)
+            appendEnvironmentCleanup(record, { instance, kind: "alerts", workspace: previousWorkspace });
+    }
+
+    #retireDeferredEnvironments(record: ContextStoredRecord, stale: readonly ContextEnvironment[]): void {
+        const staleSet = new Set(stale);
+        record.environments = record.environments.filter((e) => !staleSet.has(e));
+        for (const { instance, workspace } of stale) {
+            if (workspace !== undefined)
+                appendEnvironmentCleanup(record, { deferWhileActive: true, instance, kind: "alerts", workspace });
+            appendEnvironmentCleanup(record, { deferWhileActive: true, instance, kind: "instance_reference" });
+        }
     }
 
     async #renew(record: ContextStoredRecord): Promise<ContextRecord> {
@@ -803,42 +473,15 @@ export class ContextRegistry implements ContextRegistryPort {
             record.status = "active";
             record.cleanupPending = undefined;
             record.retiredEnvironmentInstances = undefined;
-            // Re-evaluate attached remote environments against the entry
-            // instance's CURRENT security.remote ACL and monotonic masks upon
-            // recovery from TTL archive.
+            // Re-evaluate attached remote environments against current ACL and monotonic masks.
             const entryInstance = contextEntryInstance(record);
             if (entryInstance !== undefined) {
                 const masked = new Set(record.maskedInstances ?? []);
-                const revoked = record.environments.filter(
-                    (environment) =>
-                        environment.instance !== entryInstance &&
-                        (masked.has(environment.instance) ||
-                            !this.#isRemoteAllowed(
-                                entryInstance,
-                                environment.instance,
-                            )),
+                const revoked = record.environments.filter((e) =>
+                    e.instance !== entryInstance &&
+                    (masked.has(e.instance) || !this.#isRemoteAllowed(entryInstance, e.instance)),
                 );
-                if (revoked.length > 0) {
-                    const revokedSet = new Set(revoked.map((env) => env.instance));
-                    record.environments = record.environments.filter(
-                        (environment) => !revokedSet.has(environment.instance),
-                    );
-                    for (const env of revoked) {
-                        if (env.workspace !== undefined) {
-                            appendEnvironmentCleanup(record, {
-                                deferWhileActive: true,
-                                instance: env.instance,
-                                kind: "alerts",
-                                workspace: env.workspace,
-                            });
-                        }
-                        appendEnvironmentCleanup(record, {
-                            deferWhileActive: true,
-                            instance: env.instance,
-                            kind: "instance_reference",
-                        });
-                    }
-                }
+                if (revoked.length > 0) this.#retireDeferredEnvironments(record, revoked);
             }
             record.lastAccessedAt = new Date(now).toISOString();
             record.expiresAt = new Date(now + this.#ttlMs).toISOString();
@@ -847,27 +490,14 @@ export class ContextRegistry implements ContextRegistryPort {
     }
 
     #isRemoteAllowed(entryInstance: string, targetInstance: string): boolean {
-        if (this.#remoteAcl === undefined || targetInstance === entryInstance) {
-            return true;
-        }
-        return isRemoteInstanceAllowed(
-            entryInstance,
-            targetInstance,
-            this.#remoteAcl(entryInstance),
-        );
+        return this.#remoteAcl === undefined || targetInstance === entryInstance ||
+            isRemoteInstanceAllowed(entryInstance, targetInstance, this.#remoteAcl(entryInstance));
     }
 
-    #assertRemoteAclAllowed(
-        record: ContextStoredRecord,
-        targetInstance: string,
-    ): void {
+    #assertRemoteAclAllowed(record: ContextStoredRecord, targetInstance: string): void {
         const entryInstance = contextEntryInstance(record);
-        if (entryInstance === undefined || targetInstance === entryInstance) {
+        if (entryInstance === undefined || targetInstance === entryInstance || this.#isRemoteAllowed(entryInstance, targetInstance))
             return;
-        }
-        if (this.#isRemoteAllowed(entryInstance, targetInstance)) {
-            return;
-        }
         throw createRemoteError({
             code: controlErrorCodes.invalidTarget,
             details: { entryInstance, instance: targetInstance },
@@ -876,124 +506,69 @@ export class ContextRegistry implements ContextRegistryPort {
         });
     }
 
-    async #requireActive(record: ContextStoredRecord): Promise<number> {
+    #assertAllowedForRecord(record: ContextStoredRecord, instance: string): void {
+        if ((record.maskedInstances ?? []).includes(instance)) throw maskedInstance(record.ctxId, instance);
+        this.#assertRemoteAclAllowed(record, instance);
+    }
+
+    #requireActive(record: ContextStoredRecord): number {
         if (record.status === "disabled") throw disabledContext(record.ctxId);
         return this.#now();
     }
 
-    #externalMatches(
-        external: ContextExternalBinding,
-        principal: string,
-    ): ContextStoredRecord[] {
+    #externalMatches(external: ContextExternalBinding, principal: string): ContextStoredRecord[] {
         const hot = [...this.#contexts.values()].filter(
-            (record) =>
-                record.principal === principal &&
-                (record.externalBindings ?? []).some((candidate) =>
-                    sameExternalBinding(candidate, external),
-                ),
+            (r) => r.principal === principal && (r.externalBindings ?? []).some((c) => sameExternalBinding(c, external)),
         );
-        const cold = this.#persistence
-            .archivedByExternal(external, principal)
-            .filter((record) => !this.#contexts.has(record.ctxId));
+        const cold = this.#persistence.archivedByExternal(external, principal).filter((r) => !this.#contexts.has(r.ctxId));
         return [...hot, ...cold];
     }
 
-    async #collectSettled(ctxId: string): Promise<void> {
-        await this.#runWrite(async () => {
-            await this.#persistence.collectSettled(ctxId);
-        });
+    #collectSettled(ctxId: string): Promise<void> {
+        return this.#enqueue(() => this.#persistence.collectSettled(ctxId), true);
     }
 
     #assertInitialized(): void {
-        if (!this.#initialized) {
-            throw new Error("MCP context registry is not initialized.");
-        }
-    }
-
-    snapshotObjectCoreContexts(): readonly {
-        readonly ctxId: string;
-        readonly entryInstance: string;
-        readonly maskedInstances?: readonly string[];
-        readonly status: "active" | "disabled" | "expired";
-    }[] {
-        const snapshots: Array<{
-            readonly ctxId: string;
-            readonly entryInstance: string;
-            readonly maskedInstances?: readonly string[];
-            readonly status: "active" | "disabled" | "expired";
-        }> = [];
-        for (const record of this.#contexts.values()) {
-            const entryInstance = contextEntryInstance(record);
-            if (entryInstance === undefined) continue;
-            const maskedInstances =
-                record.maskedInstances === undefined ||
-                record.maskedInstances.length === 0
-                    ? undefined
-                    : [...record.maskedInstances].sort();
-            snapshots.push({
-                ctxId: record.ctxId,
-                entryInstance,
-                ...(maskedInstances === undefined ? {} : { maskedInstances }),
-                status: record.status,
-            });
-        }
-        return snapshots;
+        if (!this.#initialized) throw new Error("MCP context registry is not initialized.");
     }
 
     #publishPublicChanges(now?: number): void {
         if (!this.#initialized) return;
         const observedAt = now ?? this.#now();
-        const current = new Map(
-            [...this.#contexts.values()].map((record) => [
-                record.ctxId,
-                JSON.stringify({
-                    entryInstance: contextEntryInstance(record) ?? null,
-                    maskedInstances: [...(record.maskedInstances ?? [])].sort(),
-                    publicRecord: cloneRecordForRead(record, observedAt),
-                }),
-            ]),
-        );
-        const changed = [
-            ...new Set([...this.#publicRecords.keys(), ...current.keys()]),
-        ].filter(
+        const current = new Map([...this.#contexts.values()].map((record) => [
+            record.ctxId,
+            JSON.stringify({
+                entryInstance: contextEntryInstance(record) ?? null,
+                maskedInstances: [...(record.maskedInstances ?? [])].sort(),
+                publicRecord: cloneRecordForRead(record, observedAt),
+            }),
+        ]));
+        const changed = [...new Set([...this.#publicRecords.keys(), ...current.keys()])].filter(
             (ctxId) => this.#publicRecords.get(ctxId) !== current.get(ctxId),
         );
         this.#publicRecords.clear();
-        for (const [ctxId, record] of current) {
-            this.#publicRecords.set(ctxId, record);
-        }
+        for (const [ctxId, record] of current) this.#publicRecords.set(ctxId, record);
         const terminal = changed.filter((ctxId) => {
             const record = this.#contexts.get(ctxId);
-            return (
-                record?.status === "disabled" ||
-                (record === undefined && !this.#persistence.hasArchived(ctxId))
-            );
+            return record?.status === "disabled" || (record === undefined && !this.#persistence.hasArchived(ctxId));
         });
         this.changes.publish(changed, terminal);
     }
 
-    async #runRead<T>(operation: () => Promise<T>): Promise<T> {
-        const result = this.#operation.then(operation, operation);
-        this.#operation = result.then(
-            () => undefined,
-            () => undefined,
-        );
-        return await result;
+    #enqueue<T>(operation: () => Promise<T>, publishAfter = false): Promise<T> {
+        const run = publishAfter
+            ? async () => { try { return await operation(); } finally { this.#publishPublicChanges(); } }
+            : operation;
+        const result = this.#operation.then(run, run);
+        this.#operation = result.then(() => undefined, () => undefined);
+        return result;
     }
 
-    async #runWrite<T>(operation: () => Promise<T>): Promise<T> {
-        const observe = async () => {
-            try {
-                return await operation();
-            } finally {
-                this.#publishPublicChanges();
-            }
-        };
-        const result = this.#operation.then(observe, observe);
-        this.#operation = result.then(
-            () => undefined,
-            () => undefined,
-        );
-        return await result;
+    #read<T>(op: () => Promise<T> | T): Promise<T> {
+        return this.#enqueue(async () => { this.#assertInitialized(); return await op(); });
+    }
+
+    #write<T>(op: () => Promise<T> | T): Promise<T> {
+        return this.#enqueue(async () => { this.#assertInitialized(); return await op(); }, true);
     }
 }

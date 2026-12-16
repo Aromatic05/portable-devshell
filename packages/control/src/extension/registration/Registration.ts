@@ -5,6 +5,7 @@ import type {
 } from "@portable-devshell/extension";
 
 import { ExtensionPointRegistry } from "./PointRegistry.js";
+import { isRecord, registrationKey } from "../../util/Input.js";
 
 export interface ExtensionRuntimeRegistration {
     readonly binding: unknown;
@@ -168,12 +169,4 @@ function readPointId(value: unknown): string {
     throw new TypeError(
         "Extension registration requires an Extension Point descriptor.",
     );
-}
-
-function registrationKey(pointId: string, id: string): string {
-    return `${pointId}\u0000${id}`;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

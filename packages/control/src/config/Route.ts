@@ -10,6 +10,7 @@ import {
 } from "@portable-devshell/shared";
 
 import { ConfigChangeHub, type ConfigCommittedChange } from "./change/Config.js";
+import { isRecord } from "../util/Input.js";
 
 export interface ConfigEditorPort {
     getConfigView(): JsonValue;
@@ -186,10 +187,4 @@ class ConfigChangeStream {
         this.#unsubscribe();
         void this.#stream.close().catch((error: unknown) => console.warn(error));
     }
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

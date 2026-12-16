@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { isRecord } from "../../util/Input.js";
 
 export const CONTROL_BUILTIN_EXTENSION_SOURCES_ENV =
     "PORTABLE_DEVSHELL_BUILTIN_EXTENSION_SOURCES";
@@ -58,8 +59,4 @@ export function readBuiltinExtensionSources(
         sources.push(Object.freeze({ id: value.id, path: value.path }));
     }
     return Object.freeze(sources);
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -15,6 +15,10 @@ import type {
     SecretSshTransport,
 } from "./Api.js";
 import { validateSecretVisibility } from "./PersistentSecretStore.js";
+import {
+    readRecord as readInputRecord,
+    readString as readInputString,
+} from "../util/Input.js";
 
 export function createSecretRouteModule(
     service: SecretServiceApi,
@@ -218,30 +222,14 @@ function readSource(
     return "cli";
 }
 
-function readRecord(
-    payload: JsonValue | undefined,
-    operation: string,
-): Record<string, JsonValue> {
-    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-        throw createRemoteError({
-            code: "secret.invalidParams",
-            message: `${operation} requires an object payload.`,
-            retryable: false,
-        });
-    }
-    return payload;
-}
+const invalidSecretParams = (message: string) =>
+    createRemoteError({ code: "secret.invalidParams", message, retryable: false });
 
-function readString(value: JsonValue | undefined, field: string): string {
-    if (typeof value !== "string" || value.length === 0) {
-        throw createRemoteError({
-            code: "secret.invalidParams",
-            message: `${field} must be a non-empty string.`,
-            retryable: false,
-        });
-    }
-    return value;
-}
+const readRecord = (payload: JsonValue | undefined, operation: string) =>
+    readInputRecord<Record<string, JsonValue>>(payload, operation, invalidSecretParams);
+
+const readString = (value: JsonValue | undefined, field: string) =>
+    readInputString(value, field, undefined, invalidSecretParams);
 
 function readOptionalString(value: JsonValue | undefined): string | undefined {
     return typeof value === "string" && value.length > 0 ? value : undefined;

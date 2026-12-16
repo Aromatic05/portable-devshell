@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 
 import { inspectAuditDatabase, migrateAuditDatabase } from "@portable-devshell/core";
 import { ControlPathHome } from "@portable-devshell/shared";
+import { isMissing } from "../util/Fs.js";
 
 /**
  * Discover all persisted Instance audit databases, including disabled Instances.
@@ -20,8 +21,8 @@ export async function inspectAuditMigration(
     const files: string[] = [];
     const deferredFiles: string[] = [];
     for (const entry of await readdir(root, { withFileTypes: true }).catch(
-        (error: NodeJS.ErrnoException) => {
-            if (error.code === "ENOENT") return [];
+        (error: unknown) => {
+            if (isMissing(error)) return [];
             throw error;
         },
     )) {
@@ -78,8 +79,8 @@ export async function migrateAuditState(
 }
 
 async function lstatIfExists(path: string): Promise<Awaited<ReturnType<typeof lstat>> | undefined> {
-    return await lstat(path).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return undefined;
+    return await lstat(path).catch((error: unknown) => {
+        if (isMissing(error)) return undefined;
         throw error;
     });
 }

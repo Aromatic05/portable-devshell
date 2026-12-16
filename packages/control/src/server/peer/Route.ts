@@ -9,36 +9,26 @@ import {
 } from "@portable-devshell/shared";
 
 import type { PeerCoordinator } from "./Coordinator.js";
+import { readRecord as readInputRecord } from "../../util/Input.js";
 
-function readRecord(value: unknown): Record<string, unknown> {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        throw createRemoteError({
-            code: "invalid_request",
-            message: "Peer request payload must be a JSON object.",
-            retryable: false,
-        });
-    }
-    return value as Record<string, unknown>;
-}
+const invalidPeerRequest = (message: string) =>
+    createRemoteError({ code: "invalid_request", message, retryable: false });
+
+const readRecord = (value: unknown): Record<string, unknown> =>
+    readInputRecord(value, "Peer request payload", () =>
+        invalidPeerRequest("Peer request payload must be a JSON object."),
+    );
 
 function readRequiredString(value: unknown, field: string): string {
     if (typeof value !== "string" || value.trim().length === 0) {
-        throw createRemoteError({
-            code: "invalid_request",
-            message: `Field '${field}' must be a non-empty string.`,
-            retryable: false,
-        });
+        throw invalidPeerRequest(`Field '${field}' must be a non-empty string.`);
     }
     return value;
 }
 
 function readStringArray(value: unknown, field: string): string[] {
     if (!Array.isArray(value) || value.some((v) => typeof v !== "string" || v.length === 0)) {
-        throw createRemoteError({
-            code: "invalid_request",
-            message: `Field '${field}' must be an array of non-empty strings.`,
-            retryable: false,
-        });
+        throw invalidPeerRequest(`Field '${field}' must be an array of non-empty strings.`);
     }
     return [...value];
 }

@@ -14,6 +14,7 @@ import type {
     ControlNativeCodeObjectProviderOptions,
 } from "../../Api.js";
 import type { TargetResolver } from "../../TargetResolver.js";
+import { readRecord, readString } from "../../../util/Input.js";
 
 export interface ControlNamespaceDeps {
     readonly options: ControlNativeCodeObjectProviderOptions;
@@ -208,19 +209,23 @@ export async function invokeNamespaceMethod(
 }
 
 export function asRecord(value: JsonValue): Record<string, JsonValue> {
-    if (typeof value === "object" && value !== null && !Array.isArray(value)) {
-        return value;
-    }
-    throw new TypeError("Arguments must be a JSON object.");
+    return readRecord<Record<string, JsonValue>>(
+        value,
+        "Arguments",
+        () => new TypeError("Arguments must be a JSON object."),
+    );
 }
 
 export function requireString(
     input: Record<string, JsonValue>,
     key: string,
 ): string {
-    const value = input[key];
-    if (typeof value === "string" && value.length > 0) return value;
-    throw new TypeError(`Missing required string field "${key}".`);
+    return readString(
+        input[key],
+        key,
+        undefined,
+        () => new TypeError(`Missing required string field "${key}".`),
+    );
 }
 
 export function requirePort<T>(value: T | undefined, label: string): T {

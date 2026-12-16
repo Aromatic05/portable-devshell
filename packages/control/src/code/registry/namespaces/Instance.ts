@@ -1,389 +1,212 @@
 import {
-    controlErrorCodes,
-    createProcessTransport,
-    createRemoteError,
-    isInstanceControlPermissionsSubsetOf,
-    isRemoteAclSubsetOf,
-    isRemoteInstanceAllowed,
-    parseDelegatedInstanceSecurity,
-    resolveInstanceControlPermissions,
-    type ControlInstanceAdminOperation,
-    type JsonValue,
+    controlErrorCodes, createProcessTransport, createRemoteError,
+    isInstanceControlPermissionsSubsetOf, isRemoteAclSubsetOf, isRemoteInstanceAllowed,
+    parseDelegatedInstanceSecurity, resolveInstanceControlPermissions,
+    type ControlInstanceAdminOperation, type JsonValue,
 } from "@portable-devshell/shared";
 
 import type { Principal } from "../../../object/Api.js";
-import type {
-    CodeExecutionPrincipal,
-    CodeMethodInvocationContext,
-} from "../../Api.js";
-
-import {
-    defineMethod,
-    defineNamespace,
-    requirePort,
-    requireString,
-    type ControlNamespaceDeps,
-} from "./Builder.js";
+import type { CodeExecutionPrincipal, CodeMethodInvocationContext } from "../../Api.js";
+import { defineMethod, defineNamespace, requirePort, requireString, type ControlNamespaceDeps } from "./Builder.js";
 
 interface RawInstanceInfo {
-    active: boolean;
-    description?: string;
-    enabled: boolean;
-    mcpEnabled: boolean;
-    name: string;
-    provider: string;
-    tags?: string[];
+    active: boolean; description?: string; enabled: boolean;
+    mcpEnabled: boolean; name: string; provider: string; tags?: string[];
 }
-
-type PrincipalWithEntry = Pick<CodeExecutionPrincipal, "instance"> & {
+type PrincipalWithEntry = Pick<CodeExecutionPrincipal, "audience" | "ctxId" | "instance" | "localOwner"> & {
     readonly entryInstance?: string;
 };
-
 interface EntryControlPolicy {
     readonly controlInstances: readonly ControlInstanceAdminOperation[];
     readonly entryName?: string;
     readonly remoteAcl?: readonly string[];
 }
 
-const listOutputSchema = (
-    extraProperties: Record<string, JsonValue>,
-    required: readonly string[],
-): JsonValue => ({
-    items: {
-        properties: {
-            description: { type: "string" },
-            enabled: { type: "boolean" },
-            provider: { type: "string" },
-            tags: { items: { type: "string" }, type: "array" },
-            ...extraProperties,
-        },
-        required: [...required],
-        type: "object",
-    },
+const STR: JsonValue = { type: "string" };
+const BOOL: JsonValue = { type: "boolean" };
+const objSchema = (properties: Record<string, JsonValue>, required?: readonly string[]): JsonValue => ({
+    additionalProperties: false, properties, ...(required ? { required: [...required] } : {}), type: "object",
+});
+const listSchema = (extra: Record<string, JsonValue>, required: readonly string[]): JsonValue => ({
+    items: { properties: { description: STR, enabled: BOOL, provider: STR, tags: { items: STR, type: "array" }, ...extra }, required: [...required], type: "object" },
     type: "array",
 });
 
-const NATIVE_LIST_OUTPUT_SCHEMA = listOutputSchema(
-    { active: { type: "boolean" }, mcpEnabled: { type: "boolean" }, name: { type: "string" } },
-    ["active", "enabled", "mcpEnabled", "name", "provider"],
-);
+const NATIVE_LIST_SCHEMA = listSchema({ active: BOOL, mcpEnabled: BOOL, name: STR }, ["active", "enabled", "mcpEnabled", "name", "provider"]);
+const MODEL_AUTO_LIST_SCHEMA = listSchema({ current: BOOL, name: STR }, ["current", "name", "provider", "enabled"]);
+const MODEL_MANUAL_LIST_SCHEMA = listSchema({ current: BOOL, handle: STR }, ["current", "provider", "enabled"]);
+const NAME_SCHEMA = objSchema({ name: STR }, ["name"]);
+const MANUAL_HANDLE_SCHEMA = objSchema({ handle: { description: 'Opaque instance handle (ih-...) from instance.list() or "current".', type: "string" } }, ["handle"]);
 
-const MODEL_AUTO_LIST_OUTPUT_SCHEMA = listOutputSchema(
-    { current: { type: "boolean" }, name: { type: "string" } },
-    ["current", "name", "provider", "enabled"],
-);
+const isManualModel = (p: Pick<CodeExecutionPrincipal, "audience" | "autoRemote">) =>
+    p.audience === "model" && p.autoRemote !== true;
 
-const MODEL_MANUAL_LIST_OUTPUT_SCHEMA = listOutputSchema(
-    { current: { type: "boolean" }, handle: { type: "string" } },
-    ["current", "provider", "enabled"],
-);
-
-const NAME_REQUIRED_SCHEMA: JsonValue = {
-    additionalProperties: false,
-    properties: { name: { type: "string" } },
-    required: ["name"],
-    type: "object",
-};
-
-const MANUAL_HANDLE_INPUT_SCHEMA: JsonValue = {
-    additionalProperties: false,
-    properties: {
-        handle: {
-            description: 'Opaque instance handle (ih-...) from instance.list() or "current".',
-            type: "string",
-        },
-    },
-    required: ["handle"],
-    type: "object",
-};
-
-const isManualModel = (principal: Pick<CodeExecutionPrincipal, "audience" | "autoRemote">): boolean =>
-    principal.audience === "model" && principal.autoRemote !== true;
-
-const defineObservedMethod = (config: {
-    extraProps?: Record<string, JsonValue>;
-    manualExample: string;
-    manualSummary: string;
-    name: string;
-    nativeExample: string;
-    read: (
-        process: ReturnType<typeof createProcessTransport>,
-        input: Record<string, JsonValue>,
-        signal: AbortSignal,
-    ) => Promise<JsonValue>;
-    summary: string;
+const defineObserved = (cfg: {
+    extra?: Record<string, JsonValue>; manualEx: string; manualSummary: string;
+    name: string; nativeEx: string; summary: string;
+    read: (proc: ReturnType<typeof createProcessTransport>, input: Record<string, JsonValue>, signal: AbortSignal) => Promise<JsonValue>;
 }) =>
     defineMethod({
         audiences: ["native", "model"],
-        describe: (principal) =>
-            isManualModel(principal)
-                ? {
-                      example: config.manualExample,
-                      inputSchema: {
-                          additionalProperties: false,
-                          properties: { handle: { type: "string" }, ...config.extraProps },
-                          type: "object",
-                      },
-                      summary: config.manualSummary,
-                  }
-                : undefined,
-        example: config.nativeExample,
-        handler: async (input, context, deps) => {
-            const resolved = await deps.targets.resolveObservedInstance(input, context);
-            const process = createProcessTransport(deps.options.endpoint, resolved.name);
-            const value = await config.read(process, input, context.signal);
-            return context.audience === "model"
-                ? redactModelInstanceIdentity(value, resolved.name, resolved.label)
-                : value;
+        describe: (p) => isManualModel(p)
+            ? { example: cfg.manualEx, inputSchema: objSchema({ handle: STR, ...cfg.extra }), summary: cfg.manualSummary }
+            : undefined,
+        example: cfg.nativeEx,
+        handler: async (input, ctx, deps) => {
+            const resolved = await deps.targets.resolveObservedInstance(input, ctx);
+            const value = await cfg.read(createProcessTransport(deps.options.endpoint, resolved.name), input, ctx.signal);
+            return ctx.audience === "model" ? redactModelInstanceIdentity(value, resolved.name, resolved.label) : value;
         },
-        inputSchema: {
-            additionalProperties: false,
-            properties: { handle: { type: "string" }, name: { type: "string" }, ...config.extraProps },
-            type: "object",
-        },
-        name: config.name,
-        summary: config.summary,
+        inputSchema: objSchema({ handle: STR, name: STR, ...cfg.extra }),
+        name: cfg.name,
+        summary: cfg.summary,
     });
 
-const defineAdminTargetMethod = (
-    operation: Exclude<ControlInstanceAdminOperation, "create">,
+const defineLifecycle = (
+    name: "start" | "stop",
+    summary: string,
+    run: (proc: ReturnType<typeof createProcessTransport>, signal: AbortSignal) => Promise<JsonValue>,
+) =>
+    defineMethod({
+        audiences: ["native"],
+        example: `await devshell.instance.${name}({ name: "demo-local" })`,
+        handler: async (input, ctx, deps) => await run(createProcessTransport(deps.options.endpoint, requireString(input, "name")), ctx.signal),
+        inputSchema: NAME_SCHEMA,
+        name,
+        requireLocalOwner: true,
+        summary,
+    });
+
+const defineAdminTarget = (
+    op: Exclude<ControlInstanceAdminOperation, "create">,
     summary: string,
     editorMethod: "deleteInstance" | "disableInstance" | "enableInstance",
 ) =>
     defineMethod({
         audiences: ["native", "model"],
-        describe: (principal) =>
-            isManualModel(principal) ? { inputSchema: MANUAL_HANDLE_INPUT_SCHEMA } : undefined,
-        handler: async (input, context, deps) => {
-            const rawTarget = isManualModel(context)
-                ? requireString(input, "handle")
-                : requireString(input, "name");
-            const targetName = await assertInstanceAdminTargetAuthorized(context, deps, operation, rawTarget);
-            const editor = requirePort(deps.options.instanceEditor, "Instance editing");
-            return await editor[editorMethod]({ instanceName: targetName });
+        describe: (p) => (isManualModel(p) ? { inputSchema: MANUAL_HANDLE_SCHEMA } : undefined),
+        handler: async (input, ctx, deps) => {
+            const targetName = await assertAdminTarget(ctx, deps, op, requireString(input, isManualModel(ctx) ? "handle" : "name"));
+            return await requirePort(deps.options.instanceEditor, "Instance editing")[editorMethod]({ instanceName: targetName });
         },
-        inputSchema: NAME_REQUIRED_SCHEMA,
-        name: operation,
+        inputSchema: NAME_SCHEMA,
+        name: op,
         summary,
-        visible: (principal, deps) => isInstanceAdminMethodVisible(principal, deps, operation),
+        visible: (p, deps) => isAdminVisible(p, deps, op),
     });
 
 export const INSTANCE_NAMESPACE = defineNamespace({
     callable: true,
-    describeCallable: (principal) => {
-        if (principal.audience === "native") {
-            return {
-                callableExample:
-                    'const peer = devshell.instance({ name: "demo-remote", workspace: "/srv/app" }); await peer.bash.run({ command: "uname -a" });',
-                callableSignature: "(target: { name?: string; workspace: string }): InstanceHandle",
-            };
-        }
-        if (principal.autoRemote === true) {
-            return {
-                callableExample:
-                    'const peer = devshell.instance("demo-remote"); await peer.bash.run({ command: "uname -a" });',
-                callableSignature: "(target: string | { name?: string; workspace?: string }): InstanceHandle",
-            };
-        }
-        return {
-            callableExample:
-                'const peer = devshell.instance({ handle: "<ih-... from devshell.instance.list()>", workspace: "/srv/app" }); await peer.file.glob({ patterns: ["**/*"] });',
-            callableSignature: "(target: { handle?: string; workspace?: string }): InstanceHandle",
-        };
-    },
+    describeCallable: (p) =>
+        p.audience === "native"
+            ? { callableExample: 'const peer = devshell.instance({ name: "demo-remote", workspace: "/srv/app" }); await peer.bash.run({ command: "uname -a" });', callableSignature: "(target: { name?: string; workspace: string }): InstanceHandle" }
+            : p.autoRemote === true
+              ? { callableExample: 'const peer = devshell.instance("demo-remote"); await peer.bash.run({ command: "uname -a" });', callableSignature: "(target: string | { name?: string; workspace?: string }): InstanceHandle" }
+              : { callableExample: 'const peer = devshell.instance({ handle: "<ih-... from devshell.instance.list()>", workspace: "/srv/app" }); await peer.file.glob({ patterns: ["**/*"] });', callableSignature: "(target: { handle?: string; workspace?: string }): InstanceHandle" },
     id: "instance",
     methods: [
         defineMethod({
             audiences: ["native", "model"],
-            describe: (principal) => {
-                if (principal.audience !== "model") return undefined;
-                return principal.autoRemote === true
-                    ? {
-                          outputSchema: MODEL_AUTO_LIST_OUTPUT_SCHEMA,
-                          summary:
-                              "List ACL-allowed DevShell instances (optionally filtered by tag; current has current: true; peer instances can be targeted via devshell.instance({ name, workspace? })).",
-                      }
-                    : {
-                          outputSchema: MODEL_MANUAL_LIST_OUTPUT_SCHEMA,
-                          summary:
-                              "List visible DevShell instances (current has current: true; peer instances expose opaque handle values for devshell.instance({ handle, workspace })).",
-                      };
-            },
+            describe: (p) =>
+                p.audience !== "model"
+                    ? undefined
+                    : p.autoRemote === true
+                      ? { outputSchema: MODEL_AUTO_LIST_SCHEMA, summary: "List ACL-allowed DevShell instances (optionally filtered by tag; current has current: true; peer instances can be targeted via devshell.instance({ name, workspace? }))." }
+                      : { outputSchema: MODEL_MANUAL_LIST_SCHEMA, summary: "List visible DevShell instances (current has current: true; peer instances expose opaque handle values for devshell.instance({ handle, workspace }))." },
             example: 'await devshell.instance.list() // or { tag: "prod" }',
-            handler: async (input, context, deps) => {
-                const tagFilter =
-                    typeof input.tag === "string" && input.tag.trim().length > 0 ? input.tag.trim() : undefined;
+            handler: async (input, ctx, deps) => {
+                const tag = typeof input.tag === "string" && input.tag.trim().length > 0 ? input.tag.trim() : undefined;
                 const rawAll = listRawInstances(deps);
-                const raw =
-                    tagFilter === undefined
-                        ? rawAll
-                        : rawAll.filter((item) => item.tags?.includes(tagFilter) === true);
-                if (context.audience !== "model") return raw as unknown as JsonValue;
-                const entryName = resolveEntryInstanceName(context);
-                const allowed =
-                    entryName === undefined
-                        ? raw
-                        : raw.filter((item) => deps.targets.isRemoteAllowed(entryName, item.name));
-                const projectItem = (
-                    item: RawInstanceInfo,
-                    current: boolean,
-                    extra?: Record<string, JsonValue>,
-                ): JsonValue => ({
-                    current,
-                    ...metadataFields(item),
-                    enabled: item.enabled,
-                    provider: item.provider,
-                    ...extra,
-                });
-                if (context.ctxId === undefined || deps.options.contexts === undefined) {
-                    return context.autoRemote === true
-                        ? allowed.map((item) => projectItem(item, item.name === entryName, { name: item.name }))
-                        : allowed
-                              .filter((item) => item.name === entryName)
-                              .map((item) => projectItem(item, true));
+                const raw = tag === undefined ? rawAll : rawAll.filter((i) => i.tags?.includes(tag) === true);
+                if (ctx.audience !== "model") return raw as unknown as JsonValue;
+                const entry = resolveEntryName(ctx);
+                const allowed = entry === undefined ? raw : raw.filter((i) => deps.targets.isRemoteAllowed(entry, i.name));
+                const project = (i: RawInstanceInfo, current: boolean, extra?: Record<string, JsonValue>): JsonValue =>
+                    ({ current, ...metadataFields(i), enabled: i.enabled, provider: i.provider, ...extra });
+                const registry = ctx.ctxId !== undefined ? deps.options.contexts?.registry : undefined;
+                if (registry === undefined) {
+                    return ctx.autoRemote === true
+                        ? allowed.map((i) => project(i, i.name === entry, { name: i.name }))
+                        : allowed.filter((i) => i.name === entry).map((i) => project(i, true));
                 }
                 const projected: JsonValue[] = [];
                 for (const item of allowed) {
-                    if (item.name === entryName) {
-                        try {
-                            await deps.options.contexts.registry.assertInstanceAvailable(context.ctxId, item.name);
-                        } catch {
-                            continue;
-                        }
-                        projected.push(
-                            projectItem(item, true, context.autoRemote === true ? { name: item.name } : undefined),
-                        );
+                    if (item.name === entry) {
+                        try { await registry.assertInstanceAvailable(ctx.ctxId!, item.name); } catch { continue; }
+                        projected.push(project(item, true, ctx.autoRemote === true ? { name: item.name } : undefined));
                         continue;
                     }
-                    const ref = await deps.options.contexts.registry.referenceInstance(context.ctxId, item.name);
+                    const ref = await registry.referenceInstance(ctx.ctxId!, item.name);
                     if (ref === undefined) continue;
-                    projected.push(
-                        projectItem(
-                            item,
-                            false,
-                            context.autoRemote === true
-                                ? { name: item.name }
-                                : ref.handle === undefined
-                                  ? undefined
-                                  : { handle: ref.handle },
-                        ),
-                    );
+                    projected.push(project(item, false, ctx.autoRemote === true ? { name: item.name } : ref.handle === undefined ? undefined : { handle: ref.handle }));
                 }
                 return projected;
             },
-            inputSchema: { additionalProperties: false, properties: { tag: { type: "string" } }, type: "object" },
+            inputSchema: objSchema({ tag: STR }),
             name: "list",
-            outputSchema: NATIVE_LIST_OUTPUT_SCHEMA,
+            outputSchema: NATIVE_LIST_SCHEMA,
             summary: "List configured and active DevShell instances (optionally filtered by tag).",
         }),
-        defineObservedMethod({
-            manualExample: 'await devshell.instance.status() // or { handle: "<ih-...>" }',
-            manualSummary:
-                "Read runtime status for the current instance (omit handle) or a peer instance by opaque handle.",
+        defineObserved({
+            manualEx: 'await devshell.instance.status() // or { handle: "<ih-...>" }',
+            manualSummary: "Read runtime status for the current instance (omit handle) or a peer instance by opaque handle.",
             name: "status",
-            nativeExample: 'await devshell.instance.status({ name: "demo-local" })',
-            read: async (process, _input, signal) =>
-                (await process.snapshot(signal)).snapshot as unknown as JsonValue,
-            summary:
-                "Read runtime status for an instance (pass name in native mode, or handle/current name in model mode).",
+            nativeEx: 'await devshell.instance.status({ name: "demo-local" })',
+            read: async (proc, _input, signal) => (await proc.snapshot(signal)).snapshot as unknown as JsonValue,
+            summary: "Read runtime status for an instance (pass name in native mode, or handle/current name in model mode).",
         }),
-        defineMethod({
-            audiences: ["native"],
-            example: 'await devshell.instance.start({ name: "demo-local" })',
-            handler: async (input, context, deps) => {
-                const process = createProcessTransport(deps.options.endpoint, requireString(input, "name"));
-                const handle = await process.start({ signal: context.signal });
-                return (await handle.snapshot) as unknown as JsonValue;
-            },
-            inputSchema: NAME_REQUIRED_SCHEMA,
-            name: "start",
-            requireLocalOwner: true,
-            summary: "Start the worker daemon for an instance.",
-        }),
-        defineMethod({
-            audiences: ["native"],
-            example: 'await devshell.instance.stop({ name: "demo-local" })',
-            handler: async (input, context, deps) => {
-                const process = createProcessTransport(deps.options.endpoint, requireString(input, "name"));
-                return (await process.stop(context.signal)) as unknown as JsonValue;
-            },
-            inputSchema: NAME_REQUIRED_SCHEMA,
-            name: "stop",
-            requireLocalOwner: true,
-            summary: "Stop the worker daemon for an instance.",
-        }),
-        defineObservedMethod({
-            extraProps: { limit: { type: "integer" } },
-            manualExample: 'await devshell.instance.logs({ limit: 50 }) // or { handle: "<ih-...>", limit: 50 }',
-            manualSummary:
-                "Read recent worker logs for the current instance (omit handle) or a peer instance by opaque handle.",
+        defineLifecycle("start", "Start the worker daemon for an instance.", async (p, s) => (await (await p.start({ signal: s })).snapshot) as unknown as JsonValue),
+        defineLifecycle("stop", "Stop the worker daemon for an instance.", async (p, s) => (await p.stop(s)) as unknown as JsonValue),
+        defineObserved({
+            extra: { limit: { type: "integer" } },
+            manualEx: 'await devshell.instance.logs({ limit: 50 }) // or { handle: "<ih-...>", limit: 50 }',
+            manualSummary: "Read recent worker logs for the current instance (omit handle) or a peer instance by opaque handle.",
             name: "logs",
-            nativeExample: 'await devshell.instance.logs({ name: "demo-local", limit: 50 })',
-            read: async (process, input, signal) =>
-                (await process.readLogs(
-                    typeof input.limit === "number" ? { limit: input.limit } : undefined,
-                    signal,
-                )) as unknown as JsonValue,
+            nativeEx: 'await devshell.instance.logs({ name: "demo-local", limit: 50 })',
+            read: async (proc, input, signal) =>
+                (await proc.readLogs(typeof input.limit === "number" ? { limit: input.limit } : undefined, signal)) as unknown as JsonValue,
             summary: "Read recent worker logs for an instance.",
         }),
-        defineAdminTargetMethod("enable", "Enable a disabled instance.", "enableInstance"),
-        defineAdminTargetMethod("disable", "Disable an enabled instance.", "disableInstance"),
-        defineAdminTargetMethod("delete", "Delete an instance configuration.", "deleteInstance"),
+        defineAdminTarget("enable", "Enable a disabled instance.", "enableInstance"),
+        defineAdminTarget("disable", "Disable an enabled instance.", "disableInstance"),
+        defineAdminTarget("delete", "Delete an instance configuration.", "deleteInstance"),
         defineMethod({
             audiences: ["native", "model"],
-            handler: async (input, context, deps) => {
-                assertInstanceCreateAuthorized(context, deps, input);
-                const create = requirePort(deps.options.instanceCreate, "Instance creation");
-                return (await create.createInstance(input)) as unknown as JsonValue;
+            handler: async (input, ctx, deps) => {
+                assertAdminCreate(ctx, deps, input);
+                return (await requirePort(deps.options.instanceCreate, "Instance creation").createInstance(input)) as unknown as JsonValue;
             },
             inputSchema: { additionalProperties: true, type: "object" },
             name: "create",
             summary: "Create a new instance from a validated draft object.",
-            visible: (principal, deps) => isInstanceAdminMethodVisible(principal, deps, "create"),
+            visible: (p, deps) => isAdminVisible(p, deps, "create"),
         }),
     ],
     scopeLevel: "control",
     summary: "Instance lifecycle management and InstanceHandle factory.",
 });
 
-function resolveEntryInstanceName(principal: PrincipalWithEntry): string | undefined {
-    return principal.entryInstance ?? principal.instance;
+const resolveEntryName = (p: { readonly entryInstance?: string; readonly instance?: string }) => p.entryInstance ?? p.instance;
+
+function remoteError(code: string, message: string, details: Record<string, JsonValue | undefined>) {
+    const clean: Record<string, JsonValue> = {};
+    for (const [k, v] of Object.entries(details)) if (v !== undefined) clean[k] = v;
+    return createRemoteError({ code, details: clean, message, retryable: false });
 }
 
-function remoteError(
-    code: string,
-    message: string,
-    details: Record<string, JsonValue | undefined>,
-) {
-    const cleanDetails: Record<string, JsonValue> = {};
-    for (const [k, v] of Object.entries(details)) {
-        if (v !== undefined) cleanDetails[k] = v;
-    }
-    return createRemoteError({ code, details: cleanDetails, message, retryable: false });
-}
-
-function resolveEntryControlPolicy(
-    principal: PrincipalWithEntry,
-    deps: ControlNamespaceDeps,
-): EntryControlPolicy {
-    const entryName = resolveEntryInstanceName(principal);
+function resolveEntryControlPolicy(principal: PrincipalWithEntry, deps: ControlNamespaceDeps): EntryControlPolicy {
+    const entryName = resolveEntryName(principal);
     if (entryName === undefined) return { controlInstances: [] };
-    const configured = deps.options.config?.().instances.find((item) => item.name === entryName);
+    const configured = deps.options.config?.().instances.find((i) => i.name === entryName);
     if (configured !== undefined) {
         return configured.enabled
-            ? {
-                  controlInstances: resolveInstanceControlPermissions(configured.security),
-                  entryName,
-                  remoteAcl: configured.security.remote,
-              }
+            ? { controlInstances: resolveInstanceControlPermissions(configured.security), entryName, remoteAcl: configured.security.remote }
             : { controlInstances: [], entryName, remoteAcl: [] };
     }
     const runtime = deps.options.instances.get(entryName);
     if (runtime !== undefined) {
         return {
-            controlInstances:
-                runtime.config.controlInstances ??
-                resolveInstanceControlPermissions({ remote: runtime.config.remoteAcl }),
+            controlInstances: runtime.config.controlInstances ?? resolveInstanceControlPermissions({ remote: runtime.config.remoteAcl }),
             entryName,
             remoteAcl: runtime.config.remoteAcl,
         };
@@ -391,210 +214,126 @@ function resolveEntryControlPolicy(
     return { controlInstances: [], entryName, remoteAcl: [] };
 }
 
-function isControlInstanceMethodAllowedViaObjectCore(
-    principal: Pick<CodeExecutionPrincipal, "audience" | "ctxId" | "instance" | "localOwner"> & {
-        readonly entryInstance?: string;
-    },
+function checkDelegatedAdmin(
+    principal: PrincipalWithEntry,
     deps: ControlNamespaceDeps,
     operation: ControlInstanceAdminOperation,
-): boolean | undefined {
+): { readonly allowed: boolean; readonly policy: EntryControlPolicy } {
+    const policy = resolveEntryControlPolicy(principal, deps);
     const core = deps.options.objectCore;
-    const entryName = resolveEntryInstanceName(principal);
-    if (core === undefined || entryName === undefined) return undefined;
-    const entry = core.registry.getInstanceByName(entryName);
-    if (entry === undefined) return false;
+    if (core === undefined || policy.entryName === undefined) {
+        return { allowed: policy.controlInstances.includes(operation), policy };
+    }
+    const entry = core.registry.getInstanceByName(policy.entryName);
+    if (entry === undefined) return { allowed: false, policy };
     // Explicit stateful ctxId missing/discarded in ObjectCore must fail closed.
-    const ctx =
-        principal.ctxId === undefined
-            ? core.registry.ensureStatelessContext(entry.id)
-            : core.registry.getContext(principal.ctxId);
-    if (ctx === undefined) return false;
+    const ctx = principal.ctxId === undefined ? core.registry.ensureStatelessContext(entry.id) : core.registry.getContext(principal.ctxId);
+    if (ctx === undefined) return { allowed: false, policy };
     const objectPrincipal: Principal = {
-        actor: {
-            entryInstanceId: entry.id,
-            entryInstanceName: entry.name,
-            kind: "mcp-client",
-            subjectId: `code:${ctx.ctxId}`,
-        },
+        actor: { entryInstanceId: entry.id, entryInstanceName: entry.name, kind: "mcp-client", subjectId: `code:${ctx.ctxId}` },
         audience: principal.audience === "model" ? "model" : "human",
         effectiveSpace: {
-            ctxId: ctx.ctxId,
-            entryInstanceId: entry.id,
-            entryInstanceName: entry.name,
-            kind: "context",
+            ctxId: ctx.ctxId, entryInstanceId: entry.id, entryInstanceName: entry.name, kind: "context",
             ...(ctx.stateless === true ? { stateless: true } : {}),
         },
     };
-    return core.dispatcher.explain(objectPrincipal, "/control/instances", operation).allowed;
+    return { allowed: core.dispatcher.explain(objectPrincipal, "/control/instances", operation).allowed, policy };
 }
 
-function isInstanceAdminMethodVisible(
-    principal: CodeExecutionPrincipal,
-    deps: ControlNamespaceDeps,
-    operation: ControlInstanceAdminOperation,
-): boolean {
-    if (principal.audience === "native") return true;
-    const viaCore = isControlInstanceMethodAllowedViaObjectCore(principal, deps, operation);
-    return viaCore ?? resolveEntryControlPolicy(principal, deps).controlInstances.includes(operation);
-}
+const isAdminVisible = (p: CodeExecutionPrincipal, deps: ControlNamespaceDeps, op: ControlInstanceAdminOperation) =>
+    p.audience === "native" || checkDelegatedAdmin(p, deps, op).allowed;
 
-function assertAdminOperationAuthorized(
-    context: CodeMethodInvocationContext,
+function assertAdminOp(
+    ctx: CodeMethodInvocationContext,
     deps: ControlNamespaceDeps,
-    operation: ControlInstanceAdminOperation,
+    op: ControlInstanceAdminOperation,
 ): EntryControlPolicy | undefined {
-    if (context.audience === "native") {
-        if (!context.localOwner) {
-            throw remoteError(
-                controlErrorCodes.ownerAccessDenied,
-                `devshell.instance.${operation} requires Owner authority under /control.`,
-                { operation: `instance.${operation}` },
-            );
-        }
-        return undefined;
+    if (ctx.audience === "native") {
+        if (ctx.localOwner) return undefined;
+        throw remoteError(controlErrorCodes.ownerAccessDenied, `devshell.instance.${op} requires Owner authority under /control.`, { operation: `instance.${op}` });
     }
-    const policy = resolveEntryControlPolicy(context, deps);
-    const allowed =
-        isControlInstanceMethodAllowedViaObjectCore(context, deps, operation) ??
-        policy.controlInstances.includes(operation);
-    if (!allowed || (operation !== "create" && policy.entryName === undefined)) {
+    const { allowed, policy } = checkDelegatedAdmin(ctx, deps, op);
+    if (!allowed || (op !== "create" && policy.entryName === undefined)) {
         throw remoteError(
             controlErrorCodes.ownerAccessDenied,
-            `devshell.instance.${operation} is not mounted on ${policy.entryName ?? "this space"}; configure [security.control].instances or use Owner authority.`,
-            { entryInstance: policy.entryName, operation: `instance.${operation}` },
+            `devshell.instance.${op} is not mounted on ${policy.entryName ?? "this space"}; configure [security.control].instances or use Owner authority.`,
+            { entryInstance: policy.entryName, operation: `instance.${op}` },
         );
     }
     return policy;
 }
 
-function assertInstanceCreateAuthorized(
-    context: CodeMethodInvocationContext,
-    deps: ControlNamespaceDeps,
-    draft: Record<string, JsonValue>,
-): void {
-    const policy = assertAdminOperationAuthorized(context, deps, "create");
+function assertAdminCreate(ctx: CodeMethodInvocationContext, deps: ControlNamespaceDeps, draft: Record<string, JsonValue>): void {
+    const policy = assertAdminOp(ctx, deps, "create");
     if (policy === undefined) return;
-    let parsedSecurity;
-    try {
-        parsedSecurity = parseDelegatedInstanceSecurity(draft.security);
-    } catch (error) {
-        throw remoteError(
-            controlErrorCodes.invalidTarget,
-            error instanceof Error ? error.message : "Invalid delegated instance security configuration.",
-            { entryInstance: policy.entryName, field: "security" },
-        );
+    let parsed: ReturnType<typeof parseDelegatedInstanceSecurity>;
+    try { parsed = parseDelegatedInstanceSecurity(draft.security); } catch (err) {
+        throw remoteError(controlErrorCodes.invalidTarget, err instanceof Error ? err.message : "Invalid delegated instance security configuration.", { entryInstance: policy.entryName, field: "security" });
     }
-    const { controlInstances: childControlInstances, remote: childRemote } = parsedSecurity;
-    if (!isRemoteAclSubsetOf(childRemote, policy.remoteAcl)) {
-        throw remoteError(
-            controlErrorCodes.ownerAccessDenied,
-            `Created instance security.remote cannot exceed ${policy.entryName ?? "entry"}'s remote ACL.`,
-            { entryInstance: policy.entryName, field: "security.remote" },
-        );
+    if (!isRemoteAclSubsetOf(parsed.remote, policy.remoteAcl)) {
+        throw remoteError(controlErrorCodes.ownerAccessDenied, `Created instance security.remote cannot exceed ${policy.entryName ?? "entry"}'s remote ACL.`, { entryInstance: policy.entryName, field: "security.remote" });
     }
-    if (
-        !isInstanceControlPermissionsSubsetOf(
-            {
-                ...(childControlInstances === undefined ? {} : { control: { instances: childControlInstances } }),
-                ...(childRemote === undefined ? {} : { remote: childRemote }),
-            },
-            {
-                control: { instances: policy.controlInstances },
-                ...(policy.remoteAcl === undefined ? {} : { remote: policy.remoteAcl }),
-            },
-        )
-    ) {
-        throw remoteError(
-            controlErrorCodes.ownerAccessDenied,
-            `Created instance security.control.instances cannot exceed ${policy.entryName ?? "entry"}'s mounted instance administration permissions.`,
-            { entryInstance: policy.entryName, field: "security.control.instances" },
-        );
+    const child = {
+        ...(parsed.controlInstances === undefined ? {} : { control: { instances: parsed.controlInstances } }),
+        ...(parsed.remote === undefined ? {} : { remote: parsed.remote }),
+    };
+    const parent = {
+        control: { instances: policy.controlInstances },
+        ...(policy.remoteAcl === undefined ? {} : { remote: policy.remoteAcl }),
+    };
+    if (!isInstanceControlPermissionsSubsetOf(child, parent)) {
+        throw remoteError(controlErrorCodes.ownerAccessDenied, `Created instance security.control.instances cannot exceed ${policy.entryName ?? "entry"}'s mounted instance administration permissions.`, { entryInstance: policy.entryName, field: "security.control.instances" });
     }
 }
 
-async function assertInstanceAdminTargetAuthorized(
-    context: CodeMethodInvocationContext,
+async function assertAdminTarget(
+    ctx: CodeMethodInvocationContext,
     deps: ControlNamespaceDeps,
-    operation: Exclude<ControlInstanceAdminOperation, "create">,
+    op: Exclude<ControlInstanceAdminOperation, "create">,
     rawTarget: string,
 ): Promise<string> {
-    const policy = assertAdminOperationAuthorized(context, deps, operation);
+    const policy = assertAdminOp(ctx, deps, op);
     if (policy === undefined) return rawTarget;
     const entryName = policy.entryName!;
     let targetName: string;
     if (rawTarget === "current") {
         targetName = entryName;
-    } else if (
-        context.ctxId !== undefined &&
-        rawTarget.startsWith("ih-") &&
-        deps.options.contexts !== undefined
-    ) {
-        targetName = await deps.options.contexts.registry.resolveRemoteInstanceHandle(context.ctxId, rawTarget);
-    } else if (context.autoRemote !== true) {
-        throw remoteError(
-            controlErrorCodes.invalidTarget,
-            `devshell.instance.${operation} in manual mode requires an opaque instance handle (ih-...) from instance.list() or "current".`,
-            { entryInstance: entryName, target: rawTarget },
-        );
+    } else if (ctx.ctxId !== undefined && rawTarget.startsWith("ih-") && deps.options.contexts !== undefined) {
+        targetName = await deps.options.contexts.registry.resolveRemoteInstanceHandle(ctx.ctxId, rawTarget);
+    } else if (ctx.autoRemote !== true) {
+        throw remoteError(controlErrorCodes.invalidTarget, `devshell.instance.${op} in manual mode requires an opaque instance handle (ih-...) from instance.list() or "current".`, { entryInstance: entryName, target: rawTarget });
     } else {
         targetName = rawTarget;
     }
     if (!isRemoteInstanceAllowed(entryName, targetName, policy.remoteAcl)) {
-        throw remoteError(
-            controlErrorCodes.invalidTarget,
-            `Target instance ${rawTarget} is not accessible from ${entryName}.`,
-            { entryInstance: entryName, target: rawTarget },
-        );
+        throw remoteError(controlErrorCodes.invalidTarget, `Target instance ${rawTarget} is not accessible from ${entryName}.`, { entryInstance: entryName, target: rawTarget });
     }
-    if (context.ctxId !== undefined && deps.options.contexts !== undefined) {
-        await deps.options.contexts.registry.assertInstanceAvailable(context.ctxId, targetName);
+    if (ctx.ctxId !== undefined && deps.options.contexts !== undefined) {
+        await deps.options.contexts.registry.assertInstanceAvailable(ctx.ctxId, targetName);
     }
     return targetName;
 }
 
 function listRawInstances(deps: ControlNamespaceDeps): RawInstanceInfo[] {
     const configured = deps.options.config?.().instances;
-    if (configured !== undefined) {
-        return configured.map((item) => ({
-            active: deps.options.instances.get(item.name) !== undefined,
-            ...metadataFields(item),
-            enabled: item.enabled,
-            mcpEnabled: item.mcp.enabled,
-            name: item.name,
-            provider: item.provider,
-        }));
-    }
-    return deps.options.instances.list().map((item) => ({
-        active: true,
-        ...metadataFields(item.config),
-        enabled: true,
-        mcpEnabled: item.config.mcpEnabled,
-        name: item.config.name,
-        provider: item.config.provider,
-    }));
+    return configured !== undefined
+        ? configured.map((i) => ({ active: deps.options.instances.get(i.name) !== undefined, ...metadataFields(i), enabled: i.enabled, mcpEnabled: i.mcp.enabled, name: i.name, provider: i.provider }))
+        : deps.options.instances.list().map(({ config: c }) => ({ active: true, ...metadataFields(c), enabled: true, mcpEnabled: c.mcpEnabled, name: c.name, provider: c.provider }));
 }
 
-function metadataFields(item: {
-    description?: string;
-    tags?: readonly string[];
-}): { description?: string; tags?: string[] } {
-    return {
-        ...(item.description === undefined ? {} : { description: item.description }),
-        ...(item.tags === undefined || item.tags.length === 0 ? {} : { tags: [...item.tags] }),
-    };
-}
+const metadataFields = (item: { description?: string; tags?: readonly string[] }) => ({
+    ...(item.description === undefined ? {} : { description: item.description }),
+    ...(item.tags === undefined || item.tags.length === 0 ? {} : { tags: [...item.tags] }),
+});
 
 function redactModelInstanceIdentity(value: JsonValue, rawName: string, label: string): JsonValue {
-    if (Array.isArray(value)) {
-        return value.map((entry) => redactModelInstanceIdentity(entry, rawName, label));
-    }
+    if (Array.isArray(value)) return value.map((e) => redactModelInstanceIdentity(e, rawName, label));
     if (typeof value !== "object" || value === null) return value;
     const next: Record<string, JsonValue> = {};
-    for (const [key, entry] of Object.entries(value)) {
-        next[key] =
-            (key === "instance" || key === "instanceName" || key === "name") && entry === rawName
-                ? label
-                : redactModelInstanceIdentity(entry, rawName, label);
+    for (const [k, v] of Object.entries(value)) {
+        next[k] = (k === "instance" || k === "instanceName" || k === "name") && v === rawName
+            ? label
+            : redactModelInstanceIdentity(v, rawName, label);
     }
     return next;
 }

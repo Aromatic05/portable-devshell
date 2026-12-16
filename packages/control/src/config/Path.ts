@@ -1,4 +1,5 @@
 import type { JsonValue } from "@portable-devshell/shared";
+import { isRecord } from "../util/Input.js";
 
 const segmentPattern = /^[A-Za-z][A-Za-z0-9_-]*$/u;
 const domainPattern = /^[a-z][a-z0-9-]*$/u;
@@ -90,10 +91,6 @@ export function diffConfigPaths(
         );
     }
     return paths;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function deepEqual(left: unknown, right: unknown): boolean {

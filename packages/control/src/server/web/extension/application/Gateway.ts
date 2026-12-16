@@ -17,6 +17,7 @@ import type { WebApplicationBinding } from "@portable-devshell/extension/web";
 
 import type { ExtensionRuntime } from "../../../../extension/Api.js";
 import type { ControlWebSessionService } from "../../auth/Session.js";
+import { isMissing, normalizeBasePath } from "../../../../util/Fs.js";
 
 export interface ExtensionWebGatewayOptions {
     basePath: string;
@@ -44,7 +45,11 @@ export class ExtensionWebGateway {
     readonly #loginPath: string;
 
     constructor(options: ExtensionWebGatewayOptions) {
-        this.#basePath = normalizeBasePath(options.basePath);
+        this.#basePath = normalizeBasePath(options.basePath, {
+            allowRoot: true,
+            label: "Extension Web base path",
+            trim: true,
+        });
         this.#extensions = options.extensions;
         this.#loginPath = normalizeLoginPath(options.loginPath);
     }
@@ -738,13 +743,6 @@ function contentType(filePath: string): string {
     }
 }
 
-function normalizeBasePath(value: string): string {
-    const trimmed = value.trim();
-    if (!trimmed.startsWith("/"))
-        throw new TypeError("Extension Web base path must be absolute.");
-    return trimmed === "/" ? "/" : trimmed.replace(/\/+$/u, "");
-}
-
 function normalizeLoginPath(value: string): string {
     const trimmed = value.trim();
     if (!trimmed.startsWith("/"))
@@ -757,14 +755,5 @@ function pathMatchesPrefix(pathname: string, prefix: string): boolean {
         prefix === "/" ||
         pathname === prefix ||
         pathname.startsWith(`${prefix}/`)
-    );
-}
-
-function isMissing(error: unknown): boolean {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        (error as NodeJS.ErrnoException).code === "ENOENT"
     );
 }

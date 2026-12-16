@@ -19,6 +19,7 @@ import {
 
 import type { InstanceChange } from "./Change.js";
 import type { InstanceConfigRouteModuleOptions } from "./Api.js";
+import { isRecord } from "../util/Input.js";
 
 export function createInstanceConfigRouteModule(
     options: InstanceConfigRouteModuleOptions,
@@ -281,12 +282,6 @@ function readSubscribeFromRevision(payload?: JsonValue): number {
         });
     }
     return payload.fromRevision;
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function inactiveSnapshot(name: string): InstanceListEntry["snapshot"] {

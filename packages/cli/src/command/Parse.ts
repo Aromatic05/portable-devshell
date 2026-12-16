@@ -9,27 +9,26 @@ import { parseContextCommand } from "./context/Lifecycle.js";
 import { parseDebugCommand } from "./context/Debug.js";
 import { parseDoctorCommand, type CliDoctorCommand } from "./doctor/Parse.js";
 import { parseInitCommand, type CliInitCommand } from "./init/Parse.js";
-import {
-    parseExtensionCliCommand,
-    parseExtensionCommand,
-} from "./extension/Command.js";
+import { parseExtensionCliCommand, parseExtensionCommand } from "./extension/Command.js";
 import { parseInstanceCommand, parseWatchCommand } from "./instance/Parse.js";
 import { parseApprovalCommand, parseToolCommand } from "./instance/Tool.js";
-import {
-    parseTerminalCommand,
-    type CliTerminalCommand,
-} from "./terminal/Parse.js";
+import { parseTerminalCommand, type CliTerminalCommand } from "./terminal/Parse.js";
 import type { CliHelpTopic } from "./Usage.js";
+
+type UnitCmd<K extends string> = K extends string ? { kind: K } : never;
+type TaggedCmd<K extends string, T> = K extends string ? { kind: K } & T : never;
 
 export type CliParsedCommand =
     | { command?: string; kind: "help"; topic?: CliHelpTopic }
-    | { kind: "version" }
-    | { kind: "overview" }
-    | { kind: "mobile" }
+    | UnitCmd<
+          | "version" | "overview" | "mobile" | "migrate" | "config.get" | "tui" | "extension.help"
+          | "oauth.status" | "oauth.list" | "oauth.approval.status" | "oauth.approval.tui" | "oauth.approval.token" | "oauth.approval.rotate"
+          | "context.list" | "debug.targets" | "debug.list" | "control.logs" | "control.stop"
+          | "instance.create" | "instance.list" | "instance.cleanup.list" | "instance.env.list"
+          | "instance.invite.list" | "instance.migration.status" | "instance.migration.cancel"
+      >
     | CliInitCommand
-    | { kind: "migrate" }
     | { kind: "update"; version?: string }
-    | { kind: "config.get" }
     | { draftSource: string; kind: "config.validate" }
     | {
           input:
@@ -39,142 +38,50 @@ export type CliParsedCommand =
           kind: "config.update";
       }
     | { kind: "approval.list"; instance: string }
-    | {
-          approvalId: string;
-          decision: "approve" | "deny";
-          instance: string;
-          kind: "approval.decide";
-          policyPatchSource?: string;
-          reason?: string;
-          remember?: boolean;
-      }
+    | { approvalId: string; decision: "approve" | "deny"; instance: string; kind: "approval.decide"; policyPatchSource?: string; reason?: string; remember?: boolean }
     | { approvalId: string; instance: string; kind: "approval.show" }
     | { as?: string; json?: boolean; kind: "auth.explain"; method: string; path: string }
-    | {
-          after?: string;
-          before?: string;
-          callId?: string;
-          instance: string;
-          kind: "tool.calls";
-          limit?: number;
-      }
-    | { kind: "oauth.status" }
-    | { kind: "oauth.list" }
-    | { kind: "oauth.approval.status" }
-    | { kind: "oauth.approval.tui" }
-    | { kind: "oauth.approval.token" }
-    | { kind: "oauth.approval.rotate" }
+    | { after?: string; before?: string; callId?: string; instance: string; kind: "tool.calls"; limit?: number }
     | { approvalId: string; decision: "approve" | "deny"; kind: "oauth.decide" }
-    | { kind: "context.list" }
     | { ctxId?: string; instance: string; kind: "context.messages" }
     | { ctxId: string; instance: string; kind: "context.send"; text: string }
-    | { ctxId: string; kind: "context.disable" }
-    | { ctxId: string; kind: "context.renew" }
-    | { kind: "debug.targets" }
-    | { kind: "debug.list" }
-    | {
-          ctxId: string;
-          file: string;
-          kind: "debug.load";
-          target: string;
-          toolName?: string;
-      }
-    | { kind: "debug.release"; patchId: string }
-    | { kind: "debug.unload"; patchId: string }
-    | { kind: "control.logs" }
+    | TaggedCmd<"context.disable" | "context.renew", { ctxId: string }>
+    | { ctxId: string; file: string; kind: "debug.load"; target: string; toolName?: string }
+    | TaggedCmd<"debug.release" | "debug.unload", { patchId: string }>
     | { kind: "control.restart"; noSandbox?: true }
     | { kind: "control.start"; noInstances?: true; noSandbox?: true }
     | { kind: "control.status"; memory?: true }
-    | { kind: "control.stop" }
-    | { kind: "tui" }
-    | { kind: "extension.help" }
-    | { json: boolean; kind: "extension.catalog" }
-    | { json: boolean; kind: "extension.list" }
-    | { extensionId: string; kind: "extension.inspect" }
-    | { extensionId: string; kind: "extension.enable" }
+    | TaggedCmd<"extension.catalog" | "extension.list", { json: boolean }>
+    | TaggedCmd<"extension.inspect" | "extension.enable" | "extension.reload", { extensionId: string }>
     | { cascade?: boolean; extensionId: string; kind: "extension.disable" }
-    | { extensionId: string; kind: "extension.reload" }
-    | {
-          instance?: string;
-          kind: "extension.install";
-          noRuntime?: boolean;
-          prepareRuntime?: boolean;
-          source: string;
-          version?: string;
-      }
-    | {
-          instance?: string;
-          kind: "extension.updateAll";
-          noRuntime?: boolean;
-          prepareRuntime?: boolean;
-          version?: string;
-      }
+    | { instance?: string; kind: "extension.install"; noRuntime?: boolean; prepareRuntime?: boolean; source: string; version?: string }
+    | { instance?: string; kind: "extension.updateAll"; noRuntime?: boolean; prepareRuntime?: boolean; version?: string }
     | { extensionId: string; kind: "extension.remove"; purge: boolean; yes?: boolean }
     | { args: string[]; asSpace?: string; commandId: string; instance?: string; kind: "cli.command" }
-    | {
-          inputSource: string;
-          instance: string;
-          kind: "instance.call";
-          toolName: string;
-          workspace: string;
-      }
-    | { kind: "instance.create" }
-    | { instance: string; kind: "instance.delete" }
-    | { instance: string; kind: "instance.enable" }
-    | { instance: string; kind: "instance.disable" }
-    | { command?: string; kind: "instance.help" }
-    | { instance: string; kind: "instance.deviceCode" }
-    | { kind: "instance.list" }
-    | { kind: "instance.cleanup.list" }
-    | { kind: "instance.cleanup.retry"; instance: string }
-    | { kind: "instance.env.list" }
-    | { instance?: string; kind: "instance.env.show"; workspace?: string }
-    | {
-          description?: string;
-          environments: Array<{
-              description?: string;
-              instance: string;
-              workspace: string;
-          }>;
-          instance?: string;
-          kind: "instance.env.set";
-          workspace?: string;
-      }
-    | {
-          instance?: string;
-          kind: "instance.env.unset";
-          targetInstance: string;
-          workspace?: string;
-      }
-    | { instance?: string; kind: "instance.env.delete"; workspace?: string }
-    | { instance?: string; kind: "instance.env.validate"; workspace?: string }
+    | { inputSource: string; instance: string; kind: "instance.call"; toolName: string; workspace: string }
+    | TaggedCmd<
+          | "instance.delete" | "instance.enable" | "instance.disable" | "instance.deviceCode" | "instance.cleanup.retry"
+          | "instance.start" | "instance.status" | "instance.stop" | "instance.revokeToken" | "instance.rotateToken"
+          | "watch.logs" | "watch.status",
+          { instance: string }
+      >
+    | TaggedCmd<"instance.help" | "watch.help", { command?: string }>
+    | TaggedCmd<"instance.env.show" | "instance.env.delete" | "instance.env.validate", { instance?: string; workspace?: string }>
+    | { description?: string; environments: Array<{ description?: string; instance: string; workspace: string }>; instance?: string; kind: "instance.env.set"; workspace?: string }
+    | { instance?: string; kind: "instance.env.unset"; targetInstance: string; workspace?: string }
     | { follow: boolean; instance: string; kind: "instance.logs" }
-    | { instance: string; kind: "instance.start" }
-    | { instance: string; kind: "instance.status" }
-    | { instance: string; kind: "instance.stop" }
-    | { instance: string; kind: "instance.revokeToken" }
-    | { instance: string; kind: "instance.rotateToken" }
-    | { kind: "instance.invite.list" }
-    | {
-          kind: "instance.invite.create";
-          label?: string;
-          maxUses?: number;
-          ttlSeconds?: number;
-      }
+    | { kind: "instance.invite.create"; label?: string; maxUses?: number; ttlSeconds?: number }
     | { inviteId: string; kind: "instance.invite.revoke" }
-    | { kind: "instance.migration.status" }
-    | {
-          controllerUrl: string;
-          kind: "instance.migration.start";
-          spkiSha256?: string;
-      }
-    | { kind: "instance.migration.cancel" }
-    | { instance: string; kind: "watch.logs" }
-    | { instance: string; kind: "watch.status" }
-    | { command?: string; kind: "watch.help" }
+    | { controllerUrl: string; kind: "instance.migration.start"; spkiSha256?: string }
     | (CliCodeCommand & { asSpace?: string })
     | CliDoctorCommand
     | CliTerminalCommand;
+
+const INSTANCE_PREFIX_KINDS = new Set<string>([
+    "code.describe", "code.eval", "doctor", "extension.install", "extension.updateAll",
+    "instance.env.show", "instance.env.set", "instance.env.unset", "instance.env.delete", "instance.env.validate",
+]);
+const AS_SPACE_KINDS = new Set<string>(["cli.command", "code.eval", "code.describe"]);
 
 export function extractCommandPrefixes(argv: readonly string[]): {
     argv: readonly string[];
@@ -186,34 +93,15 @@ export function extractCommandPrefixes(argv: readonly string[]): {
     let instance: string | undefined;
     while (index < argv.length) {
         const token = argv[index]!;
-        if (token === "--as") {
-            if (asSpace !== undefined) {
-                throw CliRenderError.usage("--as may only be specified once");
-            }
-            const value = argv[index + 1]?.trim();
-            if (!value || value.startsWith("-")) {
-                throw CliRenderError.usage("Specify a non-empty value for --as.");
-            }
+        if (token === "--as" || token.startsWith("--as=")) {
+            if (asSpace !== undefined) throw CliRenderError.usage("--as may only be specified once");
+            const inline = token.startsWith("--as=");
+            const value = (inline ? token.slice(5) : argv[index + 1])?.trim();
+            if (!value || value.startsWith("-")) throw CliRenderError.usage("Specify a non-empty value for --as.");
             asSpace = value;
-            index += 2;
-            continue;
-        }
-        if (token.startsWith("--as=")) {
-            if (asSpace !== undefined) {
-                throw CliRenderError.usage("--as may only be specified once");
-            }
-            const value = token.slice("--as=".length).trim();
-            if (!value || value.startsWith("-")) {
-                throw CliRenderError.usage("Specify a non-empty value for --as.");
-            }
-            asSpace = value;
-            index += 1;
-            continue;
-        }
-        if (token.startsWith("@")) {
-            if (instance !== undefined) {
-                throw CliRenderError.usage("@<instance> may only be specified once");
-            }
+            index += inline ? 1 : 2;
+        } else if (token.startsWith("@")) {
+            if (instance !== undefined) throw CliRenderError.usage("@<instance> may only be specified once");
             const candidate = token.slice(1);
             if (!isValidInstanceName(candidate)) {
                 throw CliRenderError.usage(
@@ -222,119 +110,99 @@ export function extractCommandPrefixes(argv: readonly string[]): {
             }
             instance = candidate;
             index += 1;
-            continue;
+        } else {
+            break;
         }
-        break;
     }
     const rest = argv.slice(index);
     if (rest.length === 0) {
-        if (asSpace !== undefined) {
-            throw CliRenderError.usage("Usage: devshell --as <space|ctx> <command...>");
-        }
-        if (instance !== undefined) {
-            throw CliRenderError.usage("Usage: devshell @<instance> <command...>");
-        }
+        if (asSpace !== undefined) throw CliRenderError.usage("Usage: devshell --as <space|ctx> <command...>");
+        if (instance !== undefined) throw CliRenderError.usage("Usage: devshell @<instance> <command...>");
     }
-    return {
-        argv: rest,
-        ...(asSpace === undefined ? {} : { asSpace }),
-        ...(instance === undefined ? {} : { instance }),
-    };
+    return { argv: rest, ...(asSpace === undefined ? {} : { asSpace }), ...(instance === undefined ? {} : { instance }) };
 }
 
-export function applyAsSpace(
+export const extractInstancePrefix = (argv: readonly string[]): { argv: readonly string[]; instance?: string } =>
+    argv[0]?.startsWith("@") ? extractCommandPrefixes(argv) : { argv };
+
+export function applyCommandPrefixes(
     command: CliParsedCommand,
-    asSpace: string,
+    instance?: string,
+    asSpace?: string,
 ): CliParsedCommand {
-    switch (command.kind) {
-        case "cli.command":
-        case "code.eval":
-        case "code.describe":
-            return { ...command, asSpace };
-        default:
-            throw CliRenderError.usage(
-                `Cannot use --as ${asSpace} with "${command.kind}"; --as is supported for extension commands and code.`,
-            );
-    }
-}
-
-export function extractInstancePrefix(argv: readonly string[]): {
-    argv: readonly string[];
-    instance?: string;
-} {
-    const first = argv[0];
-    if (first === undefined || !first.startsWith("@")) {
-        return { argv };
-    }
-    const instance = first.slice(1);
-    if (!isValidInstanceName(instance)) {
-        throw CliRenderError.usage(
-            "Invalid instance prefix: expected @<instance> (letters, digits, and at least one '-')",
-        );
-    }
-    const rest = argv.slice(1);
-    if (rest.length === 0) {
-        throw CliRenderError.usage("Usage: devshell @<instance> <command...>");
-    }
-    return { argv: rest, instance };
-}
-
-export function applyInstancePrefix(
-    command: CliParsedCommand,
-    instance: string,
-): CliParsedCommand {
-    switch (command.kind) {
-        case "help":
-            if (command.topic === "code" || command.topic === "doctor") {
-                return command;
-            }
-            throw CliRenderError.usage(
-                `Cannot use @${instance} prefix with this command`,
-            );
-        case "code.describe":
-        case "code.eval":
-        case "doctor":
-        case "extension.install":
-        case "extension.updateAll":
-        case "instance.env.show":
-        case "instance.env.set":
-        case "instance.env.unset":
-        case "instance.env.delete":
-        case "instance.env.validate":
-            if (command.instance !== undefined) {
-                throw CliRenderError.usage(
-                    "Cannot combine @<instance> prefix with -i/--instance",
-                );
-            }
-            return { ...command, instance };
-        case "cli.command":
-            if (hasExplicitInstanceFlag(command.args)) {
-                throw CliRenderError.usage(
-                    "Cannot combine @<instance> prefix with -i/--instance",
-                );
-            }
-            return { ...command, instance };
-        default:
-            throw CliRenderError.usage(
-                `Cannot use @${instance} prefix with this command`,
-            );
-    }
-}
-
-function hasExplicitInstanceFlag(args: readonly string[]): boolean {
-    for (const arg of args) {
-        if (arg === "--") break;
-        if (
-            arg === "-i" ||
-            arg === "--instance" ||
-            arg.startsWith("--instance=") ||
-            (arg.startsWith("-i") && arg.length > 2)
-        ) {
-            return true;
+    let resolved = command;
+    if (instance !== undefined) {
+        if (resolved.kind === "help") {
+            if (resolved.topic !== "code" && resolved.topic !== "doctor")
+                throw CliRenderError.usage(`Cannot use @${instance} prefix with this command`);
+        } else if (INSTANCE_PREFIX_KINDS.has(resolved.kind)) {
+            if ((resolved as { instance?: string }).instance !== undefined)
+                throw CliRenderError.usage("Cannot combine @<instance> prefix with -i/--instance");
+            resolved = { ...resolved, instance } as CliParsedCommand;
+        } else if (resolved.kind === "cli.command") {
+            const dash = resolved.args.indexOf("--");
+            const head = dash === -1 ? resolved.args : resolved.args.slice(0, dash);
+            if (head.some((a) => a === "-i" || a === "--instance" || a.startsWith("--instance=") || (a.startsWith("-i") && a.length > 2)))
+                throw CliRenderError.usage("Cannot combine @<instance> prefix with -i/--instance");
+            resolved = { ...resolved, instance };
+        } else {
+            throw CliRenderError.usage(`Cannot use @${instance} prefix with this command`);
         }
     }
-    return false;
+    if (asSpace !== undefined) {
+        if (!AS_SPACE_KINDS.has(resolved.kind)) {
+            throw CliRenderError.usage(
+                `Cannot use --as ${asSpace} with "${resolved.kind}"; --as is supported for extension commands and code.`,
+            );
+        }
+        resolved = { ...resolved, asSpace } as CliParsedCommand;
+    }
+    return resolved;
 }
+
+export const applyInstancePrefix = (command: CliParsedCommand, instance: string): CliParsedCommand =>
+    applyCommandPrefixes(command, instance);
+
+export const applyAsSpace = (command: CliParsedCommand, asSpace: string): CliParsedCommand =>
+    applyCommandPrefixes(command, undefined, asSpace);
+
+const SIMPLE_COMMANDS = new Map<string, CliParsedCommand>([
+    ["--version", { kind: "version" }],
+    ["-V", { kind: "version" }],
+    ["help", { kind: "help" }],
+    ["--help", { kind: "help" }],
+    ["-h", { kind: "help" }],
+    ["stop", { kind: "control.stop" }],
+    ["logs", { kind: "control.logs" }],
+    ["overview", { kind: "overview" }],
+    ["mobile", { kind: "mobile" }],
+    ["migrate", { kind: "migrate" }],
+    ["tui", { kind: "tui" }],
+]);
+
+const SUBCOMMAND_PARSERS = new Map<string, (args: readonly string[]) => CliParsedCommand>([
+    ["init", parseInitCommand],
+    ["doctor", parseDoctorCommand],
+    ["code", parseCodeCommand],
+    ["config", parseConfigCommand],
+    ["approval", parseApprovalCommand],
+    ["auth", parseAuthCommand],
+    ["tool", parseToolCommand],
+    ["terminal", parseTerminalCommand],
+    ["oauth", parseOAuthCommand],
+    ["context", parseContextCommand],
+    ["debug", parseDebugCommand],
+    ["extension", parseExtensionCommand],
+    ["instance", parseInstanceCommand],
+    ["watch", parseWatchCommand],
+]);
+
+const HELP_TOPICS = new Set<CliHelpTopic>([
+    "config", "approval", "auth", "oauth", "context", "debug", "doctor", "init", "terminal", "tool",
+]);
+const ROOT_HELP_COMMANDS = new Set([
+    "start", "restart", "stop", "status", "logs", "overview", "migrate", "update", "tui",
+]);
 
 export class CliParser {
     parse(argv: readonly string[]): CliParsedCommand {
@@ -343,161 +211,60 @@ export class CliParser {
         return this.parseNormalized(commandArgv, instance, asSpace);
     }
 
-    parseNormalized(
-        argv: readonly string[],
-        instance?: string,
-        asSpace?: string,
-    ): CliParsedCommand {
+    parseNormalized(argv: readonly string[], instance?: string, asSpace?: string): CliParsedCommand {
         if (argv.length === 0) return { kind: "control.status" };
-        let parsed = this.#parseCommand(argv);
-        if (instance !== undefined) {
-            parsed = applyInstancePrefix(parsed, instance);
-        }
-        if (asSpace !== undefined) {
-            parsed = applyAsSpace(parsed, asSpace);
-        }
-        return parsed;
+        return applyCommandPrefixes(this.#parseCommand(argv), instance, asSpace);
     }
 
     #parseCommand(argv: readonly string[]): CliParsedCommand {
         const trailing = trailingHelp(argv);
         if (trailing !== undefined) return trailing;
-        switch (argv[0]) {
-            case "--version":
-            case "-V":
-                return expectNoExtra(argv, { kind: "version" });
-            case "help":
-            case "--help":
-            case "-h":
-                return expectNoExtra(argv, { kind: "help" });
-            case "start":
-                return parseStartCommand(argv);
-            case "restart":
-                if (argv.length === 2 && argv[1] === "--no-sandbox")
-                    return { kind: "control.restart", noSandbox: true };
-                return expectNoExtra(argv, { kind: "control.restart" });
-            case "stop":
-                return expectNoExtra(argv, { kind: "control.stop" });
-            case "status":
-                if (argv.length === 2 && argv[1] === "--memory")
-                    return { kind: "control.status", memory: true };
-                return expectNoExtra(argv, { kind: "control.status" });
-            case "logs":
-                return expectNoExtra(argv, { kind: "control.logs" });
-            case "overview":
-                return expectNoExtra(argv, { kind: "overview" });
-            case "mobile":
-                return expectNoExtra(argv, { kind: "mobile" });
-            case "init":
-                return parseInitCommand(argv.slice(1));
-            case "doctor":
-                return parseDoctorCommand(argv.slice(1));
-            case "migrate":
-                return expectNoExtra(argv, { kind: "migrate" });
-            case "update":
-                return parseUpdateCommand(argv);
-            case "code":
-                return parseCodeCommand(argv.slice(1));
-            case "config":
-                return parseConfigCommand(argv.slice(1));
-            case "approval":
-                return parseApprovalCommand(argv.slice(1));
-            case "auth":
-                return parseAuthCommand(argv.slice(1));
-            case "tool":
-                return parseToolCommand(argv.slice(1));
-            case "terminal":
-                return parseTerminalCommand(argv.slice(1));
-            case "oauth":
-                return parseOAuthCommand(argv.slice(1));
-            case "context":
-                return parseContextCommand(argv.slice(1));
-            case "debug":
-                return parseDebugCommand(argv.slice(1));
-            case "tui":
-                return expectNoExtra(argv, { kind: "tui" });
-            case "extension":
-                return parseExtensionCommand(argv.slice(1));
-            case "instance":
-                return parseInstanceCommand(argv.slice(1));
-            case "watch":
-                return parseWatchCommand(argv.slice(1));
-            default:
-                return parseExtensionCliCommand(argv);
+        const head = argv[0]!;
+        const simple = SIMPLE_COMMANDS.get(head);
+        if (simple !== undefined) return expectNoExtra(argv, simple);
+        const subparser = SUBCOMMAND_PARSERS.get(head);
+        if (subparser !== undefined) return subparser(argv.slice(1));
+        if (head === "start") return parseStartCommand(argv);
+        if (head === "restart") {
+            return argv.length === 2 && argv[1] === "--no-sandbox"
+                ? { kind: "control.restart", noSandbox: true }
+                : expectNoExtra(argv, { kind: "control.restart" });
         }
+        if (head === "status") {
+            return argv.length === 2 && argv[1] === "--memory"
+                ? { kind: "control.status", memory: true }
+                : expectNoExtra(argv, { kind: "control.status" });
+        }
+        if (head === "update") return parseUpdateCommand(argv);
+        return parseExtensionCliCommand(argv);
     }
 }
 
 function trailingHelp(argv: readonly string[]): CliParsedCommand | undefined {
     const last = argv.at(-1);
-    if (argv.length < 2 || (last !== "--help" && last !== "-h"))
-        return undefined;
-    switch (argv[0]) {
-        case "extension":
-            return { kind: "extension.help" };
-        case "instance": {
-            const command = argv.slice(1, -1).join(" ");
-            return {
-                ...(command.length === 0 ? {} : { command }),
-                kind: "instance.help",
-            };
-        }
-        case "watch": {
-            const command = argv.slice(1, -1).join(" ");
-            return {
-                ...(command.length === 0 ? {} : { command }),
-                kind: "watch.help",
-            };
-        }
-        case "config":
-        case "approval":
-        case "auth":
-        case "oauth":
-        case "context":
-        case "debug":
-        case "doctor":
-        case "init":
-        case "terminal":
-        case "tool": {
-            const command = argv.slice(1, -1).join(" ");
-            return {
-                ...(command.length === 0 ? {} : { command }),
-                kind: "help",
-                topic: argv[0],
-            };
-        }
-        case "start":
-        case "restart":
-        case "stop":
-        case "status":
-        case "logs":
-        case "overview":
-        case "migrate":
-        case "update":
-        case "tui":
-            return { kind: "help" };
-        default:
-            return undefined;
-    }
+    if (argv.length < 2 || (last !== "--help" && last !== "-h")) return undefined;
+    const head = argv[0]!;
+    if (head === "extension") return { kind: "extension.help" };
+    const command = argv.slice(1, -1).join(" ");
+    const cmdField = command.length === 0 ? {} : { command };
+    if (head === "instance" || head === "watch") return { ...cmdField, kind: `${head}.help` };
+    if (HELP_TOPICS.has(head as CliHelpTopic)) return { ...cmdField, kind: "help", topic: head as CliHelpTopic };
+    return ROOT_HELP_COMMANDS.has(head) ? { kind: "help" } : undefined;
 }
 
 function parseUpdateCommand(argv: readonly string[]): CliParsedCommand {
     if (argv.length === 1 || argv[1] === "latest") {
-        if (argv.length > 2)
-            throw CliRenderError.usage("Unexpected arguments for update");
+        if (argv.length > 2) throw CliRenderError.usage("Unexpected arguments for update");
         return { kind: "update" };
     }
-    if (argv.length !== 2)
-        throw CliRenderError.usage("Usage: devshell update [version]");
+    if (argv.length !== 2) throw CliRenderError.usage("Usage: devshell update [version]");
     const version = argv[1]!;
     const prerelease = version.match(/-(.+)$/u)?.[1];
     if (
         !/^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u.test(version) ||
         prerelease?.split(".").some((part) => /^0\d+$/u.test(part))
     ) {
-        throw CliRenderError.usage(
-            "update version must be an x.y.z[-prerelease] release version",
-        );
+        throw CliRenderError.usage("update version must be an x.y.z[-prerelease] release version");
     }
     return { kind: "update", version };
 }
@@ -506,15 +273,9 @@ function parseStartCommand(argv: readonly string[]): CliParsedCommand {
     let noInstances: true | undefined;
     let noSandbox: true | undefined;
     for (const flag of argv.slice(1)) {
-        if (flag === "--no-sandbox" && noSandbox === undefined) {
-            noSandbox = true;
-            continue;
-        }
-        if (flag === "--no-instances" && noInstances === undefined) {
-            noInstances = true;
-            continue;
-        }
-        throw CliRenderError.usage("Unexpected arguments for start");
+        if (flag === "--no-sandbox" && noSandbox === undefined) noSandbox = true;
+        else if (flag === "--no-instances" && noInstances === undefined) noInstances = true;
+        else throw CliRenderError.usage("Unexpected arguments for start");
     }
     return {
         kind: "control.start",
@@ -523,11 +284,7 @@ function parseStartCommand(argv: readonly string[]): CliParsedCommand {
     };
 }
 
-function expectNoExtra<T extends CliParsedCommand>(
-    argv: readonly string[],
-    value: T,
-): T {
-    if (argv.length !== 1)
-        throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
+function expectNoExtra<T extends CliParsedCommand>(argv: readonly string[], value: T): T {
+    if (argv.length !== 1) throw CliRenderError.usage(`Unexpected arguments for ${argv[0]}`);
     return value;
 }

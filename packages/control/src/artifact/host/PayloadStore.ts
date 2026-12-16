@@ -13,7 +13,6 @@ import {
 } from "node:fs/promises";
 import {
     basename,
-    dirname,
     extname,
     isAbsolute,
     join,
@@ -27,6 +26,8 @@ import {
     createRemoteError,
     type ArtifactPayloadDescriptor,
 } from "@portable-devshell/shared";
+
+import { atomicWriteJson, isMissing as isNotFound } from "../../util/Fs.js";
 
 import { createArtifactDirectoryArchive } from "../Archive.js";
 import { artifactHashFile, createArtifactHasher } from "./Hash.js";
@@ -603,35 +604,6 @@ function isStoredPayload(
     );
 }
 
-async function atomicWriteJson(path: string, value: unknown): Promise<void> {
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    const file = await open(temporary, "wx", 0o600);
-    try {
-        await file.writeFile(`${JSON.stringify(value)}\n`, "utf8");
-        await file.sync();
-    } catch (error) {
-        await file.close().catch(() => undefined);
-        await rm(temporary, { force: true }).catch(() => undefined);
-        throw error;
-    }
-    await file.close();
-    await rename(temporary, path).catch(async (error) => {
-        await rm(temporary, { force: true }).catch(() => undefined);
-        throw error;
-    });
-    await syncDirectory(dirname(path));
-}
-
-async function syncDirectory(path: string): Promise<void> {
-    if (process.platform === "win32") return;
-    const directory = await open(path, "r");
-    try {
-        await directory.sync();
-    } finally {
-        await directory.close();
-    }
-}
-
 async function clearDirectory(path: string): Promise<void> {
     for (const name of await readdir(path)) {
         await rm(join(path, name), { force: true, recursive: true });
@@ -645,8 +617,4 @@ function artifactError(code: string, message: string, cause?: unknown) {
             cause instanceof Error ? `${message} ${cause.message}` : message,
         retryable: false,
     });
-}
-
-function isNotFound(error: unknown): error is NodeJS.ErrnoException {
-    return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 }

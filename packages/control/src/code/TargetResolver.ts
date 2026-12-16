@@ -1,23 +1,12 @@
 import { posix as posixPath, win32 as win32Path } from "node:path";
-
 import {
-    contextErrorCodes,
-    controlErrorCodes,
-    createRemoteError,
-    hasRemoteInstanceAccess,
-    isRemoteInstanceAllowed,
-    statelessMcpContextId,
-    type ControlConfig,
-    type JsonValue,
+    contextErrorCodes, controlErrorCodes, createRemoteError, hasRemoteInstanceAccess,
+    isRemoteInstanceAllowed, statelessMcpContextId, type ControlConfig, type JsonValue,
 } from "@portable-devshell/shared";
 
 import type { ContextApi } from "../context/Api.js";
 import type { InstanceRegistry } from "../instance/Api.js";
-import type {
-    CodeExecutionPrincipal,
-    CodeInstanceTargetResolution,
-    CodeMethodInvocationContext,
-} from "./Api.js";
+import type { CodeExecutionPrincipal, CodeInstanceTargetResolution, CodeMethodInvocationContext } from "./Api.js";
 
 export interface TargetResolverOptions {
     readonly config?: () => ControlConfig;
@@ -35,6 +24,9 @@ export interface ResolveTargetWorkspaceOptions {
     readonly workingDirectory?: string;
 }
 
+const invalidTarget = (message: string, details: Record<string, JsonValue>) =>
+    createRemoteError({ code: controlErrorCodes.invalidTarget, details, message, retryable: false });
+
 export class TargetResolver {
     readonly #config?: () => ControlConfig;
     readonly #contexts?: ContextApi;
@@ -47,55 +39,28 @@ export class TargetResolver {
     }
 
     entryRemoteAcl(entryInstance: string | undefined): readonly string[] | undefined {
-        if (entryInstance === undefined) return undefined;
-        if (this.#instances === undefined && this.#config === undefined) {
-            return undefined;
-        }
+        if (entryInstance === undefined || (this.#instances === undefined && this.#config === undefined)) return undefined;
         const fromRegistry = this.#instances?.get(entryInstance)?.config.remoteAcl;
         if (fromRegistry !== undefined) return fromRegistry;
-        const configured = this.#config?.().instances.find(
-            (item) => item.name === entryInstance,
-        );
-        if (configured !== undefined) {
-            if (!configured.enabled) return [];
-            if (
-                this.#instances !== undefined &&
-                this.#instances.list().length > 0
-            ) {
-                return [];
-            }
-            return configured.security.remote;
-        }
-        return [];
+        const configured = this.#findConfigured(entryInstance);
+        if (configured === undefined || !configured.enabled) return [];
+        if (this.#instances !== undefined && this.#instances.list().length > 0) return [];
+        return configured.security.remote;
     }
 
     hasRemoteAccess(entryInstance: string | undefined): boolean {
         return hasRemoteInstanceAccess(this.entryRemoteAcl(entryInstance));
     }
 
-    isRemoteAllowed(
-        entryInstance: string | undefined,
-        targetInstance: string,
-    ): boolean {
-        if (entryInstance === undefined) return true;
-        return isRemoteInstanceAllowed(
-            entryInstance,
-            targetInstance,
-            this.entryRemoteAcl(entryInstance),
-        );
+    isRemoteAllowed(entryInstance: string | undefined, targetInstance: string): boolean {
+        return entryInstance === undefined || isRemoteInstanceAllowed(entryInstance, targetInstance, this.entryRemoteAcl(entryInstance));
     }
 
-    assertRemoteAllowed(
-        entryInstance: string | undefined,
-        targetInstance: string,
-    ): void {
-        if (entryInstance === undefined) return;
-        if (this.isRemoteAllowed(entryInstance, targetInstance)) return;
-        throw createRemoteError({
-            code: controlErrorCodes.invalidTarget,
-            details: { entryInstance, instance: targetInstance },
-            message: `Instance ${targetInstance} is not accessible from ${entryInstance}.`,
-            retryable: false,
+    assertRemoteAllowed(entryInstance: string | undefined, targetInstance: string): void {
+        if (entryInstance === undefined || this.isRemoteAllowed(entryInstance, targetInstance)) return;
+        throw invalidTarget(`Instance ${targetInstance} is not accessible from ${entryInstance}.`, {
+            entryInstance,
+            instance: targetInstance,
         });
     }
 
@@ -107,7 +72,7 @@ export class TargetResolver {
         if (label === undefined) return activeInstance;
         if (principal.audience === "native") return label;
         if (label === "current" || (principal.autoRemote === true && label === activeInstance)) return activeInstance;
-        const ctxId = principal.ctxId;
+        const { ctxId } = principal;
         if (principal.autoRemote === true && this.#hasInstance(label)) {
             this.assertRemoteAllowed(activeInstance, label);
             if (ctxId !== undefined) this.#contexts?.registry.visibleInstance(ctxId, { name: label });
@@ -133,58 +98,10 @@ export class TargetResolver {
             (requested === "current" || (principal.autoRemote === true && requested === principal.instance)) &&
             principal.instance !== undefined
         ) {
-            await this.#assertInstanceAvailable(principal.ctxId, principal.instance);
+            await this.#assertAvailable(principal.ctxId, principal.instance);
             return principal.instance;
         }
-        if (principal.autoRemote === true) {
-            if (this.#hasInstance(requested)) {
-                this.assertRemoteAllowed(activeInstance, requested);
-                await this.#assertInstanceAvailable(principal.ctxId, requested);
-                return requested;
-            }
-            if (principal.ctxId !== undefined && this.#contexts !== undefined) {
-                let resolved: string | undefined;
-                try {
-                    resolved = await this.#contexts.registry.resolveRemoteInstanceHandle(
-                        principal.ctxId,
-                        requested,
-                    );
-                } catch {
-                    // Requested target is not an opaque handle in this Context.
-                }
-                if (resolved !== undefined) {
-                    this.assertRemoteAllowed(activeInstance, resolved);
-                    await this.#contexts.registry.assertInstanceAvailable(
-                        principal.ctxId,
-                        resolved,
-                    );
-                    return resolved;
-                }
-            }
-            this.assertRemoteAllowed(activeInstance, requested);
-            throw createRemoteError({
-                code: controlErrorCodes.invalidTarget,
-                details: { instance: requested },
-                message: `Instance ${requested} is unavailable.`,
-                retryable: false,
-            });
-        }
-        if (principal.ctxId === undefined || this.#contexts === undefined) {
-            throw new Error(
-                "Model Code Mode cannot resolve remote instances without an active Context.",
-            );
-        }
-        const resolved =
-            await this.#contexts.registry.resolveRemoteInstanceHandle(
-                principal.ctxId,
-                requested,
-            );
-        this.assertRemoteAllowed(activeInstance, resolved);
-        await this.#contexts.registry.assertInstanceAvailable(
-            principal.ctxId,
-            resolved,
-        );
-        return resolved;
+        return (await this.#resolveTarget(principal.autoRemote, principal.ctxId, activeInstance, "strict", requested))!;
     }
 
     async revalidateResolvedInstance(
@@ -193,149 +110,73 @@ export class TargetResolver {
         canonicalInstance: string,
     ): Promise<void> {
         if (principal.audience === "native") return;
+        if ((this.#instances !== undefined || this.#config !== undefined) && !this.#hasActiveRuntimeInstance(canonicalInstance)) {
+            throw invalidTarget(`Instance ${canonicalInstance} is unavailable.`, { instance: canonicalInstance });
+        }
+        if (canonicalInstance !== activeInstance) this.assertRemoteAllowed(activeInstance, canonicalInstance);
+        await this.#assertAvailable(principal.ctxId, canonicalInstance);
         if (
-            (this.#instances !== undefined || this.#config !== undefined) &&
-            !this.#hasActiveRuntimeInstance(canonicalInstance)
+            canonicalInstance !== activeInstance &&
+            principal.ctxId !== undefined &&
+            this.#contexts !== undefined &&
+            principal.autoRemote !== true &&
+            (await this.#contexts.registry.resolveEnvironment(principal.ctxId, canonicalInstance)) === undefined
         ) {
-            throw createRemoteError({
-                code: controlErrorCodes.invalidTarget,
-                details: { instance: canonicalInstance },
-                message: `Instance ${canonicalInstance} is unavailable.`,
-                retryable: false,
-            });
-        }
-        if (canonicalInstance === activeInstance) {
-            await this.#assertInstanceAvailable(
-                principal.ctxId,
-                canonicalInstance,
+            throw invalidTarget(
+                `No workspace is attached to remote instance ${canonicalInstance} in the current Context.`,
+                { instance: canonicalInstance },
             );
-            return;
-        }
-        this.assertRemoteAllowed(activeInstance, canonicalInstance);
-        if (principal.ctxId !== undefined && this.#contexts !== undefined) {
-            await this.#contexts.registry.assertInstanceAvailable(
-                principal.ctxId,
-                canonicalInstance,
-            );
-            if (principal.autoRemote !== true) {
-                const env = await this.#contexts.registry.resolveEnvironment(
-                    principal.ctxId,
-                    canonicalInstance,
-                );
-                if (env === undefined) {
-                    throw createRemoteError({
-                        code: controlErrorCodes.invalidTarget,
-                        details: { instance: canonicalInstance },
-                        message: `No workspace is attached to remote instance ${canonicalInstance} in the current Context.`,
-                        retryable: false,
-                    });
-                }
-            }
         }
     }
 
-    async resolveTargetWorkspace(
-        options: ResolveTargetWorkspaceOptions,
-    ): Promise<string | undefined> {
-        const {
-            activeInstance,
-            activeWorkspace,
-            principal,
-            requestedWorkspace,
-            resolvedInstance,
-            signal,
-            workingDirectory,
-        } = options;
-
-        if (principal.toolCtxId === statelessMcpContextId && requestedWorkspace !== undefined &&
-            !isAbsoluteWorkerPath(requestedWorkspace)) {
+    async resolveTargetWorkspace(options: ResolveTargetWorkspaceOptions): Promise<string | undefined> {
+        const { activeInstance, activeWorkspace, principal, requestedWorkspace, resolvedInstance, signal, workingDirectory } = options;
+        if (principal.toolCtxId === statelessMcpContextId && requestedWorkspace !== undefined && !isAbsoluteWorkerPath(requestedWorkspace)) {
             throw new TypeError("code_eval workspace must be an absolute path.");
         }
-        let attachedWorkspace: string | undefined;
+        let attached: string | undefined;
         if (principal.audience === "model" && resolvedInstance !== undefined) {
             if (resolvedInstance === activeInstance) {
-                attachedWorkspace = activeWorkspace;
-            } else if (
-                activeInstance !== undefined &&
-                principal.autoRemote === true &&
-                principal.ctxId !== undefined &&
-                this.#contexts?.environment.attachAutoRemote !== undefined
-            ) {
-                const attached =
-                    await this.#contexts.environment.attachAutoRemote(
-                        principal.ctxId,
-                        activeInstance,
-                        resolvedInstance,
-                        signal,
-                    );
-                attachedWorkspace = attached.workspace;
-            } else if (
-                activeInstance !== undefined &&
-                principal.autoRemote !== true &&
-                principal.ctxId !== undefined &&
-                this.#contexts?.registry.resolveEnvironment !== undefined
-            ) {
-                const existing =
-                    await this.#contexts.registry.resolveEnvironment(
-                        principal.ctxId,
-                        resolvedInstance,
-                    );
-                if (existing?.workspace === undefined) {
-                    throw createRemoteError({
-                        code: contextErrorCodes.workspaceRequired,
-                        details: {
-                            ctxId: principal.ctxId,
-                            instance: resolvedInstance,
-                        },
-                        message:
-                            "No workspace is attached to this remote instance for the current Context. Attach it with environ_remote command='attach' and an absolute workspace first.",
-                        retryable: false,
-                    });
+                attached = activeWorkspace;
+            } else if (activeInstance !== undefined && principal.ctxId !== undefined) {
+                if (principal.autoRemote === true && this.#contexts?.environment.attachAutoRemote !== undefined) {
+                    attached = (await this.#contexts.environment.attachAutoRemote(principal.ctxId, activeInstance, resolvedInstance, signal)).workspace;
+                } else if (principal.autoRemote !== true && this.#contexts?.registry.resolveEnvironment !== undefined) {
+                    const env = await this.#contexts.registry.resolveEnvironment(principal.ctxId, resolvedInstance);
+                    if (env?.workspace === undefined) {
+                        throw createRemoteError({
+                            code: contextErrorCodes.workspaceRequired,
+                            details: { ctxId: principal.ctxId, instance: resolvedInstance },
+                            message: "No workspace is attached to this remote instance for the current Context. Attach it with environ_remote command='attach' and an absolute workspace first.",
+                            retryable: false,
+                        });
+                    }
+                    attached = env.workspace;
                 }
-                attachedWorkspace = existing.workspace;
             }
         }
-
-        const selectedWorkspace =
+        const selected =
             requestedWorkspace ??
-            attachedWorkspace ??
-            (resolvedInstance === activeInstance ||
-            resolvedInstance === undefined
-                ? activeWorkspace
-                : undefined) ??
-            (principal.audience === "native" &&
-            workingDirectory !== undefined &&
-            resolvedInstance !== undefined &&
-            this.isLocalInstance(resolvedInstance)
+            attached ??
+            (resolvedInstance === activeInstance || resolvedInstance === undefined ? activeWorkspace : undefined) ??
+            (principal.audience === "native" && workingDirectory !== undefined && resolvedInstance !== undefined && this.isLocalInstance(resolvedInstance)
                 ? workingDirectory
                 : undefined);
 
         if (
             principal.audience === "model" &&
             resolvedInstance !== undefined &&
-            attachedWorkspace !== undefined &&
-            selectedWorkspace !== undefined
+            attached !== undefined &&
+            selected !== undefined &&
+            this.#securityMode(resolvedInstance) === "workspace" &&
+            normalizeWorkspaceComparisonPath(selected) !== normalizeWorkspaceComparisonPath(attached)
         ) {
-            const securityMode = this.#securityMode(resolvedInstance);
-            if (
-                securityMode === "workspace" &&
-                normalizeWorkspaceComparisonPath(selectedWorkspace) !==
-                    normalizeWorkspaceComparisonPath(attachedWorkspace)
-            ) {
-                throw createRemoteError({
-                    code: controlErrorCodes.invalidTarget,
-                    details: {
-                        attachedWorkspace,
-                        instance: resolvedInstance,
-                        requestedWorkspace: selectedWorkspace,
-                        securityMode: "workspace",
-                    },
-                    message: `Instance ${resolvedInstance} enforces security.mode="workspace"; Code Mode cannot switch workspace outside its attached root (${attachedWorkspace}). Use paths or cwd relative to the attached workspace instead.`,
-                    retryable: false,
-                });
-            }
+            throw invalidTarget(
+                `Instance ${resolvedInstance} enforces security.mode="workspace"; Code Mode cannot switch workspace outside its attached root (${attached}). Use paths or cwd relative to the attached workspace instead.`,
+                { attachedWorkspace: attached, instance: resolvedInstance, requestedWorkspace: selected, securityMode: "workspace" },
+            );
         }
-        return selectedWorkspace;
+        return selected;
     }
 
     createModelInstanceTargetResolver(
@@ -344,142 +185,27 @@ export class TargetResolver {
         activeWorkspace: string | undefined,
         signal: AbortSignal,
     ): NonNullable<CodeMethodInvocationContext["resolveInstanceTarget"]> {
-        return async (
-            target: string,
-            resolveOptions?: { autoAttach?: boolean },
-        ): Promise<CodeInstanceTargetResolution | undefined> => {
-            if (target === "host" || activeInstance === undefined) {
-                return undefined;
-            }
+        return async (target: string, resolveOptions?: { autoAttach?: boolean }): Promise<CodeInstanceTargetResolution | undefined> => {
+            if (target === "host" || activeInstance === undefined) return undefined;
             const autoAttach = resolveOptions?.autoAttach === true;
             if (target === "current" || target === activeInstance) {
-                if (
-                    !(await this.#tryAssertInstanceAvailable(
-                        principal.ctxId,
-                        activeInstance,
-                    ))
-                ) {
-                    return undefined;
-                }
-                return {
-                    instance: activeInstance,
-                    ...(activeWorkspace === undefined
-                        ? {}
-                        : { workspace: activeWorkspace }),
-                };
+                if (!(await this.#tryAssertAvailable(principal.ctxId, activeInstance))) return undefined;
+                return { instance: activeInstance, ...(activeWorkspace === undefined ? {} : { workspace: activeWorkspace }) };
             }
-            if (principal.autoRemote === true) {
-                let resolvedName: string | undefined;
-                if (this.#hasInstance(target)) {
-                    resolvedName = target;
-                } else if (
-                    principal.ctxId !== undefined &&
-                    this.#contexts !== undefined
-                ) {
-                    try {
-                        resolvedName =
-                            await this.#contexts.registry.resolveRemoteInstanceHandle(
-                                principal.ctxId,
-                                target,
-                            );
-                    } catch {
-                        return undefined;
+            const resolved = await this.#resolveTarget(principal.autoRemote, principal.ctxId, activeInstance, "soft", target);
+            if (resolved === undefined) return undefined;
+            if (principal.ctxId !== undefined && this.#contexts !== undefined) {
+                const env = await this.#contexts.registry.resolveEnvironment(principal.ctxId, resolved);
+                if (env?.workspace !== undefined) return { instance: resolved, workspace: env.workspace };
+                if (autoAttach) {
+                    if (principal.autoRemote !== true) return undefined;
+                    if (resolved !== activeInstance && this.#contexts.environment.attachAutoRemote !== undefined) {
+                        const attached = await this.#contexts.environment.attachAutoRemote(principal.ctxId, activeInstance, resolved, signal);
+                        return { instance: resolved, ...(attached.workspace === undefined ? {} : { workspace: attached.workspace }) };
                     }
                 }
-                if (resolvedName === undefined || resolvedName === "host") {
-                    return undefined;
-                }
-                if (!this.isRemoteAllowed(activeInstance, resolvedName)) {
-                    return undefined;
-                }
-                if (
-                    principal.ctxId !== undefined &&
-                    this.#contexts !== undefined
-                ) {
-                    if (
-                        !(await this.#tryAssertInstanceAvailable(
-                            principal.ctxId,
-                            resolvedName,
-                        ))
-                    ) {
-                        return undefined;
-                    }
-                    const existing =
-                        await this.#contexts.registry.resolveEnvironment(
-                            principal.ctxId,
-                            resolvedName,
-                        );
-                    if (existing?.workspace !== undefined) {
-                        return {
-                            instance: resolvedName,
-                            workspace: existing.workspace,
-                        };
-                    }
-                    if (
-                        autoAttach &&
-                        resolvedName !== activeInstance &&
-                        this.#contexts.environment.attachAutoRemote !==
-                            undefined
-                    ) {
-                        const attached =
-                            await this.#contexts.environment.attachAutoRemote(
-                                principal.ctxId,
-                                activeInstance,
-                                resolvedName,
-                                signal,
-                            );
-                        return {
-                            instance: resolvedName,
-                            ...(attached.workspace === undefined
-                                ? {}
-                                : { workspace: attached.workspace }),
-                        };
-                    }
-                }
-                return { instance: resolvedName };
             }
-            if (principal.ctxId === undefined || this.#contexts === undefined) {
-                return undefined;
-            }
-            let resolvedName: string | undefined;
-            try {
-                resolvedName =
-                    await this.#contexts.registry.resolveRemoteInstanceHandle(
-                        principal.ctxId,
-                        target,
-                    );
-            } catch {
-                if (this.#hasInstance(target)) {
-                    resolvedName = target;
-                }
-            }
-            if (resolvedName === undefined || resolvedName === "host") {
-                return undefined;
-            }
-            if (!this.isRemoteAllowed(activeInstance, resolvedName)) {
-                return undefined;
-            }
-            if (
-                !(await this.#tryAssertInstanceAvailable(
-                    principal.ctxId,
-                    resolvedName,
-                ))
-            ) {
-                return undefined;
-            }
-            const existing = await this.#contexts.registry.resolveEnvironment(
-                principal.ctxId,
-                resolvedName,
-            );
-            if (autoAttach && existing?.workspace === undefined) {
-                return undefined;
-            }
-            return {
-                instance: resolvedName,
-                ...(existing?.workspace === undefined
-                    ? {}
-                    : { workspace: existing.workspace }),
-            };
+            return { instance: resolved };
         };
     }
 
@@ -487,157 +213,112 @@ export class TargetResolver {
         input: Record<string, JsonValue>,
         context: CodeMethodInvocationContext,
     ): Promise<{ label: string; name: string }> {
-        const handle =
-            typeof input.handle === "string" && input.handle.length > 0
-                ? input.handle
-                : undefined;
-        const name =
-            typeof input.name === "string" && input.name.length > 0
-                ? input.name
-                : undefined;
+        const handle = typeof input.handle === "string" && input.handle.length > 0 ? input.handle : undefined;
+        const name = typeof input.name === "string" && input.name.length > 0 ? input.name : undefined;
         if (context.audience === "native") {
             if (name !== undefined) return { label: name, name };
             throw new TypeError('Missing required string field "name".');
         }
-        const entryInstance =
-            (context as { readonly entryInstance?: string }).entryInstance ??
-            context.instance;
+        const entry = (context as { readonly entryInstance?: string }).entryInstance ?? context.instance;
         if (handle !== undefined) {
-            if (handle === "current" && entryInstance !== undefined) {
-                await this.#assertInstanceAvailable(
-                    context.ctxId,
-                    entryInstance,
-                );
-                return { label: "current", name: entryInstance };
+            if (handle === "current" && entry !== undefined) {
+                await this.#assertAvailable(context.ctxId, entry);
+                return { label: "current", name: entry };
             }
-            if (context.ctxId === undefined || this.#contexts === undefined) {
-                throw new Error(
-                    "Model Code Mode cannot resolve remote instance handles without an active Context.",
-                );
-            }
-            const resolved =
-                await this.#contexts.registry.resolveRemoteInstanceHandle(
-                    context.ctxId,
-                    handle,
-                );
-            this.assertRemoteAllowed(entryInstance, resolved);
-            await this.#contexts.registry.assertInstanceAvailable(
-                context.ctxId,
-                resolved,
-            );
-            return { label: handle, name: resolved };
+            return { label: handle, name: (await this.#resolveTarget(false, context.ctxId, entry, "handleOnly", handle))! };
         }
-        if (
-            name !== undefined &&
-            (name === "current" || name === entryInstance) &&
-            entryInstance !== undefined
-        ) {
-            await this.#assertInstanceAvailable(context.ctxId, entryInstance);
-            return {
-                label: context.autoRemote === true ? entryInstance : "current",
-                name: entryInstance,
-            };
+        if ((name === undefined || name === "current" || name === entry) && entry !== undefined) {
+            await this.#assertAvailable(context.ctxId, entry);
+            return { label: context.autoRemote === true ? entry : "current", name: entry };
         }
         if (name !== undefined && context.autoRemote === true) {
-            this.assertRemoteAllowed(entryInstance, name);
-            await this.#assertInstanceAvailable(context.ctxId, name);
+            this.assertRemoteAllowed(entry, name);
+            await this.#assertAvailable(context.ctxId, name);
             return { label: name, name };
         }
-        if (name === undefined && entryInstance !== undefined) {
-            await this.#assertInstanceAvailable(context.ctxId, entryInstance);
-            return {
-                label: context.autoRemote === true ? entryInstance : "current",
-                name: entryInstance,
-            };
-        }
-        throw new Error(
-            "In model Code Mode, non-current instances must be referenced by an opaque handle from devshell.instance.list().",
-        );
+        throw new Error("In model Code Mode, non-current instances must be referenced by an opaque handle from devshell.instance.list().");
     }
 
     isLocalInstance(name: string): boolean {
-        const fromRegistry = this.#instances?.get(name)?.config.provider;
-        if (fromRegistry !== undefined) return fromRegistry === "local";
-        return (
-            this.#config?.().instances.find((item) => item.name === name)
-                ?.provider === "local"
-        );
+        return (this.#instances?.get(name)?.config.provider ?? this.#findConfigured(name)?.provider) === "local";
     }
 
-    #hasInstance(name: string): boolean {
-        if (this.#instances?.get(name) !== undefined) return true;
-        return (
-            this.#config?.().instances.some((item) => item.name === name) === true
-        );
+    async #resolveTarget(
+        autoRemote: boolean | undefined,
+        ctxId: string | undefined,
+        entryInstance: string | undefined,
+        mode: "handleOnly" | "soft" | "strict",
+        target: string,
+    ): Promise<string | undefined> {
+        const hasCtx = ctxId !== undefined && this.#contexts !== undefined;
+        let resolved: string | undefined;
+
+        if (mode === "handleOnly" || autoRemote !== true) {
+            if (!hasCtx) {
+                if (mode === "soft") return undefined;
+                throw new Error(
+                    mode === "handleOnly"
+                        ? "Model Code Mode cannot resolve remote instance handles without an active Context."
+                        : "Model Code Mode cannot resolve remote instances without an active Context.",
+                );
+            }
+            try {
+                resolved = await this.#contexts!.registry.resolveRemoteInstanceHandle(ctxId!, target);
+            } catch (err) {
+                if (mode !== "soft") throw err;
+                if (this.#hasInstance(target)) resolved = target;
+            }
+        } else if (this.#hasInstance(target)) {
+            resolved = target;
+        } else if (hasCtx) {
+            try {
+                resolved = await this.#contexts!.registry.resolveRemoteInstanceHandle(ctxId!, target);
+            } catch { /* not an opaque handle in this Context */ }
+        }
+
+        if (mode === "soft") {
+            if (resolved === undefined || resolved === "host" || !this.isRemoteAllowed(entryInstance, resolved)) return undefined;
+            return (await this.#tryAssertAvailable(ctxId, resolved)) ? resolved : undefined;
+        }
+        if (resolved === undefined) {
+            this.assertRemoteAllowed(entryInstance, target);
+            throw invalidTarget(`Instance ${target} is unavailable.`, { instance: target });
+        }
+        this.assertRemoteAllowed(entryInstance, resolved);
+        await this.#assertAvailable(ctxId, resolved);
+        return resolved;
     }
+
+    #findConfigured = (name: string) => this.#config?.().instances.find((item) => item.name === name);
+    #hasInstance = (name: string) => this.#instances?.get(name) !== undefined || this.#findConfigured(name) !== undefined;
+    #securityMode = (name: string) => this.#instances?.get(name)?.config.securityMode ?? this.#findConfigured(name)?.security.mode;
 
     #hasActiveRuntimeInstance(name: string): boolean {
-        const configured = this.#config?.().instances.find(
-            (item) => item.name === name,
-        );
-        if (configured !== undefined && !configured.enabled) {
-            return false;
-        }
-        if (this.#instances !== undefined) {
-            return this.#instances.get(name) !== undefined;
-        }
-        return configured !== undefined;
+        const configured = this.#findConfigured(name);
+        if (configured !== undefined && !configured.enabled) return false;
+        return this.#instances !== undefined ? this.#instances.get(name) !== undefined : configured !== undefined;
     }
 
-    #securityMode(instanceName: string): string | undefined {
-        const fromRegistry = this.#instances?.get(instanceName)?.config.securityMode;
-        if (fromRegistry !== undefined) return fromRegistry;
-        return this.#config?.().instances.find((item) => item.name === instanceName)
-            ?.security.mode;
-    }
-
-    async #assertInstanceAvailable(
-        ctxId: string | undefined,
-        instanceName: string,
-    ): Promise<void> {
-        if (ctxId === undefined || this.#contexts === undefined) return;
-        await this.#contexts.registry.assertInstanceAvailable(
-            ctxId,
-            instanceName,
-        );
-    }
-
-    async #tryAssertInstanceAvailable(
-        ctxId: string | undefined,
-        instanceName: string,
-    ): Promise<boolean> {
-        if (ctxId === undefined || this.#contexts === undefined) return true;
-        try {
-            await this.#contexts.registry.assertInstanceAvailable(
-                ctxId,
-                instanceName,
-            );
-            return true;
-        } catch {
-            return false;
+    async #assertAvailable(ctxId: string | undefined, instanceName: string): Promise<void> {
+        if (ctxId !== undefined && this.#contexts !== undefined) {
+            await this.#contexts.registry.assertInstanceAvailable(ctxId, instanceName);
         }
+    }
+
+    async #tryAssertAvailable(ctxId: string | undefined, instanceName: string): Promise<boolean> {
+        try { await this.#assertAvailable(ctxId, instanceName); return true; } catch { return false; }
     }
 }
 
 export function isAbsoluteWorkerPath(value: string): boolean {
-    if (value.includes("\0")) return false;
-    return (
-        value.startsWith("/") ||
-        /^[a-zA-Z]:[\\/]/u.test(value) ||
-        value.startsWith("\\\\")
-    );
+    return !value.includes("\0") && (value.startsWith("/") || /^[a-zA-Z]:[\\/]/u.test(value) || value.startsWith("\\\\"));
 }
 
 export function normalizeWorkspaceComparisonPath(value: string): string {
     const trimmed = value.trim();
     if (/^[A-Za-z]:[\\/]/u.test(trimmed) || trimmed.startsWith("\\\\")) {
-        const normalized = win32Path
-            .normalize(trimmed)
-            .replaceAll("\\", "/")
-            .replace(/\/+$/u, "");
-        return /^[A-Za-z]:$/u.test(normalized)
-            ? `${normalized.toLowerCase()}/`
-            : normalized.toLowerCase();
+        const normalized = win32Path.normalize(trimmed).replaceAll("\\", "/").replace(/\/+$/u, "");
+        return /^[A-Za-z]:$/u.test(normalized) ? `${normalized.toLowerCase()}/` : normalized.toLowerCase();
     }
     const normalized = posixPath.normalize(trimmed);
     return normalized.length > 1 ? normalized.replace(/\/+$/u, "") : normalized;

@@ -20,6 +20,7 @@ import type {
     ControlTransportListener,
 } from "../transport/channel/Listener.js";
 import { ControlWebSessionService } from "./auth/Session.js";
+import { normalizeBasePath } from "../../util/Fs.js";
 import {
     ControlWebSocketSessionAccess,
     type ControlWebSocketAccess,
@@ -538,15 +539,6 @@ export class ControlWebSocketListener implements ControlTransportListener {
             );
         }
     }
-}
-
-function normalizeBasePath(value: string): string {
-    if (!value.startsWith("/") || value === "/") {
-        throw new Error(
-            "Control web basePath must be an absolute non-root path.",
-        );
-    }
-    return value.replace(/\/+$/u, "");
 }
 
 function normalizeAbsolutePath(value: string): string {

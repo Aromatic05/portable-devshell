@@ -4,6 +4,7 @@ import {
     type AuthExplainRequest,
     type JsonValue,
 } from "@portable-devshell/shared";
+import { isRecord } from "../../util/Input.js";
 
 export function readAuthExplainInput(payload?: JsonValue): AuthExplainRequest {
     if (!isRecord(payload)) {
@@ -44,12 +45,6 @@ export function readMcpApprovalDecision(
         throw invalid("mcp.decideApproval requires decision approve or deny.");
     }
     return payload.decision;
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function invalid(message: string) {

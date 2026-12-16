@@ -19,6 +19,11 @@ import {
 } from "@portable-devshell/shared";
 
 import { extractArtifactDirectoryArchive } from "../Archive.js";
+import {
+    atomicWriteJson,
+    isMissing as isNotFound,
+    syncDirectory,
+} from "../../util/Fs.js";
 import { artifactHashFile } from "./Hash.js";
 
 const RECORD_VERSION = 1;
@@ -420,39 +425,11 @@ export class ArtifactHostReceiveStore {
     }
 
     async #persist(stored: StoredReceive): Promise<void> {
-        const path = this.#metadataPath(stored.receiveId);
-        const temporary = `${path}.${randomUUID()}.tmp`;
-        const file = await open(temporary, "wx", 0o600);
-        try {
-            await file.writeFile(`${JSON.stringify(stored)}\n`, "utf8");
-            await file.sync();
-        } catch (error) {
-            await file.close().catch(() => undefined);
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
-        await file.close();
-        await rename(temporary, path).catch(async (error) => {
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        });
-        await syncDirectory(this.#root);
+        await atomicWriteJson(this.#metadataPath(stored.receiveId), stored);
     }
 
     #metadataPath(receiveId: string): string {
         return join(this.#root, `${receiveId}.json`);
-    }
-}
-
-async function syncDirectory(path: string): Promise<void> {
-    if (process.platform === "win32") {
-        return;
-    }
-    const directory = await open(path, "r");
-    try {
-        await directory.sync();
-    } finally {
-        await directory.close();
     }
 }
 
@@ -553,10 +530,6 @@ function isStoredReceive(
 
 function artifactError(code: string, message: string) {
     return createRemoteError({ code, message, retryable: false });
-}
-
-function isNotFound(error: unknown): error is NodeJS.ErrnoException {
-    return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 }
 
 function isAlreadyExists(error: unknown): error is NodeJS.ErrnoException {

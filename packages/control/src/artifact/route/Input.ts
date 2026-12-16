@@ -6,6 +6,7 @@ import {
     type ArtifactViewImageInput,
     type JsonValue,
 } from "@portable-devshell/shared";
+import { isRecord, readString } from "../../util/Input.js";
 
 export function readArtifactViewImageInput(
     params?: JsonValue,
@@ -172,16 +173,7 @@ function readOptionalString(
     value: JsonValue | undefined,
     field: string,
 ): string | undefined {
-    if (value === undefined) return undefined;
-    if (typeof value !== "string" || value.length === 0)
-        throw invalid(`${field} must be a non-empty string.`);
-    return value;
-}
-
-function isRecord(
-    value: JsonValue | undefined,
-): value is Record<string, JsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
+    return value === undefined ? undefined : readString(value, field, undefined, invalid);
 }
 
 function invalid(message: string) {

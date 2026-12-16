@@ -9,6 +9,7 @@ import {
     CONTROL_WEB_BASE_PATH,
     type ControlWebAuthConfig,
 } from "@portable-devshell/shared";
+import { normalizeBasePath } from "../../../util/Fs.js";
 
 const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const DEFAULT_MOBILE_PAIR_TTL_MS = 5 * 60 * 1_000;
@@ -448,15 +449,6 @@ export class ControlWebSessionService {
             ...(this.#secureCookie ? ["Secure"] : []),
         ].join("; ");
     }
-}
-
-function normalizeBasePath(value: string): string {
-    if (!value.startsWith("/") || value === "/") {
-        throw new Error(
-            "Control web basePath must be an absolute non-root path.",
-        );
-    }
-    return value.replace(/\/+$/u, "");
 }
 
 function computeAuthFingerprint(auth: ControlWebAuthConfig): string {

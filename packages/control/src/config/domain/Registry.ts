@@ -1,5 +1,6 @@
 import type { JsonValue } from "@portable-devshell/shared";
 import { Check, type XSchema } from "typebox/schema";
+import { isRecord as isJsonRecord } from "../../util/Input.js";
 
 export type ConfigDomainOwner =
     | { readonly kind: "core" }
@@ -270,7 +271,12 @@ export function assertConfigDomainValue(
             `Config domain ${definition.id} value must be a JSON object.`,
         );
     }
-    assertSchemaValue(definition.id, definition.schema, value, "value");
+    assertSchemaValue(
+        definition.id,
+        definition.schema,
+        value as Readonly<Record<string, JsonValue>>,
+        "value",
+    );
 }
 
 export function sameConfigOwner(
@@ -313,12 +319,6 @@ function assertSchemaValue(
             `Config domain ${id} ${label} does not match its declared schema.`,
         );
     }
-}
-
-function isJsonRecord(
-    value: unknown,
-): value is Readonly<Record<string, JsonValue>> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function deepFreezeJsonRecord(

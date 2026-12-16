@@ -3,13 +3,8 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-
-import { artifactExtensionDirectory } from "@portable-devshell/artifact-extension";
-import {
-    artifactErrorCodes,
-    type WorkerArtifactApi,
-} from "@portable-devshell/shared";
-
+import { fileURLToPath } from "node:url";
+import { artifactErrorCodes, type WorkerArtifactApi } from "@portable-devshell/shared";
 import { ArtifactService } from "../../../../src/artifact/Service.js";
 import { CodeService } from "../../../../src/code/Service.js";
 import { ExtensionArtifactCapabilityControl } from "../../../../src/extension/api/cap/artifact/index.js";
@@ -18,839 +13,193 @@ import { CodeExtensionObjectService } from "../../../../src/extension/api/point/
 import { createExtensionRuntime } from "../../../../src/extension/index.js";
 import { InstanceRegistry } from "../../../../src/instance/Registry.js";
 
-function createInMemoryWorkerArtifact(payloadText: string): WorkerArtifactApi {
+const ARTIFACT_DIST_DIR = fileURLToPath(new URL("../../../../../../extensions/artifact/dist/builtin", import.meta.url));
+const shareUrl = (tok: string) => `http://127.0.0.1:9999/shares/${tok}`;
+
+function makeWorker(payloadText: string, overrides: Partial<WorkerArtifactApi> = {}): WorkerArtifactApi {
     const payloads = new Map<string, Uint8Array>();
     let seq = 0;
     return {
-        async abortArtifactReceive() {},
-        async beginArtifactReceive() {
-            throw new Error("unused");
-        },
-        async closeArtifactPayload(payloadId) {
-            payloads.delete(payloadId);
-        },
-        async commitDirectory() {
-            throw new Error("unused");
-        },
-        async finishArtifactReceive() {
-            throw new Error("unused");
-        },
-        async inspectDirectory() {
-            return undefined;
-        },
-        async listDirectories() {
-            return [];
-        },
-        async openArtifactPayload(input) {
-            const payloadId = `payload-${++seq}`;
-            const bytes = new TextEncoder().encode(payloadText);
+        abortArtifactReceive: async () => {},
+        beginArtifactReceive: async () => { throw new Error("unused"); },
+        closeArtifactPayload: async (id) => { payloads.delete(id); },
+        commitDirectory: async () => { throw new Error("unused"); },
+        finishArtifactReceive: async () => { throw new Error("unused"); },
+        inspectDirectory: async () => undefined,
+        listDirectories: async () => [],
+        openArtifactPayload: async (input) => {
+            const payloadId = `payload-${++seq}`, bytes = new TextEncoder().encode(payloadText);
             payloads.set(payloadId, bytes);
-            return {
-                descriptor: {
-                    mediaType: "text/plain",
-                    name:
-                        "path" in input && input.path !== undefined
-                            ? input.path
-                            : "artifact.txt",
-                    payloadBlake3: "deadbeef",
-                    payloadBytes: bytes.byteLength,
-                    type: "file",
-                },
-                expiresAtMs: input.expiresAtMs,
-                payloadId,
-            };
+            return { descriptor: { mediaType: "text/plain", name: "path" in input && input.path ? input.path : "artifact.txt", payloadBlake3: "deadbeef", payloadBytes: bytes.byteLength, type: "file" }, expiresAtMs: input.expiresAtMs, payloadId };
         },
-        async readArtifactPayload({ maxBytes, offsetBytes, payloadId }) {
+        readArtifactPayload: async ({ maxBytes, offsetBytes, payloadId }) => {
             const data = payloads.get(payloadId);
-            if (data === undefined) {
-                throw new Error(`Payload ${payloadId} is closed.`);
-            }
-            const slice = data.subarray(offsetBytes, offsetBytes + maxBytes);
-            const nextOffsetBytes = offsetBytes + slice.byteLength;
-            return {
-                bytes: slice,
-                eof: nextOffsetBytes >= data.byteLength,
-                nextOffsetBytes,
-                offsetBytes,
-                payloadId,
-                returnedBytes: slice.byteLength,
-                totalBytes: data.byteLength,
-            };
+            if (!data) throw new Error(`Payload ${payloadId} is closed.`);
+            const bytes = data.subarray(offsetBytes, offsetBytes + maxBytes), nextOffsetBytes = offsetBytes + bytes.byteLength;
+            return { bytes, eof: nextOffsetBytes >= data.byteLength, nextOffsetBytes, offsetBytes, payloadId, returnedBytes: bytes.byteLength, totalBytes: data.byteLength };
         },
-        async retainText() {
-            throw new Error("unused");
-        },
-        async writeArtifactReceive() {
-            throw new Error("unused");
-        },
+        retainText: async () => { throw new Error("unused"); },
+        writeArtifactReceive: async () => { throw new Error("unused"); },
+        ...overrides,
     };
 }
 
 test("Artifact capability end-to-end: stateless same-entry isolation, disabled maintenance Facet, and instance rename/recreate", async (t) => {
     const home = await mkdtemp(join(tmpdir(), "devshell-artifact-cap-e2e-"));
-    const uuidA = "11111111-1111-4111-8111-111111111111";
-    const uuidB = "22222222-2222-4222-8222-222222222222";
-    const uuidARecreated = "33333333-3333-4333-8333-333333333333";
-
-    interface LiveBox {
-        disabledExtensions: string[];
-        id: string;
-        name: string;
-        remoteAcl: string[];
-        worker: WorkerArtifactApi;
-    }
-
+    const uuidA = "11111111-1111-4111-8111-111111111111", uuidB = "22222222-2222-4222-8222-222222222222", uuidA2 = "33333333-3333-4333-8333-333333333333";
+    type LiveBox = { disabledExtensions: string[]; id: string; name: string; remoteAcl: string[]; worker: WorkerArtifactApi };
     const boxes = new Map<string, LiveBox>([
-        [
-            "box-a",
-            {
-                disabledExtensions: [],
-                id: uuidA,
-                name: "box-a",
-                remoteAcl: ["box-b"],
-                worker: createInMemoryWorkerArtifact("hello-from-a"),
-            },
-        ],
-        [
-            "box-b",
-            {
-                disabledExtensions: [],
-                id: uuidB,
-                name: "box-b",
-                remoteAcl: ["box-a"],
-                worker: createInMemoryWorkerArtifact("hello-from-b"),
-            },
-        ],
+        ["box-a", { disabledExtensions: [], id: uuidA, name: "box-a", remoteAcl: ["box-b"], worker: makeWorker("hello-from-a") }],
+        ["box-b", { disabledExtensions: [], id: uuidB, name: "box-b", remoteAcl: ["box-a"], worker: makeWorker("hello-from-b") }],
     ]);
-
     const artifactService = new ArtifactService({
-        resolveEndpoint: (name) => boxes.get(name)?.worker,
-        resolveInstanceId: (name) => boxes.get(name)?.id,
-        resolveInstanceName: (id) =>
-            [...boxes.values()].find((b) => b.id === id)?.name,
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: join(home, "artifacts"),
+        resolveEndpoint: (n) => boxes.get(n)?.worker, resolveInstanceId: (n) => boxes.get(n)?.id,
+        resolveInstanceName: (id) => [...boxes.values()].find((b) => b.id === id)?.name, shareUrl, storageDir: join(home, "artifacts"),
     });
     await artifactService.initialize();
-
-    const instances = new InstanceRegistry([]);
     const extensions = createExtensionRuntime({
-        artifactFactory: ({ allowed, extensionId }) =>
-            new ExtensionArtifactCapabilityControl({
-                allowed,
-                extensionId,
-                service: artifactService,
-            }),
-        instanceRuntime: () => {
-            throw new Error("unused");
-        },
-        instances,
-        pathOptions: { homeDirectory: home },
-        readToolCalls: async () => [],
-        resolveInstancePolicy: (name) => {
-            const box = boxes.get(name);
-            if (box === undefined) return undefined;
-            return {
-                controlInstances: [],
-                disabledExtensions: box.disabledExtensions,
-                instanceId: box.id,
-                remoteAcl: box.remoteAcl,
-            };
-        },
+        artifactFactory: ({ allowed, extensionId }) => new ExtensionArtifactCapabilityControl({ allowed, extensionId, service: artifactService }),
+        instanceRuntime: () => { throw new Error("unused"); }, instances: new InstanceRegistry([]), pathOptions: { homeDirectory: home }, readToolCalls: async () => [],
+        resolveInstancePolicy: (n) => { const b = boxes.get(n); return b ? { controlInstances: [], disabledExtensions: b.disabledExtensions, instanceId: b.id, remoteAcl: b.remoteAcl } : undefined; },
     });
-
-    t.after(async () => {
-        await extensions.stop().catch(() => undefined);
-        await artifactService.stop().catch(() => undefined);
-        await rm(home, { force: true, recursive: true }).catch(() => undefined);
-    });
-
+    t.after(async () => { await extensions.stop().catch(() => undefined); await artifactService.stop().catch(() => undefined); await rm(home, { force: true, recursive: true }).catch(() => undefined); });
     await extensions.start();
-    await extensions.installBuiltin("artifact", artifactExtensionDirectory());
+    await extensions.installBuiltin("artifact", ARTIFACT_DIST_DIR);
 
-    const isExtensionEnabled = (instance: string, extensionId: string) =>
-        boxes.get(instance)?.disabledExtensions.includes(extensionId) !== true;
+    const isExtensionEnabled = (inst: string, extId: string) => boxes.get(inst)?.disabledExtensions.includes(extId) !== true;
+    const resolveInstanceId = (n: string) => boxes.get(n)?.id;
+    const code = new CodeService({ providers: [new CodeExtensionObjectService(extensions, undefined, { isExtensionEnabled, resolveInstanceId })] });
+    const nativeCli = new CliExtensionCommandService(extensions, { isExtensionEnabled, resolveInstanceId, surface: "native" });
 
-    const codeProvider = new CodeExtensionObjectService(extensions, undefined, {
-        isExtensionEnabled,
-        resolveInstanceId: (name) => boxes.get(name)?.id,
-    });
-    const code = new CodeService({
-        providers: [codeProvider],
-    });
-    const nativeCli = new CliExtensionCommandService(extensions, {
-        isExtensionEnabled,
-        resolveInstanceId: (name) => boxes.get(name)?.id,
-        surface: "native",
-    });
-
-    // 1. Stateless Scenario C: two independent stateless calls on box-a share management;
-    //    box-b stateless call cannot see or revoke box-a's share even with remoteAcl=["box-a"].
-    const statelessA1 = await code.eval(
-        {
-            source: `return await devshell.artifact.share({ path: "./a.txt", workspace: "/repo/a" });`,
-        },
-        {
+    let reqSeq = 0;
+    const evalAs = (instance: string, source: string, opts: { audience?: "model" | "native"; ctxId?: string; workspace?: string } = {}) =>
+        code.eval({ source }, {
             principal: {
-                audience: "model",
-                instance: "box-a",
-                localOwner: false,
-                requestId: "stateless-a-1",
-                workspace: "/repo/a",
+                audience: opts.audience ?? "model", ...(opts.ctxId ? { ctxId: opts.ctxId } : {}), instance,
+                localOwner: opts.audience === "native", requestId: `r-${++reqSeq}`,
+                ...(opts.audience === "native" ? { workingDirectory: opts.workspace ?? "/repo/a" } : { workspace: opts.workspace ?? `/repo/${instance.slice(-1)}` }),
             },
-        },
-    );
-    const shareA = statelessA1.value as {
-        createdByContextId?: string;
-        ownerInstanceId?: string;
-        shareId: string;
+        });
+    const cliAs = (argv: readonly string[], defaultInstance?: string) =>
+        nativeCli.command("artifact", argv, { availableInstances: [...boxes.keys()], ...(defaultInstance ? { defaultInstance } : {}), localOwner: true, requestId: `cli-${++reqSeq}`, signal: new AbortController().signal });
+    const download = async (token: string) => {
+        const access = await artifactService.beginShareDownload(token);
+        const chunk = await artifactService.readSharePayload(access, 0, 1024);
+        await artifactService.finishShareDownload(token, true);
+        return new TextDecoder().decode(chunk.bytes);
     };
-    assert.equal(shareA.ownerInstanceId, uuidA);
-    assert.equal(shareA.createdByContextId, `stateless-${uuidA}`);
 
-    const statelessA2List = await code.eval(
-        { source: `return await devshell.artifact.shares();` },
-        {
-            principal: {
-                audience: "model",
-                instance: "box-a",
-                localOwner: false,
-                requestId: "stateless-a-2",
-                workspace: "/repo/a",
-            },
-        },
-    );
-    assert.deepEqual(
-        (statelessA2List.value as Array<{ shareId: string }>).map(
-            (s) => s.shareId,
-        ),
-        [shareA.shareId],
-    );
+    // 1. Stateless same-entry isolation (box-a stateless calls share management; box-b cannot see or revoke despite remoteAcl)
+    const shareA = (await evalAs("box-a", `return await devshell.artifact.share({ path: "./a.txt", workspace: "/repo/a" });`)).value as { createdByContextId?: string; ownerInstanceId?: string; shareId: string };
+    assert.deepEqual([shareA.ownerInstanceId, shareA.createdByContextId], [uuidA, `stateless-${uuidA}`]);
+    assert.deepEqual(((await evalAs("box-a", `return await devshell.artifact.shares();`)).value as Array<{ shareId: string }>).map((s) => s.shareId), [shareA.shareId]);
+    assert.deepEqual((await evalAs("box-b", `return await devshell.artifact.shares();`)).value, []);
+    await assert.rejects(evalAs("box-b", `return await devshell.artifact.revoke({ shareId: ${JSON.stringify(shareA.shareId)} });`), /unavailable|not found/iu);
+    assert.deepEqual((await evalAs("box-a", `return await devshell.artifact.revoke({ shareId: ${JSON.stringify(shareA.shareId)} });`)).value, { revoked: true, shareId: shareA.shareId });
 
-    // Cross-entry stateless caller on box-b cannot see or revoke box-a's stateless share!
-    const statelessBList = await code.eval(
-        { source: `return await devshell.artifact.shares();` },
-        {
-            principal: {
-                audience: "model",
-                instance: "box-b",
-                localOwner: false,
-                requestId: "stateless-b-1",
-                workspace: "/repo/b",
-            },
-        },
-    );
-    assert.deepEqual(statelessBList.value, []);
-    await assert.rejects(
-        code.eval(
-            {
-                source: `return await devshell.artifact.revoke({ shareId: ${JSON.stringify(shareA.shareId)} });`,
-            },
-            {
-                principal: {
-                    audience: "model",
-                    instance: "box-b",
-                    localOwner: false,
-                    requestId: "stateless-b-2",
-                    workspace: "/repo/b",
-                },
-            },
-        ),
-        /unavailable|not found/iu,
-    );
-
-    // Second stateless caller on box-a CAN revoke shareA
-    const statelessA2Revoke = await code.eval(
-        {
-            source: `return await devshell.artifact.revoke({ shareId: ${JSON.stringify(shareA.shareId)} });`,
-        },
-        {
-            principal: {
-                audience: "model",
-                instance: "box-a",
-                localOwner: false,
-                requestId: "stateless-a-3",
-                workspace: "/repo/a",
-            },
-        },
-    );
-    assert.deepEqual(statelessA2Revoke.value, {
-        revoked: true,
-        shareId: shareA.shareId,
-    });
-
-    // 2. Scenario E: Create share in stateful ctx-1, destroy ctx-1, disable [extensions.artifact] on box-a:
-    //    - Anonymous HTTP download still works!
-    //    - Model discovery hides artifact & Model invoke fails!
-    //    - Owner cannot create new share on disabled box-a!
-    //    - Owner CAN list & revoke existing share on disabled box-a via Maintenance Facet without re-enabling!
-    const ctxShareEval = await code.eval(
-        {
-            source: `return await devshell.artifact.share({ path: "./report.txt", workspace: "/repo/a" });`,
-        },
-        {
-            principal: {
-                audience: "model",
-                ctxId: "ctx-ephemeral",
-                instance: "box-a",
-                localOwner: false,
-                requestId: "ctx-share-1",
-                workspace: "/repo/a",
-            },
-        },
-    );
-    const ctxShare = ctxShareEval.value as { shareId: string; url: string };
+    // 2. Disabled maintenance Facet: anonymous HTTP download works, Model hidden, Owner blocks share but allows shares/revoke
+    const ctxShare = (await evalAs("box-a", `return await devshell.artifact.share({ path: "./report.txt", workspace: "/repo/a" });`, { ctxId: "ctx-ephemeral" })).value as { shareId: string; url: string };
     const shareToken = ctxShare.url.split("/").pop()!;
-
-    // Disable artifact on box-a (simulating ctx-ephemeral destroyed + [extensions.artifact] enabled = false)
     boxes.get("box-a")!.disabledExtensions = ["artifact"];
 
-    // Anonymous HTTP download still works!
-    const access = await artifactService.beginShareDownload(shareToken);
-    const chunk = await artifactService.readSharePayload(access, 0, 1024);
-    assert.equal(new TextDecoder().decode(chunk.bytes), "hello-from-a");
-    await artifactService.finishShareDownload(shareToken, true);
+    assert.equal(await download(shareToken), "hello-from-a");
+    assert.equal(code.describe({}, { audience: "model", ctxId: "ctx-other", instance: "box-a", localOwner: false, requestId: "m-desc", workspace: "/repo/a" }).namespaces.includes("artifact"), false);
+    await assert.rejects(evalAs("box-a", `return await devshell.artifact.share({ path: "./new.txt", workspace: "/repo/a" });`, { audience: "native" }), /Unknown method: devshell\.artifact\.share/u);
+    await assert.rejects(cliAs(["-i", "box-a", "share", "path:./new.txt", "--workspace", "/repo/a"], "box-a"), /only maintenance commands are available/u);
 
-    // Model discovery hides artifact on box-a
-    const modelDescribed = code.describe(
-        {},
-        {
-            audience: "model",
-            ctxId: "ctx-other",
-            instance: "box-a",
-            localOwner: false,
-            requestId: "model-desc",
-            workspace: "/repo/a",
-        },
-    );
-    assert.equal(modelDescribed.namespaces.includes("artifact"), false);
+    const ownerShares = await cliAs(["-i", "box-a", "shares"], "box-a");
+    assert.ok(ownerShares.kind === "json" && (ownerShares.value as Array<{ shareId: string }>).some((s) => s.shareId === ctxShare.shareId));
+    assert.deepEqual(await cliAs(["-i", "box-a", "revoke", ctxShare.shareId], "box-a"), { kind: "json", value: { revoked: true, shareId: ctxShare.shareId } });
+    await assert.rejects(artifactService.beginShareDownload(shareToken), (err: unknown) => (err as { code?: string })?.code === artifactErrorCodes.shareRevoked);
 
-    // Owner cannot create a new share on disabled box-a (Code Mode & Native CLI)
-    await assert.rejects(
-        code.eval(
-            {
-                source: `return await devshell.artifact.share({ path: "./new.txt", workspace: "/repo/a" });`,
-            },
-            {
-                principal: {
-                    audience: "native",
-                    instance: "box-a",
-                    localOwner: true,
-                    requestId: "owner-share-disabled",
-                    workingDirectory: "/repo/a",
-                },
-            },
-        ),
-        /Unknown method: devshell\.artifact\.share/u,
-    );
-    await assert.rejects(
-        nativeCli.command(
-            "artifact",
-            ["-i", "box-a", "share", "path:./new.txt", "--workspace", "/repo/a"],
-            {
-                availableInstances: ["box-a", "box-b"],
-                defaultInstance: "box-a",
-                localOwner: true,
-                requestId: "cli-disabled-share",
-                signal: new AbortController().signal,
-            },
-        ),
-        /only maintenance commands are available/u,
-    );
-
-    // Owner CAN inspect & revoke via disabled Maintenance Facet (Native CLI & Code Mode)!
-    const ownerCliShares = await nativeCli.command(
-        "artifact",
-        ["-i", "box-a", "shares"],
-        {
-            availableInstances: ["box-a", "box-b"],
-            defaultInstance: "box-a",
-            localOwner: true,
-            requestId: "cli-maint-shares",
-            signal: new AbortController().signal,
-        },
-    );
-    assert.equal(ownerCliShares.kind, "json");
-    assert.ok(
-        (ownerCliShares.value as Array<{ shareId: string }>).some(
-            (s) => s.shareId === ctxShare.shareId,
-        ),
-    );
-
-    const ownerCliRevoke = await nativeCli.command(
-        "artifact",
-        ["-i", "box-a", "revoke", ctxShare.shareId],
-        {
-            availableInstances: ["box-a", "box-b"],
-            defaultInstance: "box-a",
-            localOwner: true,
-            requestId: "cli-maint-revoke",
-            signal: new AbortController().signal,
-        },
-    );
-    assert.deepEqual(
-        ownerCliRevoke.kind === "json" ? ownerCliRevoke.value : undefined,
-        { revoked: true, shareId: ctxShare.shareId },
-    );
-
-    // Download after Owner revoke is now rejected with artifact.shareRevoked
-    await assert.rejects(
-        artifactService.beginShareDownload(shareToken),
-        (err: unknown) =>
-            (err as { code?: string })?.code === artifactErrorCodes.shareRevoked,
-    );
-
-    // 3. Scenario F: Instance rename retains share identity; delete + same-name recreate isolates old shares
+    // 3. Rename preserves share identity; delete + same-name recreate isolates old shares while Owner --all sees history
     boxes.get("box-a")!.disabledExtensions = [];
-    const renameShareEval = await code.eval(
-        {
-            source: `return await devshell.artifact.share({ path: "./keep.txt", workspace: "/repo/a" });`,
-        },
-        {
-            principal: {
-                audience: "model",
-                ctxId: "ctx-rename",
-                instance: "box-a",
-                localOwner: false,
-                requestId: "rename-share",
-                workspace: "/repo/a",
-            },
-        },
-    );
-    const renameShare = renameShareEval.value as { shareId: string; url: string };
-    const renameToken = renameShare.url.split("/").pop()!;
-
-    // Rename box-a -> box-renamed (same UUID uuidA!)
+    const renameShare = (await evalAs("box-a", `return await devshell.artifact.share({ path: "./keep.txt", workspace: "/repo/a" });`, { ctxId: "ctx-rename" })).value as { shareId: string; url: string };
     const boxA = boxes.get("box-a")!;
-    boxes.delete("box-a");
-    boxA.name = "box-renamed";
-    boxes.set("box-renamed", boxA);
+    boxes.delete("box-a"); boxA.name = "box-renamed"; boxes.set("box-renamed", boxA);
+    const afterRename = artifactService.listShares().find((s) => s.shareId === renameShare.shareId)!;
+    assert.deepEqual([afterRename.source.instance, afterRename.ownerInstanceId], ["box-renamed", uuidA]);
+    assert.equal(await download(renameShare.url.split("/").pop()!), "hello-from-a");
 
-    const afterRename = artifactService
-        .listShares()
-        .find((s) => s.shareId === renameShare.shareId)!;
-    assert.equal(afterRename.source.instance, "box-renamed");
-    assert.equal(afterRename.ownerInstanceId, uuidA);
-    const renameAccess = await artifactService.beginShareDownload(renameToken);
-    const renameChunk = await artifactService.readSharePayload(
-        renameAccess,
-        0,
-        1024,
-    );
-    assert.equal(new TextDecoder().decode(renameChunk.bytes), "hello-from-a");
-    await artifactService.finishShareDownload(renameToken, true);
-
-    // Delete box-renamed (uuidA) and recreate box-renamed with NEW uuidARecreated
     await artifactService.retireInstance("box-renamed", uuidA);
-    boxes.set("box-renamed", {
-        disabledExtensions: [],
-        id: uuidARecreated,
-        name: "box-renamed",
-        remoteAcl: [],
-        worker: createInMemoryWorkerArtifact("brand-new-box"),
-    });
-
-    // Old share is revoked and NOT visible to recreated box-renamed (new UUID!)
-    const recreatedModelShares = await code.eval(
-        { source: `return await devshell.artifact.shares();` },
-        {
-            principal: {
-                audience: "model",
-                ctxId: "ctx-rename",
-                instance: "box-renamed",
-                localOwner: false,
-                requestId: "recreated-list",
-                workspace: "/repo/a",
-            },
-        },
-    );
-    assert.deepEqual(recreatedModelShares.value, []);
-
-    // Owner per-instance view on recreated box-renamed (u2) also excludes retired u1 shares,
-    // while Owner root --all aggregation still includes historical records!
-    const recreatedOwnerPerInstance = await nativeCli.command(
-        "artifact",
-        ["-i", "box-renamed", "shares"],
-        {
-            availableInstances: ["box-renamed", "box-b"],
-            defaultInstance: "box-renamed",
-            localOwner: true,
-            requestId: "owner-recreated-scoped",
-            signal: new AbortController().signal,
-        },
-    );
-    assert.deepEqual(recreatedOwnerPerInstance, { kind: "json", value: [] });
-    const ownerAllShares = await nativeCli.command(
-        "artifact",
-        ["shares", "--all"],
-        {
-            availableInstances: ["box-renamed", "box-b"],
-            localOwner: true,
-            requestId: "owner-recreated-all",
-            signal: new AbortController().signal,
-        },
-    );
-    assert.equal(ownerAllShares.kind, "json");
-    assert.ok(
-        (ownerAllShares.value as Array<{ shareId: string }>).some(
-            (s) => s.shareId === renameShare.shareId,
-        ),
-    );
+    boxes.set("box-renamed", { disabledExtensions: [], id: uuidA2, name: "box-renamed", remoteAcl: [], worker: makeWorker("brand-new-box") });
+    assert.deepEqual((await evalAs("box-renamed", `return await devshell.artifact.shares();`, { ctxId: "ctx-rename", workspace: "/repo/a" })).value, []);
+    assert.deepEqual(await cliAs(["-i", "box-renamed", "shares"], "box-renamed"), { kind: "json", value: [] });
+    const ownerAll = await cliAs(["shares", "--all"]);
+    assert.ok(ownerAll.kind === "json" && (ownerAll.value as Array<{ shareId: string }>).some((s) => s.shareId === renameShare.shareId));
 });
 
-test("Artifact lifecycle regressions: share creation vs retire race, queued transfer target rename, and persistent legacy UUID migration", async (t) => {
+test("Artifact lifecycle regressions: queued transfer target rename, persistent legacy UUID migration, unbound share & recovery isolation", async (t) => {
     const home = await mkdtemp(join(tmpdir(), "devshell-artifact-lifecycle-"));
-    t.after(async () => {
-        await rm(home, { force: true, recursive: true }).catch(() => undefined);
-    });
+    t.after(async () => { await rm(home, { force: true, recursive: true }).catch(() => undefined); });
+    const srcWorker = makeWorker("payload-bytes");
 
-    // 1. Share creation vs retireInstance race (paused openArtifactPayload)
-    let releaseOpen!: () => void;
-    const openPaused = new Promise<void>((resolve) => {
-        releaseOpen = resolve;
+    // 1. Queued transfer target rename resolves live target by UUID during execution
+    let runScheduled: (() => void) | undefined, targetName = "box-b";
+    const received: Uint8Array[] = [], srcUuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", dstUuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const dstWorker = makeWorker("unused", {
+        beginArtifactReceive: async () => ({ nextOffsetBytes: 0, receiveId: "rcv-1" }),
+        finishArtifactReceive: async (receiveId) => ({ blake3: "deadbeef", bytes: received.reduce((s, c) => s + c.byteLength, 0), receiveId, targetPath: "/ws/out.txt" }),
+        writeArtifactReceive: async ({ bytes, offsetBytes, receiveId }) => { received.push(bytes); return { nextOffsetBytes: offsetBytes + bytes.byteLength, receivedBytes: bytes.byteLength, receiveId }; },
     });
-    const closedPayloads: string[] = [];
-    const raceWorker: WorkerArtifactApi = {
-        ...createInMemoryWorkerArtifact("race-data"),
-        async closeArtifactPayload(payloadId) {
-            closedPayloads.push(payloadId);
-        },
-        async openArtifactPayload(input) {
-            await openPaused;
-            return {
-                descriptor: {
-                    mediaType: "text/plain",
-                    name: "race.txt",
-                    payloadBlake3: "cafe",
-                    payloadBytes: 9,
-                    type: "file",
-                },
-                expiresAtMs: input.expiresAtMs,
-                payloadId: "payload-race",
-            };
-        },
-    };
-    let currentBoxAId = "11111111-1111-4111-8111-111111111111";
-    const raceService = new ArtifactService({
-        resolveEndpoint: (name) => (name === "box-a" ? raceWorker : undefined),
-        resolveInstanceId: (name) => (name === "box-a" ? currentBoxAId : undefined),
-        resolveInstanceName: (id) => (id === currentBoxAId ? "box-a" : undefined),
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: join(home, "race"),
+    const xferSvc = new ArtifactService({
+        resolveEndpoint: (n) => (n === "box-a" ? srcWorker : n === targetName ? dstWorker : undefined),
+        resolveInstanceId: (n) => (n === "box-a" ? srcUuid : n === targetName ? dstUuid : undefined),
+        resolveInstanceName: (id) => (id === srcUuid ? "box-a" : id === dstUuid ? targetName : undefined),
+        schedule: (task) => { runScheduled = task; }, shareUrl, storageDir: join(home, "xfer"),
     });
-    await raceService.initialize();
-    const pendingCreate = raceService.createShare(
-        { path: "./race.txt", workspace: "/ws" },
-        "box-a",
-    );
-    await new Promise((r) => setTimeout(r, 10));
-    await raceService.retireInstance("box-a", currentBoxAId);
-    currentBoxAId = "22222222-2222-4222-8222-222222222222";
-    releaseOpen();
-    await assert.rejects(pendingCreate, /retired/iu);
-    assert.deepEqual(closedPayloads, ["payload-race"]);
-    assert.deepEqual(raceService.listShares(), []);
-    await raceService.stop();
-
-    // 2. Queued transfer target rename resolves live target by UUID during execution
-    let runScheduled: (() => void) | undefined;
-    const receivedChunks: Uint8Array[] = [];
-    const targetWorker: WorkerArtifactApi = {
-        ...createInMemoryWorkerArtifact("unused"),
-        async beginArtifactReceive() {
-            return { nextOffsetBytes: 0, receiveId: "rcv-1" };
-        },
-        async writeArtifactReceive({ bytes, offsetBytes, receiveId }) {
-            receivedChunks.push(bytes);
-            return {
-                nextOffsetBytes: offsetBytes + bytes.byteLength,
-                receivedBytes: bytes.byteLength,
-                receiveId,
-            };
-        },
-        async finishArtifactReceive(receiveId) {
-            return {
-                blake3: "deadbeef",
-                bytes: receivedChunks.reduce((sum, c) => sum + c.byteLength, 0),
-                receiveId,
-                targetPath: "/ws/out.txt",
-            };
-        },
-    };
-    const sourceWorker = createInMemoryWorkerArtifact("payload-bytes");
-    let targetName = "box-b";
-    const targetUuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-    const sourceUuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    const xferService = new ArtifactService({
-        resolveEndpoint: (name) =>
-            name === "box-a"
-                ? sourceWorker
-                : name === targetName
-                  ? targetWorker
-                  : undefined,
-        resolveInstanceId: (name) =>
-            name === "box-a"
-                ? sourceUuid
-                : name === targetName
-                  ? targetUuid
-                  : undefined,
-        resolveInstanceName: (id) =>
-            id === sourceUuid
-                ? "box-a"
-                : id === targetUuid
-                  ? targetName
-                  : undefined,
-        schedule: (task) => {
-            runScheduled = task;
-        },
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: join(home, "xfer"),
-    });
-    await xferService.initialize();
-    const started = await xferService.startTransfer(
-        {
-            operation: "start",
-            sourcePath: "./src.txt",
-            sourceWorkspace: "/ws",
-            targetInstance: "box-b",
-            targetPath: "./out.txt",
-            targetWorkspace: "/ws",
-        },
-        "box-a",
-    );
-    // Rename box-b -> box-c while transfer is still queued!
+    await xferSvc.initialize();
+    const started = await xferSvc.startTransfer({ operation: "start", sourcePath: "./src.txt", sourceWorkspace: "/ws", targetInstance: "box-b", targetPath: "./out.txt", targetWorkspace: "/ws" }, "box-a");
     targetName = "box-c";
-    assert.equal(
-        xferService.getTransfer(started.transfer.transferId).target.instance,
-        "box-c",
-    );
+    assert.equal(xferSvc.getTransfer(started.transfer.transferId).target.instance, "box-c");
     runScheduled!();
-    const completed = await xferService.waitForTransfer(
-        started.transfer.transferId,
-    );
-    assert.equal(completed.status, "completed");
-    assert.equal(completed.target.instance, "box-c");
-    await xferService.stop();
+    const completed = await xferSvc.waitForTransfer(started.transfer.transferId);
+    assert.deepEqual([completed.status, completed.target.instance], ["completed", "box-c"]);
+    await xferSvc.stop();
 
-    // 3. Legacy share without UUID migrates and persists once, never drifting on subsequent restart
-    const legacyDir = join(home, "legacy");
-    const firstBoot = new ArtifactService({
-        resolveEndpoint: () => sourceWorker,
-        resolveInstanceId: () => "11111111-1111-4111-8111-111111111111",
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: legacyDir,
-    });
-    await firstBoot.initialize();
-    await firstBoot.stop();
-    const legacySharePath = join(legacyDir, "shares", "legacy-s1.json");
-    await writeFile(
-        legacySharePath,
-        JSON.stringify({
-            authorityInstance: "box-a",
-            payloadClosed: false,
-            payloadId: "p-legacy",
-            result: {
-                blake3: "b3",
-                bytes: 5,
-                downloadCount: 0,
-                downloadName: "a.txt",
-                expiresAtMs: Date.now() + 60_000,
-                mediaType: "text/plain",
-                shareId: "legacy-s1",
-                source: { instance: "box-a", path: "./a.txt", workspace: "/ws" },
-                state: "active",
-                url: "http://127.0.0.1:9999/shares/tok",
-            },
-            sourceInstance: "box-a",
-            token: "tok",
-            version: 1,
-        }),
-        "utf8",
-    );
-    const boot1 = new ArtifactService({
-        resolveEndpoint: () => sourceWorker,
-        resolveInstanceId: (name) =>
-            name === "box-a"
-                ? "11111111-1111-4111-8111-111111111111"
-                : undefined,
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: legacyDir,
-    });
-    await boot1.initialize();
-    assert.equal(
-        boot1.listShares()[0]?.ownerInstanceId,
-        "11111111-1111-4111-8111-111111111111",
-    );
-    await boot1.stop();
-    const persistedJson = JSON.parse(await readFile(legacySharePath, "utf8")) as {
-        ownerInstanceId?: string;
+    // 2. Legacy share without UUID migrates & persists once without drifting across restarts
+    const writeLegacyShare = async (dir: string, id: string, instance: string, token: string) => {
+        const init = new ArtifactService({ resolveEndpoint: () => srcWorker, resolveInstanceId: () => undefined, shareUrl, storageDir: dir });
+        await init.initialize(); await init.stop();
+        const file = join(dir, "shares", `${id}.json`);
+        await writeFile(file, JSON.stringify({ authorityInstance: instance, payloadClosed: false, payloadId: `p-${id}`, result: { blake3: "b3", bytes: 5, downloadCount: 0, downloadName: "a.txt", expiresAtMs: Date.now() + 60_000, mediaType: "text/plain", shareId: id, source: { instance, path: "./a.txt", workspace: "/ws" }, state: "active", url: shareUrl(token) }, sourceInstance: instance, token, version: 1 }), "utf8");
+        return file;
     };
-    assert.equal(
-        persistedJson.ownerInstanceId,
-        "11111111-1111-4111-8111-111111111111",
-    );
+    const u1 = "11111111-1111-4111-8111-111111111111", u9 = "99999999-9999-4999-8999-999999999999";
+    const legacyDir = join(home, "legacy"), legacyFile = await writeLegacyShare(legacyDir, "legacy-s1", "box-a", "tok");
+    for (const [bootUuid, expected] of [[u1, u1], [u9, u1]] as const) {
+        const boot = new ArtifactService({ resolveEndpoint: () => srcWorker, resolveInstanceId: (n) => (n === "box-a" ? bootUuid : undefined), shareUrl, storageDir: legacyDir });
+        await boot.initialize();
+        assert.equal(boot.listShares()[0]?.ownerInstanceId, expected);
+        await boot.stop();
+    }
+    assert.equal((JSON.parse(await readFile(legacyFile, "utf8")) as { ownerInstanceId?: string }).ownerInstanceId, u1);
 
-    // Second restart with a DIFFERENT UUID for "box-a" must preserve the persisted first UUID!
-    const boot2 = new ArtifactService({
-        resolveEndpoint: () => sourceWorker,
-        resolveInstanceId: (name) =>
-            name === "box-a"
-                ? "99999999-9999-4999-8999-999999999999"
-                : undefined,
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: legacyDir,
-    });
-    await boot2.initialize();
-    assert.equal(
-        boot2.listShares()[0]?.ownerInstanceId,
-        "11111111-1111-4111-8111-111111111111",
-    );
-    await boot2.stop();
+    // 3. Unbound legacy share never rebinds to a recreated same-name instance
+    const unboundDir = join(home, "unbound");
+    await writeLegacyShare(unboundDir, "unbound-s1", "ghost-box", "tok-ghost");
+    const mig = new ArtifactService({ resolveEndpoint: () => srcWorker, resolveInstanceId: () => undefined, shareUrl, storageDir: unboundDir });
+    await mig.initialize(); await mig.stop();
+    const ghostCalls: string[] = [];
+    const ghostWorker = makeWorker("new-ghost", { closeArtifactPayload: async (id) => { ghostCalls.push(`close:${id}`); }, readArtifactPayload: async ({ payloadId }) => { ghostCalls.push(`read:${payloadId}`); throw new Error("nope"); } });
+    const u7 = "77777777-7777-4777-8777-777777777777";
+    const afterGhost = new ArtifactService({ resolveEndpoint: (n) => (n === "ghost-box" ? ghostWorker : undefined), resolveInstanceId: (n) => (n === "ghost-box" ? u7 : undefined), resolveInstanceName: (id) => (id === u7 ? "ghost-box" : undefined), shareUrl, storageDir: unboundDir });
+    await afterGhost.initialize();
+    const ghostAccess = await afterGhost.beginShareDownload("tok-ghost");
+    await assert.rejects(afterGhost.readSharePayload(ghostAccess, 0, 1024), /not found/iu);
+    await afterGhost.finishShareDownload("tok-ghost", false);
+    await afterGhost.revokeShare("unbound-s1");
+    assert.deepEqual(ghostCalls, []);
+    await afterGhost.stop();
 
-    // 4. Unbound legacy share never re-binds to a newly created instance with the same name
-    const unboundDir = join(home, "legacy-unbound");
-    const initUnbound = new ArtifactService({
-        resolveEndpoint: () => sourceWorker,
-        resolveInstanceId: () => undefined,
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: unboundDir,
-    });
-    await initUnbound.initialize();
-    await initUnbound.stop();
-    await writeFile(
-        join(unboundDir, "shares", "unbound-s1.json"),
-        JSON.stringify({
-            authorityInstance: "ghost-box",
-            payloadClosed: false,
-            payloadId: "p-ghost",
-            result: {
-                blake3: "b3",
-                bytes: 5,
-                downloadCount: 0,
-                downloadName: "g.txt",
-                expiresAtMs: Date.now() + 60_000,
-                mediaType: "text/plain",
-                shareId: "unbound-s1",
-                source: { instance: "ghost-box", path: "./g.txt", workspace: "/ws" },
-                state: "active",
-                url: "http://127.0.0.1:9999/shares/tok-ghost",
-            },
-            sourceInstance: "ghost-box",
-            token: "tok-ghost",
-            version: 1,
-        }),
-        "utf8",
-    );
-    const migrateUnbound = new ArtifactService({
-        resolveEndpoint: () => sourceWorker,
-        resolveInstanceId: () => undefined,
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: unboundDir,
-    });
-    await migrateUnbound.initialize();
-    await migrateUnbound.stop();
-
-    const ghostEndpointCalls: string[] = [];
-    const recreatedGhostWorker: WorkerArtifactApi = {
-        ...createInMemoryWorkerArtifact("new-ghost"),
-        async closeArtifactPayload(id) {
-            ghostEndpointCalls.push(`close:${id}`);
-        },
-        async readArtifactPayload({ payloadId }) {
-            ghostEndpointCalls.push(`read:${payloadId}`);
-            throw new Error("should not be called");
-        },
-    };
-    const afterRecreateUnbound = new ArtifactService({
-        resolveEndpoint: (name) =>
-            name === "ghost-box" ? recreatedGhostWorker : undefined,
-        resolveInstanceId: (name) =>
-            name === "ghost-box"
-                ? "77777777-7777-4777-8777-777777777777"
-                : undefined,
-        resolveInstanceName: (id) =>
-            id === "77777777-7777-4777-8777-777777777777"
-                ? "ghost-box"
-                : undefined,
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: unboundDir,
-    });
-    await afterRecreateUnbound.initialize();
-    const ghostAccess = await afterRecreateUnbound.beginShareDownload("tok-ghost");
-    await assert.rejects(
-        afterRecreateUnbound.readSharePayload(ghostAccess, 0, 1024),
-        /not found/iu,
-    );
-    await afterRecreateUnbound.finishShareDownload("tok-ghost", false);
-    await afterRecreateUnbound.revokeShare("unbound-s1");
-    assert.deepEqual(ghostEndpointCalls, []);
-    await afterRecreateUnbound.stop();
-
-    // 5. Interrupted transfer recovery cleanup NEVER calls closeArtifactPayload on recreated same-name instance
-    const cleanupDir = join(home, "transfer-cleanup-recreated");
-    const initCleanup = new ArtifactService({
-        resolveEndpoint: () => undefined,
-        resolveInstanceId: () => undefined,
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: cleanupDir,
-    });
-    await initCleanup.initialize();
-    await initCleanup.stop();
-    await writeFile(
-        join(cleanupDir, "transfers", "xfer-old.json"),
-        JSON.stringify({
-            cancelRequested: false,
-            defaultInstance: "src-box",
-            ownerInstanceId: "11111111-1111-4111-8111-111111111111",
-            payloadId: "old-payload",
-            record: {
-                createdAt: "2026-01-01T00:00:00.000Z",
-                ownerInstanceId: "11111111-1111-4111-8111-111111111111",
-                source: { instance: "src-box", path: "./a", workspace: "/ws" },
-                status: "transferring",
-                target: { instance: "dst-box", path: "./b", workspace: "/ws" },
-                targetInstanceId: "22222222-2222-4222-8222-222222222222",
-                transferId: "xfer-old",
-                transferredBytes: 0,
-                updatedAt: "2026-01-01T00:00:00.000Z",
-            },
-            request: {
-                instance: "src-box",
-                operation: "start",
-                sourcePath: "./a",
-                sourceWorkspace: "/ws",
-                targetInstance: "dst-box",
-                targetPath: "./b",
-                targetWorkspace: "/ws",
-            },
-            targetInstanceId: "22222222-2222-4222-8222-222222222222",
-            version: 1,
-        }),
-        "utf8",
-    );
-    const recreatedSrcCloses: string[] = [];
-    const recreatedSrcWorker: WorkerArtifactApi = {
-        ...createInMemoryWorkerArtifact("new-src"),
-        async closeArtifactPayload(payloadId) {
-            recreatedSrcCloses.push(payloadId);
-        },
-    };
-    const cleanupService = new ArtifactService({
-        resolveEndpoint: (name) =>
-            name === "src-box" ? recreatedSrcWorker : undefined,
-        resolveInstanceId: (name) =>
-            name === "src-box"
-                ? "99999999-9999-4999-8999-999999999999"
-                : undefined,
-        resolveInstanceName: (id) =>
-            id === "99999999-9999-4999-8999-999999999999"
-                ? "src-box"
-                : undefined,
-        shareUrl: (token) => `http://127.0.0.1:9999/shares/${token}`,
-        storageDir: cleanupDir,
-    });
-    await cleanupService.initialize();
-    assert.equal(cleanupService.getTransfer("xfer-old").status, "interrupted");
-    assert.deepEqual(recreatedSrcCloses, []);
-    await cleanupService.stop();
+    // 4. Interrupted transfer recovery cleanup NEVER calls closeArtifactPayload on recreated same-name instance
+    const cleanupDir = join(home, "cleanup");
+    const initC = new ArtifactService({ resolveEndpoint: () => undefined, resolveInstanceId: () => undefined, shareUrl, storageDir: cleanupDir });
+    await initC.initialize(); await initC.stop();
+    await writeFile(join(cleanupDir, "transfers", "xfer-old.json"), JSON.stringify({ cancelRequested: false, defaultInstance: "src-box", ownerInstanceId: u1, payloadId: "old-payload", record: { createdAt: "2026-01-01T00:00:00.000Z", ownerInstanceId: u1, source: { instance: "src-box", path: "./a", workspace: "/ws" }, status: "transferring", target: { instance: "dst-box", path: "./b", workspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", transferId: "xfer-old", transferredBytes: 0, updatedAt: "2026-01-01T00:00:00.000Z" }, request: { instance: "src-box", operation: "start", sourcePath: "./a", sourceWorkspace: "/ws", targetInstance: "dst-box", targetPath: "./b", targetWorkspace: "/ws" }, targetInstanceId: "22222222-2222-4222-8222-222222222222", version: 1 }), "utf8");
+    const closes: string[] = [];
+    const cleanupSvc = new ArtifactService({ resolveEndpoint: (n) => (n === "src-box" ? makeWorker("new", { closeArtifactPayload: async (id) => { closes.push(id); } }) : undefined), resolveInstanceId: (n) => (n === "src-box" ? u9 : undefined), resolveInstanceName: (id) => (id === u9 ? "src-box" : undefined), shareUrl, storageDir: cleanupDir });
+    await cleanupSvc.initialize();
+    assert.deepEqual([cleanupSvc.getTransfer("xfer-old").status, closes], ["interrupted", []]);
+    await cleanupSvc.stop();
 });

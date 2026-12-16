@@ -28,7 +28,7 @@ import {
     assertPlainDirectory,
     assertPlainFile,
     resolveContainedPath,
-} from "./Paths.js";
+} from "../../util/Fs.js";
 
 export interface ExtensionLoaderOptions
     extends ExtensionCapabilityAssemblerOptions,

@@ -6,10 +6,13 @@ import {
 } from "@portable-devshell/shared";
 
 import type { ConfigTomlDocument } from "../TomlCodec.js";
+import { readRecord } from "../../../util/Input.js";
 
 export class ControlInstanceTomlDocument {
     decode(document: ConfigTomlDocument): ConfigInstanceDraft {
-        const record = asRecord(document);
+        const record = readRecord(document, "config", () =>
+            configInputError("parse", [], "config.document.object", "must be an object"),
+        );
         const version = readDocumentVersion(record.version);
         if (version !== 4) {
             throw configInputError(
@@ -124,18 +127,6 @@ function rejectLegacyField(
             message,
         );
     }
-}
-
-function asRecord(value: unknown): Record<string, unknown> {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) {
-        throw configInputError(
-            "parse",
-            [],
-            "config.document.object",
-            "must be an object",
-        );
-    }
-    return value as Record<string, unknown>;
 }
 
 function compact(value: unknown): ConfigTomlDocument {

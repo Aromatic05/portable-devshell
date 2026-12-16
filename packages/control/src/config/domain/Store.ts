@@ -1,8 +1,8 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
-import { dirname } from "node:path";
+import { readFile } from "node:fs/promises";
 
 import type { JsonValue } from "@portable-devshell/shared";
+import { atomicWriteJson, isMissing } from "../../util/Fs.js";
+import { isRecord } from "../../util/Input.js";
 
 export class ConfigDomainStore {
     readonly #filePath: string;
@@ -16,7 +16,7 @@ export class ConfigDomainStore {
         try {
             source = await readFile(this.#filePath, "utf8");
         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT")
+            if (isMissing(error))
                 return undefined;
             throw error;
         }
@@ -29,11 +29,7 @@ export class ConfigDomainStore {
                 { cause: error },
             );
         }
-        if (
-            typeof parsed !== "object" ||
-            parsed === null ||
-            Array.isArray(parsed)
-        ) {
+        if (!isRecord(parsed)) {
             throw new TypeError(
                 `Config domain file ${this.#filePath} must contain a JSON object.`,
             );
@@ -42,32 +38,6 @@ export class ConfigDomainStore {
     }
 
     async write(value: Readonly<Record<string, JsonValue>>): Promise<void> {
-        const directory = dirname(this.#filePath);
-        await mkdir(directory, { mode: 0o700, recursive: true });
-        const temporary = `${this.#filePath}.${process.pid}.${randomUUID()}.tmp`;
-        const file = await open(temporary, "wx", 0o600);
-        try {
-            await file.writeFile(`${JSON.stringify(value)}\n`, "utf8");
-            await file.sync();
-        } catch (error) {
-            await file.close().catch(() => undefined);
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
-        await file.close();
-        try {
-            await rename(temporary, this.#filePath);
-        } catch (error) {
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
-        if (process.platform !== "win32") {
-            const parent = await open(directory, "r");
-            try {
-                await parent.sync();
-            } finally {
-                await parent.close();
-            }
-        }
+        await atomicWriteJson(this.#filePath, value, { ensureDir: true });
     }
 }

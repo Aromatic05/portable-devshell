@@ -10,6 +10,7 @@ import type {
     ExtensionSqlRow,
     ExtensionSqlValue,
 } from "@portable-devshell/extension/database";
+import { assertPlainDirectory, isMissing } from "../../../../util/Fs.js";
 
 type Handle = {
     allowTransaction: boolean;
@@ -260,23 +261,21 @@ export class ExtensionDatabaseCapabilityControl implements ExtensionDatabaseCapa
                     if (error.code !== "EEXIST") throw error;
                 },
             );
-            const entry = await lstat(directory);
-            if (!entry.isDirectory() || entry.isSymbolicLink())
-                throw new Error(
-                    "Extension database directory is not a plain directory.",
-                );
+            await assertPlainDirectory(
+                directory,
+                "Extension database directory",
+                (msg) => new Error(msg),
+            );
         }
         if (parent !== root && !parent.startsWith(root + sep))
             throw new Error(
                 "Extension database path escapes its data directory.",
             );
         const file = join(parent, parts.at(-1)! + ".sqlite3");
-        const existing = await lstat(file).catch(
-            (error: NodeJS.ErrnoException) => {
-                if (error.code === "ENOENT") return undefined;
-                throw error;
-            },
-        );
+        const existing = await lstat(file).catch((error: unknown) => {
+            if (isMissing(error)) return undefined;
+            throw error;
+        });
         if (
             existing !== undefined &&
             (!existing.isFile() || existing.isSymbolicLink())

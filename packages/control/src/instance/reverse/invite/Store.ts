@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -16,6 +16,7 @@ import {
     type ReverseCredentialFileSecurity,
 } from "../credential/FileSecurity.js";
 import { hashSecret, safeHashEquals } from "../credential/Record.js";
+import { atomicWriteJson, isMissing as isNotFound } from "../../../util/Fs.js";
 
 const DEFAULT_INVITE_TTL_SECONDS = 24 * 60 * 60; // 1 day
 const MIN_INVITE_TTL_SECONDS = 60;
@@ -546,32 +547,11 @@ export class ReverseInviteStore {
         await mkdir(this.#directory, { mode: 0o700, recursive: true });
         await this.#fileSecurity.secureDirectory(this.#directory);
         const target = join(this.#directory, `${record.inviteId}.json`);
-        const temporary = `${target}.${randomUUID()}.tmp`;
-        const handle = await open(temporary, "wx", 0o600);
-        try {
-            await handle.writeFile(JSON.stringify(record, null, 2), "utf8");
-            await handle.sync();
-        } catch (error) {
-            await handle.close().catch(() => undefined);
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
-        await handle.close();
-        await this.#fileSecurity.secureFile(temporary);
-        try {
-            await rename(temporary, target);
-            if (process.platform !== "win32") {
-                const directory = await open(this.#directory, "r");
-                try {
-                    await directory.sync();
-                } finally {
-                    await directory.close();
-                }
-            }
-        } catch (error) {
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
+        await atomicWriteJson(target, record, {
+            beforeRename: (temp) => this.#fileSecurity.secureFile(temp),
+            spaces: 2,
+            trailingNewline: false,
+        });
     }
 
     async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
@@ -647,15 +627,6 @@ function invalidInvite(message: string): Error {
         message,
         retryable: false,
     });
-}
-
-function isNotFound(error: unknown): boolean {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
-    );
 }
 
 function pruneExpiredReservations(

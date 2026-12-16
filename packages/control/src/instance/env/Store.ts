@@ -1,5 +1,4 @@
-import { randomBytes } from "node:crypto";
-import { chmod, mkdir, open, readdir, readFile, realpath, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 
 import {
@@ -23,6 +22,7 @@ import {
     type WorkspaceEnvValidationResult,
 } from "@portable-devshell/shared";
 import { parse as parseToml, stringify as stringifyToml, type TomlTableWithoutBigInt } from "smol-toml";
+import { atomicWriteFile, isMissing } from "../../util/Fs.js";
 
 export class WorkspaceEnvStore {
     readonly #paths: ControlPathHome;
@@ -297,7 +297,7 @@ export class WorkspaceEnvStore {
                 withFileTypes: true,
             });
         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+            if (isMissing(error)) return [];
             throw error;
         }
         const records: WorkspaceEnvRecord[] = [];
@@ -329,7 +329,7 @@ export class WorkspaceEnvStore {
         try {
             source = await readFile(filePath, "utf8");
         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+            if (isMissing(error)) return undefined;
             throw error;
         }
         const parsed = parseToml(source);
@@ -365,18 +365,7 @@ export class WorkspaceEnvStore {
             })),
         };
         const content = `${stringifyToml(tomlObject as TomlTableWithoutBigInt).trimEnd()}\n`;
-        const tempPath = `${filePath}.${randomBytes(8).toString("hex")}.tmp`;
-        const handle = await open(tempPath, "wx", 0o600);
-        try {
-            await handle.writeFile(content, "utf8");
-            await handle.sync();
-        } finally {
-            await handle.close();
-        }
-        if (process.platform !== "win32") {
-            await chmod(tempPath, 0o600);
-        }
-        await rename(tempPath, filePath);
+        await atomicWriteFile(filePath, content, { syncDir: false });
     }
 
     async #exclusive<T>(operation: () => Promise<T>): Promise<T> {

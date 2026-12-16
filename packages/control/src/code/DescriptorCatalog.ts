@@ -1,26 +1,25 @@
-import type {
-    CodeDescribeRequest,
-    CodeDescribeResult,
-} from "@portable-devshell/shared";
+import type { CodeDescribeRequest, CodeDescribeResult } from "@portable-devshell/shared";
 
-import type {
-    CodeExecutionPrincipal,
-    CodeObjectDescriptor,
-    CodeObjectProvider,
-} from "./Api.js";
-import {
-    emitMethodDts,
-    emitObjectDts,
-    emitOverviewDts,
-} from "./schema/DtsEmitter.js";
+import type { CodeExecutionPrincipal, CodeObjectDescriptor, CodeObjectProvider } from "./Api.js";
+import { emitMethodDts, emitObjectDts, emitOverviewDts } from "./schema/DtsEmitter.js";
+
+const mergeByName = <T extends { readonly name: string }>(
+    base: readonly T[] = [],
+    next: readonly T[] = [],
+): T[] => {
+    const map = new Map(base.map((item) => [item.name, item]));
+    for (const item of next) if (!map.has(item.name)) map.set(item.name, item);
+    return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+};
+
+const sortDescriptors = (map: Map<string, CodeObjectDescriptor>): CodeObjectDescriptor[] =>
+    [...map.values()].sort((a, b) => a.id.localeCompare(b.id));
 
 export class DescriptorCatalog {
-    readonly #providers = new Set<CodeObjectProvider>();
+    readonly #providers: Set<CodeObjectProvider>;
 
     constructor(providers: readonly CodeObjectProvider[] = []) {
-        for (const provider of providers) {
-            this.#providers.add(provider);
-        }
+        this.#providers = new Set(providers);
     }
 
     register(provider: CodeObjectProvider): () => void {
@@ -30,176 +29,99 @@ export class DescriptorCatalog {
         };
     }
 
-    collect(
-        principal: CodeExecutionPrincipal,
-        instance?: string,
-    ): CodeObjectDescriptor[] {
+    collect(principal: CodeExecutionPrincipal, instance?: string): CodeObjectDescriptor[] {
         const merged = new Map<string, CodeObjectDescriptor>();
+        const allowed = principal.audience === "model" ? principal.allowedExtensions : undefined;
+        const forAudience = <T extends { readonly audiences: readonly string[] }>(items: readonly T[]) =>
+            items.filter((m) => m.audiences.includes(principal.audience));
+
         for (const provider of this.#providers) {
             for (const descriptor of provider.describe(principal, instance)) {
-                if (
-                    principal.audience === "model" &&
-                    descriptor.extensionId !== undefined &&
-                    principal.allowedExtensions !== undefined &&
-                    !principal.allowedExtensions.includes(
-                        descriptor.extensionId,
-                    )
-                ) {
+                if (descriptor.extensionId !== undefined && allowed !== undefined && !allowed.includes(descriptor.extensionId)) {
                     continue;
                 }
-                const filteredMethods = descriptor.methods.filter((method) =>
-                    method.audiences.includes(principal.audience),
-                );
-                const filteredHandleMethods =
-                    descriptor.handleMethods === undefined
-                        ? undefined
-                        : descriptor.handleMethods.filter((method) =>
-                              method.audiences.includes(principal.audience),
-                          );
-                if (
-                    filteredMethods.length === 0 &&
-                    descriptor.callable !== true
-                ) {
+                const methods = forAudience(descriptor.methods);
+                if ((methods.length === 0 && descriptor.callable !== true) || merged.has(descriptor.id)) {
                     continue;
                 }
-                if (!merged.has(descriptor.id)) {
-                    merged.set(descriptor.id, {
-                        ...descriptor,
-                        ...(filteredHandleMethods === undefined
-                            ? {}
-                            : { handleMethods: filteredHandleMethods }),
-                        methods: filteredMethods,
-                    });
-                }
+                merged.set(descriptor.id, {
+                    ...descriptor,
+                    ...(descriptor.handleMethods === undefined
+                        ? {}
+                        : { handleMethods: forAudience(descriptor.handleMethods) }),
+                    methods,
+                });
             }
         }
-        return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
+        return sortDescriptors(merged);
     }
 
     /**
-     * Collects the global, instance-independent catalog of all object and method
-     * definitions across all registered providers. Used strictly as the static
-     * syntax input for Lark CFG generation (never filtered by instance mounts,
-     * allowedExtensions, or caller permissions).
+     * Global, instance-independent catalog across all providers. Used strictly as
+     * static syntax input for Lark CFG generation (never filtered by caller scope).
      */
     collectGlobal(): CodeObjectDescriptor[] {
         const merged = new Map<string, CodeObjectDescriptor>();
         for (const provider of this.#providers) {
-            const descriptors = provider.describeGlobal();
-            for (const descriptor of descriptors) {
-                if (
-                    descriptor.methods.length === 0 &&
-                    descriptor.callable !== true
-                ) {
-                    continue;
-                }
+            for (const descriptor of provider.describeGlobal()) {
+                if (descriptor.methods.length === 0 && descriptor.callable !== true) continue;
                 const existing = merged.get(descriptor.id);
-                if (existing === undefined) {
-                    merged.set(descriptor.id, {
-                        ...descriptor,
-                        ...(descriptor.handleMethods === undefined
-                            ? {}
-                            : {
-                                  handleMethods: [...descriptor.handleMethods].sort(
-                                      (a, b) => a.name.localeCompare(b.name),
-                                  ),
-                              }),
-                        methods: [...descriptor.methods].sort((a, b) =>
-                            a.name.localeCompare(b.name),
-                        ),
-                    });
-                    continue;
+                const handleMethods = mergeByName(existing?.handleMethods, descriptor.handleMethods);
+                const base = existing ?? descriptor;
+                const next: CodeObjectDescriptor = {
+                    ...base,
+                    ...(existing?.callable === true || descriptor.callable === true ? { callable: true } : {}),
+                    methods: mergeByName(existing?.methods, descriptor.methods),
+                };
+                if (handleMethods.length > 0) {
+                    merged.set(descriptor.id, { ...next, handleMethods });
+                } else {
+                    const { handleMethods: _omit, ...withoutHandles } = next;
+                    merged.set(
+                        descriptor.id,
+                        existing === undefined && descriptor.handleMethods !== undefined
+                            ? { ...withoutHandles, handleMethods: [] }
+                            : withoutHandles,
+                    );
                 }
-                const methodMap = new Map(
-                    existing.methods.map((method) => [method.name, method]),
-                );
-                for (const method of descriptor.methods) {
-                    if (!methodMap.has(method.name)) {
-                        methodMap.set(method.name, method);
-                    }
-                }
-                const handleMethodMap = new Map(
-                    (existing.handleMethods ?? []).map((method) => [
-                        method.name,
-                        method,
-                    ]),
-                );
-                for (const method of descriptor.handleMethods ?? []) {
-                    if (!handleMethodMap.has(method.name)) {
-                        handleMethodMap.set(method.name, method);
-                    }
-                }
-                merged.set(descriptor.id, {
-                    ...existing,
-                    ...(existing.callable === true || descriptor.callable === true
-                        ? { callable: true }
-                        : {}),
-                    ...(handleMethodMap.size === 0
-                        ? {}
-                        : {
-                              handleMethods: [...handleMethodMap.values()].sort(
-                                  (a, b) => a.name.localeCompare(b.name),
-                              ),
-                          }),
-                    methods: [...methodMap.values()].sort((a, b) =>
-                        a.name.localeCompare(b.name),
-                    ),
-                });
             }
         }
-        return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
+        return sortDescriptors(merged);
     }
 
-    findProvider(
-        objectId: string,
-        principal: CodeExecutionPrincipal,
-        instance?: string,
-    ): CodeObjectProvider {
+    findProvider(objectId: string, principal: CodeExecutionPrincipal, instance?: string): CodeObjectProvider {
         for (const provider of this.#providers) {
             if (provider.owns(objectId, principal, instance)) return provider;
         }
         throw new TypeError(`Unknown namespace: devshell.${objectId}`);
     }
 
-    describe(
-        request: CodeDescribeRequest,
-        principal: CodeExecutionPrincipal,
-    ): CodeDescribeResult {
-        const instance = request.instance ?? principal.instance;
-        const objects = this.collect(principal, instance);
-        const namespaces = objects.map((obj) => obj.id);
-        const dts = this.renderDts(objects, request.target, request.filter);
-        return { dts, namespaces };
+    describe(request: CodeDescribeRequest, principal: CodeExecutionPrincipal): CodeDescribeResult {
+        const objects = this.collect(principal, request.instance ?? principal.instance);
+        return {
+            dts: this.renderDts(objects, request.target, request.filter),
+            namespaces: objects.map((obj) => obj.id),
+        };
     }
 
-    renderDts(
-        objects: readonly CodeObjectDescriptor[],
-        target?: string,
-        filter?: string,
-    ): string {
-        if (target === undefined || target.trim().length === 0) {
-            return emitOverviewDts(objects, filter);
-        }
-        const normalized = target.trim().replace(/^devshell\./u, "");
+    renderDts(objects: readonly CodeObjectDescriptor[], target?: string, filter?: string): string {
+        const trimmed = target?.trim();
+        if (trimmed === undefined || trimmed.length === 0) return emitOverviewDts(objects, filter);
+        const normalized = trimmed.replace(/^devshell\./u, "");
         const exact = objects.find((obj) => obj.id === normalized);
-        if (exact !== undefined) {
-            return emitObjectDts(exact, filter);
-        }
+        if (exact !== undefined) return emitObjectDts(exact, filter);
+
         const dotIndex = normalized.indexOf(".");
         if (dotIndex > 0) {
-            const ns = normalized.slice(0, dotIndex);
-            const methodName = normalized.slice(dotIndex + 1);
-            const parent = objects.find((obj) => obj.id === ns);
+            const parent = objects.find((obj) => obj.id === normalized.slice(0, dotIndex));
             if (parent !== undefined) {
+                const methodName = normalized.slice(dotIndex + 1);
                 const exactMethod =
-                    parent.methods.find((method) => method.name === methodName) ??
-                    parent.handleMethods?.find(
-                        (method) => method.name === methodName,
-                    );
-                if (exactMethod !== undefined && filter === undefined) {
-                    return emitMethodDts(parent, exactMethod);
-                }
-                return emitObjectDts(parent, filter ?? methodName);
+                    parent.methods.find((m) => m.name === methodName) ??
+                    parent.handleMethods?.find((m) => m.name === methodName);
+                return exactMethod !== undefined && filter === undefined
+                    ? emitMethodDts(parent, exactMethod)
+                    : emitObjectDts(parent, filter ?? methodName);
             }
         }
         return [

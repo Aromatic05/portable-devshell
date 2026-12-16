@@ -4,26 +4,25 @@ import {
 } from "@portable-devshell/shared";
 import type { ExtensionConfig, ExtensionJsonValue } from "@portable-devshell/extension";
 import type {
-    ExtensionArtifactCapability, ExtensionArtifactDirectoryCommitInput, ExtensionArtifactDirectoryEntry,
-    ExtensionArtifactShareInput, ExtensionArtifactShareRecord, ExtensionArtifactSource,
-    ExtensionArtifactTarget, ExtensionArtifactTransferInput, ExtensionArtifactTransferRecord,
-    ExtensionArtifactTransferResult,
+    ExtensionArtifactCapability, ExtensionArtifactDirectoryCommitInput, ExtensionArtifactShareInput,
+    ExtensionArtifactShareRecord, ExtensionArtifactSource, ExtensionArtifactTransferInput,
+    ExtensionArtifactTransferRecord, ExtensionArtifactTransferResult,
 } from "@portable-devshell/extension/artifact";
 import type { ExtensionAssetCapability } from "@portable-devshell/extension/asset";
 import type { ExtensionCoreConfigCapability } from "@portable-devshell/extension/config";
 import type { ExtensionContextObserveCapability, ExtensionContextQuery } from "@portable-devshell/extension/context";
-import type { ExtensionSqlCommand, ExtensionSqlValue } from "@portable-devshell/extension/database";
+import type { ExtensionSqlCommand } from "@portable-devshell/extension/database";
 import type {
-    ExtensionInstanceEvent, ExtensionInstanceEventPublishCapability, ExtensionInstanceLogQuery,
+    ExtensionInstanceEvent, ExtensionInstanceEventPublishCapability,
     ExtensionInstanceManageCapability, ExtensionInstanceObserveCapability,
 } from "@portable-devshell/extension/instance";
 import type { ExtensionSecretCapability } from "@portable-devshell/extension/secret";
 import type { ExtensionServiceCallContext, ExtensionServiceCapability } from "@portable-devshell/extension/service";
-import type { ToolCallHistoryCapability, ToolCallHistoryQuery } from "@portable-devshell/extension/toolcall";
-import type { ExtensionWorkerProcessStartInput, ExtensionWorkerResourcePath } from "@portable-devshell/extension/worker";
+import type { ToolCallHistoryCapability } from "@portable-devshell/extension/toolcall";
+import type { ExtensionWorkerProcessStartInput } from "@portable-devshell/extension/worker";
 
 import type { ArtifactOwnershipOptions } from "../../../artifact/Api.js";
-import type { ObjectRegistry, RevocationLeaseManager } from "../../../object/Api.js";
+import type { ObjectRegistry, RevocationLease, RevocationLeaseManager } from "../../../object/Api.js";
 import { statelessContextIdForInstance } from "../../../object/Public.js";
 import type { ExtensionDatabaseCapabilityControl } from "../../api/cap/database/index.js";
 import type { ExtensionPointSandboxInvocationScope } from "../../registration/PointRegistry.js";
@@ -84,11 +83,7 @@ type CapabilityHandler<Op extends SandboxCapabilityOp> = (
     context: CapabilityDispatchContext,
     input: unknown,
 ) => Promise<SandboxCapabilityOutput<Op>> | SandboxCapabilityOutput<Op>;
-
-type CapabilityHandlerTable = {
-    readonly [Op in SandboxCapabilityOp]: CapabilityHandler<Op>;
-};
-
+type CapabilityHandlerTable = { readonly [Op in SandboxCapabilityOp]: CapabilityHandler<Op> };
 interface ModelArtifactScope {
     readonly ctxId?: string;
     readonly effectiveContextId: string;
@@ -96,38 +91,16 @@ interface ModelArtifactScope {
     readonly entryPolicy: SandboxInstanceControlPolicy;
     readonly kind: "model";
 }
-
-type ArtifactScope =
-    | { readonly kind: "unscoped" }
-    | { readonly kind: "owner" }
-    | ModelArtifactScope;
-
+type ArtifactScope = { readonly kind: "unscoped" } | { readonly kind: "owner" } | ModelArtifactScope;
 type ScopedArtifactCapability = ExtensionArtifactCapability & {
-    createShare(
-        value: ExtensionArtifactShareInput,
-        meta?: ArtifactOwnershipOptions,
-    ): Promise<ExtensionArtifactShareRecord>;
-    startTransfer(
-        value: ExtensionArtifactTransferInput,
-        meta?: ArtifactOwnershipOptions,
-    ): Promise<ExtensionArtifactTransferResult>;
+    createShare(value: ExtensionArtifactShareInput, meta?: ArtifactOwnershipOptions): Promise<ExtensionArtifactShareRecord>;
+    startTransfer(value: ExtensionArtifactTransferInput, meta?: ArtifactOwnershipOptions): Promise<ExtensionArtifactTransferResult>;
 };
-
-type InstanceManageOp =
-    | "create"
-    | "createSchema"
-    | "delete"
-    | "disable"
-    | "enable"
-    | "start"
-    | "stop"
-    | "validateCreate";
+type InstanceManageOp = "create" | "createSchema" | "delete" | "disable" | "enable" | "start" | "stop" | "validateCreate";
 
 export class SandboxCapabilityDispatcher {
     readonly #handlers: CapabilityHandlerTable;
-    readonly #resolveInvocationToken?: (
-        token: string,
-    ) => ResolvedSandboxInvocationToken | undefined;
+    readonly #resolveInvocationToken?: (token: string) => ResolvedSandboxInvocationToken | undefined;
 
     constructor(options: SandboxCapabilityDispatcherOptions) {
         const requireCap = <T>(value: T | undefined, label: string): T => {
@@ -137,210 +110,113 @@ export class SandboxCapabilityDispatcher {
         const enforceScope = options.resolveInvocationToken !== undefined;
         const isMasked = (ctxId: string | undefined, instance: string): boolean =>
             ctxId !== undefined && options.isInstanceMasked?.(ctxId, instance) === true;
-
-        const assertNotAborted = (ctx: CapabilityDispatchContext, operation: string): void => {
-            if (ctx.invocationAborted === true) {
-                throw new Error(`Extension invocation was cancelled before ${operation} could run.`);
-            }
+        const isArtifactDisabled = (policy?: SandboxInstanceControlPolicy): boolean =>
+            policy?.disabledExtensions?.includes("artifact") === true;
+        const assertNotAborted = (ctx: CapabilityDispatchContext, op: string): void => {
+            if (ctx.invocationAborted === true) throw new Error(`Extension invocation was cancelled before ${op} could run.`);
         };
 
-        const resolveAuthorizedScope = (
-            ctx: CapabilityDispatchContext,
-            operation: string,
-        ):
-            | { readonly kind: "unscoped" }
-            | { readonly kind: "owner" }
-            | {
-                  readonly entryInstance: string;
-                  readonly entryPolicy: SandboxInstanceControlPolicy;
-                  readonly kind: "model";
-                  readonly scope: ExtensionPointSandboxInvocationScope;
-              } => {
-            if (!enforceScope) return { kind: "unscoped" };
-            assertNotAborted(ctx, operation);
-            const scope = ctx.scope;
-            if (scope === undefined) {
-                throw new Error(`${operation} requires an active authorized invocation.`);
-            }
-            if (scope.localOwner) return { kind: "owner" };
-            const entryInstance = scope.entryInstance ?? scope.instance;
-            const entryPolicy =
-                entryInstance === undefined ? undefined : options.resolveInstancePolicy?.(entryInstance);
-            if (entryInstance === undefined || entryPolicy === undefined) {
-                throw new Error(`${operation} is not authorized in this space.`);
-            }
-            return { entryInstance, entryPolicy, kind: "model", scope };
+        const resolveAuthorizedScope = (ctx: CapabilityDispatchContext, op: string) => {
+            if (!enforceScope) return { kind: "unscoped" } as const;
+            assertNotAborted(ctx, op);
+            if (ctx.scope === undefined) throw new Error(`${op} requires an active authorized invocation.`);
+            if (ctx.scope.localOwner) return { kind: "owner" } as const;
+            const entryInstance = ctx.scope.entryInstance ?? ctx.scope.instance;
+            const entryPolicy = entryInstance === undefined ? undefined : options.resolveInstancePolicy?.(entryInstance);
+            if (entryInstance === undefined || entryPolicy === undefined) throw new Error(`${op} is not authorized in this space.`);
+            return { entryInstance, entryPolicy, kind: "model" as const, scope: ctx.scope };
         };
 
         const assertInstanceManageAuthorized = (
             ctx: CapabilityDispatchContext,
-            operation: InstanceManageOp,
-            targetOrDraft?: { readonly draft?: ExtensionJsonValue; readonly targetName?: string },
+            op: InstanceManageOp,
+            arg?: { readonly draft?: ExtensionJsonValue; readonly targetName?: string },
         ): void => {
-            const resolved = resolveAuthorizedScope(ctx, `instanceManage.${operation}`);
+            const resolved = resolveAuthorizedScope(ctx, `instanceManage.${op}`);
             if (resolved.kind !== "model") return;
             const { entryInstance, entryPolicy, scope } = resolved;
-            if (operation === "create" || operation === "createSchema" || operation === "validateCreate") {
+            if (op === "create" || op === "createSchema" || op === "validateCreate") {
                 if (!entryPolicy.controlInstances.includes("create")) {
                     throw new Error(`Instance administration (create) is not mounted on ${entryInstance}.`);
                 }
-                if (targetOrDraft?.draft !== undefined) {
-                    assertDraftSecurityWithinEntry(targetOrDraft.draft, entryInstance, entryPolicy);
-                }
+                if (arg?.draft !== undefined) assertDraftSecurityWithinEntry(arg.draft, entryInstance, entryPolicy);
                 return;
             }
-            const requiredOp: ControlInstanceAdminOperation =
-                operation === "start" ? "enable" : operation === "stop" ? "disable" : operation;
+            const requiredOp: ControlInstanceAdminOperation = op === "start" ? "enable" : op === "stop" ? "disable" : op;
             if (!entryPolicy.controlInstances.includes(requiredOp)) {
-                throw new Error(`Instance administration (${operation}) is not mounted on ${entryInstance}.`);
+                throw new Error(`Instance administration (${op}) is not mounted on ${entryInstance}.`);
             }
-            const target = targetOrDraft?.targetName;
+            const target = arg?.targetName;
             if (target !== undefined) {
                 if (!isRemoteInstanceAllowed(entryInstance, target, entryPolicy.remoteAcl)) {
                     throw new Error(`Target instance ${target} is not accessible from ${entryInstance}.`);
                 }
-                if (isMasked(scope.ctxId, target)) {
-                    throw new Error(`Instance ${target} is masked in this Context.`);
-                }
+                if (isMasked(scope.ctxId, target)) throw new Error(`Instance ${target} is masked in this Context.`);
             }
         };
 
-        const resolveArtifactScope = (
-            ctx: CapabilityDispatchContext,
-            operation: string,
-        ): ArtifactScope => {
-            const resolved = resolveAuthorizedScope(ctx, operation);
+        const resolveArtifactScope = (ctx: CapabilityDispatchContext, op: string): ArtifactScope => {
+            const resolved = resolveAuthorizedScope(ctx, op);
             if (resolved.kind !== "model") return resolved;
             const { entryInstance, entryPolicy, scope } = resolved;
             const isStateless = scope.ctxId === undefined || scope.ctxId === statelessMcpContextId;
-            if (isStateless && entryPolicy.instanceId === undefined) {
-                throw new Error(`${operation} requires a stable entry instance identity.`);
-            }
+            if (isStateless && entryPolicy.instanceId === undefined) throw new Error(`${op} requires a stable entry instance identity.`);
             return {
                 ...(isStateless ? {} : { ctxId: scope.ctxId! }),
-                effectiveContextId: isStateless
-                    ? statelessContextIdForInstance(entryPolicy.instanceId!)
-                    : scope.ctxId!,
-                entryInstance,
-                entryPolicy,
-                kind: "model",
+                effectiveContextId: isStateless ? statelessContextIdForInstance(entryPolicy.instanceId!) : scope.ctxId!,
+                entryInstance, entryPolicy, kind: "model",
             };
         };
 
-        const assertArtifactExtensionEnabled = (instanceName: string): void => {
-            if (options.resolveInstancePolicy?.(instanceName)?.disabledExtensions?.includes("artifact") === true) {
-                throw new Error(`Extension "artifact" is disabled on instance "${instanceName}".`);
+        const assertModelArtifactTarget = (scope: ModelArtifactScope, instance: string, requireEnabled: boolean): SandboxInstanceControlPolicy => {
+            if (instance === "host") throw new Error('Model artifact operations cannot target the Control "host".');
+            if (!isRemoteInstanceAllowed(scope.entryInstance, instance, scope.entryPolicy.remoteAcl)) {
+                throw new Error(`Instance ${instance} is not accessible from ${scope.entryInstance}.`);
             }
-        };
-
-        const assertModelArtifactTargetAllowed = (
-            scope: ModelArtifactScope,
-            instanceName: string,
-            requireExtensionEnabled: boolean,
-        ): SandboxInstanceControlPolicy => {
-            if (instanceName === "host") {
-                throw new Error('Model artifact operations cannot target the Control "host".');
-            }
-            if (!isRemoteInstanceAllowed(scope.entryInstance, instanceName, scope.entryPolicy.remoteAcl)) {
-                throw new Error(`Instance ${instanceName} is not accessible from ${scope.entryInstance}.`);
-            }
-            if (isMasked(scope.ctxId, instanceName)) {
-                throw new Error(`Instance ${instanceName} is masked in this Context.`);
-            }
-            const targetPolicy = options.resolveInstancePolicy?.(instanceName);
-            if (targetPolicy === undefined) {
-                throw new Error(`Instance ${instanceName} is unavailable.`);
-            }
-            if (requireExtensionEnabled && targetPolicy.disabledExtensions?.includes("artifact") === true) {
-                throw new Error(`Extension "artifact" is disabled on instance "${instanceName}".`);
+            if (isMasked(scope.ctxId, instance)) throw new Error(`Instance ${instance} is masked in this Context.`);
+            const targetPolicy = options.resolveInstancePolicy?.(instance);
+            if (targetPolicy === undefined) throw new Error(`Instance ${instance} is unavailable.`);
+            if (requireEnabled && isArtifactDisabled(targetPolicy)) {
+                throw new Error(`Extension "artifact" is disabled on instance "${instance}".`);
             }
             return targetPolicy;
         };
 
-        const matchesLiveInstanceIdentity = (
-            instanceName: string,
-            recordedInstanceId: string | undefined,
-        ): boolean => {
-            if (options.resolveInstancePolicy === undefined || recordedInstanceId === undefined) {
-                return false;
-            }
-            const liveId = options.resolveInstancePolicy(instanceName)?.instanceId;
-            return liveId !== undefined && liveId.trim().toLowerCase() === recordedInstanceId.trim().toLowerCase();
+        const isEndpointVisible = (scope: ModelArtifactScope, instance: string, recordedId: string | undefined, requireEnabled: boolean): boolean => {
+            if (instance === "host" || recordedId === undefined || options.resolveInstancePolicy === undefined) return false;
+            if (!isRemoteInstanceAllowed(scope.entryInstance, instance, scope.entryPolicy.remoteAcl) || isMasked(scope.ctxId, instance)) return false;
+            const policy = options.resolveInstancePolicy(instance);
+            const liveId = policy?.instanceId;
+            return liveId !== undefined && liveId.trim().toLowerCase() === recordedId.trim().toLowerCase() && (!requireEnabled || !isArtifactDisabled(policy));
         };
+        const isShareVisible = (scope: ModelArtifactScope, s: ExtensionArtifactShareRecord) =>
+            s.createdByContextId === scope.effectiveContextId && isEndpointVisible(scope, s.source.instance, s.ownerInstanceId, true);
+        const isTransferVisible = (scope: ModelArtifactScope, t: ExtensionArtifactTransferRecord) =>
+            t.createdByContextId === scope.effectiveContextId &&
+            isEndpointVisible(scope, t.source.instance, t.ownerInstanceId, true) &&
+            isEndpointVisible(scope, t.target.instance, t.targetInstanceId, false);
 
-        const isArtifactEndpointVisible = (
-            scope: ModelArtifactScope,
-            instance: string,
-            recordedInstanceId: string | undefined,
-            requireArtifactEnabled: boolean,
-        ): boolean =>
-            instance !== "host" &&
-            isRemoteInstanceAllowed(scope.entryInstance, instance, scope.entryPolicy.remoteAcl) &&
-            !isMasked(scope.ctxId, instance) &&
-            matchesLiveInstanceIdentity(instance, recordedInstanceId) &&
-            (!requireArtifactEnabled ||
-                options.resolveInstancePolicy?.(instance)?.disabledExtensions?.includes("artifact") !== true);
-
-        const isShareVisibleToModel = (
-            scope: ModelArtifactScope,
-            share: ExtensionArtifactShareRecord,
-        ): boolean =>
-            share.createdByContextId === scope.effectiveContextId &&
-            isArtifactEndpointVisible(scope, share.source.instance, share.ownerInstanceId, true);
-
-        const isTransferVisibleToModel = (
-            scope: ModelArtifactScope,
-            transfer: ExtensionArtifactTransferRecord,
-        ): boolean =>
-            transfer.createdByContextId === scope.effectiveContextId &&
-            isArtifactEndpointVisible(scope, transfer.source.instance, transfer.ownerInstanceId, true) &&
-            isArtifactEndpointVisible(scope, transfer.target.instance, transfer.targetInstanceId, false);
-
-        const guardModelArtifactTarget = (
-            ctx: CapabilityDispatchContext,
-            operation: string,
-            instance: string,
-        ): void => {
-            const scope = resolveArtifactScope(ctx, operation);
-            if (scope.kind === "model") assertModelArtifactTargetAllowed(scope, instance, false);
-        };
-
-        const assertTransferVisibleIfModel = async (
-            ctx: CapabilityDispatchContext,
-            operation: string,
-            transferId: string,
-        ): Promise<void> => {
-            const scope = resolveArtifactScope(ctx, operation);
-            if (scope.kind !== "model") return;
-            const record = await options.artifacts.getTransfer(transferId);
-            if (!isTransferVisibleToModel(scope, record)) {
-                throw new Error(`Artifact transfer ${transferId} was not found.`);
-            }
+        const guardArtifact = (ctx: CapabilityDispatchContext, op: string, instance: string): void => {
+            const scope = resolveArtifactScope(ctx, op);
+            if (scope.kind === "model") assertModelArtifactTarget(scope, instance, false);
         };
 
         const authorizeArtifactWrite = (
-            ctx: CapabilityDispatchContext,
-            operation: string,
-            label: string,
-            sourceInstance: string,
-            authorityInstance: string,
-            targetInstance?: string,
+            ctx: CapabilityDispatchContext, op: string, label: string, source: string, authority: string, target?: string,
         ): ArtifactOwnershipOptions | undefined => {
-            const scope = resolveArtifactScope(ctx, operation);
+            const scope = resolveArtifactScope(ctx, op);
             if (scope.kind === "owner") {
-                assertArtifactExtensionEnabled(sourceInstance);
-                if (targetInstance !== undefined) assertArtifactExtensionEnabled(targetInstance);
+                for (const inst of target === undefined ? [source] : [source, target]) {
+                    if (isArtifactDisabled(options.resolveInstancePolicy?.(inst))) {
+                        throw new Error(`Extension "artifact" is disabled on instance "${inst}".`);
+                    }
+                }
                 return undefined;
             }
             if (scope.kind !== "model") return undefined;
-            const sourcePolicy = assertModelArtifactTargetAllowed(scope, sourceInstance, true);
-            const targetPolicy =
-                targetInstance === undefined
-                    ? undefined
-                    : assertModelArtifactTargetAllowed(scope, targetInstance, true);
-            if (authorityInstance !== sourceInstance) {
-                throw new Error(`Model ${label} cannot override authorityInstance to ${authorityInstance}.`);
-            }
+            const sourcePolicy = assertModelArtifactTarget(scope, source, true);
+            const targetPolicy = target === undefined ? undefined : assertModelArtifactTarget(scope, target, true);
+            if (authority !== source) throw new Error(`Model ${label} cannot override authorityInstance to ${authority}.`);
             return compact({
                 createdByContextId: scope.effectiveContextId,
                 ownerInstanceId: sourcePolicy.instanceId,
@@ -349,300 +225,157 @@ export class SandboxCapabilityDispatcher {
         };
 
         const scopedArtifacts = options.artifacts as ScopedArtifactCapability;
-        const manageByName =
-            <Op extends "delete" | "disable" | "enable" | "start" | "stop">(
-                op: Op,
-                voidResult: boolean,
-            ): CapabilityHandler<`instanceManage.${Op}`> =>
-            async (ctx, input) => {
-                const name = readStringField(input, "name");
-                assertInstanceManageAuthorized(ctx, op, { targetName: name });
-                const result = await options.instanceManage[op](name);
-                return (voidResult ? undefined : result) as SandboxCapabilityOutput<`instanceManage.${Op}`>;
-            };
+        const db = () => requireCap(options.database, "Database capability");
+        const secrets = () => requireCap(options.secrets, "secrets capability");
+        const services = () => requireCap(options.services, "services capability");
 
-        const manageByDraft =
-            <Op extends "create" | "validateCreate">(
-                op: Op,
-            ): CapabilityHandler<`instanceManage.${Op}`> =>
+        const byField = <R>(field: string, fn: (value: string) => R | Promise<R>) =>
+            async (_ctx: CapabilityDispatchContext, input: unknown) => await fn(readStringField(input, field));
+        const bySpec = <T, R>(label: string, spec: RecordSpec, fn: (parsed: T, ctx: CapabilityDispatchContext) => R | Promise<R>) =>
+            async (ctx: CapabilityDispatchContext, input: unknown) => await fn(parseSpec<T>(input, label, spec), ctx);
+        const listScoped = <T>(op: string, list: () => Promise<readonly T[]>, visible: (s: ModelArtifactScope, item: T) => boolean) =>
+            async (ctx: CapabilityDispatchContext): Promise<readonly T[]> => {
+                const scope = resolveArtifactScope(ctx, op);
+                const all = await list();
+                return scope.kind === "model" ? all.filter((item) => visible(scope, item)) : all;
+            };
+        const manageByName = <Op extends "delete" | "disable" | "enable" | "start" | "stop">(
+            op: Op, voidResult: boolean,
+        ): CapabilityHandler<`instanceManage.${Op}`> => async (ctx, input) => {
+            const name = readStringField(input, "name");
+            assertInstanceManageAuthorized(ctx, op, { targetName: name });
+            const res = await options.instanceManage[op](name);
+            return (voidResult ? undefined : res) as SandboxCapabilityOutput<`instanceManage.${Op}`>;
+        };
+        const manageByDraft = <Op extends "create" | "validateCreate">(op: Op): CapabilityHandler<`instanceManage.${Op}`> =>
             async (ctx, input) => {
-                const draft = readRequiredJsonField(requireRecord(input, "instanceManage"), "draft");
+                const { draft } = parseSpec<{ draft: ExtensionJsonValue }>(input, "instanceManage", { draft: "json" });
                 assertInstanceManageAuthorized(ctx, op, { draft });
                 return (await options.instanceManage[op](draft)) as SandboxCapabilityOutput<`instanceManage.${Op}`>;
             };
-
-        const workerSessionCall = async ({ id, signal }: CapabilityDispatchContext, input: unknown) =>
-            (await options.sessions.callTool(id, parseWorkerCallInput(input), signal)) as ExtensionJsonValue;
-        const workerSessionClose = async (_ctx: CapabilityDispatchContext, input: unknown) => {
-            await options.sessions.close(readStringField(input, "sessionId"));
-        };
-        const transferById =
-            <Op extends "cancelTransfer" | "waitForTransfer">(
-                op: Op,
-            ): CapabilityHandler<`artifacts.${Op}`> =>
+        const transferById = <Op extends "cancelTransfer" | "waitForTransfer">(op: Op): CapabilityHandler<`artifacts.${Op}`> =>
             async (ctx, input) => {
                 const transferId = readStringField(input, "transferId");
-                await assertTransferVisibleIfModel(ctx, `artifacts.${op}`, transferId);
+                const scope = resolveArtifactScope(ctx, `artifacts.${op}`);
+                if (scope.kind === "model" && !isTransferVisible(scope, await options.artifacts.getTransfer(transferId))) {
+                    throw new Error(`Artifact transfer ${transferId} was not found.`);
+                }
                 return (await options.artifacts[op](transferId)) as SandboxCapabilityOutput<`artifacts.${Op}`>;
             };
+
+        const workerCall = async ({ id, signal }: CapabilityDispatchContext, input: unknown) =>
+            (await options.sessions.callTool(id, parseSpec<SandboxWorkerCallInput>(input, "worker.callTool", WORKER_CALL_SPEC), signal)) as ExtensionJsonValue;
+        const workerClose = byField("sessionId", async (id) => { await options.sessions.close(id); });
+        const workerOpen = (kind: "delegate" | "execute") => async (_ctx: CapabilityDispatchContext, input: unknown) =>
+            await options.sessions.open(kind, parseSpec<SandboxWorkerOpenInput>(input, "worker.openSession", WORKER_OPEN_SPEC));
+        const configOps = (getCap: () => ExtensionConfig | ExtensionCoreConfigCapability | undefined, label: string) => ({
+            get: byField("path", (p) => requireCap(getCap(), label).get(p)),
+            update: async (_ctx: CapabilityDispatchContext, input: unknown) => {
+                await requireCap(getCap(), label).update(requireRecord(input, "config.update") as SandboxConfigUpdateInput);
+            },
+        });
+        const cfg = configOps(() => options.config, "Config");
+        const cfgCore = configOps(() => options.configCore, "config.core capability");
 
         this.#resolveInvocationToken = options.resolveInvocationToken;
         this.#handlers = {
             "artifacts.cancelTransfer": transferById("cancelTransfer"),
-            "artifacts.commitDirectory": async (ctx, input) => {
-                const parsed = parseArtifactDirectoryCommitInput(input);
-                guardModelArtifactTarget(ctx, "artifacts.commitDirectory", parsed.instance);
-                return await options.artifacts.commitDirectory(parsed);
-            },
-            "artifacts.createShare": async (ctx, input) => {
-                const parsed = parseArtifactShareInput(input);
-                const ownership = authorizeArtifactWrite(
-                    ctx,
-                    "artifacts.createShare",
-                    "artifact.share",
-                    parsed.source.instance,
-                    parsed.authorityInstance,
-                );
-                return ownership === undefined
-                    ? await options.artifacts.createShare(parsed)
-                    : await scopedArtifacts.createShare(parsed, ownership);
-            },
+            "artifacts.commitDirectory": bySpec<ExtensionArtifactDirectoryCommitInput, Awaited<ReturnType<ExtensionArtifactCapability["commitDirectory"]>>>(
+                "artifacts.commitDirectory", ARTIFACT_COMMIT_SPEC,
+                (p, ctx) => { guardArtifact(ctx, "artifacts.commitDirectory", p.instance); return options.artifacts.commitDirectory(p); },
+            ),
+            "artifacts.createShare": bySpec<SandboxArtifactShareInput, ExtensionArtifactShareRecord>(
+                "artifacts.createShare", ARTIFACT_SHARE_SPEC,
+                (p, ctx) => {
+                    const own = authorizeArtifactWrite(ctx, "artifacts.createShare", "artifact.share", p.source.instance, p.authorityInstance);
+                    return own === undefined ? options.artifacts.createShare(p) : scopedArtifacts.createShare(p, own);
+                },
+            ),
             "artifacts.getTransfer": async (ctx, input) => {
                 const transferId = readStringField(input, "transferId");
                 const scope = resolveArtifactScope(ctx, "artifacts.getTransfer");
                 const record = await options.artifacts.getTransfer(transferId);
-                if (scope.kind === "model" && !isTransferVisibleToModel(scope, record)) {
-                    throw new Error(`Artifact transfer ${transferId} was not found.`);
-                }
+                if (scope.kind === "model" && !isTransferVisible(scope, record)) throw new Error(`Artifact transfer ${transferId} was not found.`);
                 return record;
             },
-            "artifacts.inspectDirectory": async (ctx, input) => {
-                const record = requireRecord(input, "artifacts.inspectDirectory");
-                const instance = readNonEmptyString(record, "instance");
-                const artifactId = readNonEmptyString(record, "artifactId");
-                guardModelArtifactTarget(ctx, "artifacts.inspectDirectory", instance);
-                return await options.artifacts.inspectDirectory(instance, artifactId);
-            },
+            "artifacts.inspectDirectory": bySpec<{ artifactId: string; instance: string }, Awaited<ReturnType<ExtensionArtifactCapability["inspectDirectory"]>>>(
+                "artifacts.inspectDirectory", { artifactId: "ne", instance: "ne" },
+                ({ artifactId, instance }, ctx) => { guardArtifact(ctx, "artifacts.inspectDirectory", instance); return options.artifacts.inspectDirectory(instance, artifactId); },
+            ),
             "artifacts.listDirectories": async (ctx, input) => {
                 const instance = readStringField(input, "instance");
-                guardModelArtifactTarget(ctx, "artifacts.listDirectories", instance);
+                guardArtifact(ctx, "artifacts.listDirectories", instance);
                 return await options.artifacts.listDirectories(instance);
             },
-            "artifacts.listShares": async (ctx) => {
-                const scope = resolveArtifactScope(ctx, "artifacts.listShares");
-                const all = await options.artifacts.listShares();
-                return scope.kind === "model" ? all.filter((s) => isShareVisibleToModel(scope, s)) : all;
-            },
-            "artifacts.listTransfers": async (ctx) => {
-                const scope = resolveArtifactScope(ctx, "artifacts.listTransfers");
-                const all = await options.artifacts.listTransfers();
-                return scope.kind === "model" ? all.filter((t) => isTransferVisibleToModel(scope, t)) : all;
-            },
-            "artifacts.retainText": async (ctx, input) => {
-                const record = requireRecord(input, "artifacts.retainText");
-                const instance = readNonEmptyString(record, "instance");
-                const text = readNonEmptyString(record, "text");
-                guardModelArtifactTarget(ctx, "artifacts.retainText", instance);
-                return await options.artifacts.retainText(instance, text);
-            },
+            "artifacts.listShares": listScoped("artifacts.listShares", () => options.artifacts.listShares(), isShareVisible),
+            "artifacts.listTransfers": listScoped("artifacts.listTransfers", () => options.artifacts.listTransfers(), isTransferVisible),
+            "artifacts.retainText": bySpec<{ instance: string; text: string }, Awaited<ReturnType<ExtensionArtifactCapability["retainText"]>>>(
+                "artifacts.retainText", { instance: "ne", text: "ne" },
+                ({ instance, text }, ctx) => { guardArtifact(ctx, "artifacts.retainText", instance); return options.artifacts.retainText(instance, text); },
+            ),
             "artifacts.revokeShare": async (ctx, input) => {
                 const shareId = readStringField(input, "shareId");
                 const scope = resolveArtifactScope(ctx, "artifacts.revokeShare");
                 if (scope.kind === "model") {
                     const existing = (await options.artifacts.listShares()).find((e) => e.shareId === shareId);
-                    if (existing === undefined || !isShareVisibleToModel(scope, existing)) {
-                        throw new Error(`Artifact share ${shareId} was not found.`);
-                    }
+                    if (existing === undefined || !isShareVisible(scope, existing)) throw new Error(`Artifact share ${shareId} was not found.`);
                 }
                 return await options.artifacts.revokeShare(shareId);
             },
-            "artifacts.startTransfer": async (ctx, input) => {
-                const parsed = parseArtifactTransferInput(input);
-                const scope = resolveArtifactScope(ctx, "artifacts.startTransfer");
-                const ownership = authorizeArtifactWrite(
-                    ctx,
-                    "artifacts.startTransfer",
-                    "artifact.transfer",
-                    parsed.source.instance,
-                    parsed.authorityInstance,
-                    parsed.target.instance,
-                );
-                if (ownership === undefined) {
-                    return await options.artifacts.startTransfer(parsed);
-                }
-                const leaseManager =
-                    scope.kind === "model" ? (options.leases ?? scope.entryPolicy.leases) : undefined;
-                if (scope.kind !== "model" || leaseManager === undefined) {
-                    return await scopedArtifacts.startTransfer(parsed, ownership);
-                }
-                const registry = options.registry ?? scope.entryPolicy.registry ?? leaseManager.registry;
-                const entryId = scope.entryPolicy.instanceId?.trim().toLowerCase();
-                const sourceId = ownership.ownerInstanceId?.trim().toLowerCase();
-                const targetId = ownership.targetInstanceId?.trim().toLowerCase();
-                const trackedCtxId =
-                    scope.ctxId !== undefined && registry.getContext(scope.ctxId) !== undefined
-                        ? scope.ctxId
-                        : undefined;
-                const trackedInstances = new Set<string>();
-                const trackedArtifactCaps = new Set<string>();
-                for (const id of [entryId, sourceId, targetId]) {
-                    if (id === undefined) continue;
-                    if (registry.getInstanceById(id) !== undefined) trackedInstances.add(id);
-                    if (registry.getCapability(id, "artifact") !== undefined) trackedArtifactCaps.add(id);
-                }
-                const isRegistryValid = (id: string | undefined): boolean => {
-                    if (id === undefined) return true;
-                    const regInst = registry.getInstanceById(id);
-                    if (regInst === undefined ? trackedInstances.has(id) : (!regInst.enabled || regInst.status !== "active")) {
-                        return false;
-                    }
-                    const regCap = registry.getCapability(id, "artifact");
-                    if (regCap === undefined ? trackedArtifactCaps.has(id) : regCap.status !== "active") {
-                        return false;
-                    }
-                    return true;
-                };
-                const isEndpointLive = (
-                    liveEntry: SandboxInstanceControlPolicy,
-                    instanceName: string,
-                    expectedId: string | undefined,
-                ): boolean => {
-                    if (instanceName === "host") return false;
-                    if (!isRemoteInstanceAllowed(scope.entryInstance, instanceName, liveEntry.remoteAcl)) return false;
-                    if (isMasked(scope.ctxId, instanceName)) return false;
-                    const livePolicy = options.resolveInstancePolicy?.(instanceName);
-                    if (livePolicy === undefined) return false;
-                    if (expectedId !== undefined && livePolicy.instanceId?.trim().toLowerCase() !== expectedId) return false;
-                    if (livePolicy.disabledExtensions?.includes("artifact") === true) return false;
-                    return isRegistryValid(expectedId);
-                };
-                const allEndpointIdsResolved =
-                    entryId !== undefined && sourceId !== undefined && targetId !== undefined;
-                const instanceIds = allEndpointIdsResolved
-                    ? [...new Set([sourceId, targetId, entryId])]
-                    : undefined;
-                let transferId: string | undefined;
-                let revokedBeforeStart = false;
-                const lease = leaseManager.create({
-                    dependencies: {
-                        ...(scope.ctxId === undefined ? {} : { ctxId: scope.ctxId }),
-                        extensionIds: ["artifact"],
-                        ...(instanceIds === undefined ? {} : { instanceIds }),
-                        policyScope: true,
-                    },
-                    onRevoke: async () => {
-                        if (transferId !== undefined) {
-                            await options.artifacts.cancelTransfer(transferId).catch(() => undefined);
-                        } else {
-                            revokedBeforeStart = true;
-                        }
-                    },
-                    revalidate: () => {
-                        const liveEntry = options.resolveInstancePolicy?.(scope.entryInstance);
-                        if (liveEntry === undefined) return false;
-                        if (entryId !== undefined && liveEntry.instanceId?.trim().toLowerCase() !== entryId) return false;
-                        if (!isRegistryValid(entryId)) return false;
-                        if (trackedCtxId !== undefined && registry.getContext(trackedCtxId)?.status !== "active") return false;
-                        return (
-                            isEndpointLive(liveEntry, parsed.source.instance, sourceId) &&
-                            isEndpointLive(liveEntry, parsed.target.instance, targetId)
-                        );
-                    },
-                });
-                try {
-                    const result = await scopedArtifacts.startTransfer(parsed, { ...ownership, lease });
-                    transferId = result.transfer.transferId;
-                    if (revokedBeforeStart || lease.signal.aborted) {
-                        await options.artifacts.cancelTransfer(transferId).catch(() => undefined);
-                    }
-                    return result;
-                } catch (error) {
-                    lease.dispose();
-                    throw error;
-                }
-            },
+            "artifacts.startTransfer": bySpec<SandboxArtifactTransferInput, ExtensionArtifactTransferResult>(
+                "artifacts.startTransfer", ARTIFACT_TRANSFER_SPEC,
+                async (parsed, ctx) => {
+                    const scope = resolveArtifactScope(ctx, "artifacts.startTransfer");
+                    const ownership = authorizeArtifactWrite(
+                        ctx, "artifacts.startTransfer", "artifact.transfer",
+                        parsed.source.instance, parsed.authorityInstance, parsed.target.instance,
+                    );
+                    if (ownership === undefined) return await options.artifacts.startTransfer(parsed);
+                    const leaseManager = scope.kind === "model" ? (options.leases ?? scope.entryPolicy.leases) : undefined;
+                    return scope.kind !== "model" || leaseManager === undefined
+                        ? await scopedArtifacts.startTransfer(parsed, ownership)
+                        : await startLeasedTransfer({ artifacts: scopedArtifacts, isMasked, leaseManager, options, ownership, parsed, scope });
+                },
+            ),
             "artifacts.waitForTransfer": transferById("waitForTransfer"),
 
-            "assets.installBundle": async (_ctx, input) =>
-                await options.assets.installBundle(readStringField(input, "sourcePath")),
-            "assets.installDirectory": async (_ctx, input) =>
-                await options.assets.installDirectory(readStringField(input, "sourcePath")),
-            "assets.listBundles": async () => await options.assets.listBundles(),
-            "assets.projectBundle": async ({ signal }, input) => {
-                const value = parseAssetProjectInput(input);
-                return await options.assets.projectBundle({
-                    ...compact({ overwrite: value.overwrite }),
-                    generation: value.generation,
-                    signal,
-                    target: { ...value.target },
-                });
-            },
-            "assets.removeBundle": async (_ctx, input) => {
-                await options.assets.removeBundle(readStringField(input, "generation"));
-            },
-            "assets.resolveBundle": async (_ctx, input) =>
-                await options.assets.resolveBundle(readStringField(input, "generation")),
+            "assets.installBundle": byField("sourcePath", (p) => options.assets.installBundle(p)),
+            "assets.installDirectory": byField("sourcePath", (p) => options.assets.installDirectory(p)),
+            "assets.listBundles": () => options.assets.listBundles(),
+            "assets.projectBundle": bySpec<SandboxAssetProjectInput, Awaited<ReturnType<ExtensionAssetCapability["projectBundle"]>>>(
+                "assets.projectBundle", ASSET_PROJECT_SPEC,
+                (v, { signal }) => options.assets.projectBundle({ ...compact({ overwrite: v.overwrite }), generation: v.generation, signal, target: { ...v.target } }),
+            ),
+            "assets.removeBundle": byField("generation", async (g) => { await options.assets.removeBundle(g); }),
+            "assets.resolveBundle": byField("generation", (g) => options.assets.resolveBundle(g)),
 
-            "config.get": async (_ctx, input) =>
-                await requireCap(options.config, "Config").get(readStringField(input, "path")),
-            "config.update": async (_ctx, input) => {
-                await requireCap(options.config, "Config").update(
-                    requireRecord(input, "config.update") as SandboxConfigUpdateInput,
-                );
-            },
-            "configCore.get": async (_ctx, input) =>
-                await requireCap(options.configCore, "config.core capability").get(readStringField(input, "path")),
-            "configCore.update": async (_ctx, input) => {
-                await requireCap(options.configCore, "config.core capability").update(
-                    requireRecord(input, "config.update") as SandboxConfigUpdateInput,
-                );
-            },
+            "config.get": cfg.get,
+            "config.update": cfg.update,
+            "configCore.get": cfgCore.get,
+            "configCore.update": cfgCore.update,
 
-            "contextObserve.list": async (_ctx, input) =>
-                await options.contextObserve.list(parseContextObserveListInput(input)),
+            "contextObserve.list": (_ctx, input) =>
+                options.contextObserve.list(input === undefined ? undefined : parseSpec<ExtensionContextQuery>(input, "contextObserve.list", CONTEXT_LIST_SPEC)),
 
-            "database.begin": (_ctx, input) =>
-                requireCap(options.database, "Database capability").begin(readStringField(input, "id")),
-            "database.close": (_ctx, input) => {
-                requireCap(options.database, "Database capability").closeHandle(readStringField(input, "id"));
-            },
-            "database.end": (_ctx, input) => {
-                const record = requireRecord(input, "database.end");
-                if (typeof record.commit !== "boolean") {
-                    throw new TypeError("Database commit flag must be boolean.");
-                }
-                requireCap(options.database, "Database capability").end(
-                    readNonEmptyString(record, "id"),
-                    readNonEmptyString(record, "transaction"),
-                    record.commit,
-                );
-            },
-            "database.execute": (_ctx, input) => {
-                const parsed = parseDatabaseExecuteInput(input);
-                const command: ExtensionSqlCommand = {
-                    ...compact({ parameters: parsed.parameters }),
-                    mode: parsed.mode,
-                    sql: parsed.sql,
-                };
-                return requireCap(options.database, "Database capability").execute(
-                    parsed.id,
-                    command,
-                    parsed.transaction,
-                );
-            },
-            "database.open": async (_ctx, input) =>
-                await requireCap(options.database, "Database capability").openHandle(readStringField(input, "name")),
+            "database.begin": byField("id", (id) => db().begin(id)),
+            "database.close": byField("id", (id) => { db().closeHandle(id); }),
+            "database.end": bySpec<{ commit: boolean; id: string; transaction: string }, void>(
+                "database.end", { commit: "bool", id: "ne", transaction: "ne" },
+                ({ commit, id, transaction }) => { db().end(id, transaction, commit); },
+            ),
+            "database.execute": bySpec<SandboxDatabaseExecuteInput, ReturnType<ExtensionDatabaseCapabilityControl["execute"]>>(
+                "database.execute", DB_EXECUTE_SPEC,
+                (p) => db().execute(p.id, { ...compact({ parameters: p.parameters }), mode: p.mode, sql: p.sql } as ExtensionSqlCommand, p.transaction),
+            ),
+            "database.open": byField("name", (n) => db().openHandle(n)),
 
-            "instanceEventPublish.appendEvent": async (_ctx, input) => {
-                const value = parseInstanceEventPublishInput(input);
-                await options.instanceEventPublish.appendEvent(value.name, value.type, value.data);
-            },
+            "instanceEventPublish.appendEvent": bySpec<SandboxInstanceEventPublishInput, void>(
+                "instanceEventPublish.appendEvent", EVENT_PUBLISH_SPEC,
+                (v) => options.instanceEventPublish.appendEvent(v.name, v.type, v.data),
+            ),
 
             "instanceManage.create": manageByDraft("create"),
-            "instanceManage.createSchema": async (ctx) => {
-                assertInstanceManageAuthorized(ctx, "createSchema");
-                return await options.instanceManage.createSchema();
-            },
+            "instanceManage.createSchema": (ctx) => { assertInstanceManageAuthorized(ctx, "createSchema"); return options.instanceManage.createSchema(); },
             "instanceManage.delete": manageByName("delete", true),
             "instanceManage.disable": manageByName("disable", true),
             "instanceManage.enable": manageByName("enable", true),
@@ -650,517 +383,292 @@ export class SandboxCapabilityDispatcher {
             "instanceManage.stop": manageByName("stop", false),
             "instanceManage.validateCreate": manageByDraft("validateCreate"),
 
-            "instanceObserve.list": async () => await options.instanceObserve.list(),
-            "instanceObserve.listEnvs": async () =>
-                options.instanceObserve.listEnvs === undefined ? [] : await options.instanceObserve.listEnvs(),
+            "instanceObserve.list": () => options.instanceObserve.list(),
+            "instanceObserve.listEnvs": () => options.instanceObserve.listEnvs?.() ?? [],
             "instanceObserve.resolveEnv": async (_ctx, input) => {
-                const record = requireRecord(input, "instanceObserve.resolveEnv");
-                const instance = readNonEmptyString(record, "instance");
-                const workspace = readNonEmptyString(record, "workspace");
-                return options.instanceObserve.resolveEnv === undefined
-                    ? null
-                    : ((await options.instanceObserve.resolveEnv(instance, workspace)) ?? null);
+                const { instance, workspace } = parseSpec<{ instance: string; workspace: string }>(input, "instanceObserve.resolveEnv", { instance: "ne", workspace: "ne" });
+                return options.instanceObserve.resolveEnv === undefined ? null : ((await options.instanceObserve.resolveEnv(instance, workspace)) ?? null);
             },
-            "instanceObserve.readLogs": async (_ctx, input) => {
-                const value = parseInstanceReadLogsInput(input);
-                return await options.instanceObserve.readLogs(value.name, value.query);
-            },
-            "instanceObserve.refresh": async (_ctx, input) =>
-                await options.instanceObserve.refresh(readStringField(input, "name")),
-            "instanceObserve.snapshot": async (_ctx, input) =>
-                await options.instanceObserve.snapshot(readStringField(input, "name")),
-            "instanceObserve.watchEvents": async ({ id, signal }, input) => {
-                const value = parseInstanceWatchInput(input);
-                const emit = (payload: ExtensionJsonValue) =>
-                    options.send({ id, type: "capabilityProgress", value: payload });
-                await options.instanceObserve.watchEvents(value.name, {
-                    ...(value.eventTypes === undefined ? {} : { eventTypes: [...value.eventTypes] }),
-                    fromSeq: value.fromSeq,
-                    ...(value.seed === true
-                        ? {
-                              onSeed: async (seed: {
-                                  events: readonly ExtensionInstanceEvent[];
-                                  lastSeq: number;
-                              }) =>
-                                  emit({
-                                      kind: "seed",
-                                      seed: { events: seed.events.map((e) => ({ ...e })), lastSeq: seed.lastSeq },
-                                  } as ExtensionJsonValue),
-                          }
-                        : {}),
-                    onEvent: async (event) => emit({ event: { ...event }, kind: "event" } as ExtensionJsonValue),
-                    onGap: async (gap) => emit({ gap: { ...gap }, kind: "gap" } as ExtensionJsonValue),
-                    signal,
-                });
-            },
+            "instanceObserve.readLogs": bySpec<SandboxInstanceReadLogsInput, Awaited<ReturnType<ExtensionInstanceObserveCapability["readLogs"]>>>(
+                "instanceObserve.readLogs", READ_LOGS_SPEC, (v) => options.instanceObserve.readLogs(v.name, v.query),
+            ),
+            "instanceObserve.refresh": byField("name", (n) => options.instanceObserve.refresh(n)),
+            "instanceObserve.snapshot": byField("name", (n) => options.instanceObserve.snapshot(n)),
+            "instanceObserve.watchEvents": bySpec<SandboxInstanceWatchInput, void>(
+                "instanceObserve.watchEvents", WATCH_EVENTS_SPEC,
+                (v, { id, signal }) => {
+                    const emit = (value: ExtensionJsonValue) => options.send({ id, type: "capabilityProgress", value });
+                    return options.instanceObserve.watchEvents(v.name, {
+                        ...(v.eventTypes === undefined ? {} : { eventTypes: [...v.eventTypes] }),
+                        fromSeq: v.fromSeq,
+                        ...(v.seed === true
+                            ? {
+                                  onSeed: async (seed: { events: readonly ExtensionInstanceEvent[]; lastSeq: number }) =>
+                                      emit({ kind: "seed", seed: { events: seed.events.map((e) => ({ ...e })), lastSeq: seed.lastSeq } } as ExtensionJsonValue),
+                              }
+                            : {}),
+                        onEvent: async (event) => emit({ event: { ...event }, kind: "event" } as ExtensionJsonValue),
+                        onGap: async (gap) => emit({ gap: { ...gap }, kind: "gap" } as ExtensionJsonValue),
+                        signal,
+                    });
+                },
+            ),
 
-            "processes.send": async (_ctx, input) => {
-                await options.processes.send(parseProcessSendInput(input));
-            },
-            "processes.start": async (_ctx, input) =>
-                await options.processes.start(parseProcessStartInput(input)),
-            "processes.terminate": async (_ctx, input) => {
-                await options.processes.terminate(parseProcessTerminateInput(input));
-            },
+            "processes.send": bySpec<SandboxProcessSendInput, void>("processes.send", { message: "json", processId: "ne" }, (v) => options.processes.send(v)),
+            "processes.start": bySpec<SandboxProcessStartInput, Awaited<ReturnType<ExtensionSandboxProcessBridge["start"]>>>("processes.start", PROCESS_START_SPEC, (v) => options.processes.start(v)),
+            "processes.terminate": bySpec<SandboxProcessTerminateInput, void>("processes.terminate", { processId: "ne", signal: "ne?" }, (v) => options.processes.terminate(v)),
 
-            "secrets.get": async (_ctx, input) =>
-                await requireCap(options.secrets, "secrets capability").get(readStringField(input, "key")),
-            "secrets.has": async (_ctx, input) =>
-                await requireCap(options.secrets, "secrets capability").has(readStringField(input, "key")),
-            "secrets.list": async () => await requireCap(options.secrets, "secrets capability").list(),
+            "secrets.get": byField("key", (k) => secrets().get(k)),
+            "secrets.has": byField("key", (k) => secrets().has(k)),
+            "secrets.list": () => secrets().list(),
 
             "services.call": async (ctx, input) => {
                 assertNotAborted(ctx, "services.call");
-                const value = parseServiceCallInput(input);
-                const callContext: ExtensionServiceCallContext = enforceScope
-                    ? buildAuthoritativeServiceCallContext(
-                          ctx.scope,
-                          value.context,
-                          ctx.signal,
-                          options.resolveInstancePolicy,
-                          options.isInstanceMasked,
-                      )
-                    : { ...(value.context ?? {}), localOwner: false, signal: ctx.signal };
-                return await requireCap(options.services, "services capability").call({
-                    ...compact({ input: value.input }),
-                    context: callContext,
-                    operation: value.operation,
-                    serviceId: value.serviceId,
-                });
+                const v = parseSpec<SandboxServiceCallInput>(input, "services.call", SERVICE_CALL_SPEC);
+                const context: ExtensionServiceCallContext = enforceScope
+                    ? buildAuthoritativeServiceCallContext(ctx.scope, v.context, ctx.signal, options.resolveInstancePolicy, options.isInstanceMasked)
+                    : { ...(v.context ?? {}), localOwner: false, signal: ctx.signal };
+                return await services().call({ ...compact({ input: v.input }), context, operation: v.operation, serviceId: v.serviceId });
             },
-            "services.has": async (_ctx, input) =>
-                await requireCap(options.services, "services capability").has(readStringField(input, "serviceId")),
-            "services.list": async (_ctx, input) =>
-                await requireCap(options.services, "services capability").list(parseServiceListExtensionId(input)),
+            "services.has": byField("serviceId", (id) => services().has(id)),
+            "services.list": (_ctx, input) =>
+                services().list(input === undefined ? undefined : parseSpec<{ extensionId?: string }>(input, "services.list", { extensionId: "ne?" }).extensionId),
 
-            "toolCallHistory.listInstances": async () => await options.toolCallHistory.listInstances(),
-            "toolCallHistory.read": async (_ctx, input) => {
-                const value = parseToolCallHistoryReadInput(input);
-                return await options.toolCallHistory.read(value.instance, value.query);
-            },
+            "toolCallHistory.listInstances": () => options.toolCallHistory.listInstances(),
+            "toolCallHistory.read": bySpec<SandboxToolCallHistoryReadInput, Awaited<ReturnType<ToolCallHistoryCapability["read"]>>>(
+                "toolCallHistory.read", { instance: "ne", query: "rec?" }, (v) => options.toolCallHistory.read(v.instance, v.query),
+            ),
 
-            "workerDelegate.callTool": workerSessionCall,
-            "workerDelegate.closeSession": workerSessionClose,
-            "workerDelegate.openSession": async (_ctx, input) =>
-                await options.sessions.open("delegate", parseWorkerOpenInput(input)),
-            "workerExecute.callTool": workerSessionCall,
-            "workerExecute.closeSession": workerSessionClose,
-            "workerExecute.openSession": async (_ctx, input) =>
-                await options.sessions.open("execute", parseWorkerOpenInput(input)),
+            "workerDelegate.callTool": workerCall,
+            "workerDelegate.closeSession": workerClose,
+            "workerDelegate.openSession": workerOpen("delegate"),
+            "workerExecute.callTool": workerCall,
+            "workerExecute.closeSession": workerClose,
+            "workerExecute.openSession": workerOpen("execute"),
 
-            "workerProcesses.close": async (_ctx, input) => {
-                await options.workerProcesses.close(readStringField(input, "processId"));
-            },
-            "workerProcesses.finish": async (_ctx, input) => {
-                await options.workerProcesses.finish(readStringField(input, "processId"));
-            },
-            "workerProcesses.read": async (_ctx, input) =>
-                await options.workerProcesses.read(readStringField(input, "processId")),
-            "workerProcesses.start": async ({ signal }, input) =>
-                await options.workerProcesses.start(parseWorkerProcessStartInput(input), signal),
-            "workerProcesses.write": async (_ctx, input) => {
-                const record = requireRecord(input, "workerProcesses.write");
-                await options.workerProcesses.write(
-                    readNonEmptyString(record, "processId"),
-                    readString(record, "data"),
-                );
-            },
+            "workerProcesses.close": byField("processId", async (id) => { await options.workerProcesses.close(id); }),
+            "workerProcesses.finish": byField("processId", async (id) => { await options.workerProcesses.finish(id); }),
+            "workerProcesses.read": byField("processId", (id) => options.workerProcesses.read(id)),
+            "workerProcesses.start": bySpec<ExtensionWorkerProcessStartInput, string>(
+                "workerProcesses.start", WORKER_PROC_START_SPEC, (v, { signal }) => options.workerProcesses.start(v, signal),
+            ),
+            "workerProcesses.write": bySpec<{ data: string; processId: string }, void>(
+                "workerProcesses.write", { data: "str", processId: "ne" }, ({ data, processId }) => options.workerProcesses.write(processId, data),
+            ),
         };
     }
 
     async dispatch(
-        id: string,
-        operation: SandboxCapabilityOp,
-        input: unknown,
-        signal: AbortSignal,
-        invocationToken?: string,
+        id: string, operation: SandboxCapabilityOp, input: unknown, signal: AbortSignal, invocationToken?: string,
     ): Promise<unknown> {
         if (!Object.hasOwn(this.#handlers, operation)) {
             throw new TypeError(`Unsupported Extension sandbox capability operation: ${String(operation)}.`);
         }
-        let resolvedToken: ResolvedSandboxInvocationToken | undefined;
+        let resolved: ResolvedSandboxInvocationToken | undefined;
         if (this.#resolveInvocationToken !== undefined && invocationToken !== undefined) {
-            resolvedToken =
-                typeof invocationToken === "string" && invocationToken.length > 0
-                    ? this.#resolveInvocationToken(invocationToken)
-                    : undefined;
-            if (resolvedToken === undefined) {
-                throw new Error("Invalid or expired extension invocation token.");
-            }
+            resolved = typeof invocationToken === "string" && invocationToken.length > 0
+                ? this.#resolveInvocationToken(invocationToken)
+                : undefined;
+            if (resolved === undefined) throw new Error("Invalid or expired extension invocation token.");
         }
         return await this.#handlers[operation](
-            {
-                id,
-                ...(resolvedToken === undefined
-                    ? {}
-                    : { invocationAborted: resolvedToken.aborted, scope: resolvedToken.scope }),
-                signal,
-            },
+            { id, ...(resolved === undefined ? {} : { invocationAborted: resolved.aborted, scope: resolved.scope }), signal },
             input,
         );
     }
 }
 
-function compact<T extends Record<string, unknown>>(
-    entries: T,
-): { [K in keyof T]?: Exclude<T[K], undefined> } {
-    const out: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(entries)) {
-        if (value !== undefined) out[key] = value;
+async function startLeasedTransfer(params: {
+    artifacts: ScopedArtifactCapability;
+    isMasked: (ctxId: string | undefined, instance: string) => boolean;
+    leaseManager: RevocationLeaseManager;
+    options: SandboxCapabilityDispatcherOptions;
+    ownership: ArtifactOwnershipOptions;
+    parsed: SandboxArtifactTransferInput;
+    scope: ModelArtifactScope;
+}): Promise<ExtensionArtifactTransferResult> {
+    const { artifacts, isMasked, leaseManager, options, ownership, parsed, scope } = params;
+    const registry: ObjectRegistry = options.registry ?? scope.entryPolicy.registry ?? leaseManager.registry;
+    const norm = (v?: string) => v?.trim().toLowerCase();
+    const [entryId, sourceId, targetId] = [norm(scope.entryPolicy.instanceId), norm(ownership.ownerInstanceId), norm(ownership.targetInstanceId)];
+    const trackedCtxId = scope.ctxId !== undefined && registry.getContext(scope.ctxId) !== undefined ? scope.ctxId : undefined;
+    const trackedInstances = new Set<string>();
+    const trackedCaps = new Set<string>();
+    for (const id of [entryId, sourceId, targetId]) {
+        if (id === undefined) continue;
+        if (registry.getInstanceById(id) !== undefined) trackedInstances.add(id);
+        if (registry.getCapability(id, "artifact") !== undefined) trackedCaps.add(id);
     }
-    return out as { [K in keyof T]?: Exclude<T[K], undefined> };
+    const isRegistryValid = (id?: string): boolean => {
+        if (id === undefined) return true;
+        const inst = registry.getInstanceById(id);
+        if (inst === undefined ? trackedInstances.has(id) : !inst.enabled || inst.status !== "active") return false;
+        const cap = registry.getCapability(id, "artifact");
+        return !(cap === undefined ? trackedCaps.has(id) : cap.status !== "active");
+    };
+    const isEndpointLive = (liveEntry: SandboxInstanceControlPolicy, instanceName: string, expectedId?: string): boolean => {
+        if (instanceName === "host" || !isRemoteInstanceAllowed(scope.entryInstance, instanceName, liveEntry.remoteAcl) || isMasked(scope.ctxId, instanceName)) return false;
+        const livePolicy = options.resolveInstancePolicy?.(instanceName);
+        return livePolicy !== undefined && (expectedId === undefined || norm(livePolicy.instanceId) === expectedId) &&
+            livePolicy.disabledExtensions?.includes("artifact") !== true && isRegistryValid(expectedId);
+    };
+    const instanceIds = entryId && sourceId && targetId ? [...new Set([sourceId, targetId, entryId])] : undefined;
+    let transferId: string | undefined;
+    let revokedBeforeStart = false;
+    const lease: RevocationLease = leaseManager.create({
+        dependencies: {
+            ...(scope.ctxId === undefined ? {} : { ctxId: scope.ctxId }),
+            extensionIds: ["artifact"],
+            ...(instanceIds === undefined ? {} : { instanceIds }),
+            policyScope: true,
+        },
+        onRevoke: async () => {
+            if (transferId !== undefined) await options.artifacts.cancelTransfer(transferId).catch(() => undefined);
+            else revokedBeforeStart = true;
+        },
+        revalidate: () => {
+            const liveEntry = options.resolveInstancePolicy?.(scope.entryInstance);
+            if (liveEntry === undefined || (entryId !== undefined && norm(liveEntry.instanceId) !== entryId)) return false;
+            if (!isRegistryValid(entryId) || (trackedCtxId !== undefined && registry.getContext(trackedCtxId)?.status !== "active")) return false;
+            return isEndpointLive(liveEntry, parsed.source.instance, sourceId) && isEndpointLive(liveEntry, parsed.target.instance, targetId);
+        },
+    });
+    try {
+        const result = await artifacts.startTransfer(parsed, { ...ownership, lease });
+        transferId = result.transfer.transferId;
+        if (revokedBeforeStart || lease.signal.aborted) await options.artifacts.cancelTransfer(transferId).catch(() => undefined);
+        return result;
+    } catch (error) {
+        lease.dispose();
+        throw error;
+    }
 }
 
-function requireRecord(input: unknown, label: string): Record<string, unknown> {
+// --- Declarative boundary input parser ---
+
+type BaseField = "any" | "bool" | "int" | "json" | "ne" | "num" | "posNum" | "rec" | "str" | "strArr" | "strRec";
+type FieldSpec =
+    | BaseField
+    | `${BaseField}?`
+    | ((value: unknown, field: string) => unknown)
+    | { readonly optional?: true; readonly parse: (value: unknown, field: string) => unknown };
+type RecordSpec = Readonly<Record<string, FieldSpec>>;
+
+const compact = <T extends Record<string, unknown>>(entries: T): { [K in keyof T]?: Exclude<T[K], undefined> } => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(entries)) if (v !== undefined) out[k] = v;
+    return out as { [K in keyof T]?: Exclude<T[K], undefined> };
+};
+const requireRecord = (input: unknown, label: string): Record<string, unknown> => {
     if (typeof input !== "object" || input === null || Array.isArray(input)) {
         throw new TypeError(`Extension sandbox capability ${label} input must be an object.`);
     }
     return input as Record<string, unknown>;
-}
+};
+const fail = (field: string, desc: string): never => { throw new TypeError(`Extension sandbox capability ${field} must be ${desc}.`); };
 
-function opt<T>(
-    record: Record<string, unknown>,
-    field: string,
-    read: (rec: Record<string, unknown>, key: string) => T,
-): T | undefined {
-    return record[field] === undefined ? undefined : read(record, field);
-}
+const PRIMITIVES: Record<BaseField, (value: unknown, field: string, hasKey: boolean) => unknown> = {
+    any: (v) => v,
+    bool: (v, f) => (typeof v === "boolean" ? v : fail(f, "a boolean")),
+    int: (v, f) => (typeof v === "number" && Number.isSafeInteger(v) ? v : fail(f, "a safe integer")),
+    json: (v, f, has) => (!has || v === undefined ? (() => { throw new TypeError(`Extension sandbox capability ${f} is required.`); })() : v),
+    ne: (v, f) => (typeof v === "string" && v.length > 0 ? v : fail(f, "a non-empty string")),
+    num: (v, f) => (typeof v === "number" && Number.isFinite(v) ? v : fail(f, "a finite number")),
+    posNum: (v, f) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : fail(f, "a positive number")),
+    rec: (v, f) => requireRecord(v, f),
+    str: (v, f) => (typeof v === "string" ? v : fail(f, "a string")),
+    strArr: (v, f) => (Array.isArray(v) && v.every((e) => typeof e === "string") ? [...v] : fail(f, "an array of strings")),
+    strRec: (v, f) => {
+        const out: Record<string, string> = {};
+        for (const [k, e] of Object.entries(requireRecord(v, f))) {
+            if (typeof e !== "string") return fail(`${f}.${k}`, "a string");
+            out[k] = e;
+        }
+        return out;
+    },
+};
 
-function readChecked<T>(
-    record: Record<string, unknown>,
-    field: string,
-    check: (value: unknown) => value is T,
-    description: string,
-): T {
-    const value = record[field];
-    if (!check(value)) {
-        throw new TypeError(`Extension sandbox capability ${field} must be ${description}.`);
+function parseSpec<T>(input: unknown, label: string, spec: RecordSpec): T {
+    const record = requireRecord(input, label);
+    const out: Record<string, unknown> = {};
+    for (const [field, rule] of Object.entries(spec)) {
+        const raw = record[field];
+        if (typeof rule === "string") {
+            const opt = rule.endsWith("?");
+            if (opt && raw === undefined) continue;
+            out[field] = PRIMITIVES[(opt ? rule.slice(0, -1) : rule) as BaseField](raw, field, field in record);
+        } else if (typeof rule === "function") {
+            out[field] = rule(raw, field);
+        } else if (!rule.optional || raw !== undefined) {
+            out[field] = rule.parse(raw, field);
+        }
     }
-    return value;
+    return out as T;
 }
 
 const readStringField = (input: unknown, field: string): string =>
-    readNonEmptyString(requireRecord(input, field), field);
-const readNonEmptyString = (record: Record<string, unknown>, field: string): string =>
-    readChecked(record, field, (v): v is string => typeof v === "string" && v.length > 0, "a non-empty string");
-const readString = (record: Record<string, unknown>, field: string): string =>
-    readChecked(record, field, (v): v is string => typeof v === "string", "a string");
-const readBoolean = (record: Record<string, unknown>, field: string): boolean =>
-    readChecked(record, field, (v): v is boolean => typeof v === "boolean", "a boolean");
-const readFiniteNumber = (record: Record<string, unknown>, field: string): number =>
-    readChecked(record, field, (v): v is number => typeof v === "number" && Number.isFinite(v), "a finite number");
-const readSafeInteger = (record: Record<string, unknown>, field: string): number =>
-    readChecked(record, field, (v): v is number => typeof v === "number" && Number.isSafeInteger(v), "a safe integer");
-const readStringArray = (record: Record<string, unknown>, field: string): string[] => [
-    ...readChecked(
-        record,
-        field,
-        (v): v is string[] => Array.isArray(v) && v.every((entry) => typeof entry === "string"),
-        "an array of strings",
-    ),
-];
+    PRIMITIVES.ne(requireRecord(input, field)[field], field, true) as string;
+const nested = (label: string, spec: RecordSpec, optional?: true): FieldSpec => ({
+    ...(optional ? { optional: true } : {}), parse: (v) => parseSpec(v, label, spec),
+});
+const oneOf = (values: readonly string[], msg: string, optional?: true): FieldSpec => ({
+    ...(optional ? { optional: true } : {}),
+    parse: (v) => { if (typeof v !== "string" || !values.includes(v)) throw new TypeError(msg); return v; },
+});
+const arrOf = (itemParse: (item: unknown, label: string) => unknown, msg: string, optional?: true): FieldSpec => ({
+    ...(optional ? { optional: true } : {}),
+    parse: (v, f) => { if (!Array.isArray(v)) throw new TypeError(msg); return v.map((item, idx) => itemParse(item, `${f}[${idx}]`)); },
+});
 
-function readStringRecord(record: Record<string, unknown>, field: string): Record<string, string> {
-    const object = requireRecord(record[field], field);
-    const result: Record<string, string> = {};
-    for (const [key, entry] of Object.entries(object)) {
-        if (typeof entry !== "string") {
-            throw new TypeError(`Extension sandbox capability ${field}.${key} must be a string.`);
-        }
-        result[key] = entry;
-    }
-    return result;
-}
-
-function readRequiredJsonField(record: Record<string, unknown>, field: string): ExtensionJsonValue {
-    if (!(field in record) || record[field] === undefined) {
-        throw new TypeError(`Extension sandbox capability ${field} is required.`);
-    }
-    return record[field] as ExtensionJsonValue;
-}
-
-function parseArtifactSource(value: unknown): ExtensionArtifactSource {
-    const record = requireRecord(value, "source");
-    const instance = readNonEmptyString(record, "instance");
-    const handle = opt(record, "handle", readNonEmptyString);
-    const path = opt(record, "path", readNonEmptyString);
-    const workspace = opt(record, "workspace", readNonEmptyString);
+const parseArtifactSource = (value: unknown): ExtensionArtifactSource => {
+    const { handle, instance, path, workspace } = parseSpec<{
+        handle?: string; instance: string; path?: string; workspace?: string;
+    }>(value, "source", { handle: "ne?", instance: "ne", path: "ne?", workspace: "ne?" });
     if (handle !== undefined) {
-        if (path !== undefined || workspace !== undefined) {
-            throw new TypeError("Extension sandbox capability source cannot mix handle with path/workspace.");
-        }
+        if (path !== undefined || workspace !== undefined) throw new TypeError("Extension sandbox capability source cannot mix handle with path/workspace.");
         return { handle, instance };
     }
-    if (path === undefined || workspace === undefined) {
-        throw new TypeError("Extension sandbox capability source requires handle or path and workspace.");
-    }
+    if (path === undefined || workspace === undefined) throw new TypeError("Extension sandbox capability source requires handle or path and workspace.");
     return { instance, path, workspace };
-}
+};
 
-function parseArtifactTarget(value: unknown): ExtensionArtifactTarget {
-    const record = requireRecord(value, "target");
-    return {
-        instance: readNonEmptyString(record, "instance"),
-        path: readNonEmptyString(record, "path"),
-        workspace: readNonEmptyString(record, "workspace"),
-    };
-}
-
-function parseArtifactShareInput(input: unknown): SandboxArtifactShareInput {
-    const record = requireRecord(input, "artifacts.createShare");
-    return {
-        ...compact({
-            expiresInSeconds: opt(record, "expiresInSeconds", readFiniteNumber),
-            maxDownloads: opt(record, "maxDownloads", readSafeInteger),
-        }),
-        authorityInstance: readNonEmptyString(record, "authorityInstance"),
-        source: parseArtifactSource(record.source),
-    };
-}
-
-function parseArtifactTransferInput(input: unknown): SandboxArtifactTransferInput {
-    const record = requireRecord(input, "artifacts.startTransfer");
-    return {
-        ...compact({ overwrite: opt(record, "overwrite", readBoolean) }),
-        authorityInstance: readNonEmptyString(record, "authorityInstance"),
-        source: parseArtifactSource(record.source),
-        target: parseArtifactTarget(record.target),
-    };
-}
-
-function parseAssetProjectInput(input: unknown): SandboxAssetProjectInput {
-    const record = requireRecord(input, "assets.projectBundle");
-    const targetRecord = requireRecord(record.target, "target");
-    return {
-        ...compact({ overwrite: opt(record, "overwrite", readBoolean) }),
-        generation: readNonEmptyString(record, "generation"),
-        target: {
-            collection: readNonEmptyString(targetRecord, "collection"),
-            instance: readNonEmptyString(targetRecord, "instance"),
-            key: readNonEmptyString(targetRecord, "key"),
-        },
-    };
-}
-
-function parseContextObserveListInput(input: unknown): ExtensionContextQuery | undefined {
-    if (input === undefined) return undefined;
-    const record = requireRecord(input, "contextObserve.list");
-    const status = record.status;
-    if (status !== undefined && status !== "active" && status !== "expired" && status !== "disabled") {
-        throw new TypeError("Extension sandbox capability status must be active, expired, or disabled.");
-    }
-    return compact({
-        instance: opt(record, "instance", readString),
-        status: status as ExtensionContextQuery["status"],
-        workspace: opt(record, "workspace", readString),
-    });
-}
-
-function parseDatabaseExecuteInput(input: unknown): SandboxDatabaseExecuteInput {
-    const record = requireRecord(input, "database.execute");
-    const id = readNonEmptyString(record, "id");
-    const sql = readNonEmptyString(record, "sql");
-    const mode = record.mode;
-    if (mode !== "all" && mode !== "exec" && mode !== "get" && mode !== "run") {
-        throw new TypeError("Unsupported database command mode.");
-    }
-    if (record.parameters !== undefined && !Array.isArray(record.parameters)) {
-        throw new TypeError("Database parameters must be an array.");
-    }
-    return {
-        ...compact({
-            parameters: record.parameters as readonly ExtensionSqlValue[] | undefined,
-            transaction: opt(record, "transaction", readNonEmptyString),
-        }),
-        id,
-        mode,
-        sql,
-    };
-}
-
-function parseInstanceReadLogsInput(input: unknown): SandboxInstanceReadLogsInput {
-    const record = requireRecord(input, "instanceObserve.readLogs");
-    const name = readNonEmptyString(record, "name");
-    if (record.query === undefined) return { name };
-    const queryRecord = requireRecord(record.query, "query");
-    const query: ExtensionInstanceLogQuery = compact({
-        fromSeq: opt(queryRecord, "fromSeq", readSafeInteger),
-        limit: opt(queryRecord, "limit", readSafeInteger),
-        maxDecodedBytes: opt(queryRecord, "maxDecodedBytes", readSafeInteger),
-    });
-    return { name, query };
-}
-
-function parseInstanceWatchInput(input: unknown): SandboxInstanceWatchInput {
-    const record = requireRecord(input, "instanceObserve.watchEvents");
-    return {
-        ...compact({
-            eventTypes: opt(record, "eventTypes", readStringArray),
-            seed: opt(record, "seed", readBoolean),
-        }),
-        fromSeq: readSafeInteger(record, "fromSeq"),
-        name: readNonEmptyString(record, "name"),
-    };
-}
-
-function parseInstanceEventPublishInput(input: unknown): SandboxInstanceEventPublishInput {
-    const record = requireRecord(input, "instanceEventPublish.appendEvent");
-    return {
-        ...compact({ data: record.data as ExtensionJsonValue | undefined }),
-        name: readNonEmptyString(record, "name"),
-        type: readNonEmptyString(record, "type"),
-    };
-}
-
-function parseToolCallHistoryReadInput(input: unknown): SandboxToolCallHistoryReadInput {
-    const record = requireRecord(input, "toolCallHistory.read");
-    const instance = readNonEmptyString(record, "instance");
-    if (record.query === undefined) return { instance };
-    return { instance, query: requireRecord(record.query, "query") as unknown as ToolCallHistoryQuery };
-}
-
-function parseProcessStartInput(input: unknown): SandboxProcessStartInput {
-    const record = requireRecord(input, "processes.start");
-    return {
-        ...compact({
-            args: opt(record, "args", readStringArray),
-            cwd: opt(record, "cwd", readString),
-            environment: opt(record, "environment", readStringRecord),
-            messages: opt(record, "messages", readBoolean),
-        }),
-        command: readNonEmptyString(record, "command"),
-    };
-}
-
-function parseProcessSendInput(input: unknown): SandboxProcessSendInput {
-    const record = requireRecord(input, "processes.send");
-    return {
-        message: readRequiredJsonField(record, "message"),
-        processId: readNonEmptyString(record, "processId"),
-    };
-}
-
-function parseProcessTerminateInput(input: unknown): SandboxProcessTerminateInput {
-    const record = requireRecord(input, "processes.terminate");
-    return {
-        ...compact({ signal: opt(record, "signal", readNonEmptyString) }),
-        processId: readNonEmptyString(record, "processId"),
-    };
-}
-
-function parseWorkerOpenInput(input: unknown): SandboxWorkerOpenInput {
-    const record = requireRecord(input, "worker.openSession");
-    return {
-        ...compact({
-            ctxId: opt(record, "ctxId", readNonEmptyString),
-            instance: opt(record, "instance", readNonEmptyString),
-        }),
-        workspace: readNonEmptyString(record, "workspace"),
-    };
-}
-
-function parseWorkerCallInput(input: unknown): SandboxWorkerCallInput {
-    const record = requireRecord(input, "worker.callTool");
-    return {
-        ...compact({ operationId: opt(record, "operationId", readNonEmptyString) }),
-        input: readRequiredJsonField(record, "input"),
-        sessionId: readNonEmptyString(record, "sessionId"),
-        toolName: readNonEmptyString(record, "toolName"),
-    };
-}
-
-function parseResourcePath(value: unknown, label: string): ExtensionWorkerResourcePath {
-    const record = requireRecord(value, label);
-    return {
-        ...compact({ key: opt(record, "key", readString), path: opt(record, "path", readString) }),
-        collection: readNonEmptyString(record, "collection"),
-    };
-}
-
-function parseWorkerProcessStartInput(input: unknown): ExtensionWorkerProcessStartInput {
-    const record = requireRecord(input, "workerProcesses.start");
-    let args: (string | ExtensionWorkerResourcePath)[] | undefined;
-    if (record.args !== undefined) {
-        if (!Array.isArray(record.args)) {
-            throw new TypeError("Extension sandbox capability args must be an array.");
-        }
-        args = record.args.map((entry, index) =>
-            typeof entry === "string" ? entry : parseResourcePath(entry, `args[${index}]`),
-        );
-    }
-    return {
-        ...compact({
-            args,
-            cwd: record.cwd === undefined ? undefined : parseResourcePath(record.cwd, "cwd"),
-        }),
-        executable: parseResourcePath(record.executable, "executable"),
-        instance: readNonEmptyString(record, "instance"),
-    };
-}
-
-function parseArtifactDirectoryCommitInput(input: unknown): ExtensionArtifactDirectoryCommitInput {
-    const record = requireRecord(input, "artifacts.commitDirectory");
-    const instance = readNonEmptyString(record, "instance");
-    const ttlSeconds = opt(record, "ttlSeconds", readFiniteNumber);
-    if (ttlSeconds !== undefined && ttlSeconds <= 0) {
-        throw new TypeError("artifacts.commitDirectory ttlSeconds must be a positive number.");
-    }
-    let entries: ExtensionArtifactDirectoryEntry[] | undefined;
-    if (record.entries !== undefined) {
-        if (!Array.isArray(record.entries)) {
-            throw new TypeError("artifacts.commitDirectory entries must be an array.");
-        }
-        entries = record.entries.map((item, index) => {
-            const entry = requireRecord(item, `artifacts.commitDirectory.entries[${index}]`);
-            return {
-                ...compact({
-                    base64: opt(entry, "base64", readString),
-                    utf8: opt(entry, "utf8", readString),
-                }),
-                path: readNonEmptyString(entry, "path"),
-            };
-        });
-    }
-    return {
-        ...compact({
-            entries,
-            kind: opt(record, "kind", readString),
-            removeStaging: opt(record, "removeStaging", readBoolean),
-            stagingPath: opt(record, "stagingPath", readString),
-            ttlSeconds,
-        }),
-        instance,
-    };
-}
-
-function parseServiceListExtensionId(input: unknown): string | undefined {
-    if (input === undefined) return undefined;
-    return opt(requireRecord(input, "services.list"), "extensionId", readNonEmptyString);
-}
-
-function parseServiceCallInput(input: unknown): SandboxServiceCallInput {
-    const record = requireRecord(input, "services.call");
-    const serviceId = readNonEmptyString(record, "serviceId");
-    const operation = readNonEmptyString(record, "operation");
-    let context: SandboxServiceCallInput["context"];
-    if (record.context !== undefined) {
-        const ctx = requireRecord(record.context, "services.call.context");
-        // Never trust sandbox-reported `localOwner`; `allowedExtensions` is accepted
-        // strictly as a voluntary attenuation hint (can narrow, never widen).
-        context = compact({
-            allowedExtensions: opt(ctx, "allowedExtensions", readStringArray),
-            ctxId: opt(ctx, "ctxId", readString),
-            instance: opt(ctx, "instance", readString),
-            requestId: opt(ctx, "requestId", readString),
-            workspace: opt(ctx, "workspace", readString),
-        });
-    }
-    return {
-        ...compact({ context, input: record.input as ExtensionJsonValue | undefined }),
-        operation,
-        serviceId,
-    };
-}
+const RESOURCE_PATH_SPEC: RecordSpec = { collection: "ne", key: "str?", path: "str?" };
+const ARTIFACT_SHARE_SPEC: RecordSpec = { authorityInstance: "ne", expiresInSeconds: "num?", maxDownloads: "int?", source: parseArtifactSource };
+const ARTIFACT_TRANSFER_SPEC: RecordSpec = {
+    authorityInstance: "ne", overwrite: "bool?", source: parseArtifactSource,
+    target: nested("target", { instance: "ne", path: "ne", workspace: "ne" }),
+};
+const ARTIFACT_COMMIT_SPEC: RecordSpec = {
+    entries: arrOf((item, lbl) => parseSpec(item, `artifacts.commitDirectory.${lbl}`, { base64: "str?", path: "ne", utf8: "str?" }), "artifacts.commitDirectory entries must be an array.", true),
+    instance: "ne", kind: "str?", removeStaging: "bool?", stagingPath: "str?", ttlSeconds: "posNum?",
+};
+const ASSET_PROJECT_SPEC: RecordSpec = {
+    generation: "ne", overwrite: "bool?", target: nested("target", { collection: "ne", instance: "ne", key: "ne" }),
+};
+const CONTEXT_LIST_SPEC: RecordSpec = {
+    instance: "str?",
+    status: oneOf(["active", "expired", "disabled"], "Extension sandbox capability status must be active, expired, or disabled.", true),
+    workspace: "str?",
+};
+const DB_EXECUTE_SPEC: RecordSpec = {
+    id: "ne", mode: oneOf(["all", "exec", "get", "run"], "Unsupported database command mode."),
+    parameters: arrOf((x) => x, "Database parameters must be an array.", true), sql: "ne", transaction: "ne?",
+};
+const READ_LOGS_SPEC: RecordSpec = { name: "ne", query: nested("query", { fromSeq: "int?", limit: "int?", maxDecodedBytes: "int?" }, true) };
+const WATCH_EVENTS_SPEC: RecordSpec = { eventTypes: "strArr?", fromSeq: "int", name: "ne", seed: "bool?" };
+const EVENT_PUBLISH_SPEC: RecordSpec = { data: "any?", name: "ne", type: "ne" };
+const PROCESS_START_SPEC: RecordSpec = { args: "strArr?", command: "ne", cwd: "str?", environment: "strRec?", messages: "bool?" };
+const WORKER_OPEN_SPEC: RecordSpec = { ctxId: "ne?", instance: "ne?", workspace: "ne" };
+const WORKER_CALL_SPEC: RecordSpec = { input: "json", operationId: "ne?", sessionId: "ne", toolName: "ne" };
+const WORKER_PROC_START_SPEC: RecordSpec = {
+    args: arrOf((e, lbl) => (typeof e === "string" ? e : parseSpec(e, lbl, RESOURCE_PATH_SPEC)), "Extension sandbox capability args must be an array.", true),
+    cwd: nested("cwd", RESOURCE_PATH_SPEC, true), executable: nested("executable", RESOURCE_PATH_SPEC), instance: "ne",
+};
+// Never trust sandbox-reported `localOwner`; `allowedExtensions` is accepted strictly as voluntary attenuation.
+const SERVICE_CALL_SPEC: RecordSpec = {
+    context: nested("services.call.context", { allowedExtensions: "strArr?", ctxId: "str?", instance: "str?", requestId: "str?", workspace: "str?" }, true),
+    input: "any?", operation: "ne", serviceId: "ne",
+};
 
 function buildAuthoritativeServiceCallContext(
     scope: ExtensionPointSandboxInvocationScope | undefined,
@@ -1172,90 +680,52 @@ function buildAuthoritativeServiceCallContext(
     if (scope === undefined) {
         // Background / non-invocation callback: never carries Owner, Context, or targeting authority.
         return {
-            ...compact({
-                allowedExtensions: hint?.allowedExtensions === undefined ? undefined : [...hint.allowedExtensions],
-                requestId: hint?.requestId,
-            }),
-            localOwner: false,
-            signal,
+            ...compact({ allowedExtensions: hint?.allowedExtensions === undefined ? undefined : [...hint.allowedExtensions], requestId: hint?.requestId }),
+            localOwner: false, signal,
         };
     }
-    const allowedExtensions = narrowAllowedExtensions(scope.allowedExtensions, hint?.allowedExtensions);
+    const allowedExtensions = scope.allowedExtensions === undefined
+        ? (hint?.allowedExtensions === undefined ? undefined : [...hint.allowedExtensions])
+        : hint?.allowedExtensions === undefined
+          ? [...scope.allowedExtensions]
+          : scope.allowedExtensions.filter((id) => hint.allowedExtensions!.includes(id));
     const resolvedCtxId = scope.localOwner ? (scope.ctxId ?? hint?.ctxId) : scope.ctxId;
     const entryInstance = scope.entryInstance ?? scope.instance;
     let resolvedInstance = scope.instance;
     if (hint?.instance !== undefined) {
         if (!scope.localOwner) {
             const policy = entryInstance === undefined ? undefined : resolveInstancePolicy?.(entryInstance);
-            if (
-                entryInstance === undefined ||
-                (hint.instance !== entryInstance &&
-                    (policy === undefined ||
-                        !isRemoteInstanceAllowed(entryInstance, hint.instance, policy.remoteAcl)))
-            ) {
-                throw new Error(
-                    `Target instance ${hint.instance} is not accessible from ${entryInstance ?? "this space"}.`,
-                );
+            if (entryInstance === undefined || (hint.instance !== entryInstance && (policy === undefined || !isRemoteInstanceAllowed(entryInstance, hint.instance, policy.remoteAcl)))) {
+                throw new Error(`Target instance ${hint.instance} is not accessible from ${entryInstance ?? "this space"}.`);
             }
         }
         resolvedInstance = hint.instance;
     }
-    if (
-        !scope.localOwner &&
-        resolvedCtxId !== undefined &&
-        resolvedInstance !== undefined &&
-        isInstanceMasked?.(resolvedCtxId, resolvedInstance) === true
-    ) {
+    if (!scope.localOwner && resolvedCtxId !== undefined && resolvedInstance !== undefined && isInstanceMasked?.(resolvedCtxId, resolvedInstance) === true) {
         throw new Error(`Instance ${resolvedInstance} is masked in this Context.`);
     }
     return {
         ...compact({
-            allowedExtensions,
-            ctxId: resolvedCtxId,
+            allowedExtensions, ctxId: resolvedCtxId,
             entryInstance: !scope.localOwner ? entryInstance : undefined,
             instance: resolvedInstance,
             requestId: scope.requestId ?? hint?.requestId,
             workspace: scope.localOwner ? (hint?.workspace ?? scope.workspace) : (scope.workspace ?? hint?.workspace),
         }),
-        localOwner: scope.localOwner,
-        signal,
+        localOwner: scope.localOwner, signal,
     };
 }
 
-function narrowAllowedExtensions(
-    scopeAllowed: readonly string[] | undefined,
-    hintAllowed: readonly string[] | undefined,
-): string[] | undefined {
-    if (scopeAllowed === undefined) return hintAllowed === undefined ? undefined : [...hintAllowed];
-    if (hintAllowed === undefined) return [...scopeAllowed];
-    const requested = new Set(hintAllowed);
-    return scopeAllowed.filter((id) => requested.has(id));
-}
-
-function assertDraftSecurityWithinEntry(
-    draft: ExtensionJsonValue,
-    entryInstance: string,
-    policy: SandboxInstanceControlPolicy,
-): void {
+function assertDraftSecurityWithinEntry(draft: ExtensionJsonValue, entryInstance: string, policy: SandboxInstanceControlPolicy): void {
     if (typeof draft !== "object" || draft === null || Array.isArray(draft)) return;
     const { controlInstances, remote } = parseDelegatedInstanceSecurity((draft as Record<string, unknown>).security);
     if (!isRemoteAclSubsetOf(remote, policy.remoteAcl)) {
         throw new Error(`Created instance security.remote cannot exceed ${entryInstance}'s remote ACL.`);
     }
-    if (
-        !isInstanceControlPermissionsSubsetOf(
-            {
-                ...(controlInstances === undefined ? {} : { control: { instances: controlInstances } }),
-                ...(remote === undefined ? {} : { remote }),
-            },
-            {
-                control: { instances: policy.controlInstances },
-                ...(policy.remoteAcl === undefined ? {} : { remote: policy.remoteAcl }),
-            },
-        )
-    ) {
-        throw new Error(
-            `Created instance security.control.instances cannot exceed ${entryInstance}'s mounted instance administration permissions.`,
-        );
+    if (!isInstanceControlPermissionsSubsetOf(
+        { ...(controlInstances === undefined ? {} : { control: { instances: controlInstances } }), ...(remote === undefined ? {} : { remote }) },
+        { control: { instances: policy.controlInstances }, ...(policy.remoteAcl === undefined ? {} : { remote: policy.remoteAcl }) },
+    )) {
+        throw new Error(`Created instance security.control.instances cannot exceed ${entryInstance}'s mounted instance administration permissions.`);
     }
 }

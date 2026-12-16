@@ -16,6 +16,7 @@ import type { CodeExecutionPrincipal, CodePort } from "../Api.js";
 import { isAbsoluteWorkerPath } from "../TargetResolver.js";
 import { parseCodeEvalTimeoutMs } from "../Timeout.js";
 import { codeEvalDefinition, codeEvalToolName } from "./Definition.js";
+import { isRecord, readString } from "../../util/Input.js";
 
 export function installCodeTools(
     code: CodePort,
@@ -204,7 +205,7 @@ function readCodeEvalToolInput(
     timeoutMs?: number;
     workspace?: string;
 } {
-    if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    if (!isRecord(input)) {
         throw invalid("code_eval input must be an object.");
     }
     const allowed = new Set([
@@ -283,8 +284,7 @@ function readCodeEvalToolInput(
 }
 
 function expectString(value: JsonValue, field: string): string {
-    if (typeof value === "string") return value;
-    throw invalid(`code_eval ${field} must be a string.`);
+    return readString(value, `code_eval ${field}`, { nonEmpty: false }, invalid);
 }
 
 function invalid(message: string): Error {

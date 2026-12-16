@@ -23,6 +23,7 @@ import {
     type ExtensionSandboxWorkerData,
 } from "./bridge/Protocol.js";
 import { hardenSandboxRuntime } from "./Hardening.js";
+import { registrationKey } from "../../util/Input.js";
 import {
     createSandboxWorkerCapabilityClients,
     type SandboxWorkerCapabilityClients,
@@ -271,10 +272,6 @@ function requireRegistration(pointId: string, id: string): unknown {
     const binding = registrations.get(registrationKey(pointId, id))?.binding;
     if (binding !== undefined) return binding;
     throw new Error(`Extension registration is unavailable: ${pointId}/${id}.`);
-}
-
-function registrationKey(pointId: string, id: string): string {
-    return `${pointId}\u0000${id}`;
 }
 
 function fatal(error: unknown): void {

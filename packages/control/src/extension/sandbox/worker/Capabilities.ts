@@ -5,6 +5,7 @@ import type {
     ExtensionConfigChange,
     ExtensionJsonValue,
 } from "@portable-devshell/extension";
+import { isRecord } from "../../../util/Input.js";
 import type {
     ExtensionArtifactCapability,
     ExtensionArtifactDirectoryCommitInput,
@@ -667,10 +668,4 @@ function readInstanceWatchEvent(
         seq: value.seq,
         type: value.type,
     };
-}
-
-function isRecord(
-    value: ExtensionJsonValue | undefined,
-): value is Record<string, ExtensionJsonValue> {
-    return typeof value === "object" && value !== null && !Array.isArray(value);
 }

@@ -2,15 +2,12 @@ import type {
     ReverseEnrollmentCredential,
     StoredReverseDeviceCode,
 } from "../Api.js";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
     access,
     mkdir,
-    open,
     readFile,
     readdir,
-    rename,
-    rm,
 } from "node:fs/promises";
 
 import {
@@ -21,6 +18,10 @@ import {
 } from "@portable-devshell/shared";
 
 import { ControlPathHome } from "@portable-devshell/shared";
+import {
+    atomicWriteJson,
+    isMissing as isMissingFile,
+} from "../../../util/Fs.js";
 import {
     createReverseCredentialFileSecurity,
     type ReverseCredentialFileSecurity,
@@ -481,35 +482,10 @@ export class ReverseCredentialStore {
         if (await pathExists(credentialFile)) {
             await this.#fileSecurity.secureFile(credentialFile);
         }
-        const temporary = `${credentialFile}.${process.pid}.${randomUUID()}.tmp`;
-        const file = await open(temporary, "wx", 0o600);
-        try {
-            await file.writeFile(
-                `${JSON.stringify(record, null, 2)}\n`,
-                "utf8",
-            );
-            await file.sync();
-        } catch (error) {
-            await file.close().catch(() => undefined);
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
-        await file.close();
-        try {
-            await this.#fileSecurity.secureFile(temporary);
-            await rename(temporary, credentialFile);
-            if (process.platform !== "win32") {
-                const directory = await open(this.#paths.reverseDir, "r");
-                try {
-                    await directory.sync();
-                } finally {
-                    await directory.close();
-                }
-            }
-        } catch (error) {
-            await rm(temporary, { force: true }).catch(() => undefined);
-            throw error;
-        }
+        await atomicWriteJson(credentialFile, record, {
+            beforeRename: (temp) => this.#fileSecurity.secureFile(temp),
+            spaces: 2,
+        });
     }
 
     async #exclusive<T>(operation: () => Promise<T>): Promise<T> {
@@ -530,15 +506,6 @@ async function pathExists(path: string): Promise<boolean> {
         if (isMissingFile(error)) return false;
         throw error;
     }
-}
-
-function isMissingFile(error: unknown): error is NodeJS.ErrnoException {
-    return (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
-    );
 }
 
 function reverseError(

@@ -1,19 +1,14 @@
-
 export interface ContextCommittedChange {
     readonly ctxIds: readonly string[];
     readonly terminalCtxIds?: readonly string[];
     readonly revision: number;
 }
-
 export interface ContextChangeSlice {
     readonly changes: readonly ContextCommittedChange[];
     readonly kind: "events" | "gap";
-    /** Latest committed revision, whether or not it is still buffered. */
     readonly latestRevision: number;
-    /** Oldest revision still buffered, or latest + 1 when nothing is buffered. */
     readonly oldestAvailableRevision: number;
 }
-
 export interface ContextChangeHubOptions {
     historyLimit?: number;
 }
@@ -27,18 +22,13 @@ export class ContextChangeHub {
     #revision = 0;
 
     constructor(options: ContextChangeHubOptions = {}) {
-        const historyLimit = options.historyLimit ?? DEFAULT_HISTORY_LIMIT;
-        if (!Number.isSafeInteger(historyLimit) || historyLimit < 1) {
-            throw new TypeError(
-                "Context change history limit must be a positive integer.",
-            );
-        }
-        this.#historyLimit = historyLimit;
+        const limit = options.historyLimit ?? DEFAULT_HISTORY_LIMIT;
+        if (!Number.isSafeInteger(limit) || limit < 1)
+            throw new TypeError("Context change history limit must be a positive integer.");
+        this.#historyLimit = limit;
     }
 
-    get revision(): number {
-        return this.#revision;
-    }
+    get revision(): number { return this.#revision; }
 
     onChange(listener: (change: ContextCommittedChange) => void): () => void {
         this.#listeners.add(listener);
@@ -57,40 +47,18 @@ export class ContextChangeHub {
         this.#history.push(change);
         if (this.#history.length > this.#historyLimit) this.#history.shift();
         for (const listener of [...this.#listeners]) {
-            try {
-                listener(change);
-            } catch {
-                // Listener failures do not block other Context observers.
-            }
+            try { listener(change); } catch { /* Listener failures do not block other Context observers. */ }
         }
         return this.#revision;
     }
 
-    /**
-     * Replays buffered changes from `fromRevision` (inclusive). When the
-     * requested revision has already fallen out of the bounded buffer the
-     * result is a gap carrying the resume boundary instead of partial events.
-     */
     readSince(fromRevision: number): ContextChangeSlice {
         const requested = Math.max(1, fromRevision);
-        const oldestAvailableRevision =
-            this.#history[0]?.revision ?? this.#revision + 1;
-        if (
-            requested < oldestAvailableRevision ||
-            requested > this.#revision + 1
-        ) {
-            return Object.freeze({
-                changes: Object.freeze([]),
-                kind: "gap",
-                latestRevision: this.#revision,
-                oldestAvailableRevision,
-            });
-        }
+        const oldestAvailableRevision = this.#history[0]?.revision ?? this.#revision + 1;
+        const isGap = requested < oldestAvailableRevision || requested > this.#revision + 1;
         return Object.freeze({
-            changes: Object.freeze(
-                this.#history.filter((change) => change.revision >= requested),
-            ),
-            kind: "events",
+            changes: Object.freeze(isGap ? [] : this.#history.filter((c) => c.revision >= requested)),
+            kind: isGap ? "gap" : "events",
             latestRevision: this.#revision,
             oldestAvailableRevision,
         });
