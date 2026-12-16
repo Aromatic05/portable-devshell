@@ -22,6 +22,7 @@ import {
     formatConfigPath,
     normalizeConfigGlobalDraft,
     normalizeConfigInstanceDraft,
+    resolveEffectiveInstanceId,
     type ControlConfig,
     type ControlGlobalConfig,
     type ControlInstanceConfig,
@@ -296,6 +297,75 @@ export class ControlConfigStore {
         await secureDirectory(paths.controlHomeDir);
         await secureDirectory(paths.instancesDir);
         const protectedFiles = new Set(database.prepare("SELECT file FROM protected_instances").all().map((row) => String(row.file)));
+        const conflictingFiles = new Set(database.prepare("SELECT file FROM conflicting_instances").all().map((row) => String(row.file)));
+        if (pruneStale) {
+            const incomingEffectiveIdByFile = new Map(
+                validated.instances.map((instance) => [
+                    basename(paths.instanceConfigFile(instance.name)),
+                    resolveEffectiveInstanceId(instance),
+                ]),
+            );
+            const writtenFileNames = new Set(
+                instanceSources.map((entry) => entry.fileName),
+            );
+            const scan = await this.#scanOnDiskInstanceConflicts(
+                paths,
+                validated.instances,
+                incomingEffectiveIdByFile,
+            );
+            for (const fileName of scan.unreadable) {
+                if (writtenFileNames.has(fileName)) continue;
+                protectedFiles.add(fileName);
+                database
+                    .prepare("INSERT OR REPLACE INTO protected_instances(file) VALUES (?)")
+                    .run(fileName);
+            }
+            for (const fileName of scan.conflicts) {
+                protectedFiles.add(fileName);
+                conflictingFiles.add(fileName);
+                database
+                    .prepare("INSERT OR REPLACE INTO protected_instances(file) VALUES (?)")
+                    .run(fileName);
+                database
+                    .prepare("INSERT OR REPLACE INTO conflicting_instances(file) VALUES (?)")
+                    .run(fileName);
+            }
+            for (const entry of instanceSources) {
+                if (!conflictingFiles.has(entry.fileName)) continue;
+                try {
+                    await lstat(entry.filePath);
+                } catch (error) {
+                    if (isFileMissingError(error)) continue;
+                    throw error;
+                }
+                throw createRemoteError({
+                    code: controlErrorCodes.configValidationFailed,
+                    details: { file: entry.fileName, phase: "write" },
+                    message: `Cannot overwrite conflicting instance configuration ${entry.fileName}; resolve or remove it on disk first.`,
+                    retryable: false,
+                });
+            }
+            // Also block writing an instance whose effective UUID or name
+            // collides with another preserved file already on disk.
+            for (const conflictFile of scan.conflicts) {
+                if (writtenFileNames.has(conflictFile)) {
+                    continue;
+                }
+                const targetCollides = await this.#conflictFileCollidesWithInstances(
+                    paths,
+                    conflictFile,
+                    validated.instances,
+                );
+                if (targetCollides) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.configValidationFailed,
+                        details: { file: conflictFile, phase: "write" },
+                        message: `Cannot persist instance configuration while conflicting file ${conflictFile} exists on disk; resolve or remove it first.`,
+                        retryable: false,
+                    });
+                }
+            }
+        }
         const transaction = await prepareConfigTransaction(
             paths,
             instanceSources.map((entry) => entry.fileName),
@@ -310,6 +380,7 @@ export class ControlConfigStore {
                 for (const entry of instanceSources) {
                     await atomicWriteFile(entry.filePath, entry.source);
                     database.prepare("DELETE FROM protected_instances WHERE file = ?").run(entry.fileName);
+                    database.prepare("DELETE FROM conflicting_instances WHERE file = ?").run(entry.fileName);
                 }
             if (pruneStale)
                 await this.#removeStaleInstances(
@@ -380,8 +451,44 @@ export class ControlConfigStore {
             });
         }
 
-        const instances: ControlInstanceConfig[] = [];
+        interface ParsedInstanceCandidate {
+            readonly effectiveId: string;
+            readonly fileName: string;
+            readonly filePath: string;
+            readonly instance: ControlInstanceConfig;
+        }
+        const candidates: ParsedInstanceCandidate[] = [];
         const loadFailures: ControlInstanceLoadFailure[] = [];
+        const recordFailure = (
+            fileName: string,
+            filePath: string,
+            error: unknown,
+            conflict = false,
+        ): void => {
+            if (options?.onError !== undefined) {
+                options.onError(filePath, error);
+                return;
+            }
+            database
+                ?.prepare("INSERT OR IGNORE INTO protected_instances (file) VALUES (?)")
+                .run(fileName);
+            if (conflict) {
+                database
+                    ?.prepare("INSERT OR IGNORE INTO conflicting_instances (file) VALUES (?)")
+                    .run(fileName);
+            }
+            const safeMessage = formatSafeInstanceLoadFailure(error);
+            loadFailures.push({
+                instance: fileName.replace(/\.toml$/u, ""),
+                message: safeMessage,
+            });
+            // A broken or conflicting instance file cannot disable unrelated Instances.
+            // Preserve it on subsequent config writes for manual recovery.
+            console.warn(
+                `Instance configuration skipped (${filePath}): ${safeMessage}`,
+            );
+        };
+
         for (const fileName of entries
             .filter((entry) => entry.isFile() && entry.name.endsWith(".toml"))
             .map((entry) => entry.name)
@@ -398,35 +505,185 @@ export class ControlConfigStore {
                     ? { ...globalConfig, mcp: { ...globalConfig.mcp, enabled: true } }
                     : globalConfig;
                 this.#validator.validate({ ...effectiveGlobal, instances: [instance] });
-                if (instances.some((existing) => existing.name === instance.name))
-                    throw configInputError(
+                candidates.push({
+                    effectiveId: resolveEffectiveInstanceId(instance),
+                    fileName,
+                    filePath,
+                    instance,
+                });
+            } catch (error) {
+                recordFailure(fileName, filePath, error);
+            }
+        }
+
+        // Second pass: reject EVERY file participating in a duplicate name or
+        // duplicate effective UUID conflict so alphabetical filename order can
+        // never silently transfer an instance's UUID ownership to a copied file.
+        const nameCounts = new Map<string, number>();
+        const idCounts = new Map<string, number>();
+        for (const candidate of candidates) {
+            nameCounts.set(
+                candidate.instance.name,
+                (nameCounts.get(candidate.instance.name) ?? 0) + 1,
+            );
+            idCounts.set(
+                candidate.effectiveId,
+                (idCounts.get(candidate.effectiveId) ?? 0) + 1,
+            );
+        }
+
+        const instances: ControlInstanceConfig[] = [];
+        for (const candidate of candidates) {
+            if ((nameCounts.get(candidate.instance.name) ?? 0) > 1) {
+                recordFailure(
+                    candidate.fileName,
+                    candidate.filePath,
+                    configInputError(
                         "semantic",
                         ["name"],
                         "config.instance.duplicateName",
                         "Duplicate Instance name.",
-                    );
-                instances.push(instance);
-                database?.prepare("DELETE FROM protected_instances WHERE file = ?").run(fileName);
-            } catch (error) {
-                if (options?.onError !== undefined) {
-                    options.onError(filePath, error);
-                    continue;
-                }
-                database?.prepare("INSERT OR IGNORE INTO protected_instances (file) VALUES (?)").run(fileName);
-                const safeMessage = formatSafeInstanceLoadFailure(error);
-                loadFailures.push({
-                    instance: fileName.replace(/\.toml$/u, ""),
-                    message: safeMessage,
-                });
-                // A broken instance file cannot disable unrelated Instances.
-                // Preserve it on subsequent config writes for manual recovery.
-                console.warn(`Instance configuration skipped (${filePath}): ${safeMessage}`);
+                    ),
+                    true,
+                );
+                continue;
             }
+            if ((idCounts.get(candidate.effectiveId) ?? 0) > 1) {
+                recordFailure(
+                    candidate.fileName,
+                    candidate.filePath,
+                    configInputError(
+                        "semantic",
+                        ["id"],
+                        "config.instance.duplicateId",
+                        "Duplicate Instance id.",
+                    ),
+                    true,
+                );
+                continue;
+            }
+            instances.push(candidate.instance);
+            database
+                ?.prepare("DELETE FROM protected_instances WHERE file = ?")
+                .run(candidate.fileName);
+            database
+                ?.prepare("DELETE FROM conflicting_instances WHERE file = ?")
+                .run(candidate.fileName);
         }
+
         if (recordLoadFailures) {
+            loadFailures.sort((left, right) =>
+                left.instance.localeCompare(right.instance),
+            );
             this.#lastInstanceLoadFailures = Object.freeze(loadFailures);
         }
         return instances;
+    }
+
+    async #scanOnDiskInstanceConflicts(
+        paths: ControlPathHome,
+        incomingInstances: readonly ControlInstanceConfig[],
+        incomingEffectiveIdByFile: ReadonlyMap<string, string>,
+    ): Promise<{ readonly conflicts: Set<string>; readonly unreadable: Set<string> }> {
+        const conflicts = new Set<string>();
+        const unreadable = new Set<string>();
+        let entries;
+        try {
+            entries = await readdir(paths.instancesDir, {
+                encoding: "utf8",
+                withFileTypes: true,
+            });
+        } catch (error) {
+            if (isFileMissingError(error)) return { conflicts, unreadable };
+            throw error;
+        }
+        const candidates: Array<{
+            effectiveId: string;
+            fileName: string;
+            name: string;
+        }> = [];
+        for (const entry of entries) {
+            if (!entry.isFile() || !entry.name.endsWith(".toml")) continue;
+            const filePath = join(paths.instancesDir, entry.name);
+            try {
+                const source = await readFile(filePath, "utf8");
+                const draft = this.#instanceDocument.decode(
+                    this.#tomlCodec.decode(source),
+                );
+                const instance = normalizeConfigInstanceDraft(draft);
+                candidates.push({
+                    effectiveId: resolveEffectiveInstanceId(instance),
+                    fileName: entry.name,
+                    name: instance.name,
+                });
+            } catch (error) {
+                if (isFileMissingError(error)) continue;
+                // Record unreadable/EIO files so stale pruning cannot delete
+                // them if a transient read failure clears before pruning runs.
+                unreadable.add(entry.name);
+            }
+        }
+        const nameCounts = new Map<string, number>();
+        const idCounts = new Map<string, number>();
+        for (const candidate of candidates) {
+            nameCounts.set(candidate.name, (nameCounts.get(candidate.name) ?? 0) + 1);
+            idCounts.set(
+                candidate.effectiveId,
+                (idCounts.get(candidate.effectiveId) ?? 0) + 1,
+            );
+        }
+        const incomingNames = new Set(incomingInstances.map((item) => item.name));
+        const incomingIds = new Set(
+            incomingInstances.map((item) => resolveEffectiveInstanceId(item)),
+        );
+        for (const candidate of candidates) {
+            if (
+                (nameCounts.get(candidate.name) ?? 0) > 1 ||
+                (idCounts.get(candidate.effectiveId) ?? 0) > 1
+            ) {
+                conflicts.add(candidate.fileName);
+                continue;
+            }
+            const incomingIdForFile = incomingEffectiveIdByFile.get(candidate.fileName);
+            if (incomingIdForFile !== undefined) {
+                // Refuse silently overwriting an existing on-disk instance file
+                // whose effective UUID identity differs from the incoming write.
+                if (candidate.effectiveId !== incomingIdForFile) {
+                    conflicts.add(candidate.fileName);
+                }
+                continue;
+            }
+            if (
+                incomingNames.has(candidate.name) ||
+                incomingIds.has(candidate.effectiveId)
+            ) {
+                conflicts.add(candidate.fileName);
+            }
+        }
+        return { conflicts, unreadable };
+    }
+
+    async #conflictFileCollidesWithInstances(
+        paths: ControlPathHome,
+        fileName: string,
+        incomingInstances: readonly ControlInstanceConfig[],
+    ): Promise<boolean> {
+        const filePath = join(paths.instancesDir, fileName);
+        try {
+            const source = await readFile(filePath, "utf8");
+            const draft = this.#instanceDocument.decode(
+                this.#tomlCodec.decode(source),
+            );
+            const instance = normalizeConfigInstanceDraft(draft);
+            const effectiveId = resolveEffectiveInstanceId(instance);
+            return incomingInstances.some(
+                (entry) =>
+                    entry.name === instance.name ||
+                    resolveEffectiveInstanceId(entry) === effectiveId,
+            );
+        } catch {
+            return false;
+        }
     }
 
     async #removeStaleInstances(

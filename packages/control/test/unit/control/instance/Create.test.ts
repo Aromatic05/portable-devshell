@@ -8,6 +8,8 @@ import { ConfigChangeHub } from "../../../../src/config/change/Config.ts";
 import { ConfigEngine } from "../../../../src/config/engine/index.ts";
 import {
     createDefaultControlConfig,
+    deriveLegacyInstanceUuid,
+    isValidInstanceUuid,
     normalizeConfigInstanceDraft,
     type ControlConfig,
 } from "@portable-devshell/shared";
@@ -307,6 +309,90 @@ test("instance create defaults to SSH after a local instance already exists", ()
     const schema = service.getSchema();
     assert.equal(schema.defaultProvider, "ssh");
     assert.deepEqual(schema.sshHosts, ["aromatic-server", "build-server"]);
+});
+
+test("instance create rejects caller-supplied id and stamps a fresh UUIDv4 on create without mutating validateDraft", async () => {
+    let config = createDefaultControlConfig();
+    const registry = new InstanceRegistry([]);
+    const engine = createEngine(
+        () => config,
+        (nextConfig) => {
+            config = nextConfig;
+        },
+    );
+    const service = new InstanceCreateCoordinator({
+        ...testRuntimeHooks(),
+        engine,
+        instanceChanges: new InstanceChangeHub(),
+        instanceRegistry: registry,
+    });
+
+    assert.throws(
+        () =>
+            service.validateDraft({
+                id: "11111111-2222-4333-8444-555555555555",
+                name: "forged-local",
+                provider: "local",
+            }),
+        /managed by Control/u,
+    );
+    await assert.rejects(
+        service.createInstance({
+            id: "11111111-2222-4333-8444-555555555555",
+            name: "forged-local",
+            provider: "local",
+        }),
+        /managed by Control/u,
+    );
+
+    const validated = service.validateDraft({
+        name: "fresh-local",
+        provider: "local",
+    });
+    assert.equal(validated.name, "fresh-local");
+    assert.equal(config.instances.length, 0);
+
+    // validateDraft uses an ephemeral UUIDv4, so even if an existing instance holds
+    // deriveLegacyInstanceUuid("fresh-local"), validateDraft matches createInstance.
+    config = {
+        ...config,
+        instances: [
+            normalizeConfigInstanceDraft({
+                id: deriveLegacyInstanceUuid("fresh-local"),
+                name: "other-local",
+                provider: "local",
+            }),
+        ],
+    };
+    assert.equal(
+        service.validateDraft({ name: "fresh-local", provider: "local" }).name,
+        "fresh-local",
+    );
+    config = { ...config, instances: [] };
+
+    await service.createInstance({
+        name: "fresh-local",
+        provider: "local",
+    });
+    const firstId = config.instances[0]!.id;
+    assert.ok(firstId !== undefined && isValidInstanceUuid(firstId));
+    assert.equal(firstId[14], "4", "created instances must receive UUIDv4");
+    assert.notEqual(firstId, deriveLegacyInstanceUuid("fresh-local"));
+    assert.equal(registry.getById(firstId)?.config.name, "fresh-local");
+
+    // Deleting and recreating with the same name produces a distinct UUIDv4.
+    await registry.remove("fresh-local");
+    config = { ...config, instances: [] };
+    await service.createInstance({
+        name: "fresh-local",
+        provider: "local",
+    });
+    const secondId = config.instances[0]!.id;
+    assert.ok(secondId !== undefined && isValidInstanceUuid(secondId));
+    assert.equal(secondId[14], "4");
+    assert.notEqual(secondId, firstId);
+    assert.equal(registry.getById(firstId), undefined);
+    assert.equal(registry.getById(secondId)?.config.name, "fresh-local");
 });
 
 function createEngine(

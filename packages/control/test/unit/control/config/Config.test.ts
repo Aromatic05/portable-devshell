@@ -15,9 +15,11 @@ import { normalizeInstanceCreateDraft } from "../../../../src/instance/editor/cr
 import { createDefaultControlConfig } from "@portable-devshell/shared";
 import {
     ControlPathHome,
+    deriveLegacyInstanceUuid,
     normalizeConfigGlobalDraft,
     normalizeConfigInstanceDraft,
     parseConfigInstanceDraft,
+    resolveEffectiveInstanceId,
 } from "@portable-devshell/shared";
 import { createTestTempDirectory } from "../../../../../../test/TestTempDirectory.ts";
 
@@ -815,6 +817,241 @@ test("corrupted instance TOML reports sanitized location without leaking adjacen
         await rm(paths.instancesDir, { force: true, recursive: true });
         await store.readOrCreate(homeDirectory);
         assert.deepEqual(store.instanceLoadFailures, []);
+    } finally {
+        await rm(homeDirectory, { force: true, recursive: true });
+    }
+});
+
+test("instance UUID persists through TOML, preserves unstamped legacy files untouched, rejects duplicate template ids, and survives rename", async () => {
+    const homeDirectory = await createTestTempDirectory("control-instance-uuid");
+    try {
+        const paths = new ControlPathHome(homeDirectory);
+        const store = new ControlConfigStore();
+        await store.readOrCreate(homeDirectory);
+
+        // 1. Legacy TOML without `id` is not rewritten on load and resolves deterministic fallback.
+        const legacySource = [
+            "# user comment must stay intact",
+            "version = 4",
+            'name = "legacy-box"',
+            'provider = "local"',
+            "enabled = true",
+            "",
+            "[mcp]",
+            "enabled = true",
+            'path = "/legacy-box/mcp"',
+            'auth = "none"',
+            "",
+            "[security]",
+            'mode = "workspace"',
+            'remote = ["*"]',
+            "",
+            "[workspace]",
+            "enabled = false",
+            "inlineToolCalls = false",
+            "",
+        ].join("\n");
+        const legacyFile = paths.instanceConfigFile("legacy-box");
+        await writeFileWithParents(legacyFile, legacySource);
+
+        const loadedLegacy = await store.readOrCreate(homeDirectory);
+        assert.equal(await readFile(legacyFile, "utf8"), legacySource);
+        const legacyEntry = loadedLegacy.instances.find((i) => i.name === "legacy-box")!;
+        assert.equal(legacyEntry.id, undefined);
+        assert.equal(
+            resolveEffectiveInstanceId(legacyEntry),
+            deriveLegacyInstanceUuid("legacy-box"),
+        );
+
+        // 2. Copied template TOML sharing the same UUID rejects ALL conflicting
+        // files regardless of alphabetical order without breaking unrelated instances.
+        const sharedUuid = "22222222-3333-4444-8555-666666666666";
+        const makeStampedToml = (name: string, id: string) =>
+            toml.encode(
+                instanceDocument.encode(
+                    normalizeConfigInstanceDraft({
+                        id,
+                        name,
+                        provider: "local",
+                    }),
+                ),
+            );
+        await writeFileWithParents(
+            paths.instanceConfigFile("copy-z"),
+            makeStampedToml("copy-z", sharedUuid),
+        );
+        await writeFileWithParents(
+            paths.instanceConfigFile("copy-a"),
+            makeStampedToml("copy-a", sharedUuid),
+        );
+
+        const loadedWithDup = await store.readOrCreate(homeDirectory);
+        assert.deepEqual(
+            loadedWithDup.instances.map((i) => i.name).sort(),
+            ["legacy-box"],
+        );
+        assert.deepEqual(store.instanceLoadFailures, [
+            {
+                instance: "copy-a",
+                message: "config validation failed (config.instance.duplicateId) at id",
+            },
+            {
+                instance: "copy-z",
+                message: "config validation failed (config.instance.duplicateId) at id",
+            },
+        ]);
+
+        // Writing a new same-named instance must NOT silently overwrite a protected conflicting file on disk.
+        const copyABefore = await readFile(paths.instanceConfigFile("copy-a"), "utf8");
+        await assert.rejects(
+            store.write(
+                {
+                    ...loadedWithDup,
+                    instances: [
+                        ...loadedWithDup.instances,
+                        normalizeConfigInstanceDraft({
+                            id: "99999999-8888-4777-8666-555555555555",
+                            name: "copy-a",
+                            provider: "local",
+                        }),
+                    ],
+                },
+                homeDirectory,
+            ),
+            /Cannot overwrite conflicting instance configuration copy-a\.toml/u,
+        );
+        assert.equal(await readFile(paths.instanceConfigFile("copy-a"), "utf8"), copyABefore);
+
+        // 3. Removing the duplicate copy restores the original file cleanly; renaming preserves its UUID.
+        await rm(paths.instanceConfigFile("copy-a"), { force: true });
+        await rm(paths.instanceConfigFile("copy-z"), { force: true });
+        await writeFileWithParents(
+            paths.instanceConfigFile("renamed-a"),
+            makeStampedToml("renamed-a", sharedUuid),
+        );
+        const loadedRenamed = await store.readOrCreate(homeDirectory);
+        assert.equal(store.instanceLoadFailures.length, 0);
+        const renamed = loadedRenamed.instances.find((i) => i.name === "renamed-a")!;
+        assert.equal(renamed.id, sharedUuid);
+    } finally {
+        await rm(homeDirectory, { force: true, recursive: true });
+    }
+});
+
+test("store.write detects and protects duplicate-UUID conflict files created on disk after last read", async () => {
+    const homeDirectory = await createTestTempDirectory("control-postload-conflict");
+    try {
+        const store = new ControlConfigStore();
+        const paths = new ControlPathHome(homeDirectory);
+        const sharedUuid = "99999999-9999-4999-8999-999999999999";
+        const freshUuid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const healthyUuid = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+        const makeStampedToml = (name: string, id: string, comment?: string) =>
+            [
+                ...(comment ? [`# ${comment}`] : []),
+                "version = 4",
+                `id = "${id}"`,
+                `name = "${name}"`,
+                'createdAt = "2026-04-01T00:00:00.000Z"',
+                'provider = "local"',
+                "enabled = true",
+                "",
+                "[security]",
+                'mode = "workspace"',
+                "",
+            ].join("\n");
+
+        await writeFileWithParents(
+            paths.instanceConfigFile("copy-a"),
+            makeStampedToml("copy-a", sharedUuid),
+        );
+        await writeFileWithParents(
+            paths.instanceConfigFile("healthy-box"),
+            makeStampedToml("healthy-box", healthyUuid),
+        );
+
+        // Initial clean read succeeds before copy-z.toml exists on disk.
+        const loaded = await store.readOrCreate(homeDirectory);
+        assert.equal(loaded.instances.length, 2);
+
+        // User manually duplicates copy-a.toml -> copy-z.toml with same UUID AFTER last load.
+        const copyZContent = makeStampedToml("copy-z", sharedUuid, "user-note-keep-me");
+        await writeFileWithParents(paths.instanceConfigFile("copy-z"), copyZContent);
+
+        // 1. Saving previously loaded config MUST NOT delete copy-z.toml or overwrite copy-a.toml.
+        await assert.rejects(
+            () => store.write(loaded, homeDirectory),
+            /Cannot overwrite conflicting instance configuration copy-a\.toml/u,
+        );
+        assert.equal(await readFile(paths.instanceConfigFile("copy-z"), "utf8"), copyZContent);
+
+        // 2. Trying to create a new same-name copy-z with a fresh UUID MUST NOT overwrite copy-z.toml.
+        const newCopyZ = normalizeConfigInstanceDraft({
+            createdAt: "2026-04-01T00:00:00.000Z",
+            id: freshUuid,
+            name: "copy-z",
+            provider: "local",
+            security: { mode: "workspace" },
+        });
+        await assert.rejects(
+            () =>
+                store.write(
+                    {
+                        ...loaded,
+                        instances: [
+                            loaded.instances.find((i) => i.name === "healthy-box")!,
+                            newCopyZ,
+                        ],
+                    },
+                    homeDirectory,
+                ),
+            /Cannot overwrite conflicting instance configuration copy-z\.toml/u,
+        );
+        assert.equal(await readFile(paths.instanceConfigFile("copy-z"), "utf8"), copyZContent);
+
+        // 3. Saving ONLY unrelated healthy-box instance succeeds AND preserves both conflicting files.
+        await store.write(
+            {
+                ...loaded,
+                instances: [loaded.instances.find((i) => i.name === "healthy-box")!],
+            },
+            homeDirectory,
+        );
+        assert.equal(await readFile(paths.instanceConfigFile("copy-z"), "utf8"), copyZContent);
+        assert.match(await readFile(paths.instanceConfigFile("copy-a"), "utf8"), new RegExp(sharedUuid));
+
+        // 4. Independent-UUID file added on disk after load MUST NOT be silently overwritten
+        // by an incoming instance with the same name and a different UUID.
+        const distinctUuid = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        const otherFreshUuid = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+        const droppedContent = makeStampedToml("dropped-box", distinctUuid, "keep-dropped");
+        await writeFileWithParents(paths.instanceConfigFile("dropped-box"), droppedContent);
+        const replacementDropped = normalizeConfigInstanceDraft({
+            createdAt: "2026-04-01T00:00:00.000Z",
+            id: otherFreshUuid,
+            name: "dropped-box",
+            provider: "local",
+            security: { mode: "workspace" },
+        });
+        await assert.rejects(
+            () =>
+                store.write(
+                    {
+                        ...loaded,
+                        instances: [
+                            loaded.instances.find((i) => i.name === "healthy-box")!,
+                            replacementDropped,
+                        ],
+                    },
+                    homeDirectory,
+                ),
+            /Cannot overwrite conflicting instance configuration dropped-box\.toml/u,
+        );
+        assert.equal(
+            await readFile(paths.instanceConfigFile("dropped-box"), "utf8"),
+            droppedContent,
+        );
     } finally {
         await rm(homeDirectory, { force: true, recursive: true });
     }

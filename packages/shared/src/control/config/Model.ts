@@ -112,6 +112,8 @@ export interface ControlInstanceConfigBase {
     execution?: ControlExecutionConfig;
     /** @deprecated Model extension allowlists are retired; installed and enabled extensions are trusted. */
     extensions?: ControlInstanceExtensionsConfig;
+    /** Stable persistent UUIDv4 identity (absent only for unmigrated legacy TOML files). */
+    id?: string;
     logs?: ControlInstanceLogsConfig;
     mcp: ControlInstanceMcpConfig;
     name: string;
@@ -393,6 +395,7 @@ export interface ConfigInstanceDraft {
     extensions?: {
         model?: string[];
     };
+    id?: string;
     logs?: ControlInstanceLogsConfig;
     mcp?: ConfigInstanceMcpDraft;
     name: string;

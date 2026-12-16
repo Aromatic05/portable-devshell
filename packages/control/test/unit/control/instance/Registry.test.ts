@@ -130,3 +130,51 @@ test("Instance removal publishes the committed snapshot before waiting for lease
     assert.equal(await registry.remove("demo-registry", instance, () => changes.publish("registry")), undefined);
     assert.equal(changes.revision, 1);
 });
+
+test("InstanceRegistry indexes by stable id, rejects duplicate ids, and cleans id index on detach", async () => {
+    const uuidA = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    const first = createTestInstance(
+        normalizeConfigInstanceDraft({
+            id: uuidA,
+            name: "alpha-one",
+            provider: "local",
+        }),
+    );
+    const duplicate = createTestInstance(
+        normalizeConfigInstanceDraft({
+            id: uuidA,
+            name: "alpha-two",
+            provider: "local",
+        }),
+    );
+
+    assert.throws(
+        () => new InstanceRegistry([first, duplicate]),
+        /Duplicate instance id/u,
+    );
+
+    const registry = new InstanceRegistry([first]);
+    assert.equal(registry.getById(uuidA), first);
+    assert.equal(registry.getById(uuidA.toUpperCase()), first);
+    assert.throws(() => registry.add(duplicate), /already owned by active instance alpha-one/u);
+
+    await registry.remove("alpha-one", first);
+    assert.equal(registry.getById(uuidA), undefined);
+    registry.add(duplicate);
+    assert.equal(registry.getById(uuidA), duplicate);
+
+    // Instance.update rejects mutating immutable id, and detach clears the registered id.
+    assert.throws(
+        () =>
+            duplicate.update(
+                normalizeConfigInstanceDraft({
+                    id: "99999999-9999-4999-8999-999999999999",
+                    name: "alpha-two",
+                    provider: "local",
+                }),
+            ),
+        /Cannot change immutable instance id/u,
+    );
+    await registry.remove("alpha-two", duplicate);
+    assert.equal(registry.getById(uuidA), undefined);
+});

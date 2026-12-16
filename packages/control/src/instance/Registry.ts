@@ -1,18 +1,46 @@
 import type { Instance } from "@portable-devshell/core";
+import { resolveEffectiveInstanceId } from "@portable-devshell/shared";
 
 export class InstanceRegistry {
     readonly #instances = new Map<string, Instance>();
+    readonly #byId = new Map<string, Instance>();
+    readonly #idByInstance = new WeakMap<Instance, string>();
     readonly #adding = new Set<(instance: Instance) => () => void>();
     readonly #detached = new Set<(instance: Instance) => void>();
 
     constructor(instances: readonly Instance[]) {
         for (const instance of instances) {
+            const id = resolveEffectiveInstanceId(instance.config);
+            const existingById = this.#byId.get(id);
+            if (
+                existingById !== undefined &&
+                existingById.config.name !== instance.config.name
+            ) {
+                throw new Error(
+                    `Duplicate instance id ${id} for ${instance.config.name} and ${existingById.config.name}.`,
+                );
+            }
+            const replaced = this.#instances.get(instance.config.name);
+            if (replaced !== undefined) {
+                const replacedId =
+                    this.#idByInstance.get(replaced) ??
+                    resolveEffectiveInstanceId(replaced.config);
+                if (this.#byId.get(replacedId) === replaced) {
+                    this.#byId.delete(replacedId);
+                }
+            }
             this.#instances.set(instance.config.name, instance);
+            this.#byId.set(id, instance);
+            this.#idByInstance.set(instance, id);
         }
     }
 
     get(name: string): Instance | undefined {
         return this.#instances.get(name);
+    }
+
+    getById(id: string): Instance | undefined {
+        return this.#byId.get(id.toLowerCase());
     }
 
     /** Install contributions before an instance becomes visible to consumers. */
@@ -33,6 +61,13 @@ export class InstanceRegistry {
                 `Cannot add active instance generation ${instance.config.name}; remove the current generation first.`,
             );
         }
+        const id = resolveEffectiveInstanceId(instance.config);
+        const existingById = this.#byId.get(id);
+        if (existingById !== undefined) {
+            throw new Error(
+                `Cannot add instance ${instance.config.name}: id ${id} is already owned by active instance ${existingById.config.name}.`,
+            );
+        }
         const releases: Array<() => void> = [];
         try {
             for (const install of this.#adding) releases.push(install(instance));
@@ -49,6 +84,8 @@ export class InstanceRegistry {
             throw new AggregateError(failures, `Instance ${instance.config.name} registration rollback failed.`);
         }
         this.#instances.set(instance.config.name, instance);
+        this.#byId.set(id, instance);
+        this.#idByInstance.set(instance, id);
     }
 
     async remove(
@@ -78,6 +115,13 @@ export class InstanceRegistry {
         // handled. The original promise remains available for error reporting.
         void retirement.catch(() => undefined);
         this.#instances.delete(name);
+        const registeredId =
+            this.#idByInstance.get(instance) ??
+            resolveEffectiveInstanceId(instance.config);
+        if (this.#byId.get(registeredId) === instance) {
+            this.#byId.delete(registeredId);
+        }
+        this.#idByInstance.delete(instance);
         for (const listener of [...this.#detached]) {
             try {
                 listener(instance);

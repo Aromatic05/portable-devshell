@@ -115,6 +115,8 @@ export interface InstanceProcessEnvelope {
 }
 
 export interface InstanceListEntry {
+    /** Stable persistent Instance UUID (or deterministic legacy fallback). */
+    id?: string;
     /** Active Instance creation identity; absent when no runtime is installed. */
     incarnation?: string;
     enabled: boolean;

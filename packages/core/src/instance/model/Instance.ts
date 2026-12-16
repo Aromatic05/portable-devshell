@@ -264,7 +264,17 @@ export class Instance {
     }
 
     update(instance: ControlInstanceConfig): void {
-        this.#config = toInstanceConfig(instance);
+        const nextConfig = toInstanceConfig(instance);
+        if (
+            this.#config.id !== undefined &&
+            nextConfig.id !== undefined &&
+            this.#config.id !== nextConfig.id
+        ) {
+            throw new Error(
+                `Cannot change immutable instance id for ${this.#config.name} from ${this.#config.id} to ${nextConfig.id}.`,
+            );
+        }
+        this.#config = nextConfig;
         this.#executionConfig = instance.execution;
         this.#state.approval.setPolicy(instance.approvalPolicy);
     }

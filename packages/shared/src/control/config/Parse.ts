@@ -46,6 +46,7 @@ const instanceKeys = [
     "env",
     "execution",
     "extensions",
+    "id",
     "logs",
     "mcp",
     "name",
@@ -59,7 +60,7 @@ const instanceKeys = [
     "workspace",
 ] as const;
 
-const instancePatchKeys = instanceKeys.filter((key) => key !== "name" && key !== "createdAt" && key !== "reverseInviteReservation");
+const instancePatchKeys = instanceKeys.filter((key) => key !== "id" && key !== "name" && key !== "createdAt" && key !== "reverseInviteReservation");
 
 export function parseConfigDraft(value: unknown): ConfigDraft {
     const record = readRecord(value, []);
@@ -161,6 +162,7 @@ export function parseConfigInstanceDraft(
                       ...path,
                       "extensions",
                   ]),
+        id: readOptionalTrimmedString(record.id, [...path, "id"])?.toLowerCase(),
         logs:
             record.logs === undefined
                 ? undefined

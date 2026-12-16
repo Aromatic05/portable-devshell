@@ -9,6 +9,7 @@ import type {
 } from "@portable-devshell/shared";
 import {
     requirePort,
+    resolveEffectiveInstanceId,
     routeModule,
     asInstanceName,
     createRemoteError,
@@ -182,6 +183,9 @@ function readInstances(
         options.configuredInstances?.() ??
         options.registry.list().map((descriptor) => ({
             enabled: true,
+            ...(descriptor.config.id === undefined
+                ? {}
+                : { id: descriptor.config.id }),
             mcp: { enabled: descriptor.config.mcpEnabled },
             name: descriptor.config.name,
             provider: descriptor.config.provider,
@@ -191,6 +195,10 @@ function readInstances(
         const homeDirectory = runtime?.supervision.handshake?.homeDirectory;
         return {
             enabled: instance.enabled,
+            id: resolveEffectiveInstanceId({
+                id: instance.id ?? runtime?.config.id,
+                name: instance.name,
+            }),
             incarnation: runtime?.incarnation,
             ...(homeDirectory === undefined ? {} : { homeDirectory }),
             mcpEnabled: instance.mcp.enabled,

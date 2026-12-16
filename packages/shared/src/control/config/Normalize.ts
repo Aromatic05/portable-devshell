@@ -186,6 +186,9 @@ export function normalizeConfigInstanceDraft(
         ...(draft.execution === undefined
             ? {}
             : { execution: normalizeExecution(draft.execution) }),
+        ...(draft.id === undefined || draft.id.length === 0
+            ? {}
+            : { id: draft.id.toLowerCase() }),
         logs: cloneOptionalRecord(draft.logs),
         mcp: {
             auth: normalizeInstanceMcpAuth(draft.mcp),
@@ -554,6 +557,7 @@ export function toConfigInstanceDraft(
         ...(instance.execution === undefined
             ? {}
             : { execution: normalizeExecution(instance.execution) }),
+        ...(instance.id === undefined ? {} : { id: instance.id }),
         logs: cloneOptionalRecord(instance.logs),
         mcp: {
             ...toInstanceMcpAuthDraft(instance.mcp.auth),

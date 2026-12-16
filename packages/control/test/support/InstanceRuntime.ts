@@ -1,5 +1,8 @@
 import { Instance } from "@portable-devshell/core";
-import type { ControlConfig } from "@portable-devshell/shared";
+import {
+    resolveEffectiveInstanceId,
+    type ControlConfig,
+} from "@portable-devshell/shared";
 
 import { InstanceRegistry } from "../../src/instance/Registry.ts";
 
@@ -116,7 +119,9 @@ export function createTestInstance(
     };
     return new Instance({
         config: {
+            ...(config.createdAt === undefined ? {} : { createdAt: config.createdAt }),
             enabled: config.enabled,
+            id: resolveEffectiveInstanceId(config),
             mcpEnabled: config.mcp.enabled,
             mcpPath: config.mcp.path,
             name: config.name,

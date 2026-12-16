@@ -1,4 +1,8 @@
 import { configInputError } from "./Error.js";
+import {
+    isValidInstanceUuid,
+    resolveEffectiveInstanceId,
+} from "./InstanceId.js";
 import { isValidInstanceName, minimumAuditStorageBytes } from "./Model.js";
 import type {
     ControlConfig,
@@ -9,6 +13,7 @@ import type {
 
 export function validateConfigSemantics(config: ControlConfig): ControlConfig {
     const names = new Set<string>();
+    const ids = new Map<string, string>();
 
     for (const [index, instance] of config.instances.entries()) {
         validateInstance(instance, index);
@@ -21,6 +26,17 @@ export function validateConfigSemantics(config: ControlConfig): ControlConfig {
             );
         }
         names.add(instance.name);
+        const effectiveId = resolveEffectiveInstanceId(instance);
+        const existingOwner = ids.get(effectiveId);
+        if (existingOwner !== undefined) {
+            throw configInputError(
+                "semantic",
+                ["instances", index, "id"],
+                "config.instance.duplicateId",
+                `duplicates instance id of ${existingOwner}`,
+            );
+        }
+        ids.set(effectiveId, instance.name);
     }
 
     if (config.instances.some((instance) => instance.provider === "reverse")) {
@@ -75,6 +91,14 @@ function validateInstance(
             [...base, "name"],
             "config.instance.nameInvalid",
             "must contain at least one '-' and only letters, digits, and '-'",
+        );
+    }
+    if (instance.id !== undefined && !isValidInstanceUuid(instance.id)) {
+        throw configInputError(
+            "semantic",
+            [...base, "id"],
+            "config.instance.idInvalid",
+            "must be a valid RFC 4122 UUID",
         );
     }
     if (

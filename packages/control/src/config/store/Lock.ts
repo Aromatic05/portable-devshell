@@ -32,6 +32,7 @@ export async function withConfigLock<T>(
             }
         }
         database.exec("CREATE TABLE IF NOT EXISTS protected_instances (file TEXT PRIMARY KEY)");
+        database.exec("CREATE TABLE IF NOT EXISTS conflicting_instances (file TEXT PRIMARY KEY)");
         const result = await operation(database);
         try {
             database.exec("COMMIT");

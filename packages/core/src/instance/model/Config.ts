@@ -1,4 +1,5 @@
 import {
+    resolveEffectiveInstanceId,
     resolveRemoteInstanceAcl,
     type ControlInstanceConfig,
 } from "@portable-devshell/shared";
@@ -7,6 +8,8 @@ export interface InstanceConfig {
     readonly createdAt?: string;
     readonly description?: string;
     readonly enabled: boolean;
+    /** Stable persistent Instance UUID (or deterministic legacy fallback). */
+    readonly id?: string;
     readonly mcpEnabled: boolean;
     readonly mcpPath: string;
     readonly inlineToolCalls?: boolean;
@@ -31,6 +34,7 @@ export function toInstanceConfig(
             ? {}
             : { description: config.description }),
         enabled: config.enabled,
+        id: resolveEffectiveInstanceId(config),
         mcpEnabled: config.mcp.enabled,
         mcpPath: config.mcp.path,
         inlineToolCalls: config.workspace.inlineToolCalls ?? false,
