@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import { databaseFixture } from "../helpers/Database.ts";
 import { readFile } from "node:fs/promises";
@@ -181,7 +182,7 @@ test("Agent Extension capability projects the native devshell agent CLI grammar"
         providers: [providerFixture([], events)],
     });
     const providers = providerCommandFixture(events);
-    const cli = agentCapability.projectCli(
+    const cli = projectCapabilityObjectToCli(agentCapability.descriptor, 
         createAgentCapabilityBinding(runtime, providers),
         "native",
     );
@@ -254,7 +255,7 @@ test("Agent provider mutations require local-owner Extension command authority",
     const runtime = new AgentExtensionRuntime(extensionContext({ events }));
     const providers = providerCommandFixture(events);
     const binding = createAgentCapabilityBinding(runtime, providers);
-    const cli = agentCapability.projectCli(binding, "native");
+    const cli = projectCapabilityObjectToCli(agentCapability.descriptor, binding, "native");
 
     await assert.rejects(
         () => cli(["provider", "install", "pi"], invocationContext(false)),

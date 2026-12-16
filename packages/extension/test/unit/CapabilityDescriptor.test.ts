@@ -9,7 +9,10 @@ import {
     compileCapabilityToObjectDefinition,
     defineCapabilityObject,
     objects as capabilityObjects,
+    parseCapabilityCliArgs,
+    projectCapabilityObjectToCli,
     projectCapabilityObjectToMcp,
+    renderCapabilityCliHelp,
     resolveCliInstance,
     validateCanonicalCapabilityObjectDescriptor,
 } from "../../src/domain/capability.ts";
@@ -104,19 +107,20 @@ test("canonical CLI projection parses positionals, kebab/short/boolean/array fla
         summary: "Demo capability.",
     });
 
-    const modelHelp = cap.renderHelp("model");
+    const modelHelp = renderCapabilityCliHelp(cap.descriptor, "model");
     assert.match(modelHelp, /publish/u);
     assert.doesNotMatch(modelHelp, /adminOnly/u);
-    const publishHelp = cap.renderHelp("native", "pub");
+    const publishHelp = renderCapabilityCliHelp(cap.descriptor, "native", "pub");
     assert.match(publishHelp, /-t, --ttl-seconds/u);
     assert.match(publishHelp, /<path>/u);
 
+    const publishMethod = cap.descriptor.methods.find((m) => m.name === "publish")!;
     assert.deepEqual(
-        cap.parseCliArgs("publish", ["./out.bin", "-t", "120", "--no-force", "--tags", "alpha", "--tags", "beta"]),
+        parseCapabilityCliArgs(["./out.bin", "-t", "120", "--no-force", "--tags", "alpha", "--tags", "beta"], publishMethod, "demo publish"),
         { force: false, path: "./out.bin", tags: ["alpha", "beta"], ttlSeconds: 120 },
     );
     for (const bad of [["./out.bin", "--ttl-seconds", "0"], []]) {
-        assert.throws(() => cap.parseCliArgs("publish", bad), /Invalid arguments for demo publish/u);
+        assert.throws(() => parseCapabilityCliArgs(bad, publishMethod, "demo publish"), /Invalid arguments for demo publish/u);
     }
 
     const seen: Record<string, unknown>[] = [];
@@ -133,12 +137,12 @@ test("canonical CLI projection parses positionals, kebab/short/boolean/array fla
     };
 
     assert.deepEqual(
-        await cap.projectCli(binding, "native")(["--instance", "box-a", "pub", "./a.txt", "-f"], {
+        await projectCapabilityObjectToCli(cap.descriptor, binding, "native")(["--instance", "box-a", "pub", "./a.txt", "-f"], {
             defaultInstance: "default-local", localOwner: true, requestId: "req-n1", signal: signal(),
         }),
         { kind: "json", value: { ok: true } },
     );
-    await cap.projectCli(binding, "model")(["publish", "./b.txt", "--ttl-seconds=60"], {
+    await projectCapabilityObjectToCli(cap.descriptor, binding, "model")(["publish", "./b.txt", "--ttl-seconds=60"], {
         context: { instanceReference: async () => undefined },
         ctxId: "ctx-1", entryInstance: "entry-a", instance: "remote-b", requestId: "req-m1", signal: signal(), workspace: "/ws",
     });
@@ -189,7 +193,8 @@ test("CLI parsing handles boolean flags before positionals, -- terminators, cont
     assert.equal(codeDecl.requiresWorkspace, false);
     assert.equal(codeDecl.methods.find((m) => m.name === "transfer")?.requiresWorkspace, true);
     assert.equal(codeDecl.methods.find((m) => m.name === "ping")?.requiresWorkspace, false);
-    assert.deepEqual(cap.parseCliArgs("transfer", ["--overwrite", "file.bin", "box-b", "out.bin"]), { dst: "box-b", out: "out.bin", overwrite: true, src: "file.bin" });
+    const transferMethod = cap.descriptor.methods.find((m) => m.name === "transfer")!;
+    assert.deepEqual(parseCapabilityCliArgs(["--overwrite", "file.bin", "box-b", "out.bin"], transferMethod, "xfer transfer"), { dst: "box-b", out: "out.bin", overwrite: true, src: "file.bin" });
 
     const received: unknown[] = [];
     const binding = cap.bind({
@@ -197,7 +202,7 @@ test("CLI parsing handles boolean flags before positionals, -- terminators, cont
         toString: () => ({ ok: true }),
         transfer: (args) => { received.push(args); return args; },
     });
-    const nativeCli = cap.projectCli(binding, "native");
+    const nativeCli = projectCapabilityObjectToCli(cap.descriptor, binding, "native");
     const baseCtx = (requestId: string) => ({ defaultInstance: "box-a", localOwner: true, requestId, signal: signal(), workingDirectory: "/ws" });
 
     const afterTerm = await nativeCli(["transfer", "--", "--help", "box-b", "out.bin"], baseCtx("r-term"));
@@ -224,7 +229,7 @@ test("CLI parsing handles boolean flags before positionals, -- terminators, cont
         summary: "Control test.",
     });
     assert.deepEqual(
-        await ctrlCap.projectCli(ctrlCap.bind({ inspect: (args) => args }), "native")(["inspect", "--instance", "box-z"], { localOwner: true, requestId: "r-ctrl", signal: signal() }),
+        await projectCapabilityObjectToCli(ctrlCap.descriptor, ctrlCap.bind({ inspect: (args) => args }), "native")(["inspect", "--instance", "box-z"], { localOwner: true, requestId: "r-ctrl", signal: signal() }),
         { kind: "json", value: { instance: "box-z" } },
     );
 });

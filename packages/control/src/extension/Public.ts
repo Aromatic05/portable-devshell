@@ -13,3 +13,4 @@ export {
     resolveDefaultLocalInstance,
     resolveInstanceDefaults,
 } from "./InstanceDefaults.js";
+export { syncCapabilityObjectHandlers } from "./api/point/capability/Guard.js";

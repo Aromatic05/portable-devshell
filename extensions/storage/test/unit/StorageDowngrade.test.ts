@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
@@ -216,7 +217,7 @@ test("Storage capability requires owner authority and explicit non-destructive d
         const source = join(root, "audit.sqlite3");
         createAuditV2(source);
         const binding = createStorageCapabilityBinding();
-        const cli = storageCapability.projectCli(binding, "native");
+        const cli = projectCapabilityObjectToCli(storageCapability.descriptor, binding, "native");
         await assert.rejects(
             cli(["inspect", source], invocation(undefined, false)),
             /Owner authority/u,

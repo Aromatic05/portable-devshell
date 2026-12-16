@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -124,7 +125,7 @@ test("Native CLI projection handles list, search, load/inspect, read, push (--al
             { enabled: false, name: "prod-off", tags: ["prod"] },
         ],
     });
-    const cli = skillCapability.projectCli(createSkillCapabilityBinding(ext), "native");
+    const cli = projectCapabilityObjectToCli(skillCapability.descriptor, createSkillCapabilityBinding(ext), "native");
 
     const listed = await cli(["list"], nativeCtx(root));
     assert.equal(listed.kind, "json");
@@ -165,7 +166,7 @@ test("Native CLI projection handles list, search, load/inspect, read, push (--al
 test("Model CLI and Code Mode enforce Worker workspace isolation, pagination, error details, and owner gating", async () => {
     const events: string[] = [];
     const binding = createSkillCapabilityBinding(makeExt({ events, withWorker: true }));
-    const modelCli = skillCapability.projectCli(binding, "model");
+    const modelCli = projectCapabilityObjectToCli(skillCapability.descriptor, binding, "model");
 
     const listed = await modelCli(["list"], modelCtx());
     assert.equal(listed.kind, "json");
@@ -206,7 +207,7 @@ test("SkillCapability rejects conflicting --instance target selectors on push an
     const events: string[] = [];
     const ext = makeExt({ events, tagged: [{ enabled: true, name: "prod-a", tags: ["group"] }] });
     const binding = createSkillCapabilityBinding(ext);
-    const cli = skillCapability.projectCli(binding, "native");
+    const cli = projectCapabilityObjectToCli(skillCapability.descriptor, binding, "native");
 
     // 1. Conflicting --instance target selectors on push
     await assert.rejects(

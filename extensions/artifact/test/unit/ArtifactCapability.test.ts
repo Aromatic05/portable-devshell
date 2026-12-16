@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
@@ -83,7 +84,7 @@ test("Native CLI projection handles share, shares --all, share-url, revoke, and 
         makeShare("hidden", "one", "/one", { url: "[redacted]" }),
     ];
 
-    const cli = artifactCapability.projectCli(createArtifactCapabilityBinding(cap), "native");
+    const cli = projectCapabilityObjectToCli(artifactCapability.descriptor, createArtifactCapabilityBinding(cap), "native");
 
     const shared = await cli(["-i", "one", "share", "path:./x", "--workspace", "/one"], nativeCtx());
     assert.equal(shared.kind, "json");
@@ -130,7 +131,7 @@ test("Model CLI and Code Mode enforce instance/context scope, ACL target resolut
     cap.listTransfers = async () => [makeTransfer("local", "instance-a"), makeTransfer("cross", "instance-b")];
 
     const binding = createArtifactCapabilityBinding(cap);
-    const modelCli = artifactCapability.projectCli(binding, "model");
+    const modelCli = projectCapabilityObjectToCli(artifactCapability.descriptor, binding, "model");
 
     await modelCli(["share", "path:./out.txt"], modelCtx());
     assert.deepEqual(calls.at(-1), ["share", { authorityInstance: "instance-a", source: { instance: "instance-a", path: "./out.txt", workspace: "/repo/a" } }]);

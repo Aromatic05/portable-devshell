@@ -1,10 +1,9 @@
 import { compileCapabilityToCliDeclaration, objects as capabilityObjects, projectCapabilityObjectToCli, type CanonicalCapabilityObjectDescriptor } from "@portable-devshell/extension/capability";
 import type { CliCommandDeclaration, CliCommandIo, CliCommandResult, CliModelCommandInvocationContext, CliNativeCommandInvocationContext } from "@portable-devshell/extension/cli";
-import type { CodeObjectBinding } from "@portable-devshell/extension/code";
 import { controlErrorCodes, createRemoteError, type CliCommandDescriptor } from "@portable-devshell/shared";
 import type { ExtensionHost } from "../../../../host/index.js";
 import type { SecretServiceApi } from "../../../../../secret/Api.js";
-import { acquireAndInvokeCapability, isCanonicalCapabilityRegistration, type InstanceExtensionEnableCheck, type InstanceIdResolver } from "../../capability/Guard.js";
+import { createLazyCapabilityBinding, isCanonicalCapabilityRegistration, type InstanceExtensionEnableCheck, type InstanceIdResolver } from "../../capability/Guard.js";
 
 export type CliExtensionCommandSurface = "model" | "native";
 
@@ -48,18 +47,17 @@ export class CliExtensionCommandService {
         if (entry === undefined) throw unavailable(commandId);
         const { descriptor: capDecl, extensionId } = entry;
         const secretService = this.#secretService === undefined ? undefined : () => this.#secretService;
-
-        // Lazy-activation binding: --help / usage, authorization, and disabled-extension rejections return without activating the worker.
-        const lazyBinding: CodeObjectBinding = {
-            invoke: async (method, input, invocation) => {
-                options?.authorizeMethod?.(method);
-                return await acquireAndInvokeCapability({
-                    context: invocation, decl: capDecl, extensionId, extensions: this.#extensions, input, isExtensionEnabled: this.#isExtensionEnabled,
-                    method, objectId: capDecl.id, onAcquireError: () => { throw unavailable(capDecl.id); },
-                    resolveInstanceId: this.#resolveInstanceId, secretService, surfaceLabel: "Command",
-                });
-            },
-        };
+        const lazyBinding = createLazyCapabilityBinding({
+            authorizeMethod: options?.authorizeMethod,
+            decl: capDecl,
+            extensionId,
+            extensions: this.#extensions,
+            isExtensionEnabled: this.#isExtensionEnabled,
+            onAcquireError: () => { throw unavailable(capDecl.id); },
+            resolveInstanceId: this.#resolveInstanceId,
+            secretService,
+            surfaceLabel: "Command",
+        });
         const handler = projectCapabilityObjectToCli(capDecl, lazyBinding, this.#surface as "native") as (
             args: readonly string[],
             ctx: CliNativeCommandInvocationContext | CliModelCommandInvocationContext,

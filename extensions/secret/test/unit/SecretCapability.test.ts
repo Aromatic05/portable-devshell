@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -59,7 +60,7 @@ test("SecretCapability descriptor declares instance scope, no workspace requirem
 
 test("Native CLI scan resolves relative cwd, honors cancellation, and rejects non-owner or missing cwd", async () => {
     const root = await mkdtemp(join(tmpdir(), "devshell-secret-cap-"));
-    const cli = secretCapability.projectCli(createSecretCapabilityBinding(), "native");
+    const cli = projectCapabilityObjectToCli(secretCapability.descriptor, createSecretCapabilityBinding(), "native");
     try {
         await writeFile(join(root, "secret.env"), "PASSWORD = 'real-secret-value-123'\n", "utf8");
         const res = await cli(["scan", "."], nativeCtx({ workingDirectory: root }));
@@ -88,7 +89,7 @@ test("Native CLI dispatches context stdin/ssh/list/delete, persistent vault ops,
         writeStderr: async () => {},
         writeStdout: async () => {},
     };
-    const cli = secretCapability.projectCli(createSecretCapabilityBinding(), "native");
+    const cli = projectCapabilityObjectToCli(secretCapability.descriptor, createSecretCapabilityBinding(), "native");
     try {
         await writeFile(join(root, "key.txt"), "brave-api-key-val", "utf8");
         await cli(["set", "API_KEY", "--ctx", "ctx-1", "--once", "--ttl", "60"], nativeCtx({ io, secretStore }));
@@ -125,7 +126,7 @@ test("Model CLI and Code Mode enforce ctxId, worker-only scan, owner vault gatin
     const calls: ExtensionJsonValue[] = [];
     const secretStore = async (req: ExtensionJsonValue): Promise<ExtensionJsonValue> => { calls.push(req); return { ok: true }; };
     const binding = createSecretCapabilityBinding(fakeWorker(events));
-    const modelCli = secretCapability.projectCli(binding, "model");
+    const modelCli = projectCapabilityObjectToCli(secretCapability.descriptor, binding, "model");
 
     // 1. Model scan runs inside worker workspace and never returns raw token
     const scanRes = await modelCli(["scan"], modelCtx());
@@ -175,7 +176,7 @@ test("SecretCapability rejects bytesBase64, preserves explicit --instance vs def
     const calls: ExtensionJsonValue[] = [];
     const secretStore = async (req: ExtensionJsonValue): Promise<ExtensionJsonValue> => { calls.push(req); return { ok: true }; };
     const binding = createSecretCapabilityBinding();
-    const cli = secretCapability.projectCli(binding, "native");
+    const cli = projectCapabilityObjectToCli(secretCapability.descriptor, binding, "native");
 
     // 1. bytesBase64 rejected on CLI and Code Mode
     await assert.rejects(

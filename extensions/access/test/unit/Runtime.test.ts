@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import { rm } from "node:fs/promises";
 import test from "node:test";
@@ -458,7 +459,7 @@ test("Access CLI restricts mutations to the local owner and exposes runtime stat
         signal: abort.signal,
     };
     const runAccess = (runtime: AccessRuntime) =>
-        accessCapability.projectCli(createAccessCapabilityBinding(runtime), "native");
+        projectCapabilityObjectToCli(accessCapability.descriptor, createAccessCapabilityBinding(runtime), "native");
     await assert.rejects(
         async () =>
             await runAccess({} as AccessRuntime)(
@@ -529,7 +530,7 @@ test("Access CLI configures Cloudflare from one interactive tunnel token", async
         signal: new AbortController().signal,
     };
 
-    const result = await accessCapability.projectCli(
+    const result = await projectCapabilityObjectToCli(accessCapability.descriptor, 
         createAccessCapabilityBinding(fake),
         "native",
     )(["cloudflare"], local);
@@ -590,7 +591,7 @@ test("Access CLI configures SSH reverse interactively", async () => {
         signal: new AbortController().signal,
     };
 
-    const result = await accessCapability.projectCli(
+    const result = await projectCapabilityObjectToCli(accessCapability.descriptor, 
         createAccessCapabilityBinding(fake),
         "native",
     )(["ssh"], local);

@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "../../../extension/src/domain/capability.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PassThrough, Readable } from "node:stream";
@@ -29,7 +30,7 @@ function fixture(stdin: Readable) {
         void (async () => {
             assert.equal(name, "cliCommandStream");
             try {
-                const cliCommand = accessCapability.projectCli(
+                const cliCommand = projectCapabilityObjectToCli(accessCapability.descriptor, 
                     createAccessCapabilityBinding({
                         async upsert(value: unknown) {
                             saved.push(value);

@@ -1,3 +1,4 @@
+import { projectCapabilityObjectToCli } from "@portable-devshell/extension/capability";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
@@ -8,7 +9,7 @@ import {
 } from "../../src/builtin/AccessCapability.js";
 
 const runAccess = (runtime: AccessRuntime) =>
-    accessCapability.projectCli(createAccessCapabilityBinding(runtime), "native");
+    projectCapabilityObjectToCli(accessCapability.descriptor, createAccessCapabilityBinding(runtime), "native");
 
 function fixture(chunks: string[], state = "running") {
     const saved: ExtensionJsonValue[] = [];

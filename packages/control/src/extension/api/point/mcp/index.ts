@@ -1,11 +1,10 @@
 import type { ExtensionJsonValue } from "@portable-devshell/extension";
 import { compileCapabilityToMcpTools, objects as capabilityObjects, projectCapabilityObjectToMcp, type CanonicalCapabilityObjectDescriptor } from "@portable-devshell/extension/capability";
-import type { CodeObjectBinding } from "@portable-devshell/extension/code";
 import type { McpToolDeclaration, McpToolInvocationContext, McpToolResult } from "@portable-devshell/extension/mcp";
 import { presentToolCallResult, type JsonValue, type ToolCallPresentation, type ToolDefinition } from "@portable-devshell/shared";
 import type { ExtensionHost } from "../../../host/index.js";
 import type { ToolCallRegistry } from "../../../../toolcall/Api.js";
-import { acquireAndInvokeCapability, isCanonicalCapabilityRegistration, type InstanceExtensionEnableCheck, type InstanceIdResolver } from "../capability/Guard.js";
+import { createLazyCapabilityBinding, isCanonicalCapabilityRegistration, type InstanceExtensionEnableCheck, type InstanceIdResolver } from "../capability/Guard.js";
 
 const IMAGE_MEDIA_TYPE_PATTERN = /^image\/[a-z0-9.+-]+$/iu;
 // Keep total extension tool results safely below the 8 MiB stream queue and 16 MiB wire envelope limits.
@@ -65,13 +64,16 @@ export class McpExtensionService {
     async callTool(toolName: string, input: JsonValue, context: Omit<McpToolInvocationContext, "signal">, signal?: AbortSignal): Promise<McpToolResult> {
         const match = this.#findCapabilityTool(toolName);
         if (match === undefined) throw new TypeError(`MCP tool "${toolName}" is unavailable.`);
-        const lazyBinding: CodeObjectBinding = {
-            invoke: (method, methodInput, invocation) => acquireAndInvokeCapability({
-                context: invocation, decl: match.descriptor, detailKey: "toolName", extensionId: match.extensionId,
-                extensions: this.#extensions, input: methodInput, isExtensionEnabled: this.#isExtensionEnabled,
-                method, objectId: match.descriptor.id, resolveInstanceId: this.#resolveInstanceId, subjectId: toolName, surfaceLabel: "Tool",
-            }),
-        };
+        const lazyBinding = createLazyCapabilityBinding({
+            decl: match.descriptor,
+            detailKey: "toolName",
+            extensionId: match.extensionId,
+            extensions: this.#extensions,
+            isExtensionEnabled: this.#isExtensionEnabled,
+            resolveInstanceId: this.#resolveInstanceId,
+            subjectId: toolName,
+            surfaceLabel: "Tool",
+        });
         const handler = projectCapabilityObjectToMcp(match.descriptor, lazyBinding).get(toolName);
         if (handler === undefined) throw new TypeError(`Capability MCP tool "${toolName}" has no projected binding.`);
         return validateToolResult(await handler(input as ExtensionJsonValue, Object.freeze({ ...context, signal: signal ?? new AbortController().signal })), toolName);

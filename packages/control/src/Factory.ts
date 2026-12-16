@@ -458,7 +458,17 @@ export class ControlFactory {
             const syncObjectCoreContextsNow = () => {
                 syncObjectCoreContexts(objectCore, contexts.api.registry.snapshotObjectCoreContexts?.() ?? []);
             };
+            let disposeCapabilityHandlers: (() => void) | undefined;
+            objectCoreCleanups.push(() => { disposeCapabilityHandlers?.(); disposeCapabilityHandlers = undefined; });
             const syncObjectCoreCapabilitiesNow = () => {
+                disposeCapabilityHandlers?.();
+                disposeCapabilityHandlers = syncCapabilityObjectHandlers({
+                    dispatcher: objectCore.dispatcher,
+                    extensions,
+                    isExtensionEnabled: isExtensionEnabledOnInstance,
+                    resolveInstanceId: resolveConfiguredInstanceId,
+                    secretService: () => composedState?.secretService,
+                });
                 const capabilities = extensions.listDeclarations(capabilityObjectPoint.id).flatMap((registration) => {
                     const decl = registration.declaration as CanonicalCapabilityObjectDescriptor;
                     return decl.scopeLevel === "instance"
@@ -601,3 +611,4 @@ export function resolveControlExtensionAssetLimits(
         maxLogicalBytes: 512 * 1024 * 1024,
     };
 }
+import { syncCapabilityObjectHandlers } from "./extension/Public.js";

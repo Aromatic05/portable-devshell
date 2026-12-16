@@ -75,10 +75,6 @@ export type CapabilityMethodHandler = (
 export interface DefinedCapabilityObject {
     bind(handlers: Readonly<Record<string, CapabilityMethodHandler>>, handles?: Pick<CodeObjectBinding, "closeHandle" | "invokeHandle" | "openHandle">): CodeObjectBinding;
     readonly descriptor: CanonicalCapabilityObjectDescriptor;
-    parseCliArgs(methodName: string, argv: readonly string[]): Record<string, ExtensionJsonValue>;
-    projectCli(binding: CodeObjectBinding, audience: "native", options?: CapabilityCliProjectionOptions): (argv: readonly string[], context: CliNativeCommandInvocationContext) => Promise<CliCommandResult>;
-    projectCli(binding: CodeObjectBinding, audience: "model", options?: CapabilityCliProjectionOptions): (argv: readonly string[], context: CliModelCommandInvocationContext) => Promise<CliCommandResult>;
-    renderHelp(audience: CodeObjectAudience, methodName?: string): string;
     toJson(): ExtensionJsonValue;
     toObjectDefinitionSpec(): CanonicalObjectDefinitionSpec;
     validateInput(methodName: string, input: ExtensionJsonValue): Record<string, ExtensionJsonValue>;
@@ -124,10 +120,6 @@ export function createDefinedCapabilityObject(descriptor: CanonicalCapabilityObj
             return Object.freeze(pickDefined<CodeObjectBinding>({ closeHandle: handles?.closeHandle, invoke, invokeHandle: handles?.invokeHandle, openHandle: handles?.openHandle }));
         },
         descriptor: validated,
-        parseCliArgs: (methodName, argv) => parseCapabilityCliArgs(argv, resolveMethod(methodName), `${validated.id} ${methodName}`),
-        projectCli: ((binding: CodeObjectBinding, audience: CodeObjectAudience, options?: CapabilityCliProjectionOptions) =>
-            projectCapabilityObjectToCli(validated, binding, audience as "native", options)) as DefinedCapabilityObject["projectCli"],
-        renderHelp: (audience, methodName) => renderCapabilityCliHelp(validated, audience, methodName),
         toJson: () => canonicalizeJson(validated as unknown as ExtensionJsonValue),
         toObjectDefinitionSpec: () => compileCapabilityToObjectDefinition(validated),
         validateInput: (methodName, input) => validateCapabilityMethodInput(`${validated.id}.${methodName}`, resolveMethod(methodName).inputSchema, input),
