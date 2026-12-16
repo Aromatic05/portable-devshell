@@ -1,18 +1,21 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 
-const source = JSON.parse(
-    await readFile(
-        new URL("../src/builtin/devshell-extension.json", import.meta.url),
-        "utf8",
-    ),
-);
+import { artifactCapabilityDescriptor } from "../dist/builtin/ArtifactCapability.js";
+
+const sourceUrl = new URL("../src/builtin/devshell-extension.json", import.meta.url);
+const source = JSON.parse(await readFile(sourceUrl, "utf8"));
+const compiledExtensions = {
+    "capability.objects": [artifactCapabilityDescriptor],
+};
+const distManifest = {
+    ...source,
+    entry: "index.js",
+    extensions: compiledExtensions,
+};
+
 const target = new URL(
     "../dist/builtin/devshell-extension.json",
     import.meta.url,
 );
 await mkdir(new URL("../dist/builtin/", import.meta.url), { recursive: true });
-await writeFile(
-    target,
-    `${JSON.stringify({ ...source, entry: "index.js" }, null, 4)}\n`,
-    "utf8",
-);
+await writeFile(target, `${JSON.stringify(distManifest, null, 4)}\n`, "utf8");

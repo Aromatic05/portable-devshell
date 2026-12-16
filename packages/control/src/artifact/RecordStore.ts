@@ -1,25 +1,23 @@
 import { randomUUID } from "node:crypto";
-import {
-    chmod,
-    mkdir,
-    open,
-    readFile,
-    readdir,
-    rename,
-    rm,
-} from "node:fs/promises";
+import { chmod, mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type {
     ArtifactShareResult,
     ArtifactTransferRecord,
     ArtifactTransferStartInput,
+    JsonValue,
 } from "@portable-devshell/shared";
 
 export const ARTIFACT_RECORD_VERSION = 1;
 
 export interface StoredArtifactShare {
     authorityInstance: string;
+    authorityInstanceId?: string;
+    authorityLegacyUnbound?: boolean;
+    createdByContextId?: string;
+    legacyUnbound?: boolean;
+    ownerInstanceId?: string;
     payloadClosed: boolean;
     payloadId: string;
     result: ArtifactShareResult;
@@ -30,13 +28,72 @@ export interface StoredArtifactShare {
 }
 
 export interface StoredArtifactTransfer {
+    authorityInstanceId?: string;
+    authorityLegacyUnbound?: boolean;
     cancelRequested: boolean;
+    createdByContextId?: string;
     defaultInstance: string;
+    legacyUnbound?: boolean;
+    ownerInstanceId?: string;
     payloadId?: string;
     receiveId?: string;
     record: ArtifactTransferRecord;
     request: ArtifactTransferStartInput;
+    sourceLegacyUnbound?: boolean;
+    targetInstanceId?: string;
+    targetLegacyUnbound?: boolean;
     version: number;
+}
+
+export function matchesArtifactInstance(
+    recordedName: string,
+    recordedId: string | undefined,
+    legacyUnbound: boolean,
+    targetName: string,
+    targetId: string | undefined,
+): boolean {
+    const normalizedTargetId = targetId?.trim().toLowerCase();
+    if (normalizedTargetId !== undefined && recordedId !== undefined) {
+        return recordedId.trim().toLowerCase() === normalizedTargetId;
+    }
+    if (recordedId !== undefined) return recordedName !== "host" && recordedName === targetName;
+    return !legacyUnbound && recordedName !== "host" && recordedName === targetName;
+}
+
+export function migrateInstanceSlot(
+    recordedName: string,
+    currentId: string | undefined,
+    alreadyUnbound: boolean,
+    resolveInstanceId: ((instanceName: string) => string | undefined) | undefined,
+    embeddedId?: string,
+): { changed: boolean; id?: string; unbound?: boolean } {
+    if (currentId !== undefined) return { changed: false, id: currentId };
+    if (embeddedId !== undefined) return { changed: true, id: embeddedId };
+    if (recordedName === "host" || alreadyUnbound || resolveInstanceId === undefined) {
+        return { changed: false };
+    }
+    const resolved = resolveInstanceId(recordedName);
+    return resolved !== undefined
+        ? { changed: true, id: resolved }
+        : { changed: true, unbound: true };
+}
+
+export function resolveLiveInstanceName(
+    recordedName: string,
+    recordedId: string | undefined,
+    legacyUnbound: boolean | undefined,
+    resolveInstanceName: ((instanceId: string) => string | undefined) | undefined,
+): string | undefined {
+    if (recordedName === "host") return "host";
+    if (legacyUnbound === true && recordedId === undefined) return undefined;
+    if (recordedId !== undefined && resolveInstanceName !== undefined) {
+        return resolveInstanceName(recordedId);
+    }
+    return recordedName;
+}
+
+export function toJsonValue(value: unknown): JsonValue {
+    return JSON.parse(JSON.stringify(value)) as JsonValue;
 }
 
 export class ArtifactRecordStore {
@@ -54,48 +111,21 @@ export class ArtifactRecordStore {
     async initialize(): Promise<void> {
         await mkdir(this.#sharesDir, { mode: 0o700, recursive: true });
         await mkdir(this.#transfersDir, { mode: 0o700, recursive: true });
-        await chmod(this.#storageDir, 0o700);
-        await chmod(this.#sharesDir, 0o700);
-        await chmod(this.#transfersDir, 0o700);
+        for (const dir of [this.#storageDir, this.#sharesDir, this.#transfersDir]) {
+            await chmod(dir, 0o700);
+        }
     }
 
     async loadShares(): Promise<StoredArtifactShare[]> {
-        const shares: StoredArtifactShare[] = [];
-        for (const file of await listJsonFiles(this.#sharesDir)) {
-            const stored = await readJsonFile<StoredArtifactShare>(
-                join(this.#sharesDir, file),
-            );
-            if (
-                stored !== undefined &&
-                stored.version === ARTIFACT_RECORD_VERSION
-            ) {
-                shares.push(stored);
-            }
-        }
-        return shares;
+        return await this.#loadRecords<StoredArtifactShare>(this.#sharesDir);
     }
 
     async loadTransfers(): Promise<StoredArtifactTransfer[]> {
-        const transfers: StoredArtifactTransfer[] = [];
-        for (const file of await listJsonFiles(this.#transfersDir)) {
-            const stored = await readJsonFile<StoredArtifactTransfer>(
-                join(this.#transfersDir, file),
-            );
-            if (
-                stored !== undefined &&
-                stored.version === ARTIFACT_RECORD_VERSION
-            ) {
-                transfers.push(stored);
-            }
-        }
-        return transfers;
+        return await this.#loadRecords<StoredArtifactTransfer>(this.#transfersDir);
     }
 
     async persistShare(share: StoredArtifactShare): Promise<void> {
-        await this.#persistJson(
-            join(this.#sharesDir, `${share.result.shareId}.json`),
-            share,
-        );
+        await this.#persistJson(join(this.#sharesDir, `${share.result.shareId}.json`), share);
     }
 
     async persistTransfer(transfer: StoredArtifactTransfer): Promise<void> {
@@ -113,43 +143,39 @@ export class ArtifactRecordStore {
         await this.#deleteJson(join(this.#transfersDir, `${transferId}.json`));
     }
 
-    async #persistJson(path: string, value: unknown): Promise<void> {
-        const body = `${JSON.stringify(value)}\n`;
-        const previous = this.#writeQueues.get(path) ?? Promise.resolve();
-        const current = previous
-            .catch(() => undefined)
-            .then(async () => await atomicWriteJson(path, body));
-        this.#writeQueues.set(path, current);
-        try {
-            await current;
-        } finally {
-            if (this.#writeQueues.get(path) === current) {
-                this.#writeQueues.delete(path);
+    async #loadRecords<T extends { version: number }>(directory: string): Promise<T[]> {
+        const records: T[] = [];
+        for (const file of (await readdir(directory)).filter((f) => f.endsWith(".json"))) {
+            const stored = await readJsonFile<T>(join(directory, file));
+            if (stored !== undefined && stored.version === ARTIFACT_RECORD_VERSION) {
+                records.push(stored);
             }
         }
+        return records;
+    }
+
+    async #persistJson(path: string, value: unknown): Promise<void> {
+        const body = `${JSON.stringify(value)}\n`;
+        await this.#enqueue(path, async () => await atomicWriteJson(path, body));
     }
 
     async #deleteJson(path: string): Promise<void> {
+        await this.#enqueue(path, async () => {
+            await rm(path, { force: true });
+            await syncDirectory(dirname(path));
+        });
+    }
+
+    async #enqueue(path: string, operation: () => Promise<void>): Promise<void> {
         const previous = this.#writeQueues.get(path) ?? Promise.resolve();
-        const current = previous
-            .catch(() => undefined)
-            .then(async () => {
-                await rm(path, { force: true });
-                await syncDirectory(dirname(path));
-            });
+        const current = previous.catch(() => undefined).then(operation);
         this.#writeQueues.set(path, current);
         try {
             await current;
         } finally {
-            if (this.#writeQueues.get(path) === current) {
-                this.#writeQueues.delete(path);
-            }
+            if (this.#writeQueues.get(path) === current) this.#writeQueues.delete(path);
         }
     }
-}
-
-async function listJsonFiles(directory: string): Promise<string[]> {
-    return (await readdir(directory)).filter((file) => file.endsWith(".json"));
 }
 
 async function readJsonFile<T>(path: string): Promise<T | undefined> {
@@ -157,9 +183,7 @@ async function readJsonFile<T>(path: string): Promise<T | undefined> {
     try {
         body = await readFile(path, "utf8");
     } catch (error: unknown) {
-        if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-            return undefined;
-        }
+        if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return undefined;
         throw error;
     }
     try {

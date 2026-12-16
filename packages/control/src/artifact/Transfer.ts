@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {
-    createRemoteError,
     artifactErrorCodes,
+    controlErrorCodes,
+    createRemoteError,
     isArtifactTransferTerminal,
     recoverArtifactTransferStatus,
     runtimeErrorCodes,
@@ -12,14 +13,18 @@ import type {
     ArtifactTransferRecord,
     ArtifactTransferResult,
     ArtifactTransferStartInput,
-    JsonValue,
     WorkerArtifactApi,
 } from "@portable-devshell/shared";
 import {
     ARTIFACT_RECORD_VERSION,
     ArtifactRecordStore,
+    matchesArtifactInstance,
+    migrateInstanceSlot,
+    resolveLiveInstanceName,
+    toJsonValue,
     type StoredArtifactTransfer,
 } from "./RecordStore.js";
+import type { ArtifactOwnershipOptions } from "./Api.js";
 import type { ArtifactEventRecorder } from "./EventLog.js";
 import {
     readSourceInstance,
@@ -38,6 +43,8 @@ interface ArtifactTransferServiceOptions {
         instance: string,
         authorityInstance?: string,
     ) => WorkerArtifactApi | undefined;
+    resolveInstanceId?: (instanceName: string) => string | undefined;
+    resolveInstanceName?: (instanceId: string) => string | undefined;
     schedule?: (task: () => void) => void;
     terminalHistoryLimit: number;
 }
@@ -45,48 +52,52 @@ interface ArtifactTransferServiceOptions {
 const MAX_ARTIFACT_CHUNK_BYTES = 1024 * 1024;
 const ARTIFACT_TRANSFER_PAYLOAD_TTL_MS = 24 * 60 * 60 * 1000;
 
+interface InFlightTransferStart {
+    readonly authorityInstance: string;
+    readonly authorityInstanceId?: string;
+    readonly ownerInstanceId?: string;
+    retired: boolean;
+    readonly sourceInstance: string;
+    readonly targetInstance: string;
+    readonly targetInstanceId?: string;
+    readonly transferId: string;
+}
+
 export class ArtifactTransferService {
-    readonly #recordEvent: ArtifactEventRecorder;
-    readonly #recordStore: ArtifactRecordStore;
-    readonly #resolveEndpoint: ArtifactTransferServiceOptions["resolveEndpoint"];
-    readonly #terminalHistoryLimit: number;
+    readonly #activeStarts = new Set<InFlightTransferStart>();
+    readonly #cancelledStarts = new Set<string>();
+    readonly #options: ArtifactTransferServiceOptions;
     readonly #transferExecutor: ArtifactTransferExecutor;
     readonly #transfers = new Map<string, StoredArtifactTransfer>();
-    readonly #transferWaiters = new Map<
-        string,
-        Set<(record: ArtifactTransferRecord) => void>
-    >();
+    readonly #transferWaiters = new Map<string, Set<(record: ArtifactTransferRecord) => void>>();
     #generation = 0;
     #initialized = false;
     #cleanupPending = false;
 
     constructor(options: ArtifactTransferServiceOptions) {
-        const chunkBytes = options.chunkBytes;
-        if (!Number.isInteger(chunkBytes) || chunkBytes <= 0) {
-            throw new TypeError(
-                "Artifact chunkBytes must be a positive integer.",
-            );
+        if (!Number.isInteger(options.chunkBytes) || options.chunkBytes <= 0) {
+            throw new TypeError("Artifact chunkBytes must be a positive integer.");
         }
-
-        this.#recordEvent = options.recordEvent;
-        this.#recordStore = options.recordStore;
-        this.#resolveEndpoint = options.resolveEndpoint;
-        this.#terminalHistoryLimit = options.terminalHistoryLimit;
+        this.#options = options;
         this.#transferExecutor = new ArtifactTransferExecutor({
-            chunkBytes,
+            chunkBytes: options.chunkBytes,
             directTransfer: options.directTransfer ?? false,
-            emitTransferEvent: async (transfer, type) => {
-                await this.#emitTransferEvent(transfer, type);
-            },
+            emitTransferEvent: async (transfer, type) =>
+                await this.#emitTransferEvent(transfer, type),
             getTransfer: (transferId) => this.#transfers.get(transferId),
-            isRunActive: (generation) => {
-                return this.#initialized && this.#generation === generation;
-            },
+            isRunActive: (generation) =>
+                this.#initialized && this.#generation === generation,
             onTerminal: async (record) => await this.#finalizeTerminal(record),
-            persistTransfer: async (transfer) => {
-                await this.#recordStore.persistTransfer(transfer);
-            },
+            persistTransfer: async (transfer) =>
+                await this.#options.recordStore.persistTransfer(transfer),
             resolveEndpoint: options.resolveEndpoint,
+            resolveLiveInstanceName: (recordedName, recordedId, legacyUnbound) =>
+                resolveLiveInstanceName(
+                    recordedName,
+                    recordedId,
+                    legacyUnbound,
+                    this.#options.resolveInstanceName,
+                ),
             schedule: options.schedule ?? ((task) => queueMicrotask(task)),
         });
     }
@@ -97,41 +108,103 @@ export class ArtifactTransferService {
         this.#generation += 1;
         this.#transfers.clear();
 
-        for (const transfer of await this.#recordStore.loadTransfers()) {
-            this.#transfers.set(transfer.record.transferId, transfer);
+        const resolveId = this.#options.resolveInstanceId;
+        for (const transfer of await this.#options.recordStore.loadTransfers()) {
+            const source = migrateInstanceSlot(
+                transfer.record.source.instance,
+                transfer.ownerInstanceId,
+                isSourceUnbound(transfer),
+                resolveId,
+                transfer.record.ownerInstanceId,
+            );
+            if (source.id !== undefined) {
+                transfer.ownerInstanceId = source.id;
+                transfer.record.ownerInstanceId = source.id;
+            } else if (source.unbound) {
+                transfer.sourceLegacyUnbound = true;
+            }
+            const target = migrateInstanceSlot(
+                transfer.record.target.instance,
+                transfer.targetInstanceId,
+                isTargetUnbound(transfer),
+                resolveId,
+                transfer.record.targetInstanceId,
+            );
+            if (target.id !== undefined) {
+                transfer.targetInstanceId = target.id;
+                transfer.record.targetInstanceId = target.id;
+            } else if (target.unbound) {
+                transfer.targetLegacyUnbound = true;
+            }
+            const authority = migrateInstanceSlot(
+                transfer.defaultInstance,
+                transfer.authorityInstanceId,
+                transfer.authorityLegacyUnbound === true,
+                resolveId === undefined
+                    ? undefined
+                    : (name) =>
+                          name === transfer.record.source.instance &&
+                          transfer.ownerInstanceId !== undefined
+                              ? transfer.ownerInstanceId
+                              : name === transfer.record.target.instance &&
+                                  transfer.targetInstanceId !== undefined
+                                ? transfer.targetInstanceId
+                                : resolveId(name),
+            );
+            if (authority.id !== undefined) transfer.authorityInstanceId = authority.id;
+            else if (authority.unbound) transfer.authorityLegacyUnbound = true;
+
+            const contextId =
+                transfer.createdByContextId ?? transfer.record.createdByContextId;
+            if (contextId !== undefined) {
+                transfer.createdByContextId = contextId;
+                transfer.record.createdByContextId = contextId;
+            }
+            if (source.changed || target.changed || authority.changed) {
+                await this.#options.recordStore.persistTransfer(transfer);
+            }
+            const id = transfer.record.transferId;
+            const cancelledInFlight =
+                this.#cancelledStarts.has(id) ||
+                [...this.#activeStarts].some(
+                    (entry) => entry.retired && entry.transferId === id,
+                );
+            if (cancelledInFlight && !isArtifactTransferTerminal(transfer.record.status)) {
+                const now = new Date().toISOString();
+                transfer.cancelRequested = true;
+                transfer.record.status = "cancelled";
+                transfer.record.completedAt ??= now;
+                transfer.record.updatedAt = now;
+                await this.#options.recordStore.persistTransfer(transfer);
+            }
+            this.#transfers.set(id, transfer);
         }
 
         this.#initialized = true;
         try {
             for (const transfer of this.#transfers.values()) {
-                const recovered = recoverArtifactTransferStatus(
-                    transfer.record.status,
-                );
+                const recovered = recoverArtifactTransferStatus(transfer.record.status);
                 if (recovered === "queued") {
+                    if (!this.#areTransferParticipantsLive(transfer)) {
+                        const now = new Date().toISOString();
+                        await this.#mutateAndPersist(transfer, () => {
+                            transfer.cancelRequested = true;
+                            transfer.record.status = "cancelled";
+                            transfer.record.completedAt = now;
+                            transfer.record.updatedAt = now;
+                        });
+                        await this.#emitTransferEvent(transfer, "artifact.transferCancelled");
+                        await this.#finalizeTerminal(transfer.record);
+                        continue;
+                    }
                     this.#scheduleTransfer(transfer.record.transferId);
                     continue;
                 }
-                if (recovered === transfer.record.status) {
-                    continue;
-                }
-
-                await this.#mutateAndPersist(transfer, () => {
-                    transfer.record.status = "interrupted";
-                    transfer.record.completedAt = new Date().toISOString();
-                    transfer.record.updatedAt = transfer.record.completedAt;
-                    transfer.record.failure = {
-                        code: artifactErrorCodes.transferInterrupted,
-                        message:
-                            "Artifact transfer was interrupted by control restart.",
-                        retryable: true,
-                    };
-                });
-                await this.#transferExecutor.cleanupResources(transfer);
-                await this.#emitTransferEvent(
+                if (recovered === transfer.record.status) continue;
+                await this.#markInterrupted(
                     transfer,
-                    "artifact.transferInterrupted",
+                    "Artifact transfer was interrupted by control restart.",
                 );
-                await this.#finalizeTerminal(transfer.record);
             }
             await this.#compactTerminalHistory();
             this.#cleanupPending = false;
@@ -143,10 +216,10 @@ export class ArtifactTransferService {
 
     async stop(): Promise<void> {
         if (!this.#initialized && !this.#cleanupPending) return;
-
         this.#initialized = false;
         this.#cleanupPending = true;
         this.#generation += 1;
+        for (const entry of this.#activeStarts) entry.retired = true;
         this.#transferExecutor.cancelAll("Artifact service stopped.");
         await this.#transferExecutor.waitForCommits();
         for (const transfer of this.#transfers.values()) {
@@ -156,25 +229,10 @@ export class ArtifactTransferService {
             ) {
                 continue;
             }
-
-            const now = new Date().toISOString();
-            await this.#mutateAndPersist(transfer, () => {
-                transfer.record.status = "interrupted";
-                transfer.record.completedAt = now;
-                transfer.record.updatedAt = now;
-                transfer.record.failure = {
-                    code: artifactErrorCodes.transferInterrupted,
-                    message:
-                        "Artifact transfer was interrupted by control shutdown.",
-                    retryable: true,
-                };
-            });
-            await this.#transferExecutor.cleanupResources(transfer);
-            await this.#emitTransferEvent(
+            await this.#markInterrupted(
                 transfer,
-                "artifact.transferInterrupted",
+                "Artifact transfer was interrupted by control shutdown.",
             );
-            await this.#finalizeTerminal(transfer.record);
         }
         this.#cleanupPending = false;
     }
@@ -182,89 +240,146 @@ export class ArtifactTransferService {
     async startTransfer(
         input: ArtifactTransferStartInput,
         defaultInstance: string,
+        ownership?: ArtifactOwnershipOptions,
     ): Promise<ArtifactTransferResult> {
         this.#assertInitialized();
         validateTransferStart(input);
-        const sourceInstance = readSourceInstance(
-            input.instance,
-            defaultInstance,
-        );
-        requireArtifactEndpoint(
-            this.#resolveEndpoint,
-            sourceInstance,
-            defaultInstance,
-        );
-        requireArtifactEndpoint(
-            this.#resolveEndpoint,
-            input.targetInstance,
-            defaultInstance,
-        );
+        const sourceInstance = readSourceInstance(input.instance, defaultInstance);
+        requireArtifactEndpoint(this.#options.resolveEndpoint, sourceInstance, defaultInstance);
+        requireArtifactEndpoint(this.#options.resolveEndpoint, input.targetInstance, defaultInstance);
 
         const now = new Date().toISOString();
         const transferId = randomUUID();
         const sourceInput = readTransferPayloadSourceInput(input);
+        const resolveId = this.#options.resolveInstanceId;
+        const ownerInstanceId =
+            ownership?.ownerInstanceId ??
+            (sourceInstance === "host" ? undefined : resolveId?.(sourceInstance));
+        const targetInstanceId =
+            ownership?.targetInstanceId ??
+            (input.targetInstance === "host" ? undefined : resolveId?.(input.targetInstance));
+        const authorityInstanceId =
+            defaultInstance === "host"
+                ? undefined
+                : defaultInstance === sourceInstance && ownerInstanceId !== undefined
+                  ? ownerInstanceId
+                  : defaultInstance === input.targetInstance && targetInstanceId !== undefined
+                    ? targetInstanceId
+                    : resolveId?.(defaultInstance);
+        const createdByContextId = ownership?.createdByContextId;
         const record: ArtifactTransferRecord = {
             createdAt: now,
-            source: {
-                ...sourceInput,
-                instance: sourceInstance,
-            },
+            ...(createdByContextId !== undefined ? { createdByContextId } : {}),
+            ...(ownerInstanceId !== undefined ? { ownerInstanceId } : {}),
+            source: { ...sourceInput, instance: sourceInstance },
             status: "queued",
             target: {
                 instance: input.targetInstance,
                 path: input.targetPath,
                 workspace: input.targetWorkspace,
             },
+            ...(targetInstanceId !== undefined ? { targetInstanceId } : {}),
             transferId,
             transferredBytes: 0,
             updatedAt: now,
         };
         const stored: StoredArtifactTransfer = {
+            ...(authorityInstanceId !== undefined ? { authorityInstanceId } : {}),
             cancelRequested: false,
+            ...(createdByContextId !== undefined ? { createdByContextId } : {}),
             defaultInstance,
+            ...(ownerInstanceId !== undefined ? { ownerInstanceId } : {}),
             record,
             request: { ...input },
+            ...(targetInstanceId !== undefined ? { targetInstanceId } : {}),
             version: ARTIFACT_RECORD_VERSION,
         };
 
-        await this.#recordStore.persistTransfer(stored);
-        this.#transfers.set(transferId, stored);
-        this.#scheduleTransfer(transferId);
-        return {
-            operation: "start",
-            transfer: structuredClone(record),
+        const startGen = this.#generation;
+        const inFlight: InFlightTransferStart = {
+            authorityInstance: defaultInstance,
+            ...(authorityInstanceId !== undefined ? { authorityInstanceId } : {}),
+            ...(ownerInstanceId !== undefined ? { ownerInstanceId } : {}),
+            retired: false,
+            sourceInstance,
+            targetInstance: input.targetInstance,
+            ...(targetInstanceId !== undefined ? { targetInstanceId } : {}),
+            transferId,
         };
+        this.#activeStarts.add(inFlight);
+        try {
+            await this.#options.recordStore.persistTransfer(stored);
+            if (
+                inFlight.retired ||
+                !this.#initialized ||
+                this.#generation !== startGen ||
+                !this.#areTransferParticipantsLive(stored)
+            ) {
+                this.#cancelledStarts.add(transferId);
+                const cancelledAt = new Date().toISOString();
+                stored.cancelRequested = true;
+                stored.record.status = "cancelled";
+                stored.record.completedAt = cancelledAt;
+                stored.record.updatedAt = cancelledAt;
+                try {
+                    await this.#options.recordStore.persistTransfer(stored);
+                } catch (error) {
+                    await this.#options.recordStore
+                        .deleteTransfer(transferId)
+                        .catch(() => undefined);
+                    throw error;
+                }
+                if (
+                    this.#initialized &&
+                    (this.#generation === startGen || this.#transfers.has(transferId))
+                ) {
+                    this.#transfers.set(transferId, stored);
+                    await this.#finalizeTerminal(stored.record).catch(() => undefined);
+                }
+                throw instanceNotFound(defaultInstance);
+            }
+            this.#transfers.set(transferId, stored);
+            this.#scheduleTransfer(transferId);
+            return { operation: "start", transfer: this.#projectTransferRecord(stored) };
+        } finally {
+            this.#activeStarts.delete(inFlight);
+        }
     }
 
     getTransfer(transferId: string): ArtifactTransferRecord {
         this.#assertInitialized();
         const transfer = this.#transfers.get(transferId);
-        if (transfer === undefined) {
-            throw transferNotFound(transferId);
-        }
-        return structuredClone(transfer.record);
+        if (transfer === undefined) throw transferNotFound(transferId);
+        return this.#projectTransferRecord(transfer);
     }
 
     listTransfers(): ArtifactTransferRecord[] {
         this.#assertInitialized();
         return [...this.#transfers.values()]
-            .map((transfer) => structuredClone(transfer.record))
-            .sort((left, right) =>
-                right.createdAt.localeCompare(left.createdAt),
-            );
+            .map((transfer) => this.#projectTransferRecord(transfer))
+            .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     }
 
-    async retireInstance(instance: string): Promise<void> {
+    async retireInstance(instance: string, instanceId?: string): Promise<void> {
         this.#assertInitialized();
+        for (const entry of this.#activeStarts) {
+            if (
+                matchesArtifactInstance(entry.sourceInstance, entry.ownerInstanceId, false, instance, instanceId) ||
+                matchesArtifactInstance(entry.authorityInstance, entry.authorityInstanceId, false, instance, instanceId) ||
+                matchesArtifactInstance(entry.targetInstance, entry.targetInstanceId, false, instance, instanceId)
+            ) {
+                entry.retired = true;
+            }
+        }
         const transferIds = [...this.#transfers.values()]
             .filter(
-                (transfer) =>
-                    !isArtifactTransferTerminal(transfer.record.status) &&
-                    (transfer.defaultInstance === instance ||
-                        transfer.record.source.instance === instance ||
-                        transfer.record.target.instance === instance),
+                (t) =>
+                    !isArtifactTransferTerminal(t.record.status) &&
+                    (matchesArtifactInstance(t.record.source.instance, t.ownerInstanceId, isSourceUnbound(t), instance, instanceId) ||
+                        matchesArtifactInstance(t.defaultInstance, t.authorityInstanceId, t.authorityLegacyUnbound === true, instance, instanceId) ||
+                        matchesArtifactInstance(t.record.target.instance, t.targetInstanceId, isTargetUnbound(t), instance, instanceId)),
             )
-            .map((transfer) => transfer.record.transferId);
+            .map((t) => t.record.transferId);
         for (const transferId of transferIds) {
             await this.cancelTransfer(transferId);
             await this.#waitForTerminalOrRemoval(transferId);
@@ -274,16 +389,10 @@ export class ArtifactTransferService {
     async cancelTransfer(transferId: string): Promise<ArtifactTransferResult> {
         this.#assertInitialized();
         const transfer = this.#transfers.get(transferId);
-        if (transfer === undefined) {
-            throw transferNotFound(transferId);
-        }
+        if (transfer === undefined) throw transferNotFound(transferId);
         if (isArtifactTransferTerminal(transfer.record.status)) {
-            return {
-                operation: "cancel",
-                transfer: structuredClone(transfer.record),
-            };
+            return { operation: "cancel", transfer: this.#projectTransferRecord(transfer) };
         }
-
         const now = new Date().toISOString();
         if (transfer.record.status === "queued") {
             await this.#mutateAndPersist(transfer, () => {
@@ -292,10 +401,7 @@ export class ArtifactTransferService {
                 transfer.record.completedAt = now;
                 transfer.record.updatedAt = now;
             });
-            await this.#emitTransferEvent(
-                transfer,
-                "artifact.transferCancelled",
-            );
+            await this.#emitTransferEvent(transfer, "artifact.transferCancelled");
             await this.#finalizeTerminal(transfer.record);
         } else {
             await this.#mutateAndPersist(transfer, () => {
@@ -305,36 +411,25 @@ export class ArtifactTransferService {
             });
             this.#transferExecutor.cancel(transferId);
         }
-
-        return {
-            operation: "cancel",
-            transfer: structuredClone(transfer.record),
-        };
+        return { operation: "cancel", transfer: this.#projectTransferRecord(transfer) };
     }
 
     async waitForTransfer(transferId: string): Promise<ArtifactTransferRecord> {
         const current = this.getTransfer(transferId);
-        if (isArtifactTransferTerminal(current.status)) {
-            return current;
-        }
-
-        return await new Promise<ArtifactTransferRecord>((resolve) => {
-            const waiters = this.#transferWaiters.get(transferId) ?? new Set();
-            waiters.add(resolve);
-            this.#transferWaiters.set(transferId, waiters);
-        });
+        if (isArtifactTransferTerminal(current.status)) return current;
+        return await this.#enqueueWaiter(transferId);
     }
 
     async #waitForTerminalOrRemoval(transferId: string): Promise<void> {
         const current = this.#transfers.get(transferId);
-        if (
-            current === undefined ||
-            isArtifactTransferTerminal(current.record.status)
-        )
-            return;
-        await new Promise<void>((resolve) => {
+        if (current === undefined || isArtifactTransferTerminal(current.record.status)) return;
+        await this.#enqueueWaiter(transferId);
+    }
+
+    #enqueueWaiter(transferId: string): Promise<ArtifactTransferRecord> {
+        return new Promise<ArtifactTransferRecord>((resolve) => {
             const waiters = this.#transferWaiters.get(transferId) ?? new Set();
-            waiters.add(() => resolve());
+            waiters.add(resolve);
             this.#transferWaiters.set(transferId, waiters);
         });
     }
@@ -343,26 +438,39 @@ export class ArtifactTransferService {
         this.#transferExecutor.schedule(transferId, this.#generation);
     }
 
+    async #markInterrupted(transfer: StoredArtifactTransfer, message: string): Promise<void> {
+        const now = new Date().toISOString();
+        await this.#mutateAndPersist(transfer, () => {
+            transfer.record.status = "interrupted";
+            transfer.record.completedAt = now;
+            transfer.record.updatedAt = now;
+            transfer.record.failure = {
+                code: artifactErrorCodes.transferInterrupted,
+                message,
+                retryable: true,
+            };
+        });
+        await this.#transferExecutor.cleanupResources(transfer);
+        await this.#emitTransferEvent(transfer, "artifact.transferInterrupted");
+        await this.#finalizeTerminal(transfer.record);
+    }
+
     async #emitTransferEvent(
         transfer: StoredArtifactTransfer,
         type: ArtifactEventType,
     ): Promise<void> {
-        const data = toJsonValue(transfer.record);
-
-        // Artifact owns its own global event sequence. Runtime instance events
-        // deliberately do not include artifact.* events.
-        this.#recordEvent(transfer.defaultInstance, type, data);
+        // Artifact owns its own global event sequence; runtime events exclude artifact.*.
+        this.#options.recordEvent(transfer.defaultInstance, type, toJsonValue(transfer.record));
     }
 
     #resolveTransferWaiters(record: ArtifactTransferRecord): void {
         const waiters = this.#transferWaiters.get(record.transferId);
         if (waiters === undefined) return;
-
         this.#transferWaiters.delete(record.transferId);
-        const cloned = structuredClone(record);
-        for (const resolve of waiters) {
-            resolve(cloned);
-        }
+        const stored = this.#transfers.get(record.transferId);
+        const projected =
+            stored === undefined ? structuredClone(record) : this.#projectTransferRecord(stored);
+        for (const resolve of waiters) resolve(projected);
     }
 
     async #finalizeTerminal(record: ArtifactTransferRecord): Promise<void> {
@@ -372,26 +480,19 @@ export class ArtifactTransferService {
 
     async #compactTerminalHistory(): Promise<void> {
         const terminal = [...this.#transfers.values()]
-            .filter((transfer) =>
-                isArtifactTransferTerminal(transfer.record.status),
-            )
+            .filter((transfer) => isArtifactTransferTerminal(transfer.record.status))
             .sort((left, right) => {
-                const leftAt = left.record.completedAt ?? left.record.updatedAt;
-                const rightAt =
-                    right.record.completedAt ?? right.record.updatedAt;
-                const terminalAt = leftAt.localeCompare(rightAt);
+                const terminalAt = (
+                    left.record.completedAt ?? left.record.updatedAt
+                ).localeCompare(right.record.completedAt ?? right.record.updatedAt);
                 return terminalAt === 0
-                    ? left.record.createdAt.localeCompare(
-                          right.record.createdAt,
-                      )
+                    ? left.record.createdAt.localeCompare(right.record.createdAt)
                     : terminalAt;
             });
-        while (terminal.length > this.#terminalHistoryLimit) {
+        while (terminal.length > this.#options.terminalHistoryLimit) {
             const transfer = terminal.shift()!;
             try {
-                await this.#recordStore.deleteTransfer(
-                    transfer.record.transferId,
-                );
+                await this.#options.recordStore.deleteTransfer(transfer.record.transferId);
             } catch {
                 return;
             }
@@ -399,40 +500,93 @@ export class ArtifactTransferService {
         }
     }
 
-    async #mutateAndPersist(
-        transfer: StoredArtifactTransfer,
-        mutate: () => void,
-    ): Promise<void> {
+    async #mutateAndPersist(transfer: StoredArtifactTransfer, mutate: () => void): Promise<void> {
         const previous = structuredClone(transfer);
         mutate();
         try {
-            await this.#recordStore.persistTransfer(transfer);
+            await this.#options.recordStore.persistTransfer(transfer);
         } catch (error) {
             restoreStoredTransfer(transfer, previous);
             throw error;
         }
     }
 
-    #assertInitialized(): void {
-        if (!this.#initialized) {
-            throw new Error("ArtifactService is not initialized.");
+    #projectTransferRecord(transfer: StoredArtifactTransfer): ArtifactTransferRecord {
+        const record = structuredClone(transfer.record);
+        if (transfer.ownerInstanceId !== undefined) {
+            record.ownerInstanceId = transfer.ownerInstanceId;
+            const liveSource = this.#options.resolveInstanceName?.(transfer.ownerInstanceId);
+            if (liveSource !== undefined) record.source.instance = liveSource;
         }
+        if (transfer.targetInstanceId !== undefined) {
+            record.targetInstanceId = transfer.targetInstanceId;
+            const liveTarget = this.#options.resolveInstanceName?.(transfer.targetInstanceId);
+            if (liveTarget !== undefined) record.target.instance = liveTarget;
+        }
+        if (transfer.createdByContextId !== undefined) {
+            record.createdByContextId = transfer.createdByContextId;
+        }
+        return record;
     }
+
+    #isSlotLive(
+        recordedName: string,
+        recordedId: string | undefined,
+        unbound: boolean,
+    ): boolean {
+        if (recordedName === "host") return true;
+        if (unbound && recordedId === undefined) return false;
+        if (recordedId === undefined) return true;
+        if (this.#options.resolveInstanceName !== undefined) {
+            return this.#options.resolveInstanceName(recordedId) !== undefined;
+        }
+        if (this.#options.resolveInstanceId !== undefined) {
+            const liveId = this.#options.resolveInstanceId(recordedName);
+            return (
+                liveId !== undefined &&
+                liveId.trim().toLowerCase() === recordedId.trim().toLowerCase()
+            );
+        }
+        return true;
+    }
+
+    #areTransferParticipantsLive(transfer: StoredArtifactTransfer): boolean {
+        return (
+            this.#isSlotLive(transfer.record.source.instance, transfer.ownerInstanceId, isSourceUnbound(transfer)) &&
+            this.#isSlotLive(transfer.defaultInstance, transfer.authorityInstanceId, transfer.authorityLegacyUnbound === true) &&
+            this.#isSlotLive(transfer.record.target.instance, transfer.targetInstanceId, isTargetUnbound(transfer))
+        );
+    }
+
+    #assertInitialized(): void {
+        if (!this.#initialized) throw new Error("ArtifactService is not initialized.");
+    }
+}
+
+function isSourceUnbound(transfer: StoredArtifactTransfer): boolean {
+    return (
+        transfer.sourceLegacyUnbound === true ||
+        (transfer.legacyUnbound === true && transfer.ownerInstanceId === undefined)
+    );
+}
+
+function isTargetUnbound(transfer: StoredArtifactTransfer): boolean {
+    return (
+        transfer.targetLegacyUnbound === true ||
+        (transfer.legacyUnbound === true && transfer.targetInstanceId === undefined)
+    );
 }
 
 function restoreStoredTransfer(
     target: StoredArtifactTransfer,
     previous: StoredArtifactTransfer,
 ): void {
-    target.cancelRequested = previous.cancelRequested;
-    target.defaultInstance = previous.defaultInstance;
-    target.record = structuredClone(previous.record);
-    target.request = structuredClone(previous.request);
-    target.version = previous.version;
-    if (previous.payloadId === undefined) delete target.payloadId;
-    else target.payloadId = previous.payloadId;
-    if (previous.receiveId === undefined) delete target.receiveId;
-    else target.receiveId = previous.receiveId;
+    for (const key of Object.keys(target) as Array<keyof StoredArtifactTransfer>) {
+        delete target[key];
+    }
+    for (const [key, value] of Object.entries(structuredClone(previous))) {
+        if (value !== undefined) (target as unknown as Record<string, unknown>)[key] = value;
+    }
 }
 
 function transferNotFound(transferId: string) {
@@ -444,8 +598,13 @@ function transferNotFound(transferId: string) {
     });
 }
 
-function toJsonValue(value: unknown): JsonValue {
-    return JSON.parse(JSON.stringify(value)) as JsonValue;
+function instanceNotFound(instance: string) {
+    return createRemoteError({
+        code: controlErrorCodes.instanceNotFound,
+        details: { instance },
+        message: `Instance ${instance} was not found.`,
+        retryable: false,
+    });
 }
 
 interface ArtifactTransferExecutorOptions {
@@ -463,101 +622,97 @@ interface ArtifactTransferExecutorOptions {
         instance: string,
         authorityInstance?: string,
     ) => WorkerArtifactApi | undefined;
+    resolveLiveInstanceName: (
+        recordedName: string,
+        recordedId: string | undefined,
+        legacyUnbound?: boolean,
+    ) => string | undefined;
     schedule: (task: () => void) => void;
 }
 
 class ArtifactTransferCancelledError extends Error {
-    constructor() {
-        super("Artifact transfer was cancelled.");
-    }
+    constructor() { super("Artifact transfer was cancelled."); }
 }
 
 class ArtifactServiceStoppedError extends Error {
-    constructor() {
-        super("Artifact service generation is no longer active.");
-    }
+    constructor() { super("Artifact service generation is no longer active."); }
 }
 
 export class ArtifactTransferExecutor {
-    readonly #chunkBytes: number;
-    readonly #directTransfer: boolean;
-    readonly #emitTransferEvent: ArtifactTransferExecutorOptions["emitTransferEvent"];
-    readonly #getTransfer: ArtifactTransferExecutorOptions["getTransfer"];
-    readonly #isRunActive: ArtifactTransferExecutorOptions["isRunActive"];
-    readonly #onTerminal: ArtifactTransferExecutorOptions["onTerminal"];
-    readonly #persistTransfer: ArtifactTransferExecutorOptions["persistTransfer"];
-    readonly #resolveEndpoint: ArtifactTransferExecutorOptions["resolveEndpoint"];
-    readonly #schedule: (task: () => void) => void;
+    readonly #options: ArtifactTransferExecutorOptions;
     readonly #commitBarriers = new Set<Promise<void>>();
     readonly #controllers = new Map<string, AbortController>();
     readonly #runningTransfers = new Set<string>();
 
     constructor(options: ArtifactTransferExecutorOptions) {
-        this.#chunkBytes = options.chunkBytes;
-        this.#directTransfer = options.directTransfer;
-        this.#emitTransferEvent = options.emitTransferEvent;
-        this.#getTransfer = options.getTransfer;
-        this.#isRunActive = options.isRunActive;
-        this.#onTerminal = options.onTerminal;
-        this.#persistTransfer = options.persistTransfer;
-        this.#resolveEndpoint = options.resolveEndpoint;
-        this.#schedule = options.schedule;
+        this.#options = options;
     }
 
     schedule(transferId: string, generation: number): void {
-        this.#schedule(() => {
+        this.#options.schedule(() => {
             void this.#run(transferId, generation).catch(() => undefined);
         });
     }
 
     async waitForCommits(): Promise<void> {
-        if (this.#commitBarriers.size === 0) return;
-        await Promise.all([...this.#commitBarriers]);
+        if (this.#commitBarriers.size > 0) await Promise.all([...this.#commitBarriers]);
     }
 
-    cancel(
-        transferId: string,
-        reason = "Artifact transfer was cancelled.",
-    ): void {
+    cancel(transferId: string, reason = "Artifact transfer was cancelled."): void {
         this.#controllers.get(transferId)?.abort(reason);
     }
 
     cancelAll(reason = "Artifact service stopped."): void {
-        for (const controller of this.#controllers.values()) {
-            controller.abort(reason);
-        }
+        for (const controller of this.#controllers.values()) controller.abort(reason);
     }
 
     async cleanupResources(transfer: StoredArtifactTransfer): Promise<void> {
-        const sourceEndpoint = this.#resolveEndpoint(
-            transfer.record.source.instance,
-            transfer.defaultInstance,
-        );
-        const targetEndpoint = this.#resolveEndpoint(
-            transfer.record.target.instance,
-            transfer.defaultInstance,
-        );
+        const { liveSource, liveTarget } = this.#resolveLiveNames(transfer);
+        const sourceEndpoint =
+            liveSource === undefined
+                ? undefined
+                : this.#options.resolveEndpoint(liveSource, transfer.defaultInstance);
+        const targetEndpoint =
+            liveTarget === undefined
+                ? undefined
+                : this.#options.resolveEndpoint(liveTarget, transfer.defaultInstance);
         if (transfer.receiveId !== undefined && targetEndpoint !== undefined) {
-            await targetEndpoint
-                .abortArtifactReceive(transfer.receiveId)
-                .catch(() => undefined);
+            await targetEndpoint.abortArtifactReceive(transfer.receiveId).catch(() => undefined);
             transfer.receiveId = undefined;
         }
         await this.#closePayload(transfer, sourceEndpoint);
-        await this.#persistTransfer(transfer);
+        await this.#options.persistTransfer(transfer);
+    }
+
+    #resolveLiveNames(transfer: StoredArtifactTransfer) {
+        return {
+            liveAuthority: this.#options.resolveLiveInstanceName(
+                transfer.defaultInstance,
+                transfer.authorityInstanceId,
+                transfer.authorityLegacyUnbound === true,
+            ),
+            liveSource: this.#options.resolveLiveInstanceName(
+                transfer.record.source.instance,
+                transfer.ownerInstanceId,
+                isSourceUnbound(transfer),
+            ),
+            liveTarget: this.#options.resolveLiveInstanceName(
+                transfer.record.target.instance,
+                transfer.targetInstanceId,
+                isTargetUnbound(transfer),
+            ),
+        };
+    }
+
+    #nextChunkBytes(totalBytes: number, offsetBytes: number): number {
+        return Math.min(this.#options.chunkBytes, MAX_ARTIFACT_CHUNK_BYTES, totalBytes - offsetBytes);
     }
 
     async #run(transferId: string, generation: number): Promise<void> {
-        if (
-            !this.#isRunActive(generation) ||
-            this.#runningTransfers.has(transferId)
-        ) {
-            return;
-        }
-        const transfer = this.#getTransfer(transferId);
-        if (transfer === undefined || transfer.record.status !== "queued") {
-            return;
-        }
+        if (!this.#options.isRunActive(generation) || this.#runningTransfers.has(transferId)) return;
+        const transfer = this.#options.getTransfer(transferId);
+        if (transfer === undefined || transfer.record.status !== "queued") return;
+
         this.#runningTransfers.add(transferId);
         const controller = new AbortController();
         this.#controllers.set(transferId, controller);
@@ -568,30 +723,27 @@ export class ArtifactTransferExecutor {
         let resolveCommitBarrier: (() => void) | undefined;
         try {
             this.#throwIfCancelled(transfer);
+            const { liveAuthority, liveSource, liveTarget } = this.#resolveLiveNames(transfer);
+            if (liveAuthority === undefined) throw instanceNotFound(transfer.defaultInstance);
+            if (liveSource === undefined) throw instanceNotFound(transfer.record.source.instance);
+            if (liveTarget === undefined) throw instanceNotFound(transfer.record.target.instance);
             sourceEndpoint = requireArtifactEndpoint(
-                this.#resolveEndpoint,
-                transfer.record.source.instance,
-                transfer.defaultInstance,
+                this.#options.resolveEndpoint, liveSource, transfer.defaultInstance,
             );
             targetEndpoint = requireArtifactEndpoint(
-                this.#resolveEndpoint,
-                transfer.record.target.instance,
-                transfer.defaultInstance,
+                this.#options.resolveEndpoint, liveTarget, transfer.defaultInstance,
             );
             const startedAt = new Date().toISOString();
             transfer.record.status = "preparing";
             transfer.record.startedAt = startedAt;
             transfer.record.updatedAt = startedAt;
-            await this.#persistTransfer(transfer);
+            await this.#options.persistTransfer(transfer);
             this.#assertRunActive(generation);
-            await this.#emitTransferEvent(transfer, "artifact.transferStarted");
+            await this.#options.emitTransferEvent(transfer, "artifact.transferStarted");
 
-            const sourceInput = readTransferPayloadSourceInput(
-                transfer.request,
-            );
             const opened = await sourceEndpoint.openArtifactPayload(
                 {
-                    ...sourceInput,
+                    ...readTransferPayloadSourceInput(transfer.request),
                     expiresAtMs: Date.now() + ARTIFACT_TRANSFER_PAYLOAD_TTL_MS,
                 },
                 signal,
@@ -600,85 +752,62 @@ export class ArtifactTransferExecutor {
             this.#assertRunActive(generation);
             transfer.record.payload = opened.descriptor;
             transfer.record.totalBytes = opened.descriptor.payloadBytes;
-            transfer.record.source.type = sourceTypeFromPayload(
-                opened.descriptor,
-            );
+            transfer.record.source.type = sourceTypeFromPayload(opened.descriptor);
             transfer.record.updatedAt = new Date().toISOString();
-            await this.#persistTransfer(transfer);
+            await this.#options.persistTransfer(transfer);
             this.#assertRunActive(generation);
             this.#throwIfCancelled(transfer);
 
-            const receive = await targetEndpoint.beginArtifactReceive(
-                {
-                    descriptor: opened.descriptor,
-                    overwrite: transfer.request.overwrite ?? false,
-                    targetPath: transfer.request.targetPath,
-                    workspace: transfer.request.targetWorkspace,
-                },
-                signal,
-            );
+            const receiveInput = {
+                descriptor: opened.descriptor,
+                overwrite: transfer.request.overwrite ?? false,
+                targetPath: transfer.request.targetPath,
+                workspace: transfer.request.targetWorkspace,
+            };
+            const receive = await targetEndpoint.beginArtifactReceive(receiveInput, signal);
             transfer.receiveId = receive.receiveId;
             this.#assertRunActive(generation);
             transfer.record.status = "transferring";
             transfer.record.updatedAt = new Date().toISOString();
-            await this.#persistTransfer(transfer);
+            await this.#options.persistTransfer(transfer);
             this.#assertRunActive(generation);
 
             let receiveId = receive.receiveId;
             let offsetBytes = receive.nextOffsetBytes;
             let directComplete = false;
+            const totalBytes = opened.descriptor.payloadBytes;
             if (
-                this.#directTransfer &&
-                transfer.record.source.instance !==
-                    transfer.record.target.instance &&
+                this.#options.directTransfer &&
+                liveSource !== liveTarget &&
                 sourceEndpoint.pushArtifactPayloadDirect !== undefined &&
                 targetEndpoint.openArtifactDirectReceive !== undefined &&
                 targetEndpoint.closeArtifactDirectReceive !== undefined
             ) {
                 let receiverId: string | undefined;
                 try {
-                    const direct =
-                        await targetEndpoint.openArtifactDirectReceive(
-                            {
-                                expiresAtMs: Date.now() + 5 * 60_000,
-                                receiveId,
-                            },
-                            signal,
-                        );
+                    const direct = await targetEndpoint.openArtifactDirectReceive(
+                        { expiresAtMs: Date.now() + 5 * 60_000, receiveId },
+                        signal,
+                    );
                     receiverId = direct.receiverId;
-                    if (
-                        direct.urls.length === 0 ||
-                        direct.nextOffsetBytes !== offsetBytes
-                    ) {
-                        throw new Error(
-                            "Artifact direct receiver returned invalid state.",
-                        );
+                    if (direct.urls.length === 0 || direct.nextOffsetBytes !== offsetBytes) {
+                        throw new Error("Artifact direct receiver returned invalid state.");
                     }
-                    while (offsetBytes < opened.descriptor.payloadBytes) {
+                    while (offsetBytes < totalBytes) {
                         this.#throwIfCancelled(transfer);
-                        const pushed =
-                            await sourceEndpoint.pushArtifactPayloadDirect({
-                                maxBytes: Math.min(
-                                    this.#chunkBytes,
-                                    MAX_ARTIFACT_CHUNK_BYTES,
-                                    opened.descriptor.payloadBytes -
-                                        offsetBytes,
-                                ),
-                                offsetBytes,
-                                payloadId: opened.payloadId,
-                                urls: direct.urls,
-                            });
+                        const pushed = await sourceEndpoint.pushArtifactPayloadDirect({
+                            maxBytes: this.#nextChunkBytes(totalBytes, offsetBytes),
+                            offsetBytes,
+                            payloadId: opened.payloadId,
+                            urls: direct.urls,
+                        });
                         this.#assertRunActive(generation);
                         if (
                             pushed.pushedBytes <= 0 ||
-                            pushed.nextOffsetBytes !==
-                                offsetBytes + pushed.pushedBytes ||
-                            pushed.nextOffsetBytes >
-                                opened.descriptor.payloadBytes
+                            pushed.nextOffsetBytes !== offsetBytes + pushed.pushedBytes ||
+                            pushed.nextOffsetBytes > totalBytes
                         ) {
-                            throw new Error(
-                                "Artifact direct transfer returned an invalid offset.",
-                            );
+                            throw new Error("Artifact direct transfer returned an invalid offset.");
                         }
                         offsetBytes = pushed.nextOffsetBytes;
                         await this.#recordProgress(transfer, offsetBytes);
@@ -695,15 +824,7 @@ export class ArtifactTransferExecutor {
                         receiverId = undefined;
                     }
                     await targetEndpoint.abortArtifactReceive(receiveId);
-                    const restarted = await targetEndpoint.beginArtifactReceive(
-                        {
-                            descriptor: opened.descriptor,
-                            overwrite: transfer.request.overwrite ?? false,
-                            targetPath: transfer.request.targetPath,
-                            workspace: transfer.request.targetWorkspace,
-                        },
-                        signal,
-                    );
+                    const restarted = await targetEndpoint.beginArtifactReceive(receiveInput, signal);
                     receiveId = restarted.receiveId;
                     transfer.receiveId = receiveId;
                     offsetBytes = restarted.nextOffsetBytes;
@@ -719,43 +840,27 @@ export class ArtifactTransferExecutor {
             }
 
             if (!directComplete) {
-                while (offsetBytes < opened.descriptor.payloadBytes) {
+                while (offsetBytes < totalBytes) {
                     this.#throwIfCancelled(transfer);
                     const chunk = await sourceEndpoint.readArtifactPayload(
                         {
-                            maxBytes: Math.min(
-                                this.#chunkBytes,
-                                MAX_ARTIFACT_CHUNK_BYTES,
-                                opened.descriptor.payloadBytes - offsetBytes,
-                            ),
+                            maxBytes: this.#nextChunkBytes(totalBytes, offsetBytes),
                             offsetBytes,
                             payloadId: opened.payloadId,
                         },
                         signal,
                     );
                     this.#assertRunActive(generation);
-                    validatePayloadChunk(
-                        chunk,
-                        offsetBytes,
-                        opened.descriptor.payloadBytes,
-                    );
+                    validatePayloadChunk(chunk, offsetBytes, totalBytes);
                     const written = await targetEndpoint.writeArtifactReceive(
-                        {
-                            bytes: chunk.bytes,
-                            offsetBytes,
-                            receiveId,
-                        },
+                        { bytes: chunk.bytes, offsetBytes, receiveId },
                         signal,
                     );
                     this.#assertRunActive(generation);
-                    if (
-                        written.nextOffsetBytes !==
-                        offsetBytes + chunk.returnedBytes
-                    ) {
+                    if (written.nextOffsetBytes !== offsetBytes + chunk.returnedBytes) {
                         throw createRemoteError({
                             code: artifactErrorCodes.payloadInvalid,
-                            message:
-                                "Artifact receiver returned an unexpected offset.",
+                            message: "Artifact receiver returned an unexpected offset.",
                             retryable: true,
                             details: {
                                 actual: written.nextOffsetBytes,
@@ -770,22 +875,23 @@ export class ArtifactTransferExecutor {
                 }
             }
 
+            for (const status of ["verifying", "committing"] as const) {
+                this.#throwIfCancelled(transfer);
+                this.#assertRunActive(generation);
+                transfer.record.status = status;
+                transfer.record.updatedAt = new Date().toISOString();
+                await this.#options.persistTransfer(transfer);
+            }
             this.#throwIfCancelled(transfer);
-            transfer.record.status = "verifying";
-            transfer.record.updatedAt = new Date().toISOString();
-            await this.#persistTransfer(transfer);
-            transfer.record.status = "committing";
-            transfer.record.updatedAt = new Date().toISOString();
-            await this.#persistTransfer(transfer);
             this.#assertRunActive(generation);
-            commitBarrier = new Promise<void>((resolve) => {
-                resolveCommitBarrier = resolve;
-            });
+            if (this.#resolveLiveNames(transfer).liveAuthority === undefined) {
+                throw new ArtifactTransferCancelledError();
+            }
+            commitBarrier = new Promise<void>((resolve) => { resolveCommitBarrier = resolve; });
             this.#commitBarriers.add(commitBarrier);
-            const finished =
-                await targetEndpoint.finishArtifactReceive(receiveId);
+            const finished = await targetEndpoint.finishArtifactReceive(receiveId);
             if (
-                finished.bytes !== opened.descriptor.payloadBytes ||
+                finished.bytes !== totalBytes ||
                 finished.blake3 !== opened.descriptor.payloadBlake3
             ) {
                 throw createRemoteError({
@@ -802,27 +908,19 @@ export class ArtifactTransferExecutor {
             transfer.record.status = "completed";
             transfer.record.completedAt = new Date().toISOString();
             transfer.record.updatedAt = transfer.record.completedAt;
-            transfer.record.transferredBytes = opened.descriptor.payloadBytes;
-            await this.#persistTransfer(transfer);
-            await this.#emitTransferEvent(
-                transfer,
-                "artifact.transferCompleted",
-            );
-            await this.#onTerminal(transfer.record);
+            transfer.record.transferredBytes = totalBytes;
+            await this.#options.persistTransfer(transfer);
+            await this.#options.emitTransferEvent(transfer, "artifact.transferCompleted");
+            await this.#options.onTerminal(transfer.record);
         } catch (error) {
             if (
-                !this.#isRunActive(generation) ||
+                !this.#options.isRunActive(generation) ||
                 error instanceof ArtifactServiceStoppedError
             ) {
                 await this.cleanupResources(transfer);
                 return;
             }
-            await this.#handleFailure(
-                transfer,
-                error,
-                sourceEndpoint,
-                targetEndpoint,
-            );
+            await this.#handleFailure(transfer, error, sourceEndpoint, targetEndpoint);
         } finally {
             await this.#closePayload(transfer, sourceEndpoint);
             this.#runningTransfers.delete(transferId);
@@ -834,14 +932,11 @@ export class ArtifactTransferExecutor {
         }
     }
 
-    async #recordProgress(
-        transfer: StoredArtifactTransfer,
-        offsetBytes: number,
-    ): Promise<void> {
+    async #recordProgress(transfer: StoredArtifactTransfer, offsetBytes: number): Promise<void> {
         transfer.record.transferredBytes = offsetBytes;
         transfer.record.updatedAt = new Date().toISOString();
-        await this.#persistTransfer(transfer);
-        await this.#emitTransferEvent(transfer, "artifact.transferProgress");
+        await this.#options.persistTransfer(transfer);
+        await this.#options.emitTransferEvent(transfer, "artifact.transferProgress");
     }
 
     async #handleFailure(
@@ -851,76 +946,52 @@ export class ArtifactTransferExecutor {
         targetEndpoint?: WorkerArtifactApi,
     ): Promise<void> {
         if (transfer.receiveId !== undefined && targetEndpoint !== undefined) {
-            await targetEndpoint
-                .abortArtifactReceive(transfer.receiveId)
-                .catch(() => undefined);
+            await targetEndpoint.abortArtifactReceive(transfer.receiveId).catch(() => undefined);
             transfer.receiveId = undefined;
         }
         const now = new Date().toISOString();
-        if (
-            error instanceof ArtifactTransferCancelledError ||
-            transfer.cancelRequested
-        ) {
-            transfer.record.status = "cancelled";
-            transfer.record.completedAt = now;
-            transfer.record.updatedAt = now;
-            transfer.record.failure = undefined;
-            await this.#persistTransfer(transfer);
-            await this.#emitTransferEvent(
-                transfer,
-                "artifact.transferCancelled",
-            );
-        } else {
-            transfer.record.status = "failed";
-            transfer.record.completedAt = now;
-            transfer.record.updatedAt = now;
-            transfer.record.failure = failureFromError(error);
-            await this.#persistTransfer(transfer);
-            await this.#emitTransferEvent(transfer, "artifact.transferFailed");
-        }
+        const cancelled =
+            error instanceof ArtifactTransferCancelledError || transfer.cancelRequested;
+        transfer.record.status = cancelled ? "cancelled" : "failed";
+        transfer.record.completedAt = now;
+        transfer.record.updatedAt = now;
+        transfer.record.failure = cancelled ? undefined : failureFromError(error);
+        await this.#options.persistTransfer(transfer);
+        await this.#options.emitTransferEvent(
+            transfer,
+            cancelled ? "artifact.transferCancelled" : "artifact.transferFailed",
+        );
         await this.#closePayload(transfer, sourceEndpoint);
-        await this.#onTerminal(transfer.record);
+        await this.#options.onTerminal(transfer.record);
     }
 
     async #closePayload(
         transfer: StoredArtifactTransfer,
-        sourceEndpoint = this.#resolveEndpoint(transfer.record.source.instance),
+        sourceEndpoint: WorkerArtifactApi | undefined,
     ): Promise<void> {
-        if (transfer.payloadId === undefined || sourceEndpoint === undefined) {
-            return;
-        }
-        const payloadId = transfer.payloadId;
+        if (transfer.payloadId === undefined || sourceEndpoint === undefined) return;
         try {
-            await sourceEndpoint.closeArtifactPayload(payloadId);
+            await sourceEndpoint.closeArtifactPayload(transfer.payloadId);
             transfer.payloadId = undefined;
-            await this.#persistTransfer(transfer);
+            await this.#options.persistTransfer(transfer);
         } catch {
             // Keep the persisted payload id for restart cleanup.
         }
     }
 
     #throwIfCancelled(transfer: StoredArtifactTransfer): void {
-        if (
-            transfer.cancelRequested ||
-            transfer.record.status === "cancelling"
-        ) {
+        if (transfer.cancelRequested || transfer.record.status === "cancelling") {
             throw new ArtifactTransferCancelledError();
         }
     }
 
     #assertRunActive(generation: number): void {
-        if (!this.#isRunActive(generation)) {
-            throw new ArtifactServiceStoppedError();
-        }
+        if (!this.#options.isRunActive(generation)) throw new ArtifactServiceStoppedError();
     }
 }
 
 function validatePayloadChunk(
-    chunk: {
-        offsetBytes: number;
-        returnedBytes: number;
-        totalBytes: number;
-    },
+    chunk: { offsetBytes: number; returnedBytes: number; totalBytes: number },
     expectedOffset: number,
     totalBytes: number,
 ): void {
@@ -941,11 +1012,7 @@ function validatePayloadChunk(
 function failureFromError(error: unknown) {
     const body = toRemoteErrorBody(error);
     if (body !== undefined) {
-        return {
-            code: body.code,
-            message: body.message,
-            retryable: body.retryable,
-        };
+        return { code: body.code, message: body.message, retryable: body.retryable };
     }
     return {
         code: runtimeErrorCodes.providerFailed,

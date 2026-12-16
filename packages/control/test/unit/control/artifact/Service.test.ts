@@ -1768,3 +1768,282 @@ test("artifact instance retirement aborts an in-flight transfer before waiting f
     );
     assert.deepEqual(source.closedPayloads, []);
 });
+
+test("stop and re-initialize during createShare persist rolls back to revoked and closes payload", async (t) => {
+    const storageDir = await createTestTempDirectory("artifact-share-stop-reinit");
+    t.after(() => rm(storageDir, { force: true, recursive: true }));
+    const source = new MemoryArtifactEndpoint(Buffer.from("stale-create"));
+    const service = new ArtifactService({
+        resolveEndpoint: resolver({ "source-a": source }),
+        shareUrl: (token) => `https://example.test/artifacts/share/${token}`,
+        storageDir,
+    });
+    await service.initialize();
+    t.after(() => service.stop());
+
+    const persisted = new Deferred(), resume = new Deferred();
+    const realPersist = ArtifactRecordStore.prototype.persistShare;
+    let pausedShareId = "";
+    const mocked = t.mock.method(ArtifactRecordStore.prototype, "persistShare", async function (this: ArtifactRecordStore, record: Parameters<ArtifactRecordStore["persistShare"]>[0]) {
+        await realPersist.call(this, record);
+        if (pausedShareId === "" && record.result.state === "active") {
+            pausedShareId = record.result.shareId;
+            persisted.resolve();
+            await resume.promise;
+        }
+    });
+    const pending = service.createShare({ path: "./stale.bin", workspace: "/src" }, "source-a");
+    await persisted.promise;
+    await service.stop();
+    await service.initialize();
+    resume.resolve();
+    try {
+        await assert.rejects(pending, (err: unknown) => typeof err === "object" && err !== null && "code" in err && err.code === "control.instanceNotFound");
+    } finally {
+        mocked.mock.restore();
+    }
+    assert.deepEqual(source.closedPayloads, ["payload-1"]);
+    const onDisk = JSON.parse(await readFile(join(storageDir, "shares", `${pausedShareId}.json`), "utf8")) as { payloadClosed: boolean; result: { state: string } };
+    assert.equal(onDisk.result.state, "revoked");
+    assert.equal(onDisk.payloadClosed, true);
+    assert.equal(service.listShares().some((s) => s.state === "active"), false);
+});
+
+test("retiring an independent authority instance revokes shares and cancels transfers by UUID", async (t) => {
+    const storageDir = await createTestTempDirectory("artifact-authority-uuid");
+    t.after(() => rm(storageDir, { force: true, recursive: true }));
+    const uuidA = "11111111-1111-4111-8111-111111111111", uuidB = "22222222-2222-4222-8222-222222222222";
+    const uuidC1 = "33333333-3333-4333-8333-333333333331", uuidC2 = "33333333-3333-4333-8333-333333333332";
+    const idsByName = new Map([["source-a", uuidA], ["target-b", uuidB], ["auth-c", uuidC1]]);
+    const namesById = new Map([[uuidA, "source-a"], [uuidB, "target-b"], [uuidC1, "auth-c"]]);
+    const scheduled: Array<() => void> = [];
+    const source = new MemoryArtifactEndpoint(Buffer.from("payload"));
+    const target = new MemoryArtifactEndpoint(Buffer.alloc(0));
+    const service = new ArtifactService({
+        resolveEndpoint: (name) => (name === "source-a" ? source : name === "target-b" ? target : undefined),
+        resolveInstanceId: (name) => idsByName.get(name),
+        resolveInstanceName: (id) => namesById.get(id),
+        schedule: (task) => scheduled.push(task),
+        shareUrl: (token) => `https://example.test/artifacts/share/${token}`,
+        storageDir,
+    });
+    await service.initialize();
+    t.after(() => service.stop());
+
+    const share1 = await service.createShare({ instance: "source-a", path: "./a.bin", workspace: "/src" }, "auth-c");
+    const transfer1 = await service.startTransfer(
+        { instance: "source-a", operation: "start", sourcePath: "./a.bin", sourceWorkspace: "/src", targetInstance: "target-b", targetPath: "/dst/a.bin", targetWorkspace: "/dst" },
+        "auth-c",
+    );
+    idsByName.set("auth-c", uuidC2);
+    namesById.set(uuidC2, "auth-c");
+    const share2 = await service.createShare({ instance: "source-a", path: "./b.bin", workspace: "/src" }, "auth-c");
+
+    await service.retireInstance("auth-c", uuidC2);
+    const statesAfterC2 = new Map(service.listShares().map((s) => [s.shareId, s.state]));
+    assert.equal(statesAfterC2.get(share2.shareId), "revoked");
+    assert.equal(statesAfterC2.get(share1.shareId), "active");
+    assert.equal(service.getTransfer(transfer1.transfer.transferId).status, "queued");
+
+    await service.retireInstance("auth-c", uuidC1);
+    const statesAfterC1 = new Map(service.listShares().map((s) => [s.shareId, s.state]));
+    assert.equal(statesAfterC1.get(share1.shareId), "revoked");
+    assert.equal(service.getTransfer(transfer1.transfer.transferId).status, "cancelled");
+});
+
+test("createShare rollback persistence failure propagates error and retains revoked share", async (t) => {
+    const storageDir = await createTestTempDirectory("artifact-share-rollback-persist-fail");
+    t.after(() => rm(storageDir, { force: true, recursive: true }));
+    const source = new MemoryArtifactEndpoint(Buffer.from("rollback-error"));
+    const service = new ArtifactService({
+        resolveEndpoint: resolver({ "source-a": source }),
+        shareUrl: (token) => `https://example.test/artifacts/share/${token}`,
+        storageDir,
+    });
+    await service.initialize();
+    t.after(() => service.stop());
+
+    const persisted = new Deferred(), resume = new Deferred();
+    const realPersist = ArtifactRecordStore.prototype.persistShare;
+    let firstPaused = false;
+    const mocked = t.mock.method(ArtifactRecordStore.prototype, "persistShare", async function (this: ArtifactRecordStore, record: Parameters<ArtifactRecordStore["persistShare"]>[0]) {
+        if (!firstPaused && record.result.state === "active") {
+            firstPaused = true;
+            await realPersist.call(this, record);
+            persisted.resolve();
+            await resume.promise;
+            return;
+        }
+        if (record.result.state === "revoked") throw new Error("rollback persist failed");
+        await realPersist.call(this, record);
+    });
+    const pending = service.createShare({ path: "./fail.bin", workspace: "/src" }, "source-a");
+    await persisted.promise;
+    await service.retireInstance("source-a");
+    resume.resolve();
+    try {
+        await assert.rejects(pending, /rollback persist failed/u);
+    } finally {
+        mocked.mock.restore();
+    }
+    assert.deepEqual(source.closedPayloads, ["payload-1"]);
+    assert.equal(service.listShares()[0]?.state, "revoked");
+    // Re-initializing after write fault clears never revives the closed share as active.
+    await service.stop();
+    await service.initialize();
+    assert.equal(service.listShares().some((s) => s.state === "active"), false);
+});
+
+test("initialize stale loadShares snapshot cannot revive a share revoked during rollback", async (t) => {
+    const storageDir = await createTestTempDirectory("artifact-share-stale-load");
+    t.after(() => rm(storageDir, { force: true, recursive: true }));
+    const source = new MemoryArtifactEndpoint(Buffer.from("stale-snapshot"));
+    const service = new ArtifactService({
+        resolveEndpoint: resolver({ "source-a": source }),
+        shareUrl: (token) => `https://example.test/artifacts/share/${token}`,
+        storageDir,
+    });
+    await service.initialize();
+    t.after(() => service.stop());
+
+    const activeWritten = new Deferred(), resumeCreate = new Deferred();
+    const loadedStale = new Deferred(), resumeLoad = new Deferred();
+    const closeStarted = new Deferred(), resumeClose = new Deferred();
+    const origClose = source.closeArtifactPayload.bind(source);
+    let pausedClose = false;
+    source.closeArtifactPayload = async (id) => {
+        if (!pausedClose) {
+            pausedClose = true;
+            closeStarted.resolve();
+            await resumeClose.promise;
+        }
+        return await origClose(id);
+    };
+    const realPersist = ArtifactRecordStore.prototype.persistShare;
+    const realLoad = ArtifactRecordStore.prototype.loadShares;
+    let pausedPersist = false, pausedLoad = false;
+    t.mock.method(ArtifactRecordStore.prototype, "persistShare", async function (this: ArtifactRecordStore, rec: Parameters<ArtifactRecordStore["persistShare"]>[0]) {
+        await realPersist.call(this, rec);
+        if (!pausedPersist && rec.result.state === "active") {
+            pausedPersist = true;
+            activeWritten.resolve();
+            await resumeCreate.promise;
+        }
+    });
+    t.mock.method(ArtifactRecordStore.prototype, "loadShares", async function (this: ArtifactRecordStore) {
+        const rows = await realLoad.call(this);
+        if (!pausedLoad && rows.length > 0) {
+            pausedLoad = true;
+            loadedStale.resolve();
+            await resumeLoad.promise;
+        }
+        return rows;
+    });
+
+    const pendingCreate = service.createShare({ path: "./s.bin", workspace: "/src" }, "source-a");
+    await activeWritten.promise;
+    await service.stop();
+    const pendingInit = service.initialize();
+    await loadedStale.promise;
+    resumeCreate.resolve();
+    await closeStarted.promise;
+    resumeLoad.resolve();
+    resumeClose.resolve();
+    await assert.rejects(pendingCreate);
+    await pendingInit;
+
+    assert.deepEqual(source.closedPayloads, ["payload-1"]);
+    assert.equal(service.listShares()[0]?.state, "revoked");
+});
+
+test("transfer cancels when authority retires during initial persist, while stopped, or during verifying persist", async (t) => {
+    const storageDir = await createTestTempDirectory("artifact-transfer-r4-races");
+    t.after(() => rm(storageDir, { force: true, recursive: true }));
+    const source = new MemoryArtifactEndpoint(Buffer.from("hello-world"));
+    const target = new MemoryArtifactEndpoint(Buffer.alloc(0));
+    const liveIds = new Map([
+        ["src-a", "11111111-1111-4111-8111-111111111111"],
+        ["dst-b", "22222222-2222-4222-8222-222222222222"],
+        ["auth-c", "33333333-3333-4333-8333-333333333333"],
+    ]);
+    let finishedCount = 0;
+    const origFinish = target.finishArtifactReceive.bind(target);
+    target.finishArtifactReceive = async (id) => { finishedCount += 1; return await origFinish(id); };
+    const service = new ArtifactService({
+        resolveEndpoint: resolver({ "src-a": source, "dst-b": target, "auth-c": source }),
+        resolveInstanceId: (name) => liveIds.get(name),
+        resolveInstanceName: (id) => [...liveIds.entries()].find(([, v]) => v === id)?.[0],
+        shareUrl: (token) => `https://example.test/artifacts/share/${token}`,
+        storageDir,
+    });
+    await service.initialize();
+    t.after(() => service.stop());
+
+    // 1. Authority retires during initial persistTransfer.
+    const persistPaused = new Deferred(), resumePersist = new Deferred();
+    const realPersist = ArtifactRecordStore.prototype.persistTransfer;
+    let pauseFirstQueued = true;
+    const persistMock = t.mock.method(ArtifactRecordStore.prototype, "persistTransfer", async function (this: ArtifactRecordStore, rec: Parameters<ArtifactRecordStore["persistTransfer"]>[0]) {
+        await realPersist.call(this, rec);
+        if (pauseFirstQueued && rec.record.status === "queued") {
+            pauseFirstQueued = false;
+            persistPaused.resolve();
+            await resumePersist.promise;
+        }
+    });
+    const pendingStart = service.startTransfer(
+        { instance: "src-a", operation: "start", sourcePath: "./a.bin", sourceWorkspace: "/src", targetInstance: "dst-b", targetPath: "/dst/a.bin", targetWorkspace: "/dst" },
+        "auth-c",
+    );
+    await persistPaused.promise;
+    const oldAuthId = liveIds.get("auth-c")!;
+    await service.retireInstance("auth-c", oldAuthId);
+    liveIds.set("auth-c", "44444444-4444-4444-8444-444444444444");
+    resumePersist.resolve();
+    await assert.rejects(pendingStart);
+    persistMock.mock.restore();
+    assert.equal(finishedCount, 0);
+
+    // 2. Retirement during verifying persist prevents finishArtifactReceive commit.
+    const verifyingPaused = new Deferred(), resumeVerifying = new Deferred();
+    const verifyMock = t.mock.method(ArtifactRecordStore.prototype, "persistTransfer", async function (this: ArtifactRecordStore, rec: Parameters<ArtifactRecordStore["persistTransfer"]>[0]) {
+        await realPersist.call(this, rec);
+        if (rec.record.status === "verifying") {
+            verifyingPaused.resolve();
+            await resumeVerifying.promise;
+        }
+    });
+    const started = await service.startTransfer(
+        { instance: "src-a", operation: "start", sourcePath: "./b.bin", sourceWorkspace: "/src", targetInstance: "dst-b", targetPath: "/dst/b.bin", targetWorkspace: "/dst" },
+        "auth-c",
+    );
+    await verifyingPaused.promise;
+    const retirePromise = service.retireInstance("auth-c", liveIds.get("auth-c")!);
+    resumeVerifying.resolve();
+    await retirePromise;
+    verifyMock.mock.restore();
+    assert.equal(finishedCount, 0);
+    assert.equal(service.getTransfer(started.transfer.transferId).status, "cancelled");
+
+    // 3. Authority replaced while stopped cancels recovered queued transfer before commit.
+    const manualSchedule: Array<() => void> = [];
+    const stoppedService = new ArtifactService({
+        resolveEndpoint: resolver({ "src-a": source, "dst-b": target, "auth-c": source }),
+        resolveInstanceId: (name) => liveIds.get(name),
+        resolveInstanceName: (id) => [...liveIds.entries()].find(([, v]) => v === id)?.[0],
+        schedule: (task) => { manualSchedule.push(task); },
+        shareUrl: (token) => `https://example.test/artifacts/share/${token}`,
+        storageDir: await createTestTempDirectory("artifact-transfer-r4-stopped-auth"),
+    });
+    await stoppedService.initialize();
+    const queued = await stoppedService.startTransfer(
+        { instance: "src-a", operation: "start", sourcePath: "./c.bin", sourceWorkspace: "/src", targetInstance: "dst-b", targetPath: "/dst/c.bin", targetWorkspace: "/dst" },
+        "auth-c",
+    );
+    await stoppedService.stop();
+    liveIds.set("auth-c", "55555555-5555-4555-8555-555555555555");
+    await stoppedService.initialize();
+    t.after(() => stoppedService.stop());
+    assert.equal(stoppedService.getTransfer(queued.transfer.transferId).status, "cancelled");
+    assert.equal(finishedCount, 0);
+});

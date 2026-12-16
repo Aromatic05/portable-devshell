@@ -1,37 +1,24 @@
 import type { ExtensionContext } from "@portable-devshell/extension";
-import {
-    modelCommands,
-    nativeCommands,
-} from "@portable-devshell/extension/cli";
-import { objects } from "@portable-devshell/extension/code";
+import { objects as capabilityObjects } from "@portable-devshell/extension/capability";
 
-import { createArtifactCodeObject } from "./ArtifactCodeObject.js";
-import { executeArtifactCommand } from "./ArtifactCommand.js";
-import { executeArtifactModelCommand } from "./ArtifactModelCommand.js";
+import { createArtifactCapabilityBinding } from "./ArtifactCapability.js";
 
-export { ARTIFACT_USAGE, executeArtifactCommand } from "./ArtifactCommand.js";
 export {
-    ARTIFACT_MODEL_USAGE,
-    executeArtifactModelCommand,
-} from "./ArtifactModelCommand.js";
+    artifactCapability,
+    artifactCapabilityDescriptor,
+    createArtifactCapabilityBinding,
+} from "./ArtifactCapability.js";
 
 export function activate(context: ExtensionContext): void {
     const artifacts = context.capabilities.artifacts;
-    if (artifacts === undefined)
+    if (artifacts === undefined) {
         throw new Error(
             "Artifact Extension requires the artifacts capability.",
         );
+    }
     context.register(
-        nativeCommands,
+        capabilityObjects,
         "artifact",
-        async (argv, invocation) =>
-            await executeArtifactCommand(artifacts, argv, invocation.signal),
+        createArtifactCapabilityBinding(artifacts),
     );
-    context.register(
-        modelCommands,
-        "artifact",
-        async (argv, invocation) =>
-            await executeArtifactModelCommand(artifacts, argv, invocation),
-    );
-    context.register(objects, "artifact", createArtifactCodeObject(artifacts));
 }

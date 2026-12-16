@@ -64,6 +64,12 @@ export interface ArtifactImageApi {
     ): Promise<ArtifactViewImageResult>;
 }
 
+export interface ArtifactOwnershipOptions {
+    readonly createdByContextId?: string;
+    readonly ownerInstanceId?: string;
+    readonly targetInstanceId?: string;
+}
+
 export interface ArtifactManagementApi {
     commitDirectory(
         instance: string,
@@ -78,12 +84,14 @@ export interface ArtifactManagementApi {
     createShare(
         input: ArtifactShareInput,
         defaultInstance: string,
+        ownership?: ArtifactOwnershipOptions,
     ): Promise<ArtifactShareResult>;
     listShares(): ArtifactShareResult[];
     revokeShare(shareId: string): Promise<ArtifactShareRevokeResult>;
     startTransfer(
         input: ArtifactTransferStartInput,
         defaultInstance: string,
+        ownership?: ArtifactOwnershipOptions,
     ): Promise<ArtifactTransferResult>;
     getTransfer(transferId: string): ArtifactTransferRecord;
     listTransfers(): ArtifactTransferRecord[];
@@ -101,7 +109,7 @@ export interface ArtifactRouteApi extends ArtifactImageApi, ArtifactManagementAp
 }
 
 export interface ArtifactApi extends ArtifactRouteApi {
-    retireInstance(instance: string): Promise<void>;
+    retireInstance(instance: string, instanceId?: string): Promise<void>;
 }
 
 export interface ArtifactRuntime {

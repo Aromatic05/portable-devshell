@@ -64,6 +64,15 @@ export class ExtensionLoader {
                               resolveInstanceControlPermissions({
                                   remote: runtime.config.remoteAcl,
                               }),
+                          ...(runtime.config.disabledExtensions === undefined
+                              ? {}
+                              : {
+                                    disabledExtensions:
+                                        runtime.config.disabledExtensions,
+                                }),
+                          ...(runtime.config.id === undefined
+                              ? {}
+                              : { instanceId: runtime.config.id }),
                           remoteAcl: runtime.config.remoteAcl,
                       };
                   });

@@ -14,8 +14,20 @@ import {
     createProcessTransport,
     createRemoteError,
     createToolTransport,
+    isInstanceExtensionEnabled,
+    listDisabledInstanceExtensions,
+    resolveEffectiveInstanceId,
     resolveInstanceControlPermissions,
 } from "@portable-devshell/shared";
+import {
+    compileCapabilityToObjectDefinition,
+    objects as capabilityObjectPoint,
+    type CanonicalCapabilityObjectDescriptor,
+} from "@portable-devshell/extension/capability";
+import {
+    objects as codeObjectPoint,
+    type CodeObjectDeclaration,
+} from "@portable-devshell/extension/code";
 import { ReverseConnections } from "@portable-devshell/core";
 import { createExtensionRuntime } from "./extension/index.js";
 import { CodeExtensionObjectService } from "./extension/Public.js";
@@ -50,6 +62,7 @@ import {
     registerBuiltInObjectCoreDefinitions,
     syncObjectCoreConfiguredInstances,
     syncObjectCoreContexts,
+    syncObjectCoreInstanceCapabilities,
 } from "./object/Public.js";
 import { createToolCallRegistry } from "./toolcall/index.js";
 import { createContextRuntime } from "./context/index.js";
@@ -97,7 +110,35 @@ export class ControlFactory {
         const controlPaths = new ControlPathHome(
             options.homeDirectory ?? homedir(),
         );
-        const toolRegistry = createToolCallRegistry();
+        const isExtensionEnabledOnInstance = (
+            instanceName: string,
+            extensionId: string,
+        ): boolean => {
+            const configured = options.config
+                .require()
+                .instances.find((item) => item.name === instanceName);
+            return configured === undefined
+                ? true
+                : isInstanceExtensionEnabled(
+                      configured.extensions,
+                      extensionId,
+                  );
+        };
+        const resolveConfiguredInstanceId = (
+            instanceName: string,
+        ): string | undefined => {
+            const runtime = options.instances.registry.get(instanceName);
+            if (runtime?.config?.id !== undefined) return runtime.config.id;
+            const configured = options.config
+                .require()
+                .instances.find((item) => item.name === instanceName);
+            return configured === undefined
+                ? undefined
+                : resolveEffectiveInstanceId(configured);
+        };
+        const toolRegistry = createToolCallRegistry({
+            isExtensionEnabled: isExtensionEnabledOnInstance,
+        });
         const requestLog = new ControlLogger(options.homeDirectory);
         let requestLogTail = Promise.resolve();
         const http = new ControlHttpServer();
@@ -185,6 +226,10 @@ export class ControlFactory {
                 process: (name) =>
                     createProcessTransport(internalEndpoint, name),
                 remoteAcl: (name) =>
+                    options.config
+                        .require()
+                        .instances.find((entry) => entry.name === name)
+                        ?.security.remote ??
                     readInstanceRemoteAcl(options.instances.registry, name),
                 runtime: (name) =>
                     createInstanceRuntimeTransport(internalEndpoint, name),
@@ -406,6 +451,47 @@ export class ControlFactory {
                 isInstanceMasked: (ctxId, instance) =>
                     contexts.api.registry.isInstanceMasked?.(ctxId, instance) ===
                     true,
+                resolveInstancePolicy: (entryInstance) => {
+                    const runtime = options.instances.registry.get(entryInstance);
+                    if (runtime === undefined) return undefined;
+                    const configured = options.config
+                        .require()
+                        .instances.find((item) => item.name === entryInstance);
+                    const disabledExtensions =
+                        configured !== undefined
+                            ? listDisabledInstanceExtensions(
+                                  configured.extensions,
+                              )
+                            : runtime.config.disabledExtensions;
+                    return {
+                        controlInstances:
+                            configured !== undefined
+                                ? [
+                                      ...resolveInstanceControlPermissions(
+                                          configured.security,
+                                      ),
+                                  ]
+                                : (runtime.config.controlInstances ??
+                                  resolveInstanceControlPermissions({
+                                      remote: runtime.config.remoteAcl,
+                                  })),
+                        ...(disabledExtensions === undefined ||
+                        disabledExtensions.length === 0
+                            ? {}
+                            : { disabledExtensions }),
+                        ...(configured !== undefined
+                            ? {
+                                  instanceId:
+                                      resolveEffectiveInstanceId(configured),
+                              }
+                            : runtime.config.id === undefined
+                              ? {}
+                              : { instanceId: runtime.config.id }),
+                        remoteAcl:
+                            configured?.security.remote ??
+                            runtime.config.remoteAcl,
+                    };
+                },
                 readToolCalls: async (name, query) => {
                     const descriptor = options.instances.registry.get(name);
                     if (descriptor === undefined) throw new Error(`Instance ${name} is unavailable.`);
@@ -573,7 +659,10 @@ export class ControlFactory {
             });
             instanceEditor.registerInstanceGenerationRetirement(
                 async (instance) => {
-                    await artifact.service.retireInstance(instance.name);
+                    await artifact.service.retireInstance(
+                        instance.name,
+                        resolveEffectiveInstanceId(instance),
+                    );
                 },
             );
             const syncObjectCoreContextsNow = () => {
@@ -582,10 +671,89 @@ export class ControlFactory {
                     contexts.api.registry.snapshotObjectCoreContexts?.() ?? [],
                 );
             };
+            const syncObjectCoreCapabilitiesNow = () => {
+                const seenCapabilityIds = new Set<string>();
+                const capabilities: Array<{
+                    readonly capabilityId: string;
+                    readonly definition: ReturnType<
+                        typeof compileCapabilityToObjectDefinition
+                    >;
+                    readonly extensionId: string;
+                }> = [];
+                for (const registration of extensions.listDeclarations(
+                    capabilityObjectPoint.id,
+                )) {
+                    const decl =
+                        registration.declaration as CanonicalCapabilityObjectDescriptor;
+                    if (decl.scopeLevel !== "instance") continue;
+                    seenCapabilityIds.add(decl.id);
+                    capabilities.push({
+                        capabilityId: decl.id,
+                        definition: compileCapabilityToObjectDefinition(decl),
+                        extensionId: registration.extensionId,
+                    });
+                }
+                for (const registration of extensions.listDeclarations(
+                    codeObjectPoint.id,
+                )) {
+                    const decl =
+                        registration.declaration as CodeObjectDeclaration;
+                    if (
+                        decl.scopeLevel !== "instance" ||
+                        seenCapabilityIds.has(decl.id)
+                    ) {
+                        continue;
+                    }
+                    seenCapabilityIds.add(decl.id);
+                    capabilities.push({
+                        capabilityId: decl.id,
+                        definition: {
+                            id: decl.id,
+                            kind: "capability",
+                            methods: decl.methods.map((method) => ({
+                                ...(method.maintenanceWhenDisabled === true
+                                    ? { maintenanceWhenDisabled: true }
+                                    : {}),
+                                ...(method.mutating === true
+                                    ? { mutating: true }
+                                    : {}),
+                                name: method.name,
+                                ...((method.requiresWorkspace ??
+                                    decl.requiresWorkspace) === true
+                                    ? { requiresWorkspace: true }
+                                    : {}),
+                                visibility:
+                                    method.visibility ??
+                                    (method.audiences.includes("model")
+                                        ? "caller"
+                                        : "owner"),
+                            })),
+                            scope: "instance",
+                        },
+                        extensionId: registration.extensionId,
+                    });
+                }
+                syncObjectCoreInstanceCapabilities(
+                    objectCore,
+                    options.config.require().instances,
+                    capabilities,
+                );
+            };
             syncObjectCoreContextsNow();
+            syncObjectCoreCapabilitiesNow();
             objectCoreCleanups.push(
                 contexts.api.registry.changes.onChange(() => {
                     syncObjectCoreContextsNow();
+                }),
+                options.config.changes.onChange(() => {
+                    syncObjectCoreCapabilitiesNow();
+                    toolRegistry.refreshCatalog?.();
+                }),
+                options.instances.changes.onChange(() => {
+                    syncObjectCoreCapabilitiesNow();
+                }),
+                extensions.onChange(() => {
+                    syncObjectCoreCapabilitiesNow();
                 }),
             );
             const code = createCodeRuntime({
@@ -601,6 +769,10 @@ export class ControlFactory {
                     new CodeExtensionObjectService(
                         extensions,
                         () => composedState?.secretService,
+                        {
+                            isExtensionEnabled: isExtensionEnabledOnInstance,
+                            resolveInstanceId: resolveConfiguredInstanceId,
+                        },
                     ),
                 ],
                 toolRegistry,
