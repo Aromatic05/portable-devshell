@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
     assertNoNativeBinaries,
@@ -27,10 +28,24 @@ import {
     ensureExtractedPiWebStandalone,
     extractTarGzArchive,
 } from "../extensions/agent/src/provider/pi/render/PiWebArchive.ts";
-import { parseExtensionManifest } from "../packages/extension/dist/index.js";
-import { validateCanonicalCapabilityObjectDescriptor } from "../packages/extension/dist/domain/capability.js";
 
 const repoRoot = new URL("../", import.meta.url);
+const testTsconfigPath = fileURLToPath(new URL("../tsconfig.test.json", import.meta.url));
+
+async function loadExtensionValidators() {
+    const { tsImport } = await import("tsx/esm/api");
+    const [{ parseExtensionManifest }, { validateCanonicalCapabilityObjectDescriptor }] = await Promise.all([
+        tsImport("../packages/extension/src/ExtensionManifest.ts", {
+            parentURL: import.meta.url,
+            tsconfig: testTsconfigPath,
+        }),
+        tsImport("../packages/extension/src/domain/capability.ts", {
+            parentURL: import.meta.url,
+            tsconfig: testTsconfigPath,
+        }),
+    ]);
+    return { parseExtensionManifest, validateCanonicalCapabilityObjectDescriptor };
+}
 
 test("Agent Extension source package owns provider adapters without separate Agent workspace packages", async () => {
     const agentExtension = JSON.parse(
@@ -180,6 +195,8 @@ test("thin Agent Extension shaping keeps provider adapter code and removes deplo
         "utf8",
     );
     assert.ok(rawExtensionManifest.includes('\n  "'));
+    const { parseExtensionManifest, validateCanonicalCapabilityObjectDescriptor } =
+        await loadExtensionValidators();
     const extensionManifest = parseExtensionManifest(
         JSON.parse(rawExtensionManifest),
     );

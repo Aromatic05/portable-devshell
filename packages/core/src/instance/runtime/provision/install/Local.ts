@@ -212,6 +212,15 @@ export class WorkerInstallerLocal {
         layout: InstallLayout,
         asset: WorkerInstallAsset,
     ): Promise<WorkerInstallerLocalResult> {
+        const currentAlias = await this.#fs
+            .readFile(layout.aliasPath)
+            .catch(() => undefined);
+        if (
+            currentAlias !== undefined &&
+            createHash("sha256").update(currentAlias).digest("hex") === asset.sha256
+        ) {
+            return { executablePath: layout.binaryPath, sha256: asset.sha256 };
+        }
         const stagedAlias = `${layout.aliasPath}.next-${randomUUID()}`;
         try {
             await this.#fs.copyFile(layout.binaryPath, stagedAlias);
