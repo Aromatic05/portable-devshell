@@ -250,8 +250,8 @@ test("Code Mode loads computer and browser extensions, emits dynamic devshell.* 
     assert.match(browserDts, /function open\(/u);
     assert.match(browserDts, /function snapshot\(/u);
 
-    // 2. Dynamic devshell.* island Lark CFG includes computer & browser and stays pure DFA
-    const grammar = code.larkGrammar(principal);
+    // 2. Global static devshell.* island Lark CFG includes computer & browser and stays pure DFA
+    const grammar = code.larkGrammar();
     assert.doesNotMatch(grammar, /\(\?[=!<]/u);
     assert.match(grammar, /"computer"/u);
     assert.match(grammar, /"browser"/u);

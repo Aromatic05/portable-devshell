@@ -310,6 +310,7 @@ test("code.objects supports instance-scoped callable handles, typed handleMethod
                 summary: "Instance handle factory.",
             },
         ],
+        describeGlobal: () => instanceProvider.describe(),
         invoke: async () => undefined,
         owns: (id: string) => id === "instance",
     };

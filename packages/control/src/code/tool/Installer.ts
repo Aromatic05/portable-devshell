@@ -26,10 +26,10 @@ export function installCodeTools(
     extensions?: { onChange(listener: () => void): () => void },
     objectCore?: ObjectCoreRuntime,
 ): () => void {
-    const registrations = new Map<
-        string,
-        { grammar?: string; registration: ToolCallDefinitionRegistration }
-    >();
+    const registrations = new Map<string, ToolCallDefinitionRegistration>();
+    let currentGrammar: string | undefined;
+    let currentDefinition = codeEvalDefinition({});
+    let initialized = false;
 
     const sync = () => {
         const exposed = new Map(
@@ -38,37 +38,34 @@ export function installCodeTools(
                 .filter((instance) => instance.config.mcpEnabled)
                 .map((instance) => [instance.config.name, instance]),
         );
-        for (const [instance, entry] of registrations) {
+        for (const [instance, registration] of registrations) {
             if (exposed.has(instance)) continue;
-            entry.registration.dispose();
+            registration.dispose();
             registrations.delete(instance);
         }
+        const nextGrammar = code.larkGrammar?.();
+        const grammarChanged = !initialized || nextGrammar !== currentGrammar;
+        if (grammarChanged) {
+            currentGrammar = nextGrammar;
+            currentDefinition = codeEvalDefinition(
+                nextGrammar === undefined
+                    ? {}
+                    : { openaiLarkGrammar: nextGrammar },
+            );
+            initialized = true;
+        }
         for (const [instance] of exposed) {
-            const grammar = code.larkGrammar?.(
-                Object.freeze({
-                    audience: "model",
-                    instance,
-                    localOwner: false,
-                    requestId: "code-tool-sync",
-                }),
-                instance,
-            );
             const existing = registrations.get(instance);
-            if (existing !== undefined && existing.grammar === grammar) {
-                continue;
-            }
-            const definition = codeEvalDefinition(
-                grammar === undefined ? {} : { openaiLarkGrammar: grammar },
-            );
             if (existing !== undefined) {
-                existing.registration.replace([definition]);
-                existing.grammar = grammar;
+                if (grammarChanged) {
+                    existing.replace([currentDefinition]);
+                }
                 continue;
             }
-            registrations.set(instance, {
-                ...(grammar === undefined ? {} : { grammar }),
-                registration: hooks.register(instance, [definition]),
-            });
+            registrations.set(
+                instance,
+                hooks.register(instance, [currentDefinition]),
+            );
         }
     };
 
@@ -192,7 +189,7 @@ export function installCodeTools(
         stopSync();
         stopCatalogSync();
         stopExtensionSync?.();
-        for (const entry of registrations.values()) entry.registration.dispose();
+        for (const registration of registrations.values()) registration.dispose();
         registrations.clear();
     };
 }

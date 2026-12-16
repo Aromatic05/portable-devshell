@@ -44,6 +44,7 @@ export interface ToolCallRegistry extends ToolCallRegistration {
         instance: string,
         options?: { readonly includeDisabledMcp?: boolean },
     ): readonly ToolCallDefinitionEntry[];
+    listAll(): readonly ToolCallDefinitionEntry[];
     get(
         instance: string,
         toolName: string,

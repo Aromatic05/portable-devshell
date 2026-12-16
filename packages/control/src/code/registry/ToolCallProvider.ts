@@ -36,6 +36,11 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
         return [...grouped.values()].map((entry) => entry.descriptor);
     }
 
+    describeGlobal(): readonly CodeObjectDescriptor[] {
+        const grouped = this.#groupEntries(this.#toolRegistry.listAll(), false);
+        return [...grouped.values()].map((entry) => entry.descriptor);
+    }
+
     owns(
         objectId: string,
         principal: CodeExecutionPrincipal,
@@ -95,6 +100,24 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
             toolNames: Map<string, string>;
         }
     > {
+        if (instance === undefined) return new Map();
+        const includeDisabledMcp = audience === "native";
+        const entries = includeDisabledMcp
+            ? this.#toolRegistry.list(instance, { includeDisabledMcp: true })
+            : this.#toolRegistry.list(instance);
+        return this.#groupEntries(entries, includeDisabledMcp);
+    }
+
+    #groupEntries(
+        entries: ReturnType<ToolCallRegistry["list"]>,
+        includeDisabledMcp: boolean,
+    ): Map<
+        string,
+        {
+            descriptor: CodeObjectDescriptor;
+            toolNames: Map<string, string>;
+        }
+    > {
         const grouped = new Map<
             string,
             {
@@ -103,11 +126,6 @@ export class ToolCallCodeObjectProvider implements CodeObjectProvider {
             }
         >();
 
-        if (instance === undefined) return new Map();
-        const includeDisabledMcp = audience === "native";
-        const entries = includeDisabledMcp
-            ? this.#toolRegistry.list(instance, { includeDisabledMcp: true })
-            : this.#toolRegistry.list(instance);
         for (const { definition } of entries) {
             const parsed = splitToolName(definition.name);
             if (parsed === undefined) continue;

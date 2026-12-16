@@ -23,6 +23,10 @@ export interface HandleSessionOptions {
     readonly parentCallId: string;
     readonly principal: CodeExecutionPrincipal;
     readonly remoteAccess?: boolean;
+    readonly revalidateHandle?: (entry: {
+        readonly instance?: string;
+        readonly objectId: string;
+    }) => Promise<CodeObjectDescriptor> | CodeObjectDescriptor;
     readonly resolveModelInstanceTarget?: (
         signal: AbortSignal,
     ) => NonNullable<CodeMethodInvocationContext["resolveInstanceTarget"]>;
@@ -159,12 +163,31 @@ export class HandleSession {
         readonly signal: AbortSignal;
     }): Promise<JsonValue | undefined> {
         const entry = this.#requireHandle(options.objectId, options.handleId);
+        const liveDescriptor =
+            this.#options.revalidateHandle === undefined
+                ? entry.descriptor
+                : await this.#options.revalidateHandle({
+                      ...(entry.instance === undefined
+                          ? {}
+                          : { instance: entry.instance }),
+                      objectId: entry.objectId,
+                  });
         if (entry.provider.invokeHandle === undefined) {
             throw new TypeError(`devshell.${options.objectId} does not support handle methods.`);
         }
-        const { descriptor, instance, workspace } = entry;
-        if (descriptor.handleMethods !== undefined) {
-            const method = descriptor.handleMethods.find((candidate) => candidate.name === options.method);
+        const { instance, workspace } = entry;
+        if (
+            liveDescriptor.handleMethods !== undefined &&
+            !liveDescriptor.handleMethods.some(
+                (candidate) => candidate.name === options.method,
+            )
+        ) {
+            throw new TypeError(`Unknown handle method devshell.${options.objectId}(...).${options.method}.`);
+        }
+        if (entry.descriptor.handleMethods !== undefined) {
+            const method = entry.descriptor.handleMethods.find(
+                (candidate) => candidate.name === options.method,
+            );
             if (method === undefined) {
                 throw new TypeError(`Unknown handle method devshell.${options.objectId}(...).${options.method}.`);
             }

@@ -89,6 +89,7 @@ export interface CodeObjectProvider {
         principal: CodeExecutionPrincipal,
         instance?: string,
     ): readonly CodeObjectDescriptor[];
+    describeGlobal(): readonly CodeObjectDescriptor[];
     invoke(
         objectId: string,
         method: string,
@@ -130,10 +131,7 @@ export interface CodePort {
         request: CodeEvalRequest,
         options: CodeEvalOptions,
     ): Promise<CodeEvalResult>;
-    larkGrammar?(
-        principal: CodeExecutionPrincipal,
-        instance?: string,
-    ): string;
+    larkGrammar?(): string;
 }
 
 export interface CodeRuntime extends CodePort {

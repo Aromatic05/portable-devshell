@@ -82,6 +82,41 @@ export function defineNamespace(
     return definition;
 }
 
+export function buildGlobalNamespaceDescriptor(
+    namespace: DeclarativeNamespaceDefinition,
+): CodeObjectDescriptor {
+    return {
+        ...(namespace.callable === undefined
+            ? {}
+            : { callable: namespace.callable }),
+        ...(namespace.callableExample === undefined
+            ? {}
+            : { callableExample: namespace.callableExample }),
+        ...(namespace.callableInterface === undefined
+            ? {}
+            : { callableInterface: namespace.callableInterface }),
+        ...(namespace.callableSignature === undefined
+            ? {}
+            : { callableSignature: namespace.callableSignature }),
+        id: namespace.id,
+        methods: namespace.methods.map((method) => ({
+            audiences: method.audiences,
+            ...(method.description === undefined
+                ? {}
+                : { description: method.description }),
+            ...(method.example === undefined ? {} : { example: method.example }),
+            inputSchema: method.inputSchema,
+            name: method.name,
+            ...(method.outputSchema === undefined
+                ? {}
+                : { outputSchema: method.outputSchema }),
+            summary: method.summary,
+        })),
+        scopeLevel: namespace.scopeLevel,
+        summary: namespace.summary,
+    };
+}
+
 export function buildNamespaceDescriptor(
     namespace: DeclarativeNamespaceDefinition,
     principal: CodeExecutionPrincipal,

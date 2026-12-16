@@ -36,6 +36,7 @@ import { resolveCodeEvalTimeoutMs } from "./Timeout.js";
 
 export class CodeService implements CodeRuntime {
     readonly #catalog: DescriptorCatalog;
+    #cachedGrammar?: { readonly fingerprint: string; readonly grammar: string };
     readonly #config?: () => ControlConfig;
     readonly #endpoint?: Endpoint;
     readonly #engine: QuickJsEngine;
@@ -92,15 +93,20 @@ export class CodeService implements CodeRuntime {
         );
     }
 
-    larkGrammar(
-        principal: CodeExecutionPrincipal,
-        instance?: string,
-    ): string {
-        const objects = this.#catalog.collect(
-            principal,
-            instance ?? principal.instance,
-        );
-        return emitCodeModeLarkGrammar(objects);
+    larkGrammar(): string {
+        const objects = this.#catalog.collectGlobal();
+        const fingerprint = objects
+            .map(
+                (obj) =>
+                    `${obj.scopeLevel}:${obj.id}:${obj.callable === true ? "1" : "0"}:${obj.methods.map((m) => m.name).join(",")}`,
+            )
+            .join("|");
+        if (this.#cachedGrammar?.fingerprint === fingerprint) {
+            return this.#cachedGrammar.grammar;
+        }
+        const grammar = emitCodeModeLarkGrammar(objects);
+        this.#cachedGrammar = { fingerprint, grammar };
+        return grammar;
     }
 
     async eval(
@@ -210,6 +216,32 @@ export class CodeService implements CodeRuntime {
             parentCallId: callId,
             principal,
             ...(remoteAccess === undefined ? {} : { remoteAccess }),
+            revalidateHandle: async ({ instance, objectId }) => {
+                if (
+                    instance !== undefined &&
+                    principal.audience === "model"
+                ) {
+                    // Re-verify already-resolved target instance ACL, mask, attachment, and availability against live state.
+                    await this.#targets.revalidateResolvedInstance(
+                        principal,
+                        activeInstance,
+                        instance,
+                    );
+                }
+                const resolvedObjects = this.#catalog.collect(
+                    principal,
+                    instance,
+                );
+                const descriptor = resolvedObjects.find(
+                    (obj) => obj.id === objectId,
+                );
+                if (descriptor === undefined) {
+                    throw new TypeError(
+                        `Namespace devshell.${objectId} is not available in this session.`,
+                    );
+                }
+                return descriptor;
+            },
             resolveModelInstanceTarget: (signal) =>
                 this.#targets.createModelInstanceTargetResolver(
                     principal,

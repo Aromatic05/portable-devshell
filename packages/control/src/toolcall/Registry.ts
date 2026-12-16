@@ -44,6 +44,7 @@ export class ToolCallRegistryState implements ToolCallRegistry {
     readonly #hooks = new Set<HookRegistration>();
     readonly #executes = new Map<string, ExecuteRegistration>();
     readonly #bindings = new Map<string, InstanceBinding>();
+    readonly #knownWorkerDefinitions = new Map<string, ToolDefinition>();
     #bound = false;
     readonly #catalogListeners = new Set<() => void>();
     #catalogNotificationPending = false;
@@ -207,6 +208,55 @@ export class ToolCallRegistryState implements ToolCallRegistry {
         return entries;
     }
 
+    listAll(): readonly ToolCallDefinitionEntry[] {
+        const byName = new Map<string, ToolCallDefinitionEntry>();
+        for (const registration of this.#registrations.values()) {
+            for (const definition of registration.definitions.values()) {
+                if (byName.has(definition.name)) continue;
+                byName.set(definition.name, {
+                    definition: structuredClone(definition),
+                    scope: registration.scope,
+                });
+            }
+        }
+        // Snapshot any newly reported definitions from currently bound instances
+        // into the monotonic known-worker catalog, without ever deleting entries
+        // when a Worker disconnects or detaches (keeps global Lark CFG byte-stable).
+        for (const binding of this.#bindings.values()) {
+            this.#recordKnownWorkerDefinitions(binding.instance);
+        }
+        for (const definition of this.#knownWorkerDefinitions.values()) {
+            if (byName.has(definition.name)) continue;
+            byName.set(definition.name, {
+                definition: structuredClone(definition),
+                scope: allToolCallInstances,
+            });
+        }
+        return [...byName.values()].sort((a, b) =>
+            a.definition.name.localeCompare(b.definition.name),
+        );
+    }
+
+    #recordKnownWorkerDefinitions(source: InstanceToolCatalogSource): void {
+        const controlManaged = new Set<string>();
+        for (const definition of this.#definitions(source.config.name)) {
+            controlManaged.add(definition.name);
+        }
+        const binding = this.#bindings.get(source.config.name);
+        if (binding !== undefined) {
+            for (const definition of binding.current) {
+                controlManaged.add(definition.name);
+            }
+        }
+        for (const definition of source.toolDefinitions.list()) {
+            if (controlManaged.has(definition.name)) continue;
+            this.#knownWorkerDefinitions.set(
+                definition.name,
+                structuredClone(definition),
+            );
+        }
+    }
+
     get(
         instance: string,
         toolName: string,
@@ -364,7 +414,9 @@ export class ToolCallRegistryState implements ToolCallRegistry {
             definitions.dispose();
             throw error;
         }
+        this.#recordKnownWorkerDefinitions(instance);
         const stopToolChanges = instance.toolDefinitions.onChange?.(() => {
+            this.#recordKnownWorkerDefinitions(instance);
             this.#catalogChanged();
         });
         const binding = { instance, definitions, current, stopToolChanges };

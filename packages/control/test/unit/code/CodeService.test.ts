@@ -136,6 +136,7 @@ function createMockProviders() {
                     m.audiences.includes(principal.audience),
                 ),
             })),
+        describeGlobal: () => descriptors,
         owns: (objectId) => descriptors.some((desc) => desc.id === objectId),
         invoke: async (
             objectId: string,
@@ -458,6 +459,7 @@ test("DtsEmitter and Validate expand JSON Schema $ref/$defs and support method-l
                 summary: "File inspection.",
             },
         ],
+        describeGlobal: () => provider.describe(createTestPrincipal()),
         invoke: async () => ({ files: [] }),
         owns: (id) => id === "file",
     };
@@ -560,6 +562,7 @@ test("QuickJsEngine queues Promise.all bursts above maxConcurrentCalls instead o
                 summary: "Work.",
             },
         ],
+        describeGlobal: () => provider.describe(createTestPrincipal()),
         invoke: async (_obj, _method, input) => {
             active += 1;
             peak = Math.max(peak, active);
@@ -673,6 +676,7 @@ test("DtsEmitter relies on explicit callableSignature without hardcoded instance
                 summary: "Custom callable with explicit signature.",
             },
         ],
+        describeGlobal: () => providerWithoutSig.describe(createTestPrincipal()),
         invoke: async () => undefined,
         owns: (id) => id === "instance" || id === "custom",
     };
@@ -777,6 +781,7 @@ test("CodeService propagates deadlineMs to providers and includes logs and obser
                 summary: "Shell",
             },
         ],
+        describeGlobal: () => provider.describe(createTestPrincipal()),
         invoke: async (_objectId, _method, _input, context) => {
             seenDeadlineMs = context.deadlineMs;
             if ((_input as { command?: string }).command === "hang") {
@@ -1081,12 +1086,20 @@ test("Code Mode validates boolean, combined and recursive schemas before provide
         tree: { $ref: "#/$defs/node", $defs: { node: { type: "object", required: ["tag"],
             properties: { tag: { type: "string" }, child: { $ref: "#/$defs/node" } } } } },
     };
+    const probeDescriptors = [{
+        id: "probe",
+        scopeLevel: "control" as const,
+        summary: "Probe",
+        methods: Object.entries(schemas).map(([name, inputSchema]) => ({
+            name,
+            inputSchema,
+            audiences: ["native" as const],
+            summary: name,
+        })),
+    }];
     const service = new CodeService({ providers: [{
-        describe: () => [{ id: "probe", scopeLevel: "control", summary: "Probe",
-            methods: Object.entries(schemas).map(([name, inputSchema]) => ({
-                name, inputSchema, audiences: ["native"], summary: name,
-            })),
-        }],
+        describe: () => probeDescriptors,
+        describeGlobal: () => probeDescriptors,
         owns: (id) => id === "probe",
         invoke: async (_, method) => { calls.push(method); return method; },
     }] });
@@ -1126,12 +1139,20 @@ test("help matches non-object inputs and only allows omission when the schema ac
         tags: { type: "array", items: { type: "string" } },
         label: { $ref: "#/$defs/name", $defs: { name: { type: "string" } } },
     };
+    const helpDescriptors = [{
+        id: "probe",
+        scopeLevel: "control" as const,
+        summary: "Probe",
+        methods: Object.entries(schemas).map(([name, inputSchema]) => ({
+            name,
+            inputSchema,
+            audiences: ["native" as const],
+            summary: name,
+        })),
+    }];
     const service = new CodeService({ providers: [{
-        describe: () => [{ id: "probe", scopeLevel: "control", summary: "Probe",
-            methods: Object.entries(schemas).map(([name, inputSchema]) => ({
-                name, inputSchema, audiences: ["native"], summary: name,
-            })),
-        }],
+        describe: () => helpDescriptors,
+        describeGlobal: () => helpDescriptors,
         owns: (id) => id === "probe",
         invoke: async (_, _method, input) => input,
     }] });

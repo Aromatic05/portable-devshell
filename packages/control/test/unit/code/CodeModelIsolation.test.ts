@@ -83,6 +83,7 @@ test("model Code Mode hides native-only namespaces, masks hidden instances, and 
                 summary: "Blocked.",
             },
         ],
+        describeGlobal: () => bashProvider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "bash" || id === "blocked",
         invoke: async (_obj, _method, input, ctx): Promise<JsonValue> => {
             routedCalls.push({
@@ -275,6 +276,7 @@ test("model Code Mode enforces security.remote ACL and supports autoRemote homeD
                 summary: "Shell execution.",
             },
         ],
+        describeGlobal: () => bashProvider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "bash",
         invoke: async (_obj, _method, _input, ctx): Promise<JsonValue> => {
             calls.push({
@@ -447,6 +449,7 @@ test("manual model Code Mode requires remote attachment and enforces security.mo
                 summary: "Shell execution.",
             },
         ],
+        describeGlobal: () => bashProvider.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "bash",
         invoke: async (_obj, _method, _input, ctx): Promise<JsonValue> => {
             calls.push({
@@ -930,6 +933,7 @@ test("stateless remote profile handles keep the workspace resolved at open", asy
             id: "browser", callable: true, requiresWorkspace: false, scopeLevel: "instance",
             methods: [], summary: "Browser profiles",
         }],
+        describeGlobal: () => browser.describe({ audience: "native", localOwner: true, requestId: "global" }),
         owns: (id) => id === "browser",
         invoke: async () => undefined,
         openHandle: async (_id, profile) => String(profile),

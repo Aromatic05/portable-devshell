@@ -76,6 +76,80 @@ export class DescriptorCatalog {
         return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
     }
 
+    /**
+     * Collects the global, instance-independent catalog of all object and method
+     * definitions across all registered providers. Used strictly as the static
+     * syntax input for Lark CFG generation (never filtered by instance mounts,
+     * allowedExtensions, or caller permissions).
+     */
+    collectGlobal(): CodeObjectDescriptor[] {
+        const merged = new Map<string, CodeObjectDescriptor>();
+        for (const provider of this.#providers) {
+            const descriptors = provider.describeGlobal();
+            for (const descriptor of descriptors) {
+                if (
+                    descriptor.methods.length === 0 &&
+                    descriptor.callable !== true
+                ) {
+                    continue;
+                }
+                const existing = merged.get(descriptor.id);
+                if (existing === undefined) {
+                    merged.set(descriptor.id, {
+                        ...descriptor,
+                        ...(descriptor.handleMethods === undefined
+                            ? {}
+                            : {
+                                  handleMethods: [...descriptor.handleMethods].sort(
+                                      (a, b) => a.name.localeCompare(b.name),
+                                  ),
+                              }),
+                        methods: [...descriptor.methods].sort((a, b) =>
+                            a.name.localeCompare(b.name),
+                        ),
+                    });
+                    continue;
+                }
+                const methodMap = new Map(
+                    existing.methods.map((method) => [method.name, method]),
+                );
+                for (const method of descriptor.methods) {
+                    if (!methodMap.has(method.name)) {
+                        methodMap.set(method.name, method);
+                    }
+                }
+                const handleMethodMap = new Map(
+                    (existing.handleMethods ?? []).map((method) => [
+                        method.name,
+                        method,
+                    ]),
+                );
+                for (const method of descriptor.handleMethods ?? []) {
+                    if (!handleMethodMap.has(method.name)) {
+                        handleMethodMap.set(method.name, method);
+                    }
+                }
+                merged.set(descriptor.id, {
+                    ...existing,
+                    ...(existing.callable === true || descriptor.callable === true
+                        ? { callable: true }
+                        : {}),
+                    ...(handleMethodMap.size === 0
+                        ? {}
+                        : {
+                              handleMethods: [...handleMethodMap.values()].sort(
+                                  (a, b) => a.name.localeCompare(b.name),
+                              ),
+                          }),
+                    methods: [...methodMap.values()].sort((a, b) =>
+                        a.name.localeCompare(b.name),
+                    ),
+                });
+            }
+        }
+        return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
+    }
+
     findProvider(
         objectId: string,
         principal: CodeExecutionPrincipal,

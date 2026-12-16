@@ -187,6 +187,53 @@ export class TargetResolver {
         return resolved;
     }
 
+    async revalidateResolvedInstance(
+        principal: CodeExecutionPrincipal,
+        activeInstance: string | undefined,
+        canonicalInstance: string,
+    ): Promise<void> {
+        if (principal.audience === "native") return;
+        if (
+            (this.#instances !== undefined || this.#config !== undefined) &&
+            !this.#hasActiveRuntimeInstance(canonicalInstance)
+        ) {
+            throw createRemoteError({
+                code: controlErrorCodes.invalidTarget,
+                details: { instance: canonicalInstance },
+                message: `Instance ${canonicalInstance} is unavailable.`,
+                retryable: false,
+            });
+        }
+        if (canonicalInstance === activeInstance) {
+            await this.#assertInstanceAvailable(
+                principal.ctxId,
+                canonicalInstance,
+            );
+            return;
+        }
+        this.assertRemoteAllowed(activeInstance, canonicalInstance);
+        if (principal.ctxId !== undefined && this.#contexts !== undefined) {
+            await this.#contexts.registry.assertInstanceAvailable(
+                principal.ctxId,
+                canonicalInstance,
+            );
+            if (principal.autoRemote !== true) {
+                const env = await this.#contexts.registry.resolveEnvironment(
+                    principal.ctxId,
+                    canonicalInstance,
+                );
+                if (env === undefined) {
+                    throw createRemoteError({
+                        code: controlErrorCodes.invalidTarget,
+                        details: { instance: canonicalInstance },
+                        message: `No workspace is attached to remote instance ${canonicalInstance} in the current Context.`,
+                        retryable: false,
+                    });
+                }
+            }
+        }
+    }
+
     async resolveTargetWorkspace(
         options: ResolveTargetWorkspaceOptions,
     ): Promise<string | undefined> {
@@ -522,6 +569,19 @@ export class TargetResolver {
         return (
             this.#config?.().instances.some((item) => item.name === name) === true
         );
+    }
+
+    #hasActiveRuntimeInstance(name: string): boolean {
+        const configured = this.#config?.().instances.find(
+            (item) => item.name === name,
+        );
+        if (configured !== undefined && !configured.enabled) {
+            return false;
+        }
+        if (this.#instances !== undefined) {
+            return this.#instances.get(name) !== undefined;
+        }
+        return configured !== undefined;
     }
 
     #securityMode(instanceName: string): string | undefined {

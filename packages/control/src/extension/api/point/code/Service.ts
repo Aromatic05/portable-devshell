@@ -116,6 +116,63 @@ export class CodeExtensionObjectService implements CodeObjectProvider {
         return result;
     }
 
+    describeGlobal(): readonly CodeObjectDescriptor[] {
+        const result: CodeObjectDescriptor[] = [];
+        for (const registration of this.#extensions.listDeclarations(objects.id)) {
+            const decl = registration.declaration as CodeObjectDeclaration;
+            if (decl.methods.length === 0 && decl.callable !== true) continue;
+            result.push({
+                ...(decl.callable === undefined ? {} : { callable: decl.callable }),
+                ...(decl.callableExample === undefined
+                    ? {}
+                    : { callableExample: decl.callableExample }),
+                ...(decl.callableInterface === undefined
+                    ? {}
+                    : { callableInterface: decl.callableInterface }),
+                ...(decl.callableSignature === undefined
+                    ? {}
+                    : { callableSignature: decl.callableSignature }),
+                extensionId: registration.extensionId,
+                ...(decl.handleMethods === undefined
+                    ? {}
+                    : {
+                          handleMethods: decl.handleMethods.map((method) => ({
+                              audiences: method.audiences,
+                              ...("example" in method
+                                  ? { example: method.example }
+                                  : {}),
+                              inputSchema: method.inputSchema as JsonValue,
+                              name: method.name,
+                              ...("outputSchema" in method
+                                  ? {
+                                        outputSchema:
+                                            method.outputSchema as JsonValue,
+                                    }
+                                  : {}),
+                              summary: method.summary,
+                          })),
+                      }),
+                id: decl.id,
+                methods: decl.methods.map((method) => ({
+                    audiences: method.audiences,
+                    ...("example" in method ? { example: method.example } : {}),
+                    inputSchema: method.inputSchema as JsonValue,
+                    name: method.name,
+                    ...("outputSchema" in method
+                        ? { outputSchema: method.outputSchema as JsonValue }
+                        : {}),
+                    summary: method.summary,
+                })),
+                ...(decl.requiresWorkspace === undefined
+                    ? {}
+                    : { requiresWorkspace: decl.requiresWorkspace }),
+                scopeLevel: decl.scopeLevel,
+                summary: decl.summary,
+            });
+        }
+        return result;
+    }
+
     owns(objectId: string, principal: CodeExecutionPrincipal): boolean {
         return this.describe(principal).some((entry) => entry.id === objectId);
     }
