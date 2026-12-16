@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { defineExtensionPoint } from "../../src/index.ts";
+import { objects as capabilityObjects } from "../../src/domain/capability.ts";
 import * as cliApi from "../../src/domain/cli.ts";
 import { modelCommands, nativeCommands } from "../../src/domain/cli.ts";
 import * as codeApi from "../../src/domain/code.ts";
@@ -19,6 +20,7 @@ test("domain Extension Point descriptors use stable string identity", () => {
     assert.equal(nativeCommands.id, "cli.native-commands");
     assert.equal(modelCommands.id, "cli.model-commands");
     assert.equal(codeObjects.id, "code.objects");
+    assert.equal(capabilityObjects.id, "capability.objects");
     assert.equal(applications.id, "web.applications");
     assert.equal(webPages.id, "web.pages");
     assert.equal(tuiPages.id, "tui.pages");

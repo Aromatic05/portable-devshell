@@ -10,6 +10,10 @@
             "types": "./dist/index.d.ts",
             "default": "./dist/index.js"
         },
+        "./capability": {
+            "types": "./dist/domain/capability.d.ts",
+            "default": "./dist/domain/capability.js"
+        },
         "./cli": {
             "types": "./dist/domain/cli.d.ts",
             "default": "./dist/domain/cli.js"
@@ -86,6 +90,9 @@
             "types": "./dist/domain/execution.d.ts",
             "default": "./dist/domain/execution.js"
         }
+    },
+    "dependencies": {
+        "typebox": "1.3.30"
     },
     "files": [
         "dist"

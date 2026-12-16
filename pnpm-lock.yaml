@@ -332,7 +332,11 @@ importers:
         specifier: 8.18.1
         version: 8.18.1
 
-  packages/extension: {}
+  packages/extension:
+    dependencies:
+      typebox:
+        specifier: 1.3.30
+        version: 1.3.30
 
   packages/mcp:
     dependencies:
@@ -3916,7 +3920,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
       cors: 2.8.6
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.2
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
       express: 5.2.1

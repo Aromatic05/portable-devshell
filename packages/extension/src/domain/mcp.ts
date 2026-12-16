@@ -27,6 +27,8 @@ export interface McpToolDeclaration extends ExtensionPointDeclaration {
 export interface McpToolInvocationContext {
     readonly callId: string;
     readonly ctxId?: string;
+    /** Authoritative entry instance of the originating MCP session (preserved across remote routing). */
+    readonly entryInstance?: string;
     readonly instance: string;
     readonly requestId?: string;
     readonly signal: AbortSignal;
