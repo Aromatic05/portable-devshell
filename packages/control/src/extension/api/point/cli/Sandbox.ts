@@ -325,13 +325,16 @@ function createCliSandboxModelContext(
         },
         resolveInstanceTarget: async (
             target: string,
-            options?: { autoAttach?: boolean },
+            options?: { autoAttach?: boolean; includeDisabled?: boolean },
         ) => {
             const result = await context.requestInterface(
                 "cli.context.resolveInstanceTarget",
                 {
                     ...(options?.autoAttach === true
                         ? { autoAttach: true }
+                        : {}),
+                    ...(options?.includeDisabled === true
+                        ? { includeDisabled: true }
                         : {}),
                     target,
                 },
@@ -445,9 +448,11 @@ function createCliModelInterfacePort(
                 );
                 const target = readString(value.target, "target");
                 const autoAttach = value.autoAttach === true;
+                const includeDisabled = value.includeDisabled === true;
                 const resolved =
                     await invocation.context.resolveInstanceTarget?.(target, {
                         autoAttach,
+                        ...(includeDisabled ? { includeDisabled: true } : {}),
                     });
                 return resolved === undefined
                     ? undefined

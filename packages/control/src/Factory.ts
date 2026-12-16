@@ -14,6 +14,7 @@ import {
     createProcessTransport,
     createRemoteError,
     createToolTransport,
+    resolveInstanceControlPermissions,
 } from "@portable-devshell/shared";
 import { ReverseConnections } from "@portable-devshell/core";
 import { createExtensionRuntime } from "./extension/index.js";
@@ -44,6 +45,12 @@ import { ControlState } from "./State.js";
 import type { ControlConfig } from "./config/index.js";
 import type { ControlInstances } from "./instance/index.js";
 import { readInstanceRemoteAcl } from "./instance/Public.js";
+import {
+    createObjectCore,
+    registerBuiltInObjectCoreDefinitions,
+    syncObjectCoreConfiguredInstances,
+    syncObjectCoreContexts,
+} from "./object/Public.js";
 import { createToolCallRegistry } from "./toolcall/index.js";
 import { createContextRuntime } from "./context/index.js";
 import { McpControlModule } from "./server/mcp/Module.js";
@@ -106,6 +113,32 @@ export class ControlFactory {
         let webOwner: ControlWebRuntime | undefined;
         let extensionsOwner: ExtensionRuntime | undefined;
         let closeInternalEndpoint: (() => void) | undefined;
+        const objectCore = createObjectCore();
+        registerBuiltInObjectCoreDefinitions(objectCore);
+        const objectCoreCleanups: Array<() => void> = [];
+        const syncObjectCoreInstancesNow = () => {
+            syncObjectCoreConfiguredInstances(
+                objectCore,
+                options.config.require().instances,
+                (instance) => resolveInstanceControlPermissions(instance.security),
+                (instance) =>
+                    !instance.enabled
+                        ? "disabled"
+                        : options.instances.registry.get(instance.name) !==
+                            undefined
+                          ? "active"
+                          : "stopped",
+            );
+        };
+        syncObjectCoreInstancesNow();
+        objectCoreCleanups.push(
+            options.config.changes.onChange(() => {
+                syncObjectCoreInstancesNow();
+            }),
+            options.instances.changes.onChange(() => {
+                syncObjectCoreInstancesNow();
+            }),
+        );
         try {
             const instanceEnvStore = new WorkspaceEnvStore(options.homeDirectory, (name) =>
                 options.config.require().instances.some(({ name: instance, provider }) =>
@@ -537,6 +570,28 @@ export class ControlFactory {
                     await artifact.service.retireInstance(instance.name);
                 },
             );
+            const syncObjectCoreContextsNow = async () => {
+                try {
+                    const records = await contexts.api.registry.list();
+                    syncObjectCoreContexts(
+                        objectCore,
+                        records
+                            .filter((record) => record.environments.length > 0)
+                            .map((record) => ({
+                                ctxId: record.ctxId,
+                                entryInstance: record.environments[0]!.instance,
+                                status: record.status,
+                            })),
+                    );
+                } catch {
+                    // Context registry may not yet be initialized during early startup.
+                }
+            };
+            objectCoreCleanups.push(
+                contexts.api.registry.changes.onChange(() => {
+                    void syncObjectCoreContextsNow();
+                }),
+            );
             const code = createCodeRuntime({
                 config: () => options.config.require(),
                 contexts: contexts.api,
@@ -545,6 +600,7 @@ export class ControlFactory {
                 instanceCreate,
                 instanceEditor,
                 instances: options.instances.registry,
+                objectCore,
                 providers: [
                     new CodeExtensionObjectService(
                         extensions,
@@ -567,6 +623,12 @@ export class ControlFactory {
                 instanceEnvStore,
                 instances: options.instances.registry,
                 internalEndpoint,
+                objectCore,
+                onClose: () => {
+                    for (const cleanup of objectCoreCleanups.splice(0)) {
+                        cleanup();
+                    }
+                },
                 persistentSecrets,
                 toolRegistry,
             });
@@ -636,6 +698,10 @@ export class ControlFactory {
                 try { closeInternalEndpoint?.(); } catch (failure) { cleanupFailures.push(failure); }
             }
             if (composedState === undefined) {
+                for (const cleanup of objectCoreCleanups.splice(0)) {
+                    cleanup();
+                }
+                objectCore.dispose();
                 await extensionsOwner?.stop().catch((failure) => cleanupFailures.push(failure));
                 await artifact.stop().catch((failure) => cleanupFailures.push(failure));
             } else {

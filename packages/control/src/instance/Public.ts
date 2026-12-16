@@ -5,8 +5,6 @@ export { InstanceChangeHub } from "./Change.js";
 export { InstanceRegistry } from "./Registry.js";
 export {
     assertEntryInstanceAllowedTarget,
-    assertEntryInstanceCanCreateInstance,
-    canEntryInstanceCreateInstance,
     filterAllowedRemoteInstances,
     isEntryInstanceAllowedTarget,
     isEntryInstanceRemoteEnabled,

@@ -1,4 +1,8 @@
-import type { JsonValue } from "@portable-devshell/shared";
+import {
+    controlErrorCodes,
+    createRemoteError,
+    type JsonValue,
+} from "@portable-devshell/shared";
 
 import type {
     CodeAudience,
@@ -45,6 +49,10 @@ export interface DeclarativeMethodDefinition {
     readonly outputSchema?: JsonValue;
     readonly requireLocalOwner?: boolean;
     readonly summary: string;
+    readonly visible?: (
+        principal: CodeExecutionPrincipal,
+        deps: ControlNamespaceDeps,
+    ) => boolean;
 }
 
 export interface DeclarativeNamespaceDefinition {
@@ -77,10 +85,18 @@ export function defineNamespace(
 export function buildNamespaceDescriptor(
     namespace: DeclarativeNamespaceDefinition,
     principal: CodeExecutionPrincipal,
+    deps?: ControlNamespaceDeps,
 ): CodeObjectDescriptor | undefined {
     const methods: CodeMethodDescriptor[] = [];
     for (const method of namespace.methods) {
         if (!method.audiences.includes(principal.audience)) continue;
+        if (
+            method.visible !== undefined &&
+            deps !== undefined &&
+            !method.visible(principal, deps)
+        ) {
+            continue;
+        }
         const overrides = method.describe?.(principal);
         const description = overrides?.description ?? method.description;
         const example = overrides?.example ?? method.example;
@@ -138,10 +154,20 @@ export async function invokeNamespaceMethod(
             method.audiences.length === 1 && method.audiences[0] === "native"
                 ? "native"
                 : method.audiences.join("/");
-        throw new Error(`${operation} is only available in ${expected} Code Mode.`);
+        throw createRemoteError({
+            code: controlErrorCodes.ownerAccessDenied,
+            details: { audience: context.audience, operation },
+            message: `${operation} is only available in ${expected} Code Mode.`,
+            retryable: false,
+        });
     }
     if (method.requireLocalOwner === true && !context.localOwner) {
-        throw new Error(`${operation} requires local owner CLI authority.`);
+        throw createRemoteError({
+            code: controlErrorCodes.ownerAccessDenied,
+            details: { operation },
+            message: `${operation} requires Owner authority under /control.`,
+            retryable: false,
+        });
     }
     return await method.handler(record, context, deps);
 }
@@ -163,6 +189,13 @@ export function requireString(
 }
 
 export function requirePort<T>(value: T | undefined, label: string): T {
-    if (value === undefined) throw new Error(`${label} is unavailable.`);
+    if (value === undefined) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            details: { port: label },
+            message: `${label} is unavailable.`,
+            retryable: false,
+        });
+    }
     return value;
 }

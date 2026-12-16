@@ -6,6 +6,8 @@ import type {
     CliNativeCommandInvocationContext,
 } from "@portable-devshell/extension/cli";
 import {
+    isLocalHostControlSubject,
+    isOwnerControlSubject,
     routeModule,
     createRemoteError,
     controlErrorCodes,
@@ -119,8 +121,7 @@ function readAuthorizedCommand(
     context: ControlPortContext,
 ): ReturnType<typeof readCommand> {
     const input = readCommand(payload);
-    const localOwner = isLocalOwnerCli(context);
-    if (input.workingDirectory !== undefined && !localOwner) {
+    if (input.workingDirectory !== undefined && !isLocalHostCli(context)) {
         throw createRemoteError({
             code: controlErrorCodes.cliAccessDenied,
             message:
@@ -151,7 +152,7 @@ function invocationContext(
         ...(resolved.invalidConfiguredDefault === undefined
             ? {}
             : { invalidDefaultInstance: resolved.invalidConfiguredDefault }),
-        localOwner: isLocalOwnerCli(context),
+        localOwner: isOwnerControlSubject(context.subject),
         requestId: context.requestId,
         signal:
             streamSignal === undefined
@@ -174,8 +175,8 @@ function requireCli(context: ControlPortContext): void {
     });
 }
 
-function isLocalOwnerCli(context: ControlPortContext): boolean {
-    return context.peer === "cli" && context.subject?.kind === "local-owner";
+function isLocalHostCli(context: ControlPortContext): boolean {
+    return context.peer === "cli" && isLocalHostControlSubject(context.subject);
 }
 
 function readCommand(payload: JsonValue | undefined): {

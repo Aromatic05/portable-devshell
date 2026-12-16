@@ -296,7 +296,9 @@ export class ControlWebSocketListener implements ControlTransportListener {
                         kind:
                             access.kind === "browser"
                                 ? "web-session"
-                                : "bearer",
+                                : access.authMethod === "oauth2"
+                                  ? "oauth2"
+                                  : "bearer",
                     },
                 },
                 channel,

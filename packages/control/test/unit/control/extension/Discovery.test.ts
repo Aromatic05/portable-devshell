@@ -542,6 +542,17 @@ test("CLI command route owns invocation, caller cwd, and payload validation", as
     assert.deepEqual(
         await command.handle(
             {
+                id: "1b",
+                name: "command",
+                payload: { argv: ["--help"], commandId: "agent" },
+            },
+            context("cli", "remote-client"),
+        ),
+        { kind: "text", text: "ok" },
+    );
+    assert.deepEqual(
+        await command.handle(
+            {
                 id: "2",
                 name: "command",
                 payload: {
@@ -637,6 +648,8 @@ test("CLI command route owns invocation, caller cwd, and payload validation", as
     );
 
     assert.deepEqual(events, [
+        "command:agent:--help:req-1:true:",
+        "release:agent",
         "command:agent:--help:req-1:false:",
         "release:agent",
         "command:agent:provider|list:req-1:true:/repo",

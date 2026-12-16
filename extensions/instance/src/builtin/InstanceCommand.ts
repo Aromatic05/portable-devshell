@@ -20,13 +20,21 @@ export const INSTANCE_USAGE = [
     "  devshell instance logs <instance> [-f]",
     "  devshell instance env [show|list]",
     "  devshell instance create '<draft-json>'",
+    "  devshell instance enable <instance>",
+    "  devshell instance disable <instance>",
+    "  devshell instance delete <instance>",
 ].join("\n");
 
 export async function executeInstanceCommand(
     instances: ExtensionInstanceObserveCapability,
     argv: readonly string[],
     invocation: CliModelCommandInvocationContext,
-    manage?: Pick<ExtensionInstanceManageCapability, "create">,
+    manage?: Partial<
+        Pick<
+            ExtensionInstanceManageCapability,
+            "create" | "delete" | "disable" | "enable"
+        >
+    >,
 ): Promise<CliCommandResult> {
     invocation.signal.throwIfAborted();
     const [command, ...args] = argv;
@@ -58,12 +66,40 @@ export async function executeInstanceCommand(
             }
             if (typeof draft !== "object" || draft === null || Array.isArray(draft))
                 throw usage("instance create requires a JSON object draft.");
-            if (manage === undefined)
+            if (manage?.create === undefined)
                 throw new Error("Instance Extension requires instance.manage to create.");
             return {
                 kind: "json",
                 value: (await manage.create(draft as ExtensionJsonValue)) as unknown as ExtensionJsonValue,
             };
+        }
+        case "enable": {
+            const target = one(args, "instance enable <instance>");
+            if (manage?.enable === undefined)
+                throw new Error("Instance Extension requires instance.manage to enable.");
+            const resolved = await resolveAdminTarget(target, invocation, {
+                includeDisabled: true,
+            });
+            await manage.enable(resolved);
+            return text(`Enabled instance ${target}.`);
+        }
+        case "disable": {
+            const target = one(args, "instance disable <instance>");
+            if (manage?.disable === undefined)
+                throw new Error("Instance Extension requires instance.manage to disable.");
+            const resolved = await resolveAdminTarget(target, invocation);
+            await manage.disable(resolved);
+            return text(`Disabled instance ${target}.`);
+        }
+        case "delete": {
+            const target = one(args, "instance delete <instance>");
+            if (manage?.delete === undefined)
+                throw new Error("Instance Extension requires instance.manage to delete.");
+            const resolved = await resolveAdminTarget(target, invocation, {
+                includeDisabled: true,
+            });
+            await manage.delete(resolved);
+            return text(`Deleted instance ${target}.`);
         }
         case undefined:
             throw usage(INSTANCE_USAGE);
@@ -376,6 +412,26 @@ function expect(
 
 function text(value: string): CliCommandResult {
     return { kind: "text", text: value };
+}
+
+async function resolveAdminTarget(
+    target: string,
+    invocation: CliModelCommandInvocationContext,
+    options?: { includeDisabled?: boolean },
+): Promise<string> {
+    if (invocation.context.resolveInstanceTarget !== undefined) {
+        const resolved = await invocation.context.resolveInstanceTarget(target, {
+            autoAttach: false,
+            ...(options?.includeDisabled === true
+                ? { includeDisabled: true }
+                : {}),
+        });
+        if (resolved === undefined) {
+            throw usage(`Instance ${target} is unavailable in the current Context.`);
+        }
+        return resolved.instance;
+    }
+    return target;
 }
 
 function usage(message: string): TypeError {

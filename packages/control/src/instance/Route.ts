@@ -8,6 +8,7 @@ import type {
     WorkspaceEnvUnsetInput,
 } from "@portable-devshell/shared";
 import {
+    requireOwnerControlSubject,
     requirePort,
     resolveEffectiveInstanceId,
     routeModule,
@@ -45,15 +46,27 @@ export function createInstanceConfigRouteModule(
                 const payload = readWorkspaceEnvLookupPayload(request.payload);
                 return ((await envStore().resolve(payload.instance, payload.workspace)) ?? null) as never;
             },
-            setWorkspaceEnv: async (request) => {
+            setWorkspaceEnv: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Updating workspace environments requires Owner authority under /control.",
+                );
                 const payload = readWorkspaceEnvSetPayload(request.payload);
                 return (await envStore().set(payload)) as never;
             },
-            unsetWorkspaceEnv: async (request) => {
+            unsetWorkspaceEnv: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Updating workspace environments requires Owner authority under /control.",
+                );
                 const payload = readWorkspaceEnvUnsetPayload(request.payload);
                 return (await envStore().unset(payload)) as never;
             },
-            deleteWorkspaceEnv: async (request) => {
+            deleteWorkspaceEnv: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Deleting workspace environments requires Owner authority under /control.",
+                );
                 const payload = readWorkspaceEnvLookupPayload(request.payload);
                 return (await envStore().delete(payload)) as never;
             },
@@ -62,7 +75,11 @@ export function createInstanceConfigRouteModule(
                 return (await envStore().validate(payload, knownInstanceNames())) as never;
             },
             listCleanupDebts: async () => await editor().listCleanupDebts() as never,
-            retryCleanupDebt: async (request) => {
+            retryCleanupDebt: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Retrying instance cleanup requires Owner authority under /control.",
+                );
                 const payload = request.payload as { instanceName?: string } | undefined;
                 if (typeof payload?.instanceName !== "string" || payload.instanceName.length === 0)
                     throw new Error("An instance name is required to retry cleanup.");
@@ -94,19 +111,55 @@ export function createInstanceConfigRouteModule(
                     }
                 }
             },
-            createInstanceSchema: () => create().getSchema() as never,
-            validateInstanceCreate: (request) =>
-                create().validateDraft(request.payload) as never,
-            createInstance: async (request) =>
-                (await create().createInstance(request.payload)) as never,
-            enableInstance: async (request) =>
-                await editor().enableInstance(request.payload),
-            disableInstance: async (request) =>
-                await editor().disableInstance(request.payload),
-            deleteInstance: async (request) =>
-                await editor().deleteInstance(request.payload),
-            updateInstance: async (request) =>
-                await editor().updateInstanceConfig(request.payload),
+            createInstanceSchema: (_request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Instance creation requires Owner authority under /control.",
+                );
+                return create().getSchema() as never;
+            },
+            validateInstanceCreate: (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Instance creation requires Owner authority under /control.",
+                );
+                return create().validateDraft(request.payload) as never;
+            },
+            createInstance: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Instance creation requires Owner authority under /control.",
+                );
+                return (await create().createInstance(request.payload)) as never;
+            },
+            enableInstance: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Enabling instances requires Owner authority under /control.",
+                );
+                return await editor().enableInstance(request.payload);
+            },
+            disableInstance: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Disabling instances requires Owner authority under /control.",
+                );
+                return await editor().disableInstance(request.payload);
+            },
+            deleteInstance: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Deleting instances requires Owner authority under /control.",
+                );
+                return await editor().deleteInstance(request.payload);
+            },
+            updateInstance: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Updating instance configuration requires Owner authority under /control.",
+                );
+                return await editor().updateInstanceConfig(request.payload);
+            },
         },
         {
             subscribeInstances: async (stream, request) => {

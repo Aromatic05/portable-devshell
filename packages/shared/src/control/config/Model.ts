@@ -10,6 +10,39 @@ export type ControlSecurityMode = "disabled" | "workspace";
 export type ControlSecurityRemoteInput = "*" | string[];
 export const DEFAULT_REMOTE_INSTANCE_ACL = ["*"] as const;
 
+export const CONTROL_INSTANCE_ADMIN_OPERATIONS = [
+    "create",
+    "delete",
+    "disable",
+    "enable",
+    "rename",
+    "update",
+] as const;
+
+export type ControlInstanceAdminOperation =
+    (typeof CONTROL_INSTANCE_ADMIN_OPERATIONS)[number];
+
+export type ControlSecurityControlInstancesInput =
+    | "*"
+    | readonly ControlInstanceAdminOperation[];
+
+export interface ControlInstanceSecurityControlConfig {
+    instances?: ControlInstanceAdminOperation[];
+}
+
+export interface ControlInstanceSecurityControlDraft {
+    instances?: ControlSecurityControlInstancesInput;
+}
+
+export function isControlInstanceAdminOperation(
+    value: unknown,
+): value is ControlInstanceAdminOperation {
+    return (
+        typeof value === "string" &&
+        (CONTROL_INSTANCE_ADMIN_OPERATIONS as readonly string[]).includes(value)
+    );
+}
+
 export function resolveRemoteInstanceAcl(
     remote?: readonly string[],
 ): readonly string[] {
@@ -30,8 +63,103 @@ export function hasRemoteInstanceAccess(remoteAcl?: readonly string[]): boolean 
     return resolveRemoteInstanceAcl(remoteAcl).length > 0;
 }
 
-export function canCreateRemoteInstance(remoteAcl?: readonly string[]): boolean {
-    return resolveRemoteInstanceAcl(remoteAcl).includes("*");
+/**
+ * Resolve the `/control/instances` operations mounted into Context spaces
+ * whose entry instance has `security`:
+ * - Explicit `security.control.instances` always wins (including `[]` to lock
+ *   down even when `security.remote = ["*"]`, or non-empty lists even when
+ *   `security.remote` is restricted).
+ * - When `security.control.instances` is omitted, `security.remote` containing
+ *   `"*"` defaults to `["create"]` (preserving out-of-the-box agent instance
+ *   creation while keeping destructive lifecycle operations opt-in); restricted
+ *   remote ACLs default to `[]`.
+ */
+export function resolveInstanceControlPermissions(security?: {
+    readonly control?: {
+        readonly instances?: readonly ControlInstanceAdminOperation[];
+    };
+    readonly remote?: readonly string[];
+}): readonly ControlInstanceAdminOperation[] {
+    if (security?.control?.instances !== undefined) {
+        return security.control.instances;
+    }
+    return resolveRemoteInstanceAcl(security?.remote).includes("*")
+        ? ["create"]
+        : [];
+}
+
+export function isInstanceControlOperationAllowed(
+    security:
+        | {
+              readonly control?: {
+                  readonly instances?: readonly ControlInstanceAdminOperation[];
+              };
+              readonly remote?: readonly string[];
+          }
+        | undefined,
+    operation: ControlInstanceAdminOperation,
+): boolean {
+    return resolveInstanceControlPermissions(security).includes(operation);
+}
+
+/**
+ * Verify that `childSecurity`'s effective `[security.control].instances`
+ * permissions do not widen beyond `parentSecurity`'s effective permissions.
+ * Used when a non-owner agent creates a new instance through mounted delegation.
+ */
+export function isInstanceControlPermissionsSubsetOf(
+    childSecurity:
+        | {
+              readonly control?: {
+                  readonly instances?: ControlSecurityControlInstancesInput;
+              };
+              readonly remote?: readonly string[];
+          }
+        | undefined,
+    parentSecurity:
+        | {
+              readonly control?: {
+                  readonly instances?: readonly ControlInstanceAdminOperation[];
+              };
+              readonly remote?: readonly string[];
+          }
+        | undefined,
+): boolean {
+    const parentAllowed = new Set(
+        resolveInstanceControlPermissions(parentSecurity),
+    );
+    const rawChildInstances = childSecurity?.control?.instances;
+    const normalizedChildInstances:
+        | readonly ControlInstanceAdminOperation[]
+        | undefined =
+        rawChildInstances === "*"
+            ? CONTROL_INSTANCE_ADMIN_OPERATIONS
+            : rawChildInstances;
+    const childEffective = resolveInstanceControlPermissions({
+        ...(normalizedChildInstances === undefined
+            ? {}
+            : { control: { instances: normalizedChildInstances } }),
+        ...(childSecurity?.remote === undefined
+            ? {}
+            : { remote: childSecurity.remote }),
+    });
+    return childEffective.every((op) => parentAllowed.has(op));
+}
+
+/**
+ * Verify that `childRemoteAcl` does not widen beyond `parentRemoteAcl`
+ * (used when an agent in a restricted entry instance creates a new instance).
+ */
+export function isRemoteAclSubsetOf(
+    childRemoteAcl: readonly string[] | undefined,
+    parentRemoteAcl: readonly string[] | undefined,
+): boolean {
+    const parent = resolveRemoteInstanceAcl(parentRemoteAcl);
+    if (parent.includes("*")) return true;
+    const child = resolveRemoteInstanceAcl(childRemoteAcl);
+    if (child.includes("*")) return false;
+    const allowed = new Set(parent);
+    return child.every((target) => allowed.has(target));
 }
 export interface ControlInstanceLogsConfig {
     eventBufferSize?: number;
@@ -77,6 +205,7 @@ export interface ControlInstanceWorkspaceConfig {
     inlineToolCalls?: boolean;
 }
 export interface ControlInstanceSecurityConfig {
+    control?: ControlInstanceSecurityControlConfig;
     mode: ControlSecurityMode;
     remote?: string[];
 }
@@ -403,6 +532,7 @@ export interface ConfigInstanceDraft {
     provider: ControlProviderKind;
     reverseInviteReservation?: string;
     security?: {
+        control?: ControlInstanceSecurityControlDraft;
         mode?: ControlSecurityMode;
         remote?: ControlSecurityRemoteInput;
     };
@@ -503,6 +633,9 @@ export interface ConfigInstancePatch {
     podmanBinary?: ConfigNullable<string>;
     provider?: ControlProviderKind;
     security?: {
+        control?: ConfigNullable<{
+            instances?: ConfigNullable<ControlSecurityControlInstancesInput>;
+        }>;
         mode?: ControlSecurityMode;
         remote?: ControlSecurityRemoteInput;
     };
@@ -623,6 +756,7 @@ export type ConfigInstanceView = ControlInstanceConfig extends infer T
     ? T extends ControlInstanceConfig
         ? Omit<T, "security"> & {
               security: {
+                  control?: ControlInstanceSecurityControlConfig;
                   effectiveMode: ControlSecurityMode;
                   mode: ControlSecurityMode;
                   remote: string[];

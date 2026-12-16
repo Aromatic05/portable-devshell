@@ -1,7 +1,21 @@
 import {
+    controlErrorCodes,
     createProcessTransport,
+    createRemoteError,
+    isInstanceControlPermissionsSubsetOf,
+    isRemoteAclSubsetOf,
+    isRemoteInstanceAllowed,
+    parseDelegatedInstanceSecurity,
+    resolveInstanceControlPermissions,
+    type ControlInstanceAdminOperation,
     type JsonValue,
 } from "@portable-devshell/shared";
+
+import type { Principal } from "../../../object/Api.js";
+import type {
+    CodeExecutionPrincipal,
+    CodeMethodInvocationContext,
+} from "../../Api.js";
 
 import {
     defineMethod,
@@ -138,12 +152,13 @@ export const INSTANCE_NAMESPACE = defineNamespace({
                 if (context.audience !== "model") {
                     return raw as unknown as JsonValue;
                 }
+                const entryName = resolveEntryInstanceName(context);
                 const allowed =
-                    context.instance === undefined
+                    entryName === undefined
                         ? raw
                         : raw.filter((item) =>
                               deps.targets.isRemoteAllowed(
-                                  context.instance,
+                                  entryName,
                                   item.name,
                               ),
                           );
@@ -153,7 +168,7 @@ export const INSTANCE_NAMESPACE = defineNamespace({
                 ) {
                     if (context.autoRemote === true) {
                         return allowed.map((item) => ({
-                            current: item.name === context.instance,
+                            current: item.name === entryName,
                             ...metadataFields(item),
                             enabled: item.enabled,
                             name: item.name,
@@ -161,7 +176,7 @@ export const INSTANCE_NAMESPACE = defineNamespace({
                         }));
                     }
                     return allowed
-                        .filter((item) => item.name === context.instance)
+                        .filter((item) => item.name === entryName)
                         .map((item) => ({
                             current: true,
                             ...metadataFields(item),
@@ -171,7 +186,7 @@ export const INSTANCE_NAMESPACE = defineNamespace({
                 }
                 const projected: JsonValue[] = [];
                 for (const item of allowed) {
-                    if (item.name === context.instance) {
+                    if (item.name === entryName) {
                         try {
                             await deps.options.contexts.registry.assertInstanceAvailable(
                                 context.ctxId,
@@ -373,56 +388,132 @@ export const INSTANCE_NAMESPACE = defineNamespace({
             summary: "Read recent worker logs for an instance.",
         }),
         defineMethod({
-            audiences: ["native"],
-            handler: async (input, _context, deps) => {
+            audiences: ["native", "model"],
+            describe: (principal) =>
+                principal.audience === "model" && principal.autoRemote !== true
+                    ? {
+                          inputSchema: {
+                              additionalProperties: false,
+                              properties: {
+                                  handle: {
+                                      description:
+                                          'Opaque instance handle (ih-...) from instance.list() or "current".',
+                                      type: "string",
+                                  },
+                              },
+                              required: ["handle"],
+                              type: "object",
+                          },
+                      }
+                    : undefined,
+            handler: async (input, context, deps) => {
+                const rawTarget = readAdminTargetArg(input, context);
+                const targetName = await assertInstanceAdminTargetAuthorized(
+                    context,
+                    deps,
+                    "enable",
+                    rawTarget,
+                );
                 const editor = requirePort(
                     deps.options.instanceEditor,
                     "Instance editing",
                 );
                 return await editor.enableInstance({
-                    instanceName: requireString(input, "name"),
+                    instanceName: targetName,
                 });
             },
             inputSchema: NAME_REQUIRED_SCHEMA,
             name: "enable",
-            requireLocalOwner: true,
             summary: "Enable a disabled instance.",
+            visible: (principal, deps) =>
+                isInstanceAdminMethodVisible(principal, deps, "enable"),
         }),
         defineMethod({
-            audiences: ["native"],
-            handler: async (input, _context, deps) => {
+            audiences: ["native", "model"],
+            describe: (principal) =>
+                principal.audience === "model" && principal.autoRemote !== true
+                    ? {
+                          inputSchema: {
+                              additionalProperties: false,
+                              properties: {
+                                  handle: {
+                                      description:
+                                          'Opaque instance handle (ih-...) from instance.list() or "current".',
+                                      type: "string",
+                                  },
+                              },
+                              required: ["handle"],
+                              type: "object",
+                          },
+                      }
+                    : undefined,
+            handler: async (input, context, deps) => {
+                const rawTarget = readAdminTargetArg(input, context);
+                const targetName = await assertInstanceAdminTargetAuthorized(
+                    context,
+                    deps,
+                    "disable",
+                    rawTarget,
+                );
                 const editor = requirePort(
                     deps.options.instanceEditor,
                     "Instance editing",
                 );
                 return await editor.disableInstance({
-                    instanceName: requireString(input, "name"),
+                    instanceName: targetName,
                 });
             },
             inputSchema: NAME_REQUIRED_SCHEMA,
             name: "disable",
-            requireLocalOwner: true,
             summary: "Disable an enabled instance.",
+            visible: (principal, deps) =>
+                isInstanceAdminMethodVisible(principal, deps, "disable"),
         }),
         defineMethod({
-            audiences: ["native"],
-            handler: async (input, _context, deps) => {
+            audiences: ["native", "model"],
+            describe: (principal) =>
+                principal.audience === "model" && principal.autoRemote !== true
+                    ? {
+                          inputSchema: {
+                              additionalProperties: false,
+                              properties: {
+                                  handle: {
+                                      description:
+                                          'Opaque instance handle (ih-...) from instance.list() or "current".',
+                                      type: "string",
+                                  },
+                              },
+                              required: ["handle"],
+                              type: "object",
+                          },
+                      }
+                    : undefined,
+            handler: async (input, context, deps) => {
+                const rawTarget = readAdminTargetArg(input, context);
+                const targetName = await assertInstanceAdminTargetAuthorized(
+                    context,
+                    deps,
+                    "delete",
+                    rawTarget,
+                );
                 const editor = requirePort(
                     deps.options.instanceEditor,
                     "Instance editing",
                 );
                 return await editor.deleteInstance({
-                    instanceName: requireString(input, "name"),
+                    instanceName: targetName,
                 });
             },
             inputSchema: NAME_REQUIRED_SCHEMA,
             name: "delete",
-            requireLocalOwner: true,
             summary: "Delete an instance configuration.",
+            visible: (principal, deps) =>
+                isInstanceAdminMethodVisible(principal, deps, "delete"),
         }),
         defineMethod({
-            audiences: ["native"],
-            handler: async (input, _context, deps) => {
+            audiences: ["native", "model"],
+            handler: async (input, context, deps) => {
+                assertInstanceCreateAuthorized(context, deps, input);
                 const create = requirePort(
                     deps.options.instanceCreate,
                     "Instance creation",
@@ -433,13 +524,334 @@ export const INSTANCE_NAMESPACE = defineNamespace({
             },
             inputSchema: { additionalProperties: true, type: "object" },
             name: "create",
-            requireLocalOwner: true,
             summary: "Create a new instance from a validated draft object.",
+            visible: (principal, deps) =>
+                isInstanceAdminMethodVisible(principal, deps, "create"),
         }),
     ],
     scopeLevel: "control",
     summary: "Instance lifecycle management and InstanceHandle factory.",
 });
+
+function resolveEntryInstanceName(
+    principal: Pick<CodeExecutionPrincipal, "instance"> & {
+        readonly entryInstance?: string;
+    },
+): string | undefined {
+    return principal.entryInstance ?? principal.instance;
+}
+
+function resolveEntryControlPolicy(
+    principal: Pick<CodeExecutionPrincipal, "instance"> & {
+        readonly entryInstance?: string;
+    },
+    deps: ControlNamespaceDeps,
+): {
+    readonly controlInstances: readonly ControlInstanceAdminOperation[];
+    readonly entryName?: string;
+    readonly remoteAcl?: readonly string[];
+} {
+    const entryName = resolveEntryInstanceName(principal);
+    if (entryName === undefined) {
+        return { controlInstances: [] };
+    }
+    const configured = deps.options
+        .config?.()
+        .instances.find((item) => item.name === entryName);
+    if (configured !== undefined) {
+        if (!configured.enabled) {
+            return { controlInstances: [], entryName, remoteAcl: [] };
+        }
+        return {
+            controlInstances: resolveInstanceControlPermissions(
+                configured.security,
+            ),
+            entryName,
+            remoteAcl: configured.security.remote,
+        };
+    }
+    const runtime = deps.options.instances.get(entryName);
+    if (runtime !== undefined) {
+        return {
+            controlInstances:
+                runtime.config.controlInstances ??
+                resolveInstanceControlPermissions({
+                    remote: runtime.config.remoteAcl,
+                }),
+            entryName,
+            remoteAcl: runtime.config.remoteAcl,
+        };
+    }
+    return { controlInstances: [], entryName, remoteAcl: [] };
+}
+
+function readAdminTargetArg(
+    input: Record<string, JsonValue>,
+    context: CodeMethodInvocationContext,
+): string {
+    if (context.audience === "model" && context.autoRemote !== true) {
+        if (typeof input.handle === "string" && input.handle.length > 0) {
+            return input.handle;
+        }
+        return requireString(input, "handle");
+    }
+    return requireString(input, "name");
+}
+
+function isControlInstanceMethodAllowedViaObjectCore(
+    principal: Pick<CodeExecutionPrincipal, "audience" | "ctxId" | "instance" | "localOwner"> & {
+        readonly entryInstance?: string;
+    },
+    deps: ControlNamespaceDeps,
+    operation: ControlInstanceAdminOperation,
+): boolean | undefined {
+    const core = deps.options.objectCore;
+    const entryName = resolveEntryInstanceName(principal);
+    if (core === undefined || entryName === undefined) {
+        return undefined;
+    }
+    const entry = core.registry.getInstanceByName(entryName);
+    if (entry === undefined) {
+        return false;
+    }
+    if (principal.ctxId === undefined) {
+        return undefined;
+    }
+    const ctxRecord = core.registry.getContext(principal.ctxId);
+    if (ctxRecord === undefined) {
+        // Explicit stateful ctxId missing/discarded in ObjectCore must fail closed.
+        return false;
+    }
+    const ctxId = principal.ctxId;
+    const isStateless = ctxRecord.stateless === true;
+    const objectPrincipal: Principal = {
+        actor: {
+            entryInstanceId: entry.id,
+            entryInstanceName: entry.name,
+            kind: "mcp-client",
+            subjectId: `code:${ctxId}`,
+        },
+        audience: principal.audience === "model" ? "model" : "human",
+        effectiveSpace: {
+            ctxId,
+            entryInstanceId: entry.id,
+            entryInstanceName: entry.name,
+            kind: "context",
+            ...(isStateless ? { stateless: true } : {}),
+        },
+    };
+    return core.dispatcher.explain(
+        objectPrincipal,
+        "/control/instances",
+        operation,
+    ).allowed;
+}
+
+function isInstanceAdminMethodVisible(
+    principal: CodeExecutionPrincipal,
+    deps: ControlNamespaceDeps,
+    operation: ControlInstanceAdminOperation,
+): boolean {
+    if (principal.audience === "native") {
+        return true;
+    }
+    const viaCore = isControlInstanceMethodAllowedViaObjectCore(
+        principal,
+        deps,
+        operation,
+    );
+    if (viaCore !== undefined) {
+        return viaCore;
+    }
+    const policy = resolveEntryControlPolicy(principal, deps);
+    return policy.controlInstances.includes(operation);
+}
+
+function assertInstanceCreateAuthorized(
+    context: CodeMethodInvocationContext,
+    deps: ControlNamespaceDeps,
+    draft: Record<string, JsonValue>,
+): void {
+    if (context.audience === "native") {
+        if (!context.localOwner) {
+            throw createRemoteError({
+                code: controlErrorCodes.ownerAccessDenied,
+                details: { operation: "instance.create" },
+                message:
+                    "devshell.instance.create requires Owner authority under /control.",
+                retryable: false,
+            });
+        }
+        return;
+    }
+    const policy = resolveEntryControlPolicy(context, deps);
+    const viaCore = isControlInstanceMethodAllowedViaObjectCore(
+        context,
+        deps,
+        "create",
+    );
+    const allowed =
+        viaCore !== undefined
+            ? viaCore
+            : policy.controlInstances.includes("create");
+    if (!allowed) {
+        throw createRemoteError({
+            code: controlErrorCodes.ownerAccessDenied,
+            details: {
+                ...(policy.entryName === undefined
+                    ? {}
+                    : { entryInstance: policy.entryName }),
+                operation: "instance.create",
+            },
+            message: `devshell.instance.create is not mounted on ${policy.entryName ?? "this space"}; configure [security.control].instances or use Owner authority.`,
+            retryable: false,
+        });
+    }
+    let parsedSecurity;
+    try {
+        parsedSecurity = parseDelegatedInstanceSecurity(draft.security);
+    } catch (error) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            details: {
+                ...(policy.entryName === undefined
+                    ? {}
+                    : { entryInstance: policy.entryName }),
+                field: "security",
+            },
+            message:
+                error instanceof Error
+                    ? error.message
+                    : "Invalid delegated instance security configuration.",
+            retryable: false,
+        });
+    }
+    const childRemote = parsedSecurity.remote;
+    if (!isRemoteAclSubsetOf(childRemote, policy.remoteAcl)) {
+        throw createRemoteError({
+            code: controlErrorCodes.ownerAccessDenied,
+            details: {
+                ...(policy.entryName === undefined
+                    ? {}
+                    : { entryInstance: policy.entryName }),
+                field: "security.remote",
+            },
+            message: `Created instance security.remote cannot exceed ${policy.entryName ?? "entry"}'s remote ACL.`,
+            retryable: false,
+        });
+    }
+    const childControlInstances = parsedSecurity.controlInstances;
+    const parentSecurity = {
+        control: { instances: policy.controlInstances },
+        ...(policy.remoteAcl === undefined ? {} : { remote: policy.remoteAcl }),
+    };
+    const childSecurity = {
+        ...(childControlInstances === undefined
+            ? {}
+            : { control: { instances: childControlInstances } }),
+        ...(childRemote === undefined ? {} : { remote: childRemote }),
+    };
+    if (!isInstanceControlPermissionsSubsetOf(childSecurity, parentSecurity)) {
+        throw createRemoteError({
+            code: controlErrorCodes.ownerAccessDenied,
+            details: {
+                ...(policy.entryName === undefined
+                    ? {}
+                    : { entryInstance: policy.entryName }),
+                field: "security.control.instances",
+            },
+            message: `Created instance security.control.instances cannot exceed ${policy.entryName ?? "entry"}'s mounted instance administration permissions.`,
+            retryable: false,
+        });
+    }
+}
+
+async function assertInstanceAdminTargetAuthorized(
+    context: CodeMethodInvocationContext,
+    deps: ControlNamespaceDeps,
+    operation: Exclude<ControlInstanceAdminOperation, "create">,
+    rawTarget: string,
+): Promise<string> {
+    if (context.audience === "native") {
+        if (!context.localOwner) {
+            throw createRemoteError({
+                code: controlErrorCodes.ownerAccessDenied,
+                details: { operation: `instance.${operation}` },
+                message: `devshell.instance.${operation} requires Owner authority under /control.`,
+                retryable: false,
+            });
+        }
+        return rawTarget;
+    }
+    const policy = resolveEntryControlPolicy(context, deps);
+    const viaCore = isControlInstanceMethodAllowedViaObjectCore(
+        context,
+        deps,
+        operation,
+    );
+    const allowed =
+        viaCore !== undefined
+            ? viaCore
+            : policy.controlInstances.includes(operation);
+    if (policy.entryName === undefined || !allowed) {
+        throw createRemoteError({
+            code: controlErrorCodes.ownerAccessDenied,
+            details: {
+                ...(policy.entryName === undefined
+                    ? {}
+                    : { entryInstance: policy.entryName }),
+                operation: `instance.${operation}`,
+            },
+            message: `devshell.instance.${operation} is not mounted on ${policy.entryName ?? "this space"}; configure [security.control].instances or use Owner authority.`,
+            retryable: false,
+        });
+    }
+    const manualMode = context.autoRemote !== true;
+    let targetName: string;
+    if (rawTarget === "current") {
+        targetName = policy.entryName;
+    } else if (
+        context.ctxId !== undefined &&
+        rawTarget.startsWith("ih-") &&
+        deps.options.contexts !== undefined
+    ) {
+        targetName =
+            await deps.options.contexts.registry.resolveRemoteInstanceHandle(
+                context.ctxId,
+                rawTarget,
+            );
+    } else if (manualMode) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            details: {
+                entryInstance: policy.entryName,
+                target: rawTarget,
+            },
+            message: `devshell.instance.${operation} in manual mode requires an opaque instance handle (ih-...) from instance.list() or "current".`,
+            retryable: false,
+        });
+    } else {
+        targetName = rawTarget;
+    }
+    if (!isRemoteInstanceAllowed(policy.entryName, targetName, policy.remoteAcl)) {
+        throw createRemoteError({
+            code: controlErrorCodes.invalidTarget,
+            details: {
+                entryInstance: policy.entryName,
+                target: rawTarget,
+            },
+            message: `Target instance ${rawTarget} is not accessible from ${policy.entryName}.`,
+            retryable: false,
+        });
+    }
+    if (context.ctxId !== undefined && deps.options.contexts !== undefined) {
+        await deps.options.contexts.registry.assertInstanceAvailable(
+            context.ctxId,
+            targetName,
+        );
+    }
+    return targetName;
+}
 
 function listRawInstances(deps: ControlNamespaceDeps): RawInstanceInfo[] {
     const configured = deps.options.config?.().instances;

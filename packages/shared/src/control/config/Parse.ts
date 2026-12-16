@@ -25,14 +25,20 @@ import type {
     ConfigWebPatch,
 } from "./Model.js";
 import type { JsonValue } from "../../types/Json.js";
-import type {
-    ControlInstanceAlertsConfig,
-    ControlInstanceLogsConfig,
-    ControlInstanceToolsConfig,
-    ControlProviderKind,
-    ControlSecurityMode,
-    ControlSecurityRemoteInput,
-    ControlToolSchedulerConfig,
+import {
+    CONTROL_INSTANCE_ADMIN_OPERATIONS,
+    isControlInstanceAdminOperation,
+    resolveRemoteInstanceAcl,
+    type ControlInstanceAdminOperation,
+    type ControlInstanceAlertsConfig,
+    type ControlInstanceLogsConfig,
+    type ControlInstanceSecurityControlDraft,
+    type ControlInstanceToolsConfig,
+    type ControlProviderKind,
+    type ControlSecurityControlInstancesInput,
+    type ControlSecurityMode,
+    type ControlSecurityRemoteInput,
+    type ControlToolSchedulerConfig,
 } from "./Model.js";
 
 const instanceKeys = [
@@ -261,7 +267,7 @@ export function parseConfigInstancePatch(
         security:
             record.security === undefined
                 ? undefined
-                : parseSecurityDraft(record.security, [...path, "security"]),
+                : parseSecurityPatch(record.security, [...path, "security"]),
         ssh: readNullable(record.ssh, (entry) =>
             parseSshDraft(entry, [...path, "ssh"]),
         ),
@@ -1417,10 +1423,22 @@ function parseAlerts(
 function parseSecurityDraft(
     value: unknown,
     path: readonly ConfigPathSegment[],
-): { mode?: ControlSecurityMode; remote?: ControlSecurityRemoteInput } {
+): {
+    control?: ControlInstanceSecurityControlDraft;
+    mode?: ControlSecurityMode;
+    remote?: ControlSecurityRemoteInput;
+} {
     const record = readRecord(value, path);
-    assertKnownKeys(record, ["mode", "remote"], path);
+    assertKnownKeys(record, ["control", "mode", "remote"], path);
     return {
+        ...(record.control === undefined
+            ? {}
+            : {
+                  control: parseSecurityControlDraft(record.control, [
+                      ...path,
+                      "control",
+                  ]),
+              }),
         mode:
             record.mode === undefined
                 ? undefined
@@ -1438,6 +1456,237 @@ function parseSecurityDraft(
                   ]),
               }),
     };
+}
+
+function parseSecurityPatch(
+    value: unknown,
+    path: readonly ConfigPathSegment[],
+): NonNullable<ConfigInstancePatch["security"]> {
+    const record = readRecord(value, path);
+    assertKnownKeys(record, ["control", "mode", "remote"], path);
+    return {
+        ...(record.control === undefined
+            ? {}
+            : {
+                  control: readNullable(record.control, (entry) =>
+                      parseSecurityControlPatch(entry, [...path, "control"]),
+                  ),
+              }),
+        mode:
+            record.mode === undefined
+                ? undefined
+                : readEnum<ControlSecurityMode>(
+                      record.mode,
+                      [...path, "mode"],
+                      ["disabled", "workspace"],
+                  ),
+        ...(record.remote === undefined
+            ? {}
+            : {
+                  remote: parseSecurityRemoteInput(record.remote, [
+                      ...path,
+                      "remote",
+                  ]),
+              }),
+    };
+}
+
+function parseSecurityControlDraft(
+    value: unknown,
+    path: readonly ConfigPathSegment[],
+): ControlInstanceSecurityControlDraft {
+    const record = readRecord(value, path);
+    assertKnownKeys(record, ["instances"], path);
+    return {
+        ...(record.instances === undefined
+            ? {}
+            : {
+                  instances: parseSecurityControlInstancesInput(
+                      record.instances,
+                      [...path, "instances"],
+                  ),
+              }),
+    };
+}
+
+function parseSecurityControlPatch(
+    value: unknown,
+    path: readonly ConfigPathSegment[],
+): { instances?: ControlSecurityControlInstancesInput | null } {
+    const record = readRecord(value, path);
+    assertKnownKeys(record, ["instances"], path);
+    return {
+        ...(record.instances === undefined
+            ? {}
+            : {
+                  instances: readNullable(record.instances, (entry) =>
+                      parseSecurityControlInstancesInput(entry, [
+                          ...path,
+                          "instances",
+                      ]),
+                  ),
+              }),
+    };
+}
+
+function parseSecurityControlInstancesInput(
+    value: unknown,
+    path: readonly ConfigPathSegment[],
+): ControlSecurityControlInstancesInput {
+    const allowedList = CONTROL_INSTANCE_ADMIN_OPERATIONS.join(", ");
+    if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed === "*") return "*";
+        throw configInputError(
+            "parse",
+            path,
+            "config.security.controlInstancesInvalid",
+            `must be "*" or an array of [${allowedList}]`,
+        );
+    }
+    if (!Array.isArray(value)) {
+        throw configInputError(
+            "parse",
+            path,
+            "config.security.controlInstancesInvalid",
+            `must be "*" or an array of [${allowedList}]`,
+        );
+    }
+    const result: ControlInstanceAdminOperation[] = [];
+    for (const [index, entry] of value.entries()) {
+        const trimmed = readRequiredTrimmedString(entry, [...path, index]);
+        if (trimmed === "*") {
+            return "*";
+        }
+        if (!isControlInstanceAdminOperation(trimmed)) {
+            throw configInputError(
+                "parse",
+                [...path, index],
+                "config.security.controlInstancesInvalid",
+                `must be one of ${allowedList}`,
+            );
+        }
+        result.push(trimmed);
+    }
+    return result;
+}
+
+export interface ParsedDelegatedInstanceSecurity {
+    readonly controlInstances?: ControlSecurityControlInstancesInput;
+    readonly remote?: readonly string[];
+}
+
+export function parseDelegatedInstanceSecurity(
+    rawSecurity: unknown,
+    path: readonly ConfigPathSegment[] = ["security"],
+): ParsedDelegatedInstanceSecurity {
+    if (rawSecurity === undefined) {
+        return {};
+    }
+    const record = readRecord(rawSecurity, path);
+    const remote =
+        record.remote === undefined
+            ? undefined
+            : parseStrictDelegatedRemoteInput(record.remote, [
+                  ...path,
+                  "remote",
+              ]);
+    let controlInstances: ControlSecurityControlInstancesInput | undefined;
+    if (record.control !== undefined) {
+        const controlRecord = readRecord(record.control, [...path, "control"]);
+        assertKnownKeys(controlRecord, ["instances"], [...path, "control"]);
+        if (controlRecord.instances !== undefined) {
+            controlInstances = parseStrictDelegatedControlInstancesInput(
+                controlRecord.instances,
+                [...path, "control", "instances"],
+            );
+        }
+    }
+    return {
+        ...(controlInstances === undefined ? {} : { controlInstances }),
+        ...(remote === undefined ? {} : { remote }),
+    };
+}
+
+function parseStrictDelegatedRemoteInput(
+    value: unknown,
+    path: readonly ConfigPathSegment[],
+): readonly string[] {
+    if (typeof value === "string") {
+        if (value === "*") return ["*"];
+        throw configInputError(
+            "parse",
+            path,
+            "config.security.remoteInvalid",
+            'must be exact "*" or an array of trimmed instance names',
+        );
+    }
+    if (!Array.isArray(value)) {
+        throw configInputError(
+            "parse",
+            path,
+            "config.security.remoteInvalid",
+            'must be exact "*" or an array of trimmed instance names',
+        );
+    }
+    const items: string[] = [];
+    for (const [index, entry] of value.entries()) {
+        if (
+            typeof entry !== "string" ||
+            entry.length === 0 ||
+            entry !== entry.trim()
+        ) {
+            throw configInputError(
+                "parse",
+                [...path, index],
+                "config.security.remoteInvalid",
+                "must be a non-empty string without leading or trailing whitespace",
+            );
+        }
+        items.push(entry);
+    }
+    return resolveRemoteInstanceAcl(items);
+}
+
+function parseStrictDelegatedControlInstancesInput(
+    value: unknown,
+    path: readonly ConfigPathSegment[],
+): ControlSecurityControlInstancesInput {
+    const allowedList = CONTROL_INSTANCE_ADMIN_OPERATIONS.join(", ");
+    if (typeof value === "string") {
+        if (value === "*") return "*";
+        throw configInputError(
+            "parse",
+            path,
+            "config.security.controlInstancesInvalid",
+            `must be exact "*" or an array of [${allowedList}]`,
+        );
+    }
+    if (!Array.isArray(value)) {
+        throw configInputError(
+            "parse",
+            path,
+            "config.security.controlInstancesInvalid",
+            `must be exact "*" or an array of [${allowedList}]`,
+        );
+    }
+    const result: ControlInstanceAdminOperation[] = [];
+    for (const [index, entry] of value.entries()) {
+        if (
+            typeof entry !== "string" ||
+            entry !== entry.trim() ||
+            !isControlInstanceAdminOperation(entry)
+        ) {
+            throw configInputError(
+                "parse",
+                [...path, index],
+                "config.security.controlInstancesInvalid",
+                `must be an exact operation name in [${allowedList}]`,
+            );
+        }
+        result.push(entry);
+    }
+    return result;
 }
 
 function parseSecurityRemoteInput(

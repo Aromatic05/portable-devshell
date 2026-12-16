@@ -3,7 +3,12 @@ import {
     isValidInstanceUuid,
     resolveEffectiveInstanceId,
 } from "./InstanceId.js";
-import { isValidInstanceName, minimumAuditStorageBytes } from "./Model.js";
+import {
+    CONTROL_INSTANCE_ADMIN_OPERATIONS,
+    isControlInstanceAdminOperation,
+    isValidInstanceName,
+    minimumAuditStorageBytes,
+} from "./Model.js";
 import type {
     ControlConfig,
     ControlInstanceAlertsConfig,
@@ -130,6 +135,7 @@ function validateInstance(
     validateApprovalPolicy(instance, base);
     validateContainer(instance, base);
     validateSecurityRemote(instance, base);
+    validateSecurityControl(instance, base);
     validateInstanceMetadata(instance, base);
     validateMcpAuth(instance, base);
 }
@@ -176,6 +182,24 @@ function validateSecurityRemote(
                 [...base, "security", "remote", index],
                 "config.security.remoteInvalid",
                 'must be "*" or a valid instance name',
+            );
+        }
+    }
+}
+
+function validateSecurityControl(
+    instance: ControlInstanceConfig,
+    base: readonly (string | number)[],
+): void {
+    const instances = instance.security.control?.instances;
+    if (instances === undefined) return;
+    for (const [index, entry] of instances.entries()) {
+        if (!isControlInstanceAdminOperation(entry)) {
+            throw configInputError(
+                "semantic",
+                [...base, "security", "control", "instances", index],
+                "config.security.controlInstancesInvalid",
+                `must be one of ${CONTROL_INSTANCE_ADMIN_OPERATIONS.join(", ")}`,
             );
         }
     }

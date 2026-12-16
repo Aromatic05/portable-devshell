@@ -2,6 +2,7 @@ import {
     routeModule,
     createRemoteError,
     controlErrorCodes,
+    isLocalHostControlSubject,
     type DebugPatchLoadRequest,
     type JsonValue,
     type ControlPortContext,
@@ -44,7 +45,10 @@ export function createDebugRouteModule(
 }
 
 function requireLocalDebug(context: ControlPortContext): void {
-    if (context.peer === "cli" && context.subject?.kind === "local-owner")
+    if (
+        context.peer === "cli" &&
+        isLocalHostControlSubject(context.subject)
+    )
         return;
     throw createRemoteError({
         code: controlErrorCodes.debugAccessDenied,

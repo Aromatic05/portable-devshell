@@ -4,6 +4,7 @@ import type {
 } from "../../execution/process/Model.js";
 import type { ApprovalPolicy } from "../config/Policy.js";
 import type {
+    ControlInstanceAdminOperation,
     ControlInstanceAlertsConfig,
     ControlInstanceConfigBase,
     ControlExecutionConfig,
@@ -72,6 +73,9 @@ export interface InstanceCreateDraft {
     podmanBinary?: string;
     provider: ControlProviderKind;
     security?: {
+        control?: {
+            instances?: "*" | readonly ControlInstanceAdminOperation[];
+        };
         mode?: ControlSecurityMode;
         remote?: ControlSecurityRemoteInput;
     };
@@ -101,6 +105,9 @@ export interface InstanceCreateSummary extends Omit<
     podmanBinary?: string;
     provider: InstanceCreateProvider;
     security: {
+        control?: {
+            instances?: ControlInstanceAdminOperation[];
+        };
         mode: ControlSecurityMode;
         remote?: string[];
     };

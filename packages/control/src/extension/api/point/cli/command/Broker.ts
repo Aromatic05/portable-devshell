@@ -1,9 +1,15 @@
 import {
-    canCreateRemoteInstance,
     createToolTransport,
     hasRemoteInstanceAccess,
+    isControlInstanceAdminOperation,
+    isInstanceControlPermissionsSubsetOf,
+    isRemoteAclSubsetOf,
     isRemoteInstanceAllowed,
+    parseDelegatedInstanceSecurity,
+    resolveInstanceControlPermissions,
     statelessMcpContextId,
+    type ControlInstanceAdminOperation,
+    type ControlInstanceConfig,
     type Endpoint,
     type JsonValue,
 } from "@portable-devshell/shared";
@@ -14,6 +20,7 @@ import type {
 } from "@portable-devshell/extension/cli";
 
 import type { ContextApi } from "../../../../../context/Api.js";
+import type { ObjectCoreRuntime, Principal } from "../../../../../object/Api.js";
 import type { CliExtensionCommandService } from "./index.js";
 
 export function modelCommandAuthorized(
@@ -27,24 +34,30 @@ export function modelCommandAuthorized(
 /** Connect Worker-owned command sessions to authorized model CLI extensions. */
 export class ModelCommandBroker {
     readonly #active = new Map<string, AbortController>();
+    readonly #configuredInstances?: () => readonly ControlInstanceConfig[];
     readonly #instances: { list(): readonly Instance[] };
     readonly #contexts: ContextApi;
     readonly #commands: CliExtensionCommandService;
     readonly #endpoint: Endpoint;
     readonly #listeners = new Map<Instance, () => void>();
+    readonly #objectCore?: ObjectCoreRuntime;
     readonly #unsubscribe: () => void;
 
     constructor(options: {
         changes: { onChange(listener: () => void): () => void };
         commands: CliExtensionCommandService;
+        configuredInstances?: () => readonly ControlInstanceConfig[];
         contexts: ContextApi;
         endpoint: Endpoint;
         instances: { list(): readonly Instance[] };
+        objectCore?: ObjectCoreRuntime;
     }) {
+        this.#configuredInstances = options.configuredInstances;
         this.#instances = options.instances;
         this.#contexts = options.contexts;
         this.#commands = options.commands;
         this.#endpoint = options.endpoint;
+        this.#objectCore = options.objectCore;
         this.#sync();
         this.#unsubscribe = options.changes.onChange(() => this.#sync());
     }
@@ -184,23 +197,98 @@ export class ModelCommandBroker {
             await sessions.complete({ exitCode: 127, sessionId: request.sessionId });
             return;
         }
-        const entryInstance = context?.environments[0]?.instance ?? name;
+        const contextRegistry = this.#contexts.registry as {
+            getEntryInstance?(ctxId: string): string | undefined;
+        };
+        let entryInstance: string;
+        if (stateless) {
+            entryInstance = name;
+        } else if (typeof contextRegistry.getEntryInstance === "function") {
+            const authoritativeEntry = contextRegistry.getEntryInstance(
+                request.ctxId,
+            );
+            if (authoritativeEntry === undefined) {
+                await output(
+                    "stderr",
+                    "Active Context has no authoritative entry instance.\n",
+                );
+                await sessions.complete({
+                    exitCode: 1,
+                    sessionId: request.sessionId,
+                });
+                return;
+            }
+            entryInstance = authoritativeEntry;
+        } else {
+            entryInstance = context?.environments[0]?.instance ?? name;
+        }
         const isAutoRemoteContext = context?.autoRemote === true;
-        const entryDescriptor =
-            this.#instances.list().find((item) => item.config.name === entryInstance) ??
-            instance;
-        const entryRemoteAcl = entryDescriptor.config.remoteAcl;
+        const entryDescriptor = this.#instances
+            .list()
+            .find((item) => item.config.name === entryInstance);
+        // Fail closed if the authoritative entry instance is stopped/disabled/missing;
+        // never fall back to the current remote hop target's ACL or control mounts.
+        const entryRemoteAcl =
+            entryDescriptor === undefined ? [] : entryDescriptor.config.remoteAcl;
+        const entryControlInstances =
+            entryDescriptor === undefined
+                ? []
+                : (entryDescriptor.config.controlInstances ??
+                  resolveInstanceControlPermissions({ remote: entryRemoteAcl }));
         if (
             commandId === "instance" &&
-            argv[0] === "create" &&
-            !canCreateRemoteInstance(entryRemoteAcl)
+            isControlInstanceAdminOperation(argv[0])
         ) {
-            await output(
-                "stderr",
-                `Creating instances requires security.remote = ["*"] on ${entryInstance}.\n`,
+            const adminOp: ControlInstanceAdminOperation = argv[0];
+            const allowedViaCore = this.#isControlInstanceOpAllowedViaObjectCore(
+                entryInstance,
+                stateless ? undefined : request.ctxId,
+                adminOp,
             );
-            await sessions.complete({ exitCode: 1, sessionId: request.sessionId });
-            return;
+            const allowed =
+                allowedViaCore !== undefined
+                    ? allowedViaCore
+                    : entryControlInstances.includes(adminOp);
+            if (!allowed) {
+                await output(
+                    "stderr",
+                    `Instance administration (${adminOp}) is not mounted on ${entryInstance}; configure [security.control].instances or use Owner authority.\n`,
+                );
+                await sessions.complete({ exitCode: 1, sessionId: request.sessionId });
+                return;
+            }
+            if (adminOp === "create") {
+                const draftSecurityError = validateDelegatedCreateDraftSecurity(
+                    argv[1],
+                    entryInstance,
+                    entryRemoteAcl,
+                    entryControlInstances,
+                );
+                if (draftSecurityError !== undefined) {
+                    await output("stderr", `${draftSecurityError}\n`);
+                    await sessions.complete({ exitCode: 1, sessionId: request.sessionId });
+                    return;
+                }
+            } else {
+                const targetArg = argv[1];
+                if (targetArg !== undefined && targetArg.length > 0) {
+                    const targetCheckError = await validateDelegatedInstanceTarget(
+                        targetArg,
+                        {
+                            ctxId: request.ctxId,
+                            entryInstance,
+                            entryRemoteAcl,
+                            stateless,
+                            contexts: this.#contexts,
+                        },
+                    );
+                    if (targetCheckError !== undefined) {
+                        await output("stderr", `${targetCheckError}\n`);
+                        await sessions.complete({ exitCode: 1, sessionId: request.sessionId });
+                        return;
+                    }
+                }
+            }
         }
         const io: CliCommandIo = {
             readInput: async () => undefined,
@@ -244,6 +332,17 @@ export class ModelCommandBroker {
                         return { instance: name, workspace: request.workspace };
                     }
                     const autoAttach = resolveOptions?.autoAttach === true;
+                    const includeDisabled =
+                        resolveOptions?.includeDisabled === true;
+                    const matchesKnownInstance = (candidate: string): boolean =>
+                        this.#instances
+                            .list()
+                            .some((item) => item.config.name === candidate) ||
+                        (includeDisabled &&
+                            (this.#configuredInstances?.().some(
+                                (item) => item.name === candidate,
+                            ) ??
+                                false));
                     if (stateless) {
                         if (
                             !isRemoteInstanceAllowed(
@@ -254,21 +353,13 @@ export class ModelCommandBroker {
                         ) {
                             return undefined;
                         }
-                        if (
-                            !this.#instances
-                                .list()
-                                .some((item) => item.config.name === target)
-                        ) {
+                        if (!matchesKnownInstance(target)) {
                             return undefined;
                         }
                         return { instance: target };
                     }
                     let resolvedName: string | undefined;
-                    if (
-                        this.#instances
-                            .list()
-                            .some((item) => item.config.name === target)
-                    ) {
+                    if (matchesKnownInstance(target)) {
                         resolvedName = target;
                     } else {
                         try {
@@ -334,6 +425,7 @@ export class ModelCommandBroker {
                     return { instance: resolvedName };
                 },
             },
+            entryInstance,
             instance: name,
             io,
             remoteAccess: hasRemoteInstanceAccess(entryRemoteAcl),
@@ -348,6 +440,134 @@ export class ModelCommandBroker {
         if (rendered) await output("stdout", rendered.endsWith("\n") ? rendered : `${rendered}\n`);
         await sessions.complete({ exitCode: 0, sessionId: request.sessionId });
     }
+
+    #isControlInstanceOpAllowedViaObjectCore(
+        entryInstance: string,
+        ctxId: string | undefined,
+        operation: ControlInstanceAdminOperation,
+    ): boolean | undefined {
+        const core = this.#objectCore;
+        if (core === undefined) return undefined;
+        const entry = core.registry.getInstanceByName(entryInstance);
+        if (entry === undefined) return false;
+        if (ctxId === undefined) {
+            return undefined;
+        }
+        const ctxRecord = core.registry.getContext(ctxId);
+        if (ctxRecord === undefined) {
+            // Explicit stateful ctxId missing/discarded in ObjectCore must fail closed.
+            return false;
+        }
+        const effectiveCtxId = ctxId;
+        const isStateless = ctxRecord.stateless === true;
+        const objectPrincipal: Principal = {
+            actor: {
+                entryInstanceId: entry.id,
+                entryInstanceName: entry.name,
+                kind: "mcp-client",
+                subjectId: `cli:${effectiveCtxId}`,
+            },
+            audience: "model",
+            effectiveSpace: {
+                ctxId: effectiveCtxId,
+                entryInstanceId: entry.id,
+                entryInstanceName: entry.name,
+                kind: "context",
+                ...(isStateless ? { stateless: true } : {}),
+            },
+        };
+        return core.dispatcher.explain(
+            objectPrincipal,
+            "/control/instances",
+            operation,
+        ).allowed;
+    }
+}
+
+function validateDelegatedCreateDraftSecurity(
+    rawDraft: string | undefined,
+    entryInstance: string,
+    entryRemoteAcl: readonly string[] | undefined,
+    entryControlInstances: readonly ControlInstanceAdminOperation[],
+): string | undefined {
+    if (rawDraft === undefined) return undefined;
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(rawDraft);
+    } catch {
+        return undefined;
+    }
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        return undefined;
+    }
+    const security = (parsed as Record<string, unknown>).security;
+    let parsedSecurity;
+    try {
+        parsedSecurity = parseDelegatedInstanceSecurity(security);
+    } catch (error) {
+        return error instanceof Error
+            ? error.message
+            : "Invalid delegated instance security configuration.";
+    }
+    const childRemote = parsedSecurity.remote;
+    if (!isRemoteAclSubsetOf(childRemote, entryRemoteAcl)) {
+        return `Created instance security.remote cannot exceed ${entryInstance}'s remote ACL.`;
+    }
+    const childControlInstances = parsedSecurity.controlInstances;
+    if (
+        !isInstanceControlPermissionsSubsetOf(
+            {
+                ...(childControlInstances === undefined
+                    ? {}
+                    : { control: { instances: childControlInstances } }),
+                ...(childRemote === undefined ? {} : { remote: childRemote }),
+            },
+            {
+                control: { instances: entryControlInstances },
+                ...(entryRemoteAcl === undefined ? {} : { remote: entryRemoteAcl }),
+            },
+        )
+    ) {
+        return `Created instance security.control.instances cannot exceed ${entryInstance}'s mounted instance administration permissions.`;
+    }
+    return undefined;
+}
+
+async function validateDelegatedInstanceTarget(
+    rawTarget: string,
+    options: {
+        contexts: ContextApi;
+        ctxId: string;
+        entryInstance: string;
+        entryRemoteAcl: readonly string[] | undefined;
+        stateless: boolean;
+    },
+): Promise<string | undefined> {
+    let targetName = rawTarget === "current" ? options.entryInstance : rawTarget;
+    if (!options.stateless && rawTarget.startsWith("ih-")) {
+        try {
+            targetName = await options.contexts.registry.resolveRemoteInstanceHandle(
+                options.ctxId,
+                rawTarget,
+            );
+        } catch {
+            return `Target instance ${rawTarget} is not accessible from ${options.entryInstance}.`;
+        }
+    }
+    if (!isRemoteInstanceAllowed(options.entryInstance, targetName, options.entryRemoteAcl)) {
+        return `Target instance ${rawTarget} is not accessible from ${options.entryInstance}.`;
+    }
+    if (!options.stateless) {
+        try {
+            await options.contexts.registry.assertInstanceAvailable(
+                options.ctxId,
+                targetName,
+            );
+        } catch {
+            return `Target instance ${rawTarget} is masked or unavailable in this Context.`;
+        }
+    }
+    return undefined;
 }
 
 function taskIdFromResult(value: JsonValue | undefined): string | undefined {

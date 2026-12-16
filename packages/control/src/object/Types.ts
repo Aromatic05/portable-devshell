@@ -1,4 +1,8 @@
-import type { JsonValue } from "@portable-devshell/shared";
+import {
+    resolveOwnerControlChannel,
+    type ControlPeerSubject,
+    type JsonValue,
+} from "@portable-devshell/shared";
 
 /** Fixed root UUID for the Control singleton boundary object. */
 export const CONTROL_ROOT_UUID = "00000000-0000-4000-8000-000000000001";
@@ -309,6 +313,30 @@ export function isOwnerPrincipal(principal: Principal): boolean {
         principal.actor.kind === "owner" &&
         principal.effectiveSpace.kind === "root"
     );
+}
+
+/**
+ * Derive a unified Owner root-space `Principal` from any verified Control
+ * transport subject (`local-owner`, `web-session`, `bearer`, `oauth2`,
+ * `pair-code`). Returns `undefined` for non-owner subjects.
+ */
+export function ownerPrincipalFromControlSubject(
+    subject?: ControlPeerSubject,
+    audience: ObjectAudience = "human",
+): Principal | undefined {
+    const channel = resolveOwnerControlChannel(subject);
+    if (channel === undefined || subject === undefined) {
+        return undefined;
+    }
+    return Object.freeze({
+        actor: Object.freeze({
+            channel,
+            kind: "owner" as const,
+            subjectId: subject.id,
+        }),
+        audience,
+        effectiveSpace: Object.freeze({ kind: "root" as const }),
+    });
 }
 
 export function spaceKeyOf(space: EffectiveSpace): string {

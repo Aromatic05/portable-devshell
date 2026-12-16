@@ -3,6 +3,8 @@ import { isAbsolute } from "node:path";
 import {
     controlErrorCodes,
     createRemoteError,
+    isLocalHostControlSubject,
+    isOwnerControlSubject,
     routeModule,
     toRemoteErrorBody,
     type CodeDescribeRequest,
@@ -93,7 +95,7 @@ function buildNativePrincipal(
     return Object.freeze({
         audience: "native",
         ...(instance === undefined ? {} : { instance }),
-        localOwner: isLocalOwnerCli(context),
+        localOwner: isOwnerControlSubject(context.subject),
         requestId: context.requestId,
         ...(workingDirectory === undefined ? {} : { workingDirectory }),
         ...(workspace === undefined ? {} : { workspace }),
@@ -109,8 +111,8 @@ function requireCli(context: ControlPortContext): void {
     });
 }
 
-function isLocalOwnerCli(context: ControlPortContext): boolean {
-    return context.peer === "cli" && context.subject?.kind === "local-owner";
+function isLocalHostCli(context: ControlPortContext): boolean {
+    return context.peer === "cli" && isLocalHostControlSubject(context.subject);
 }
 
 function readDescribeRequest(payload: JsonValue | undefined): CodeDescribeRequest {
@@ -151,7 +153,7 @@ function readEvalRequest(
         "code.eval workingDirectory",
     );
     if (workingDirectory !== undefined) {
-        if (!isLocalOwnerCli(context)) {
+        if (!isLocalHostCli(context)) {
             throw createRemoteError({
                 code: controlErrorCodes.codeAccessDenied,
                 message:

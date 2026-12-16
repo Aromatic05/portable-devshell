@@ -1,4 +1,5 @@
 import {
+    requireOwnerControlSubject,
     requirePort,
     routeModule,
     createRemoteError,
@@ -31,14 +32,34 @@ export function createConfigRouteModule(
         {
             get: () => config().getConfigView(),
             snapshot: () => readConfigSnapshot(config(), changes),
-            validate: (request) =>
-                config().validateConfigDraft(request.payload),
-            update: async (request) =>
-                await config().updateConfig(request.payload),
-            updateMcpEndpoint: async (request) =>
-                await config().updateMcpConfig(request.payload),
-            updateWeb: async (request) =>
-                await config().updateWebConfig(request.payload),
+            validate: (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Validating Control configuration requires Owner authority under /control.",
+                );
+                return config().validateConfigDraft(request.payload);
+            },
+            update: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Updating Control configuration requires Owner authority under /control.",
+                );
+                return await config().updateConfig(request.payload);
+            },
+            updateMcpEndpoint: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Updating MCP configuration requires Owner authority under /control.",
+                );
+                return await config().updateMcpConfig(request.payload);
+            },
+            updateWeb: async (request, context) => {
+                requireOwnerControlSubject(
+                    context,
+                    "Updating Web configuration requires Owner authority under /control.",
+                );
+                return await config().updateWebConfig(request.payload);
+            },
         },
         {
             subscribe: (stream, request) => {

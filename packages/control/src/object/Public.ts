@@ -8,6 +8,7 @@ export {
     intersectDelegationCeilings,
     isOwnerActor,
     isOwnerPrincipal,
+    ownerPrincipalFromControlSubject,
     spaceKeyOf,
 } from "./Types.js";
 export { ObjectRegistry } from "./Registry.js";

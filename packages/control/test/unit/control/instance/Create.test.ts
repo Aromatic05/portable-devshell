@@ -393,6 +393,22 @@ test("instance create rejects caller-supplied id and stamps a fresh UUIDv4 on cr
     assert.notEqual(secondId, firstId);
     assert.equal(registry.getById(firstId), undefined);
     assert.equal(registry.getById(secondId)?.config.name, "fresh-local");
+
+    // validateDraft summary preserves explicit security.control (including empty array [])
+    // and distinguishes it from omitted security.control.
+    const explicitEmptySummary = service.validateDraft({
+        name: "explicit-empty-ctrl",
+        provider: "local",
+        security: {
+            control: { instances: [] },
+        },
+    });
+    assert.deepEqual(explicitEmptySummary.security.control, { instances: [] });
+    const omittedCtrlSummary = service.validateDraft({
+        name: "omitted-ctrl",
+        provider: "local",
+    });
+    assert.equal(omittedCtrlSummary.security.control, undefined);
 });
 
 function createEngine(

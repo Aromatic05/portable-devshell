@@ -1,5 +1,4 @@
 import {
-    canCreateRemoteInstance,
     controlErrorCodes,
     createRemoteError,
     hasRemoteInstanceAccess,
@@ -49,28 +48,6 @@ export function assertEntryInstanceAllowedTarget(
         code: controlErrorCodes.invalidTarget,
         details: { entryInstance, instance: targetInstance },
         message: `Instance ${targetInstance} is not accessible from ${entryInstance}.`,
-        retryable: false,
-    });
-}
-
-export function canEntryInstanceCreateInstance(
-    instances: RemoteInstanceAclLookup,
-    entryInstance: string,
-): boolean {
-    return canCreateRemoteInstance(readInstanceRemoteAcl(instances, entryInstance));
-}
-
-export function assertEntryInstanceCanCreateInstance(
-    instances: RemoteInstanceAclLookup,
-    entryInstance: string,
-): void {
-    if (canEntryInstanceCreateInstance(instances, entryInstance)) {
-        return;
-    }
-    throw createRemoteError({
-        code: controlErrorCodes.invalidTarget,
-        details: { entryInstance },
-        message: `Creating instances requires security.remote = ["*"] on ${entryInstance}.`,
         retryable: false,
     });
 }

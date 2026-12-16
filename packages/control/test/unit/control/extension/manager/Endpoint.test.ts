@@ -260,13 +260,14 @@ test("Extension routes expose management reads without command or generic RPC su
     assert.deepEqual(events, ["list", "list"]);
 });
 
-test("Extension lifecycle mutations allow local-owner CLI/TUI and authenticated WebUI while local-path install stays local-owner only", async () => {
+test("Extension lifecycle mutations enforce Owner parity across local-owner, bearer, oauth2, and web-session while local-path install stays local-owner only", async () => {
     const events: string[] = [];
     const module = createExtensionRouteModule(port(events));
     const install = operation(module, "install");
     const reload = operation(module, "reload");
     const remove = operation(module, "remove");
 
+    // Non-owner subjects are rejected on lifecycle mutations regardless of peer.
     await assert.rejects(
         async () =>
             await reload.handle(
@@ -275,9 +276,9 @@ test("Extension lifecycle mutations allow local-owner CLI/TUI and authenticated 
                     name: "reload",
                     payload: { extensionId: "example" },
                 },
-                context("cli", "bearer"),
+                context("cli", "remote-client"),
             ),
-        /restricted to the local owner/iu,
+        /require Owner authority/iu,
     );
     await assert.rejects(
         async () =>
@@ -287,10 +288,11 @@ test("Extension lifecycle mutations allow local-owner CLI/TUI and authenticated 
                     name: "reload",
                     payload: { extensionId: "example" },
                 },
-                context("tui", "bearer"),
+                context("web", "remote-client"),
             ),
-        /restricted to the local owner/iu,
+        /require Owner authority/iu,
     );
+    // Local host filesystem path install stays strictly local-owner CLI/TUI.
     await assert.rejects(
         async () =>
             await install.handle(
@@ -299,7 +301,7 @@ test("Extension lifecycle mutations allow local-owner CLI/TUI and authenticated 
                     name: "install",
                     payload: { sourcePath: "/tmp/example.dsext" },
                 },
-                context("web", "bearer"),
+                context("web", "web-session"),
             ),
         /local host paths is restricted to the local owner/iu,
     );
@@ -315,6 +317,7 @@ test("Extension lifecycle mutations allow local-owner CLI/TUI and authenticated 
             ),
         /local host paths is restricted to the local owner/iu,
     );
+    // Remote Owners (bearer, oauth2, web-session) have full parity with local-owner for lifecycle mutations.
     assert.deepEqual(
         await reload.handle(
             { id: "4", name: "reload", payload: { extensionId: "example" } },
@@ -332,7 +335,21 @@ test("Extension lifecycle mutations allow local-owner CLI/TUI and authenticated 
     assert.deepEqual(
         await reload.handle(
             { id: "4c", name: "reload", payload: { extensionId: "example" } },
-            context("web", "bearer"),
+            context("cli", "bearer"),
+        ),
+        record(),
+    );
+    assert.deepEqual(
+        await reload.handle(
+            { id: "4d", name: "reload", payload: { extensionId: "example" } },
+            context("tui", "oauth2"),
+        ),
+        record(),
+    );
+    assert.deepEqual(
+        await reload.handle(
+            { id: "4e", name: "reload", payload: { extensionId: "example" } },
+            context("web", "web-session"),
         ),
         record(),
     );
@@ -370,6 +387,10 @@ test("Extension lifecycle mutations allow local-owner CLI/TUI and authenticated 
         { id: "example", purged: true, removed: true },
     );
     assert.deepEqual(events, [
+        "reload:example",
+        "list",
+        "reload:example",
+        "list",
         "reload:example",
         "list",
         "reload:example",

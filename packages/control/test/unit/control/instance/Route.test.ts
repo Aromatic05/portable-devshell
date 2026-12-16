@@ -97,7 +97,7 @@ test("orphan cleanup retry gives manual-action-required without touching remote 
             id: "retry",
             name: "retryCleanupDebt",
             payload: { instanceName: "old-remote" },
-        }, {} as never),
+        }, { subject: { id: "local", kind: "local-owner" } } as never),
         (error: unknown) => {
             const failure = error as { code?: string; retryable?: boolean; message?: string };
             assert.equal(failure.code, "instance.cleanupManualRequired");
@@ -107,4 +107,57 @@ test("orphan cleanup retry gives manual-action-required without touching remote 
         },
     );
     assert.equal(retired, 0, "orphan remote resources must never be retired by instance name");
+});
+
+test("instance admin routes enforce Owner parity across channels and reject non-owners", async () => {
+    const calls: string[] = [];
+    const module = createInstanceConfigRouteModule({
+        changes: new InstanceChangeHub(),
+        create: {
+            createInstance: async () => {
+                calls.push("create");
+                return { name: "new-box" };
+            },
+            getSchema: () => ({}),
+            validateDraft: () => ({}),
+        } as never,
+        editor: {
+            deleteInstance: async () => {
+                calls.push("delete");
+                return {};
+            },
+            disableInstance: async () => ({}),
+            enableInstance: async () => ({}),
+            updateInstanceConfig: async () => ({}),
+        } as never,
+        registry: new InstanceRegistry([]),
+    });
+    const createOp = module.operations.find(({ name }) => name === "createInstance")!;
+    const deleteOp = module.operations.find(({ name }) => name === "deleteInstance")!;
+
+    for (const kind of ["local-owner", "web-session", "bearer", "oauth2", "pair-code"]) {
+        await createOp.handle(
+            { id: `c-${kind}`, name: "createInstance", payload: {} },
+            { subject: { id: `sub-${kind}`, kind } } as never,
+        );
+        await deleteOp.handle(
+            { id: `d-${kind}`, name: "deleteInstance", payload: {} },
+            { subject: { id: `sub-${kind}`, kind } } as never,
+        );
+    }
+    assert.equal(calls.length, 10);
+
+    for (const subject of [undefined, { id: "x", kind: "remote-client" }, { id: "m", kind: "mcp-client" }]) {
+        await assert.rejects(
+            async () =>
+                await createOp.handle(
+                    { id: "deny", name: "createInstance", payload: {} },
+                    { subject } as never,
+                ),
+            (error: unknown) =>
+                typeof error === "object" &&
+                error !== null &&
+                (error as { code?: unknown }).code === "control.ownerAccessDenied",
+        );
+    }
 });

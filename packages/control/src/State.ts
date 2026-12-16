@@ -27,6 +27,7 @@ import type { BuiltinExtensionSource } from "./extension/install/BuiltinSource.j
 import type { InstanceRegistry, WorkspaceEnvStore } from "./instance/Api.js";
 import type { InstanceChangeHub } from "./instance/Change.js";
 import { isEntryInstanceAllowedTarget } from "./instance/Public.js";
+import type { ObjectCoreRuntime } from "./object/Api.js";
 import type { ToolCallRegistry } from "./toolcall/Api.js";
 import { installInstanceToolDefinitions } from "./toolcall/index.js";
 
@@ -42,6 +43,8 @@ export interface ControlStateOptions {
     instanceEnvStore?: WorkspaceEnvStore;
     instances: InstanceRegistry;
     internalEndpoint: Endpoint;
+    objectCore?: ObjectCoreRuntime;
+    onClose?: () => void;
     persistentSecrets?: PersistentSecretStoreApi;
     toolRegistry: ToolCallRegistry;
 }
@@ -51,10 +54,12 @@ export class ControlState {
     readonly contexts: ContextRuntime;
     readonly debug: DebugRuntime;
     readonly extensions: ExtensionRuntime;
+    readonly objectCore?: ObjectCoreRuntime;
     readonly secrets: ContextSecretStore;
     readonly secretService: SecretService;
     readonly #builtinExtensionSources: readonly BuiltinExtensionSource[];
     readonly #homeDirectory?: string;
+    readonly #onClose?: () => void;
     readonly #toolCallHookUnregister: Array<() => void>;
     readonly #modelCommands: ModelCommandBroker;
     #skillSyncChain: Promise<void> = Promise.resolve();
@@ -68,6 +73,10 @@ export class ControlState {
         this.contexts = options.contexts;
         this.debug = createDebugRuntime();
         this.extensions = options.extensions;
+        if (options.objectCore !== undefined) {
+            this.objectCore = options.objectCore;
+        }
+        this.#onClose = options.onClose;
         this.secrets = new ContextSecretStore();
         this.secretService = new SecretService({
             declaredSlots: () => this.extensions.listSecretSlots?.() ?? [],
@@ -113,9 +122,15 @@ export class ControlState {
         this.#modelCommands = new ModelCommandBroker({
             changes: options.instanceChanges,
             commands: modelCliCommands,
+            ...(options.config === undefined
+                ? {}
+                : { configuredInstances: () => options.config!().instances }),
             contexts: options.contexts.api,
             endpoint: options.internalEndpoint,
             instances: options.instances,
+            ...(options.objectCore === undefined
+                ? {}
+                : { objectCore: options.objectCore }),
         });
 
         this.#toolCallHookUnregister = [
@@ -246,6 +261,8 @@ export class ControlState {
         const failures: unknown[] = [];
         this.#unsubscribeContextSecrets?.();
         this.#unsubscribeContextSecrets = undefined;
+        this.#onClose?.();
+        this.objectCore?.dispose();
         this.secrets.clearAll();
         this.#modelCommands.close();
         for (const unregister of this.#toolCallHookUnregister.splice(0).reverse()) {

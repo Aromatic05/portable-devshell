@@ -170,6 +170,19 @@ export function summarizeInstanceCreate(
         name: instance.name,
         provider: instance.provider,
         security: {
+            ...(instance.security.control === undefined
+                ? {}
+                : {
+                      control: {
+                          ...(instance.security.control.instances === undefined
+                              ? {}
+                              : {
+                                    instances: [
+                                        ...instance.security.control.instances,
+                                    ],
+                                }),
+                      },
+                  }),
             mode: instance.security.mode,
             remote: [...resolveRemoteInstanceAcl(instance.security.remote)],
         },

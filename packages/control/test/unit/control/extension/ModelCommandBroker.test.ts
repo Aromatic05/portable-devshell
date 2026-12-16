@@ -75,7 +75,7 @@ test("Model command broker accepts completed process parent only for its returne
     assert.deepEqual(result.effects, ["output", "complete"]);
 });
 
-test("Model command broker filters instance references by entry ACL and restricts instance create to wildcard ACL", async () => {
+test("Model command broker enforces mounted [security.control].instances, default wildcard create, target ACL/mask scope, and create ACL subset guard", async () => {
     async function runInstanceCommand(
         remoteAcl: readonly string[],
         argv: readonly string[],
@@ -176,7 +176,7 @@ test("Model command broker filters instance references by entry ACL and restrict
     assert.equal(deniedCreate.completions[0]?.exitCode, 1);
     assert.match(
         deniedCreate.outputs.map((entry) => entry.data).join(""),
-        /security\.remote = \["\*"\]/u,
+        /is not mounted on worker-a/u,
     );
 
     const deniedEmptyCreate = await runInstanceCommand(
@@ -186,12 +186,24 @@ test("Model command broker filters instance references by entry ACL and restrict
     assert.equal(deniedEmptyCreate.created, false);
     assert.equal(deniedEmptyCreate.completions[0]?.exitCode, 1);
 
+    // Default security.remote = ["*"] projects ["create"] when security.control.instances is omitted.
     const allowedCreate = await runInstanceCommand(
         ["*"],
         ["instance", "create", "{}"],
     );
     assert.equal(allowedCreate.created, true);
     assert.equal(allowedCreate.completions[0]?.exitCode, 0);
+
+    // Unmounted destructive operations (delete/disable) remain denied even when security.remote = ["*"].
+    const deniedDelete = await runInstanceCommand(
+        ["*"],
+        ["instance", "delete", "worker-b"],
+    );
+    assert.equal(deniedDelete.completions[0]?.exitCode, 1);
+    assert.match(
+        deniedDelete.outputs.map((entry) => entry.data).join(""),
+        /Instance administration \(delete\) is not mounted on worker-a/u,
+    );
 });
 
 test("Model command broker supports stateless bash_run shim with ACL filtering and hides memory", async () => {
@@ -432,4 +444,123 @@ test("Model command broker only auto-attaches remote targets in autoRemote Conte
         workspace: "/home/worker-b",
     });
     assert.deepEqual(auto.seenRef, { current: false });
+});
+
+test("ModelCommandBroker enables disabled configured instances via includeDisabled and blocks create control.instances escalation", async () => {
+    const endpoint = new Endpoint({ host: "entry-a" });
+    const rpc = new Rpc(endpoint.bind("tool"), {
+        listCalls: async () => [record],
+    });
+    const opened: Array<(value: typeof request) => void> = [];
+    const completions: Array<{ exitCode: number; sessionId: string }> = [];
+    const stderrChunks: string[] = [];
+    const entryA = {
+        commandSessions: {
+            onClose: () => () => {},
+            onOpen: (fn: (req: never) => void) => {
+                opened.push(fn as never);
+                return () => {};
+            },
+            output: async ({ data, stream }: { data: string; stream: string }) => {
+                if (stream === "stderr") stderrChunks.push(data);
+            },
+            complete: async (payload: { exitCode: number; sessionId: string }) => {
+                completions.push(payload);
+            },
+        },
+        config: {
+            controlInstances: ["create", "enable"],
+            modelExtensions: ["instance"],
+            name: "entry-a",
+            remoteAcl: ["disabled-peer"],
+        },
+    } as unknown as Instance;
+    let resolvedDisabledTarget: unknown;
+    const broker = new ModelCommandBroker({
+        changes: { onChange: () => () => {} },
+        commands: {
+            list: () => [{ id: "instance", extensionId: "instance" }],
+            async command(
+                _id: string,
+                argv: readonly string[],
+                invocation: {
+                    entryInstance?: string;
+                    context: {
+                        resolveInstanceTarget?(
+                            target: string,
+                            options?: { autoAttach?: boolean; includeDisabled?: boolean },
+                        ): Promise<unknown>;
+                    };
+                },
+            ) {
+                assert.equal(invocation.entryInstance, "entry-a");
+                if (argv[0] === "enable") {
+                    resolvedDisabledTarget =
+                        await invocation.context.resolveInstanceTarget?.(
+                            argv[1]!,
+                            { autoAttach: false, includeDisabled: true },
+                        );
+                }
+                return { kind: "text", text: "ok" };
+            },
+        } as never,
+        configuredInstances: () => [
+            { enabled: true, name: "entry-a" } as never,
+            { enabled: false, name: "disabled-peer" } as never,
+        ],
+        contexts: {
+            environment: {},
+            registry: {
+                async assertInstanceAvailable() {},
+                async resolveEnvironment() {
+                    return undefined;
+                },
+                async validateForInstance() {
+                    return {
+                        autoRemote: true,
+                        environments: [{ instance: "entry-a", workspace: "/repo" }],
+                    };
+                },
+            },
+        } as never,
+        endpoint,
+        instances: { list: () => [entryA] },
+    });
+
+    // 1. enable on a configured-but-disabled instance succeeds via includeDisabled.
+    opened[0]!({
+        ...request,
+        argv: ["instance", "enable", "disabled-peer"],
+        sessionId: "sess-enable",
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(resolvedDisabledTarget, { instance: "disabled-peer" });
+    assert.equal(completions.find((c) => c.sessionId === "sess-enable")?.exitCode, 0);
+
+    // 2. create widening security.control.instances to "*" is rejected.
+    opened[0]!({
+        ...request,
+        argv: [
+            "instance",
+            "create",
+            JSON.stringify({
+                name: "child-wide-ctrl",
+                provider: "local",
+                security: {
+                    control: { instances: "*" },
+                    remote: ["disabled-peer"],
+                },
+            }),
+        ],
+        sessionId: "sess-wide",
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    assert.equal(completions.find((c) => c.sessionId === "sess-wide")?.exitCode, 1);
+    assert.match(
+        stderrChunks.join(""),
+        /security\.control\.instances cannot exceed entry-a/u,
+    );
+
+    broker.close();
+    rpc.close();
 });

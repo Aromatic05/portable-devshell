@@ -1,10 +1,14 @@
 import {
     resolveEffectiveInstanceId,
+    resolveInstanceControlPermissions,
     resolveRemoteInstanceAcl,
+    type ControlInstanceAdminOperation,
     type ControlInstanceConfig,
 } from "@portable-devshell/shared";
 
 export interface InstanceConfig {
+    /** Mounted `/control/instances` operations delegated to Context spaces entering via this instance. */
+    readonly controlInstances?: readonly ControlInstanceAdminOperation[];
     readonly createdAt?: string;
     readonly description?: string;
     readonly enabled: boolean;
@@ -27,6 +31,7 @@ export function toInstanceConfig(
     config: ControlInstanceConfig,
 ): InstanceConfig {
     return {
+        controlInstances: [...resolveInstanceControlPermissions(config.security)],
         ...(config.createdAt === undefined
             ? {}
             : { createdAt: config.createdAt }),

@@ -6,8 +6,6 @@ import { normalizeConfigInstanceDraft } from "@portable-devshell/shared";
 import { ControlInstanceTomlDocument } from "../../../../src/config/store/document/Instance.js";
 import {
     assertEntryInstanceAllowedTarget,
-    assertEntryInstanceCanCreateInstance,
-    canEntryInstanceCreateInstance,
     filterAllowedRemoteInstances,
     isEntryInstanceAllowedTarget,
     isEntryInstanceRemoteEnabled,
@@ -28,7 +26,7 @@ function registryOf(entries: Record<string, readonly string[] | undefined>) {
     };
 }
 
-test("instance remote ACL enforces allowlists, wildcards, non-transitivity, and create gate", () => {
+test("instance remote ACL enforces allowlists, wildcards, and non-transitivity", () => {
     const registry = registryOf({
         "entry-wild": ["*"],
         "entry-tenant": ["worker-a"],
@@ -75,16 +73,6 @@ test("instance remote ACL enforces allowlists, wildcards, non-transitivity, and 
             { name: "worker-a" },
         ]).map((c) => c.name),
         ["entry-locked"],
-    );
-
-    // Only "*" grants instance creation authority.
-    assert.equal(canEntryInstanceCreateInstance(registry, "entry-wild"), true);
-    assert.equal(canEntryInstanceCreateInstance(registry, "entry-tenant"), false);
-    assert.equal(canEntryInstanceCreateInstance(registry, "entry-locked"), false);
-    assert.doesNotThrow(() => assertEntryInstanceCanCreateInstance(registry, "entry-wild"));
-    assert.throws(
-        () => assertEntryInstanceCanCreateInstance(registry, "entry-tenant"),
-        /security\.remote = \["\*"\]/u,
     );
 });
 

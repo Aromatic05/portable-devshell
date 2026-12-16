@@ -1,6 +1,7 @@
 import {
     controlErrorCodes,
     createRemoteError,
+    isOwnerControlSubject,
     routeModule,
     type ControlPortContext,
     type ControlPortDefinition,
@@ -188,16 +189,12 @@ export function createSecretRouteModule(
 }
 
 function requireAuthorizedSecretPeer(context: ControlPortContext): void {
-    if (
-        (context.peer === "cli" && context.subject?.kind === "local-owner") ||
-        context.peer === "web" ||
-        context.peer === "tui"
-    ) {
+    if (isOwnerControlSubject(context.subject)) {
         return;
     }
     throw createRemoteError({
         code: controlErrorCodes.debugAccessDenied,
-        message: "Secret store operations require local owner CLI, WebUI, or TUI access.",
+        message: "Secret store operations require Owner authority.",
         retryable: false,
     });
 }

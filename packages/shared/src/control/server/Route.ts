@@ -13,6 +13,63 @@ export interface ControlPeerSubject {
     readonly kind: string;
 }
 
+/**
+ * Authenticated Owner channels that carry identical logical Owner authority
+ * over Control (`/control/*`, `/contexts/*`, and all Instance trees).
+ *
+ * Host-local filesystem operations (host `workingDirectory`, local-path
+ * extension installation) separately check `isLocalHostControlSubject()`.
+ */
+export type OwnerControlChannel =
+    | "local-socket"
+    | "web-session"
+    | "bearer-token"
+    | "oauth2"
+    | "pair-code";
+
+export function resolveOwnerControlChannel(
+    subject?: ControlPeerSubject,
+): OwnerControlChannel | undefined {
+    switch (subject?.kind) {
+        case "local-owner":
+            return "local-socket";
+        case "web-session":
+            return "web-session";
+        case "bearer":
+            return "bearer-token";
+        case "oauth2":
+            return "oauth2";
+        case "pair-code":
+            return "pair-code";
+        default:
+            return undefined;
+    }
+}
+
+export function isOwnerControlSubject(subject?: ControlPeerSubject): boolean {
+    return resolveOwnerControlChannel(subject) !== undefined;
+}
+
+export function isLocalHostControlSubject(
+    subject?: ControlPeerSubject,
+): boolean {
+    return subject?.kind === "local-owner";
+}
+
+export function requireOwnerControlSubject(
+    context: Pick<ControlPortContext, "subject">,
+    message = "Operation requires Owner authority under /control.",
+    code: string = controlErrorCodes.ownerAccessDenied,
+): OwnerControlChannel {
+    const channel = resolveOwnerControlChannel(context.subject);
+    if (channel !== undefined) return channel;
+    throw createRemoteError({
+        code,
+        message,
+        retryable: false,
+    });
+}
+
 export interface ControlPortRequest {
     readonly id: string;
     readonly name: string;

@@ -55,7 +55,11 @@ export class ControlNativeCodeObjectProvider implements CodeObjectProvider {
             ) {
                 continue;
             }
-            const descriptor = buildNamespaceDescriptor(namespace, principal);
+            const descriptor = buildNamespaceDescriptor(
+                namespace,
+                principal,
+                this.#deps,
+            );
             if (descriptor !== undefined) {
                 descriptors.push(descriptor);
             }

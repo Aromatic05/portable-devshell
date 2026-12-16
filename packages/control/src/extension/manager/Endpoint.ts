@@ -1,4 +1,6 @@
 import {
+    isLocalHostControlSubject,
+    isOwnerControlSubject,
     requirePort,
     routeModule,
     createRemoteError,
@@ -180,30 +182,28 @@ class ExtensionChangeStream {
 }
 
 function requireLifecycleManagement(context: ControlPortContext): void {
-    if (isLocalOwnerInteractive(context) || context.peer === "web") return;
+    if (isOwnerControlSubject(context.subject)) return;
     throw createRemoteError({
         code: controlErrorCodes.extensionAccessDenied,
         message:
-            "Extension lifecycle mutations are restricted to the local owner (CLI/TUI) or authenticated WebUI.",
+            "Extension lifecycle mutations require Owner authority under /control.",
         retryable: false,
     });
 }
 
 function requireLocalInstallManagement(context: ControlPortContext): void {
-    if (isLocalOwnerInteractive(context)) return;
+    if (
+        (context.peer === "cli" || context.peer === "tui") &&
+        isLocalHostControlSubject(context.subject)
+    ) {
+        return;
+    }
     throw createRemoteError({
         code: controlErrorCodes.extensionAccessDenied,
         message:
             "Installing extensions from local host paths is restricted to the local owner CLI or TUI.",
         retryable: false,
     });
-}
-
-function isLocalOwnerInteractive(context: ControlPortContext): boolean {
-    return (
-        (context.peer === "cli" || context.peer === "tui") &&
-        context.subject?.kind === "local-owner"
-    );
 }
 
 function readExtensionId(payload: JsonValue | undefined): string {

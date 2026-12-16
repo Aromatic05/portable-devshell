@@ -5,16 +5,18 @@ import {
     ConfigInputError,
     applyConfigInstancePatch,
     applyConfigMcpPatch,
-    canCreateRemoteInstance,
     configInstanceChangedPaths,
     configInstanceRequiresRestart,
     hasRemoteInstanceAccess,
+    isInstanceControlOperationAllowed,
+    isRemoteAclSubsetOf,
     isRemoteInstanceAllowed,
     normalizeConfigDraft,
     normalizeConfigInstanceDraft,
     parseConfigDraft,
     parseConfigGlobalDraft,
     parseConfigInstancePatch,
+    resolveInstanceControlPermissions,
     toConfigView,
     validateConfigSemantics,
 } from "@portable-devshell/shared";
@@ -677,9 +679,92 @@ test("security.remote parses wildcard or array, normalizes defaults, validates e
     assert.equal(isRemoteInstanceAllowed("local-one", "remote-b", ["*"]), true);
     assert.equal(hasRemoteInstanceAccess([]), false);
     assert.equal(hasRemoteInstanceAccess(["remote-a"]), true);
-    assert.equal(canCreateRemoteInstance(["*"]), true);
-    assert.equal(canCreateRemoteInstance(["remote-a"]), false);
-    assert.equal(canCreateRemoteInstance([]), false);
+
+    // Mounted [security.control].instances: defaults, explicit overrides, wildcard expansion, and subset guard.
+    assert.deepEqual(resolveInstanceControlPermissions({ remote: ["*"] }), ["create"]);
+    assert.deepEqual(resolveInstanceControlPermissions({ remote: ["remote-a"] }), []);
+    assert.deepEqual(resolveInstanceControlPermissions({ remote: [] }), []);
+    assert.deepEqual(
+        resolveInstanceControlPermissions({
+            control: { instances: [] },
+            remote: ["*"],
+        }),
+        [],
+    );
+    assert.deepEqual(
+        resolveInstanceControlPermissions({
+            control: { instances: ["create", "disable", "enable"] },
+            remote: ["remote-a"],
+        }),
+        ["create", "disable", "enable"],
+    );
+    assert.equal(
+        isInstanceControlOperationAllowed(
+            { control: { instances: ["disable"] }, remote: ["remote-a"] },
+            "disable",
+        ),
+        true,
+    );
+    assert.equal(
+        isInstanceControlOperationAllowed(
+            { control: { instances: ["disable"] }, remote: ["remote-a"] },
+            "delete",
+        ),
+        false,
+    );
+    assert.equal(isRemoteAclSubsetOf(undefined, ["*"]), true);
+    assert.equal(isRemoteAclSubsetOf(undefined, ["remote-a"]), false);
+    assert.equal(isRemoteAclSubsetOf(["*"], ["remote-a"]), false);
+    assert.equal(isRemoteAclSubsetOf(["remote-a"], ["remote-a", "remote-b"]), true);
+    assert.equal(isRemoteAclSubsetOf(["remote-c"], ["remote-a"]), false);
+
+    const parsedControl = parseConfigDraft({
+        instances: [
+            {
+                name: "local-one",
+                provider: "local",
+                security: {
+                    control: { instances: "*" },
+                    mode: "workspace",
+                    remote: ["remote-a"],
+                },
+            },
+        ],
+    });
+    const normalizedControl = normalizeConfigDraft(parsedControl);
+    assert.deepEqual(normalizedControl.instances[0]?.security.control?.instances, [
+        "create",
+        "delete",
+        "disable",
+        "enable",
+        "rename",
+        "update",
+    ]);
+    const clearedPatch = parseConfigInstancePatch({
+        security: { control: null },
+    });
+    const cleared = applyConfigInstancePatch(
+        normalizedControl.instances[0]!,
+        clearedPatch,
+    );
+    assert.equal(cleared.security?.control, undefined);
+    assertConfigIssue(
+        () =>
+            parseConfigDraft({
+                instances: [
+                    {
+                        name: "local-one",
+                        provider: "local",
+                        security: {
+                            control: { instances: ["purge-everything" as never] },
+                        },
+                    },
+                ],
+            }),
+        "parse",
+        ["instances", 0, "security", "control", "instances", 0],
+        "config.security.controlInstancesInvalid",
+    );
 
     assertConfigIssue(
         () =>

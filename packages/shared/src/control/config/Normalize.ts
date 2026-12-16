@@ -19,11 +19,17 @@ import type {
     ConfigWebView,
 } from "./Model.js";
 import {
+    CONTROL_INSTANCE_ADMIN_OPERATIONS,
     DEFAULT_REMOTE_INSTANCE_ACL,
     defaultConfigNormalizeContext,
+    isControlInstanceAdminOperation,
     MASKED_CONFIG_TOKEN,
     resolveRemoteInstanceAcl,
     type ConfigNormalizeContext,
+    type ControlInstanceAdminOperation,
+    type ControlInstanceSecurityControlConfig,
+    type ControlInstanceSecurityControlDraft,
+    type ControlSecurityControlInstancesInput,
     type ControlSecurityRemoteInput,
 } from "./Model.js";
 import type {
@@ -197,6 +203,9 @@ export function normalizeConfigInstanceDraft(
         },
         name: draft.name,
         security: {
+            ...(normalizeSecurityControl(draft.security?.control) === undefined
+                ? {}
+                : { control: normalizeSecurityControl(draft.security?.control) }),
             mode: draft.security?.mode ?? context.defaultSecurityMode,
             remote: normalizeSecurityRemote(
                 draft.security?.remote,
@@ -353,6 +362,26 @@ export function applyConfigInstancePatch(
             patch.security === undefined
                 ? base.security
                 : {
+                      ...(patch.security.control === undefined
+                          ? base.security?.control === undefined
+                              ? {}
+                              : { control: base.security.control }
+                          : patch.security.control === null
+                            ? {}
+                            : patch.security.control.instances === undefined
+                              ? base.security?.control === undefined
+                                  ? {}
+                                  : { control: base.security.control }
+                              : patch.security.control.instances === null
+                                ? {}
+                                : {
+                                      control: {
+                                          instances:
+                                              normalizeSecurityControlInstances(
+                                                  patch.security.control.instances,
+                                              ),
+                                      },
+                                  }),
                       mode: patch.security.mode ?? base.security?.mode,
                       ...(patch.security.remote === undefined
                           ? base.security?.remote === undefined
@@ -480,6 +509,19 @@ export function toConfigView(
             return {
                 ...draft,
                 security: {
+                    ...(instance.security.control === undefined
+                        ? {}
+                        : {
+                              control: {
+                                  ...(instance.security.control.instances === undefined
+                                      ? {}
+                                      : {
+                                            instances: [
+                                                ...instance.security.control.instances,
+                                            ],
+                                        }),
+                              },
+                          }),
                     effectiveMode: instance.security.mode,
                     mode: instance.security.mode,
                     remote: [...resolveRemoteInstanceAcl(instance.security.remote)],
@@ -569,6 +611,19 @@ export function toConfigInstanceDraft(
         provider: instance.provider,
         ...(instance.provider === "reverse" && instance.reverseInviteReservation !== undefined ? { reverseInviteReservation: instance.reverseInviteReservation } : {}),
         security: {
+            ...(instance.security.control === undefined
+                ? {}
+                : {
+                      control: {
+                          ...(instance.security.control.instances === undefined
+                              ? {}
+                              : {
+                                    instances: [
+                                        ...instance.security.control.instances,
+                                    ],
+                                }),
+                      },
+                  }),
             mode: instance.security.mode,
             ...(instance.security.remote === undefined
                 ? {}
@@ -591,6 +646,30 @@ function normalizeSecurityRemote(
     if (value === "*") return ["*"];
     const unique = deduplicate(value);
     return unique.includes("*") ? ["*"] : unique;
+}
+
+function normalizeSecurityControl(
+    value: ControlInstanceSecurityControlDraft | undefined,
+): ControlInstanceSecurityControlConfig | undefined {
+    if (value === undefined || value.instances === undefined) return undefined;
+    return {
+        instances: normalizeSecurityControlInstances(value.instances),
+    };
+}
+
+function normalizeSecurityControlInstances(
+    value: ControlSecurityControlInstancesInput,
+): ControlInstanceAdminOperation[] {
+    if (value === "*") {
+        return [...CONTROL_INSTANCE_ADMIN_OPERATIONS];
+    }
+    const seen = new Set<ControlInstanceAdminOperation>();
+    for (const entry of value) {
+        if (isControlInstanceAdminOperation(entry)) {
+            seen.add(entry);
+        }
+    }
+    return CONTROL_INSTANCE_ADMIN_OPERATIONS.filter((op) => seen.has(op));
 }
 
 function normalizeExecution(execution: ControlInstanceConfig["execution"] | ConfigInstanceDraft["execution"]): ControlInstanceConfig["execution"] {

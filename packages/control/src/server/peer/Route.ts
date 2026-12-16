@@ -1,7 +1,9 @@
 import {
     createRemoteError,
+    isOwnerControlSubject,
     PEER_CONTROL_PORT,
     routeModule,
+    type ControlPeerSubject,
     type ControlPortDefinition,
     type JsonValue,
 } from "@portable-devshell/shared";
@@ -41,10 +43,10 @@ function readStringArray(value: unknown, field: string): string[] {
     return [...value];
 }
 
-function isLocalOwnerAdmin(context: {
-    readonly subject?: { readonly kind?: string };
+function isOwnerAdmin(context: {
+    readonly subject?: ControlPeerSubject;
 }): boolean {
-    return context.subject?.kind === "local-owner";
+    return isOwnerControlSubject(context.subject);
 }
 
 export function createPeerRouteModule(
@@ -56,13 +58,13 @@ export function createPeerRouteModule(
             const targetHost = readRequiredString(payload.targetHost, "targetHost");
             return coordinator.discover(targetHost, {
                 host: context.sourceHost,
-                isLocalAdmin: isLocalOwnerAdmin(context),
+                isLocalAdmin: isOwnerAdmin(context),
             }) as unknown as JsonValue;
         },
         list: (_request, context) => ({
             nodes: coordinator.listNodes({
                 host: context.sourceHost,
-                isLocalAdmin: isLocalOwnerAdmin(context),
+                isLocalAdmin: isOwnerAdmin(context),
             }),
         }) as unknown as JsonValue,
         authorize: async (request, context) => {
@@ -111,7 +113,7 @@ export function createPeerRouteModule(
             // Only the initiator itself OR an authenticated local admin subject
             // may orchestrate an active Worker-to-Worker peer connection.
             const isSelfInitiator = context.sourceHost === initiatorHost;
-            const isLocalAdmin = isLocalOwnerAdmin(context);
+            const isLocalAdmin = isOwnerAdmin(context);
             if (!isSelfInitiator && !isLocalAdmin) {
                 throw createRemoteError({
                     code: "permission_denied",
@@ -170,7 +172,7 @@ export function createPeerRouteModule(
             const reason =
                 typeof payload.reason === "string" ? payload.reason : undefined;
             const callerHost = context.sourceHost;
-            const isLocalAdmin = isLocalOwnerAdmin(context);
+            const isLocalAdmin = isOwnerAdmin(context);
             if (grantId !== undefined) {
                 const owned =
                     isLocalAdmin ||
@@ -210,7 +212,7 @@ export function createPeerRouteModule(
                 payload.host.trim().length > 0
                     ? payload.host
                     : undefined;
-            const isLocalAdmin = isLocalOwnerAdmin(context);
+            const isLocalAdmin = isOwnerAdmin(context);
             // Local admin may inspect any host (or all grants when omitted);
             // non-local callers are strictly confined to their own sourceHost.
             const scopeHost = isLocalAdmin ? requestedHost : context.sourceHost;

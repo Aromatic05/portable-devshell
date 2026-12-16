@@ -141,6 +141,7 @@ test("Context auto-remote attaches allowed remote instance to homeDirectory and 
                 requestId: "req-1",
                 signal: new AbortController().signal,
                 sourceHost: "cli",
+                subject: { id: "local", kind: "local-owner" },
             },
         )) as { ctxId: string; instance: string; workspace: string };
         assert.equal(session.instance, "entry-local");

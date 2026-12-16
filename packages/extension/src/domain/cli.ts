@@ -57,7 +57,7 @@ export interface CliModelCommandContext {
     ): Promise<CliModelInstanceReference | undefined>;
     resolveInstanceTarget?(
         target: string,
-        options?: { autoAttach?: boolean },
+        options?: { autoAttach?: boolean; includeDisabled?: boolean },
     ): Promise<CliModelInstanceTargetResolution | undefined>;
 }
 
@@ -90,6 +90,8 @@ export interface CliModelCommandInvocationContext {
     readonly ctxId?: string;
     /** Operations scoped to the authoritative MCP Context without exposing its internal id. */
     readonly context: CliModelCommandContext;
+    /** Authoritative entry instance of the originating Context (immutable across remote hops). */
+    readonly entryInstance?: string;
     /** Authoritative managed instance resolved by the model command broker. */
     readonly instance: string;
     readonly io?: CliCommandIo;

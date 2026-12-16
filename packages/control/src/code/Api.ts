@@ -12,6 +12,7 @@ import type {
 import type { ContextApi } from "../context/Api.js";
 import type { ExtensionControlPort } from "../extension/Api.js";
 import type { InstanceCreatePort, InstanceEditorPort, InstanceRegistry } from "../instance/Api.js";
+import type { ObjectCoreRuntime } from "../object/Api.js";
 import type { ToolCallRegistry } from "../toolcall/Api.js";
 
 export type CodeAudience = "model" | "native";
@@ -143,6 +144,7 @@ export interface CodeServiceOptions {
     readonly endpoint?: Endpoint;
     readonly instances?: InstanceRegistry;
     readonly limits?: Partial<QuickJsEngineLimits>;
+    readonly objectCore?: ObjectCoreRuntime;
     readonly providers?: readonly CodeObjectProvider[];
 }
 
@@ -154,6 +156,7 @@ export interface ControlNativeCodeObjectProviderOptions {
     readonly instanceCreate?: InstanceCreatePort;
     readonly instanceEditor?: InstanceEditorPort;
     readonly instances: InstanceRegistry;
+    readonly objectCore?: ObjectCoreRuntime;
 }
 
 export interface ToolCallCodeObjectProviderOptions {

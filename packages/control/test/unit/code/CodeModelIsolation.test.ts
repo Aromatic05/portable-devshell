@@ -965,3 +965,197 @@ test("stateless remote profile handles keep the workspace resolved at open", asy
         { instance: "local", workspace: "/local/repo" },
     ]);
 });
+
+test("model Code Mode exposes and enforces mounted [security.control].instances with ACL/mask target scope and create subset guard", async () => {
+    const endpoint = new Endpoint({ host: "control-mounted-admin" });
+    const actions: string[] = [];
+    const cfg = createDefaultControlConfig();
+    cfg.instances.push(
+        normalizeConfigInstanceDraft({
+            name: "entry-box",
+            provider: "local",
+            security: {
+                control: { instances: ["create", "disable", "enable"] },
+                remote: ["worker-allowed", "worker-masked"],
+            },
+        }),
+        normalizeConfigInstanceDraft({ name: "worker-allowed", provider: "local" }),
+        normalizeConfigInstanceDraft({ name: "worker-masked", provider: "local" }),
+        normalizeConfigInstanceDraft({ name: "worker-denied", provider: "local" }),
+    );
+    const contexts = {
+        environment: {} as never,
+        registry: {
+            async assertInstanceAvailable(_ctxId: string, instance: string) {
+                if (instance === "worker-masked") {
+                    throw new Error("Instance worker-masked is masked in this Context.");
+                }
+            },
+            async resolveRemoteInstanceHandle(_ctxId: string, handle: string) {
+                if (handle === "ih-allowed") return "worker-allowed";
+                throw new Error("unknown handle");
+            },
+        } as never,
+    } as never;
+    const provider = new ControlNativeCodeObjectProvider({
+        config: () => cfg,
+        contexts,
+        endpoint,
+        instanceCreate: {
+            createInstance: async (draft: unknown) => {
+                actions.push(`create:${(draft as { name?: string }).name ?? ""}`);
+                return { ok: true };
+            },
+            getSchema: () => ({}),
+            validateDraft: () => ({}),
+        } as never,
+        instanceEditor: {
+            deleteInstance: async (req: { instanceName: string }) => {
+                actions.push(`delete:${req.instanceName}`);
+                return {};
+            },
+            disableInstance: async (req: { instanceName: string }) => {
+                actions.push(`disable:${req.instanceName}`);
+                return {};
+            },
+            enableInstance: async (req: { instanceName: string }) => {
+                actions.push(`enable:${req.instanceName}`);
+                return {};
+            },
+            updateInstanceConfig: async () => ({}),
+        } as never,
+        instances: new InstanceRegistry([]),
+    });
+    const service = new CodeService({
+        config: () => cfg,
+        contexts,
+        endpoint,
+        instances: new InstanceRegistry([]),
+        providers: [provider],
+    });
+    const principal = {
+        audience: "model" as const,
+        autoRemote: true,
+        ctxId: "ctx-admin",
+        instance: "entry-box",
+        localOwner: false,
+        requestId: "req-admin",
+        workspace: "/srv/entry",
+    };
+
+    // Model discovery exposes ONLY mounted methods (create/disable/enable), NOT unmounted delete.
+    const described = service.describe({ target: "instance" }, principal);
+    assert.match(described.dts, /\bcreate\b/u);
+    assert.match(described.dts, /\bdisable\b/u);
+    assert.match(described.dts, /\benable\b/u);
+    assert.doesNotMatch(described.dts, /\bdelete\(/u);
+
+    // Mounted disable succeeds on ACL-allowed unmasked target.
+    await service.eval(
+        { source: 'await devshell.instance.disable({ name: "worker-allowed" })' },
+        { principal },
+    );
+    // Out-of-ACL target and masked target are rejected.
+    await assert.rejects(
+        service.eval(
+            { source: 'await devshell.instance.disable({ name: "worker-denied" })' },
+            { principal },
+        ),
+        /not accessible from entry-box/u,
+    );
+    await assert.rejects(
+        service.eval(
+            { source: 'await devshell.instance.disable({ name: "worker-masked" })' },
+            { principal },
+        ),
+        /masked/iu,
+    );
+    // Unmounted delete is hidden from the QuickJS proxy AND rejected if invoked directly.
+    await assert.rejects(
+        service.eval(
+            { source: 'await devshell.instance.delete({ name: "worker-allowed" })' },
+            { principal },
+        ),
+        /Unknown method: devshell\.instance\.delete/u,
+    );
+    await assert.rejects(
+        provider.invoke(
+            "instance",
+            "delete",
+            { name: "worker-allowed" },
+            {
+                ...principal,
+                parentCallId: "direct-call",
+                signal: new AbortController().signal,
+            },
+        ),
+        /not mounted on entry-box/u,
+    );
+    // Create rejects widening security.remote beyond entry's restricted ACL (including default "*").
+    await assert.rejects(
+        service.eval(
+            { source: 'await devshell.instance.create({ name: "new-wide", provider: "local" })' },
+            { principal },
+        ),
+        /cannot exceed entry-box/u,
+    );
+    // Create rejects widening security.control.instances beyond entry's mounted permissions (e.g. "*" or "delete").
+    await assert.rejects(
+        service.eval(
+            {
+                source: 'await devshell.instance.create({ name: "new-admin-wide", provider: "local", security: { control: { instances: "*" }, remote: ["worker-allowed"] } })',
+            },
+            { principal },
+        ),
+        /security\.control\.instances cannot exceed entry-box/u,
+    );
+    await assert.rejects(
+        service.eval(
+            {
+                source: 'await devshell.instance.create({ name: "new-admin-delete", provider: "local", security: { control: { instances: ["create", "delete"] }, remote: ["worker-allowed"] } })',
+            },
+            { principal },
+        ),
+        /security\.control\.instances cannot exceed entry-box/u,
+    );
+    // Manual mode (autoRemote=false) requires opaque handle for disable/enable/delete and rejects raw peer names.
+    const manualPrincipal = { ...principal, autoRemote: false };
+    const manualDts = service.describe({ target: "instance.disable" }, manualPrincipal).dts;
+    assert.match(manualDts, /\bhandle: string/u);
+    await assert.rejects(
+        provider.invoke(
+            "instance",
+            "disable",
+            { handle: "worker-allowed" },
+            {
+                ...manualPrincipal,
+                parentCallId: "manual-plaintext-reject",
+                signal: new AbortController().signal,
+            },
+        ),
+        /manual mode requires an opaque instance handle/u,
+    );
+    await provider.invoke(
+        "instance",
+        "disable",
+        { handle: "ih-allowed" },
+        {
+            ...manualPrincipal,
+            parentCallId: "manual-handle-ok",
+            signal: new AbortController().signal,
+        },
+    );
+    // Create succeeds when security.remote AND security.control.instances are subsets of entry's bounds.
+    await service.eval(
+        {
+            source: 'await devshell.instance.create({ name: "new-scoped", provider: "local", security: { control: { instances: ["create"] }, remote: ["worker-allowed"] } })',
+        },
+        { principal },
+    );
+    assert.deepEqual(actions, [
+        "disable:worker-allowed",
+        "disable:worker-allowed",
+        "create:new-scoped",
+    ]);
+    endpoint.close();
+});
