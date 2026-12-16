@@ -149,24 +149,15 @@ impl ArtifactReceiveStore {
             .check_capability(capability)
             .map_err(ToolError::from)?;
         let resolved_target = resolve_create_target(workspace, &requested)?;
-        let target = resolved_target
-            .target()
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+        let target = resolved_target.target().map_err(receive_err)?;
         reject_symlink_target(&target)?;
-        if target
-            .metadata(false)
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?
-            .is_some()
-            && !input.overwrite
-        {
+        if target.metadata(false).map_err(receive_err)?.is_some() && !input.overwrite {
             return Err(ToolError::new(
                 "artifact.targetExists",
                 "artifact destination already exists",
             ));
         }
-        let canonical_workspace = workspace
-            .canonicalize()
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+        let canonical_workspace = workspace.canonicalize().map_err(receive_err)?;
 
         let mut state = self.lock()?;
         if state.active_receives >= MAX_ACTIVE_RECEIVES {
@@ -180,10 +171,8 @@ impl ArtifactReceiveStore {
             .prefix(&format!(".devshell-receive-{receive_id}-"))
             .suffix(".payload")
             .tempfile_in(&self.root)
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
-        let (_, temporary_path) = temporary
-            .keep()
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.error.to_string()))?;
+            .map_err(receive_err)?;
+        let (_, temporary_path) = temporary.keep().map_err(|e| receive_err(e.error))?;
         let metadata = ArtifactReceiveMetadata {
             version: METADATA_VERSION,
             receive_id: receive_id.clone(),
@@ -264,13 +253,11 @@ impl ArtifactReceiveStore {
         let mut file = OpenOptions::new()
             .write(true)
             .open(&metadata.temporary_path)
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+            .map_err(receive_err)?;
         file.seek(SeekFrom::Start(offset_bytes))
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
-        file.write_all(bytes)
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
-        file.sync_data()
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+            .map_err(receive_err)?;
+        file.write_all(bytes).map_err(receive_err)?;
+        file.sync_data().map_err(receive_err)?;
         metadata.received_bytes = metadata.received_bytes.saturating_add(bytes.len());
         self.write_metadata(&metadata)?;
         Ok(ArtifactReceiveWriteResult {
@@ -322,53 +309,29 @@ impl ArtifactReceiveStore {
                 ),
             ));
         }
-        if let Err(error) = check_commit_gate(cancellation, lease_check) {
-            if self.rollback_and_remove_locked(&metadata).is_ok() {
-                state.active_receives = state.active_receives.saturating_sub(1);
-            }
-            return Err(error);
-        }
+        self.enforce_commit_gate(&mut state, &metadata, cancellation, lease_check)?;
         metadata.phase = ArtifactReceivePhase::Verifying;
         self.write_metadata(&metadata)?;
         let (bytes, blake3) = hash_file(&metadata.temporary_path)?;
         if bytes != metadata.descriptor.payload_bytes
             || blake3 != metadata.descriptor.payload_blake3
         {
-            return Err(ToolError::new(
-                "artifact.payloadInvalid",
-                "received payload checksum does not match descriptor",
-            ));
+            return Err(payload_err("received payload checksum does not match descriptor"));
         }
-        if let Err(error) = check_commit_gate(cancellation, lease_check) {
-            if self.rollback_and_remove_locked(&metadata).is_ok() {
-                state.active_receives = state.active_receives.saturating_sub(1);
-            }
-            return Err(error);
-        }
+        self.enforce_commit_gate(&mut state, &metadata, cancellation, lease_check)?;
 
         let resolved_target = self.rebind_target(&metadata)?;
-        let target = resolved_target
-            .target()
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+        let target = resolved_target.target().map_err(receive_err)?;
         let staged_name = receive_staged_name(&metadata);
-        let staged = target
-            .sibling(&staged_name)
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
-        let canonical_staged_path = sibling_path(&metadata.target_path, &staged_name)?;
-        metadata.staged_path = Some(canonical_staged_path);
+        let staged = target.sibling(&staged_name).map_err(receive_err)?;
+        metadata.staged_path = Some(sibling_path(&metadata.target_path, &staged_name)?);
         self.write_metadata(&metadata)?;
-        staged
-            .remove()
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+        staged.remove().map_err(receive_err)?;
 
         match metadata.descriptor.payload_type {
             ArtifactPayloadType::DirectoryArchive => {
-                staged
-                    .create_dir()
-                    .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
-                let staged_directory = staged
-                    .open_directory()
-                    .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+                staged.create_dir().map_err(receive_err)?;
+                let staged_directory = staged.open_directory().map_err(receive_err)?;
                 if let Err(error) = extract_directory(&metadata, &staged_directory) {
                     let _ = staged.remove();
                     return Err(error);
@@ -379,12 +342,7 @@ impl ArtifactReceiveStore {
             | ArtifactPayloadType::File => copy_payload_file(&metadata.temporary_path, &staged)?,
         }
 
-        if let Err(error) = check_commit_gate(cancellation, lease_check) {
-            if self.rollback_and_remove_locked(&metadata).is_ok() {
-                state.active_receives = state.active_receives.saturating_sub(1);
-            }
-            return Err(error);
-        }
+        self.enforce_commit_gate(&mut state, &metadata, cancellation, lease_check)?;
         if let Err(error) =
             self.commit_locked(&mut metadata, &staged, &target, cancellation, lease_check)
         {
@@ -419,6 +377,20 @@ impl ArtifactReceiveStore {
         Ok(())
     }
 
+    fn enforce_commit_gate(
+        &self,
+        state: &mut ArtifactReceiveStoreState,
+        metadata: &ArtifactReceiveMetadata,
+        cancellation: &crate::tool::ToolCancellation,
+        lease_check: Option<&dyn Fn() -> Result<(), ToolError>>,
+    ) -> Result<(), ToolError> {
+        check_commit_gate(cancellation, lease_check).inspect_err(|_| {
+            if self.rollback_and_remove_locked(metadata).is_ok() {
+                state.active_receives = state.active_receives.saturating_sub(1);
+            }
+        })
+    }
+
     fn commit_locked(
         &self,
         metadata: &mut ArtifactReceiveMetadata,
@@ -428,9 +400,7 @@ impl ArtifactReceiveStore {
         lease_check: Option<&dyn Fn() -> Result<(), ToolError>>,
     ) -> Result<(), ToolError> {
         reject_symlink_target(target)?;
-        let target_metadata = target
-            .metadata(false)
-            .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
+        let target_metadata = target.metadata(false).map_err(commit_err)?;
         let target_exists = target_metadata.is_some();
         if target_exists && !metadata.overwrite {
             return Err(ToolError::new(
@@ -442,35 +412,22 @@ impl ArtifactReceiveStore {
 
         let incoming_directory =
             metadata.descriptor.payload_type == ArtifactPayloadType::DirectoryArchive;
-        let direct_file_replace = target_metadata.is_some_and(|metadata| metadata.is_file())
-            && metadata.overwrite
-            && !incoming_directory;
-        if direct_file_replace {
+        if target_metadata.is_some_and(|m| m.is_file()) && metadata.overwrite && !incoming_directory
+        {
             self.write_metadata(metadata)?;
             check_commit_gate(cancellation, lease_check)?;
-            source
-                .rename_to(target)
-                .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
-            target
-                .sync_parent()
-                .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
-            return Ok(());
+            source.rename_to(target).map_err(commit_err)?;
+            return target.sync_parent().map_err(commit_err);
         }
 
         if target_exists {
             let backup_name = format!(".devshell-receive-{}.backup", metadata.receive_id);
-            let backup = target
-                .sibling(&backup_name)
-                .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
-            backup
-                .remove()
-                .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
+            let backup = target.sibling(&backup_name).map_err(commit_err)?;
+            backup.remove().map_err(commit_err)?;
             metadata.backup_path = Some(sibling_path(&metadata.target_path, &backup_name)?);
             self.write_metadata(metadata)?;
             check_commit_gate(cancellation, lease_check)?;
-            target
-                .rename_to(&backup)
-                .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
+            target.rename_to(&backup).map_err(commit_err)?;
             if let Err(error) = check_commit_gate(cancellation, lease_check) {
                 if backup.rename_to(target).is_ok() {
                     metadata.backup_path = None;
@@ -479,14 +436,10 @@ impl ArtifactReceiveStore {
             }
             if let Err(error) = source.rename_to(target) {
                 let _ = backup.rename_to(target);
-                return Err(ToolError::new("artifact.commitFailed", error.to_string()));
+                return Err(commit_err(error));
             }
-            target
-                .sync_parent()
-                .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
-            backup
-                .remove()
-                .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
+            target.sync_parent().map_err(commit_err)?;
+            backup.remove().map_err(commit_err)?;
             metadata.backup_path = None;
             return Ok(());
         }
@@ -494,9 +447,7 @@ impl ArtifactReceiveStore {
         self.write_metadata(metadata)?;
         check_commit_gate(cancellation, lease_check)?;
         if incoming_directory || metadata.overwrite {
-            source
-                .rename_to(target)
-                .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
+            source.rename_to(target).map_err(commit_err)?;
         } else {
             source.hard_link_to(target).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::AlreadyExists {
@@ -505,16 +456,12 @@ impl ArtifactReceiveStore {
                         "artifact destination already exists",
                     )
                 } else {
-                    ToolError::new("artifact.commitFailed", error.to_string())
+                    commit_err(error)
                 }
             })?;
-            source
-                .remove()
-                .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))?;
+            source.remove().map_err(commit_err)?;
         }
-        target
-            .sync_parent()
-            .map_err(|error| ToolError::new("artifact.commitFailed", error.to_string()))
+        target.sync_parent().map_err(commit_err)
     }
 
     fn rebind_target(&self, metadata: &ArtifactReceiveMetadata) -> Result<ResolvedPath, ToolError> {
@@ -590,38 +537,24 @@ impl ArtifactReceiveStore {
                 ));
             }
         };
-        let target = rebound
-            .target()
-            .map_err(|error| ToolError::new("artifact.recoveryFailed", error.to_string()))?;
+        let target = rebound.target().map_err(recovery_err)?;
         if metadata.backup_path.is_some() {
             let backup = target
                 .sibling(&format!(".devshell-receive-{}.backup", metadata.receive_id))
-                .map_err(|error| ToolError::new("artifact.recoveryFailed", error.to_string()))?;
-            let target_exists = target
-                .metadata(false)
-                .map_err(|error| ToolError::new("artifact.recoveryFailed", error.to_string()))?
-                .is_some();
-            let backup_exists = backup
-                .metadata(false)
-                .map_err(|error| ToolError::new("artifact.recoveryFailed", error.to_string()))?
-                .is_some();
+                .map_err(recovery_err)?;
+            let target_exists = target.metadata(false).map_err(recovery_err)?.is_some();
+            let backup_exists = backup.metadata(false).map_err(recovery_err)?.is_some();
             if backup_exists && !target_exists {
-                backup.rename_to(&target).map_err(|error| {
-                    ToolError::new("artifact.recoveryFailed", error.to_string())
-                })?;
+                backup.rename_to(&target).map_err(recovery_err)?;
             } else if backup_exists && target_exists {
-                backup.remove().map_err(|error| {
-                    ToolError::new("artifact.recoveryFailed", error.to_string())
-                })?;
+                backup.remove().map_err(recovery_err)?;
             }
         }
         if metadata.staged_path.is_some() {
             let staged = target
                 .sibling(&receive_staged_name(metadata))
-                .map_err(|error| ToolError::new("artifact.recoveryFailed", error.to_string()))?;
-            staged
-                .remove()
-                .map_err(|error| ToolError::new("artifact.recoveryFailed", error.to_string()))?;
+                .map_err(recovery_err)?;
+            staged.remove().map_err(recovery_err)?;
         }
         let _ = fs::remove_file(&metadata.temporary_path);
         let _ = fs::remove_file(self.metadata_path(&metadata.receive_id));
@@ -654,6 +587,22 @@ impl ArtifactReceiveStore {
     }
 }
 
+fn receive_err(error: impl ToString) -> ToolError {
+    ToolError::new("artifact.receiveFailed", error.to_string())
+}
+
+fn commit_err(error: impl ToString) -> ToolError {
+    ToolError::new("artifact.commitFailed", error.to_string())
+}
+
+fn recovery_err(error: impl ToString) -> ToolError {
+    ToolError::new("artifact.recoveryFailed", error.to_string())
+}
+
+fn payload_err(error: impl ToString) -> ToolError {
+    ToolError::new("artifact.payloadInvalid", error.to_string())
+}
+
 fn check_commit_gate(
     cancellation: &crate::tool::ToolCancellation,
     lease_check: Option<&dyn Fn() -> Result<(), ToolError>>,
@@ -673,22 +622,16 @@ fn extract_directory(
     metadata: &ArtifactReceiveMetadata,
     staged: &ResolvedDirectory,
 ) -> Result<(), ToolError> {
-    let file = File::open(&metadata.temporary_path)
-        .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
-    let decoder = zstd::stream::read::Decoder::new(file)
-        .map_err(|error| ToolError::new("artifact.payloadInvalid", error.to_string()))?;
+    let file = File::open(&metadata.temporary_path).map_err(receive_err)?;
+    let decoder = zstd::stream::read::Decoder::new(file).map_err(payload_err)?;
     let mut archive = tar::Archive::new(decoder);
     let mut entries = Vec::new();
     let mut seen = HashSet::new();
     let mut logical_bytes = 0usize;
     let mut directory_metadata = Vec::new();
 
-    for entry in archive
-        .entries()
-        .map_err(|error| ToolError::new("artifact.payloadInvalid", error.to_string()))?
-    {
-        let mut entry =
-            entry.map_err(|error| ToolError::new("artifact.payloadInvalid", error.to_string()))?;
+    for entry in archive.entries().map_err(payload_err)? {
+        let mut entry = entry.map_err(payload_err)?;
         let entry_type = entry.header().entry_type();
         let restored_type = if entry_type.is_dir() {
             RestoredEntryType::Directory
@@ -700,10 +643,7 @@ fn extract_directory(
                 "directory archive contains unsupported entry type",
             ));
         };
-        let path = entry
-            .path()
-            .map_err(|error| ToolError::new("artifact.payloadInvalid", error.to_string()))?
-            .into_owned();
+        let path = entry.path().map_err(payload_err)?.into_owned();
         validate_archive_path(&path)?;
         let relative_path = path
             .to_str()
@@ -720,29 +660,14 @@ fn extract_directory(
                 format!("archive contains duplicate entry: {relative_path}"),
             ));
         }
-        let mode = entry
-            .header()
-            .mode()
-            .map_err(|error| ToolError::new("artifact.payloadInvalid", error.to_string()))?
-            & 0o777;
-        let modified_at_seconds = entry
-            .header()
-            .mtime()
-            .map_err(|error| ToolError::new("artifact.payloadInvalid", error.to_string()))?;
-        let size = entry
-            .header()
-            .size()
-            .map_err(|error| ToolError::new("artifact.payloadInvalid", error.to_string()))?;
+        let mode = entry.header().mode().map_err(payload_err)? & 0o777;
+        let modified_at_seconds = entry.header().mtime().map_err(payload_err)?;
+        let size = entry.header().size().map_err(payload_err)?;
         if restored_type == RestoredEntryType::Directory {
             if size != 0 {
-                return Err(ToolError::new(
-                    "artifact.payloadInvalid",
-                    "directory archive entry has non-zero size",
-                ));
+                return Err(payload_err("directory archive entry has non-zero size"));
             }
-            staged
-                .create_dir_all(&path)
-                .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+            staged.create_dir_all(&path).map_err(receive_err)?;
             directory_metadata.push((
                 path.clone(),
                 mode,
@@ -761,53 +686,32 @@ fn extract_directory(
         }
 
         if let Some(parent) = path.parent() {
-            staged
-                .create_dir_all(parent)
-                .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+            staged.create_dir_all(parent).map_err(receive_err)?;
         }
-        let mut output = staged
-            .create_file_new(&path)
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+        let mut output = staged.create_file_new(&path).map_err(receive_err)?;
         let mut hasher = blake3::Hasher::new();
         let mut written = 0u64;
         let mut buffer = [0u8; 64 * 1024];
         loop {
-            let count = entry
-                .read(&mut buffer)
-                .map_err(|error| ToolError::new("artifact.payloadInvalid", error.to_string()))?;
+            let count = entry.read(&mut buffer).map_err(payload_err)?;
             if count == 0 {
                 break;
             }
-            output
-                .write_all(&buffer[..count])
-                .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+            output.write_all(&buffer[..count]).map_err(receive_err)?;
             hasher.update(&buffer[..count]);
             written = written.saturating_add(count as u64);
         }
         if written != size {
-            return Err(ToolError::new(
-                "artifact.payloadInvalid",
-                format!("archive entry size mismatch: {relative_path}"),
-            ));
+            return Err(payload_err(format!("archive entry size mismatch: {relative_path}")));
         }
-        output
-            .sync_all()
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+        output.sync_all().map_err(receive_err)?;
         drop(output);
-        staged.set_permissions(&path, mode).map_err(|error| {
-            ToolError::new(
-                "artifact.receiveFailed",
-                format!("failed to set mode for {}: {error}", path.display()),
-            )
-        })?;
+        staged
+            .set_permissions(&path, mode)
+            .map_err(|e| receive_err(format!("failed to set mode for {}: {e}", path.display())))?;
         staged
             .set_modified_time(&path, modified_at_seconds as i64)
-            .map_err(|error| {
-                ToolError::new(
-                    "artifact.receiveFailed",
-                    format!("failed to set mtime for {}: {error}", path.display()),
-                )
-            })?;
+            .map_err(|e| receive_err(format!("failed to set mtime for {}: {e}", path.display())))?;
         logical_bytes = logical_bytes.saturating_add(size as usize);
         entries.push(RestoredManifestEntry {
             entry_type: restored_type,
@@ -819,54 +723,31 @@ fn extract_directory(
         });
     }
 
-    directory_metadata.sort_by(|left, right| {
-        right
-            .3
-            .matches('/')
-            .count()
-            .cmp(&left.3.matches('/').count())
-    });
+    directory_metadata.sort_by(|l, r| r.3.matches('/').count().cmp(&l.3.matches('/').count()));
     for (path, mode, modified_at_seconds, _) in directory_metadata {
-        staged.set_permissions(&path, mode).map_err(|error| {
-            ToolError::new(
-                "artifact.receiveFailed",
-                format!(
-                    "failed to set directory mode for {}: {error}",
-                    path.display()
-                ),
-            )
+        staged.set_permissions(&path, mode).map_err(|e| {
+            receive_err(format!("failed to set directory mode for {}: {e}", path.display()))
         })?;
         staged
             .set_modified_time(&path, modified_at_seconds as i64)
-            .map_err(|error| {
-                ToolError::new(
-                    "artifact.receiveFailed",
-                    format!(
-                        "failed to set directory mtime for {}: {error}",
-                        path.display()
-                    ),
-                )
+            .map_err(|e| {
+                receive_err(format!(
+                    "failed to set directory mtime for {}: {e}",
+                    path.display()
+                ))
             })?;
     }
 
-    entries.sort_by(|left, right| {
-        left.relative_path
-            .as_bytes()
-            .cmp(right.relative_path.as_bytes())
-    });
+    entries.sort_by(|l, r| l.relative_path.as_bytes().cmp(r.relative_path.as_bytes()));
     let manifest_blake3 = hash_manifest(&entries);
     let descriptor = &metadata.descriptor;
     if descriptor.entry_count != Some(entries.len())
         || descriptor.logical_bytes != Some(logical_bytes)
         || descriptor.manifest_blake3.as_deref() != Some(manifest_blake3.as_str())
     {
-        return Err(ToolError::new(
-            "artifact.payloadInvalid",
-            "restored directory manifest does not match descriptor",
-        ));
+        return Err(payload_err("restored directory manifest does not match descriptor"));
     }
-    sync_tree(staged)?;
-    Ok(())
+    sync_tree(staged)
 }
 
 fn hash_manifest(entries: &[RestoredManifestEntry]) -> String {
@@ -896,15 +777,12 @@ fn hash_manifest(entries: &[RestoredManifestEntry]) -> String {
 }
 
 fn hash_file(path: &Path) -> Result<(usize, String), ToolError> {
-    let mut file = File::open(path)
-        .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+    let mut file = File::open(path).map_err(receive_err)?;
     let mut hasher = blake3::Hasher::new();
     let mut bytes = 0usize;
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+        let count = file.read(&mut buffer).map_err(receive_err)?;
         if count == 0 {
             break;
         }
@@ -915,16 +793,10 @@ fn hash_file(path: &Path) -> Result<(usize, String), ToolError> {
 }
 
 fn copy_payload_file(source: &Path, target: &ResolvedTarget) -> Result<(), ToolError> {
-    let mut input = File::open(source)
-        .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
-    let mut output = target
-        .create_file_new()
-        .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
-    std::io::copy(&mut input, &mut output)
-        .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
-    output
-        .sync_all()
-        .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))
+    let mut input = File::open(source).map_err(receive_err)?;
+    let mut output = target.create_file_new().map_err(receive_err)?;
+    std::io::copy(&mut input, &mut output).map_err(receive_err)?;
+    output.sync_all().map_err(receive_err)
 }
 
 fn validate_descriptor(descriptor: &ArtifactPayloadDescriptor) -> Result<(), ToolError> {
@@ -960,8 +832,8 @@ fn validate_descriptor(descriptor: &ArtifactPayloadDescriptor) -> Result<(), Too
 fn reject_symlink_target(target: &ResolvedTarget) -> Result<(), ToolError> {
     if target
         .metadata(false)
-        .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?
-        .is_some_and(|metadata| metadata.is_symlink())
+        .map_err(receive_err)?
+        .is_some_and(|m| m.is_symlink())
     {
         return Err(ToolError::new(
             "artifact.directoryUnsafe",
@@ -1010,28 +882,19 @@ fn sibling_path(target: &Path, name: &str) -> Result<PathBuf, ToolError> {
 }
 
 fn sync_tree(root: &ResolvedDirectory) -> Result<(), ToolError> {
-    for name in root
-        .entries()
-        .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?
-    {
+    for name in root.entries().map_err(receive_err)? {
         let relative = PathBuf::from(&name);
-        let metadata = root
-            .metadata(&relative, false)
-            .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+        let metadata = root.metadata(&relative, false).map_err(receive_err)?;
         if metadata.is_dir() {
-            let directory = root
-                .open_directory(&relative)
-                .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
-            sync_tree(&directory)?;
+            sync_tree(&root.open_directory(&relative).map_err(receive_err)?)?;
         } else if metadata.is_file() {
             #[cfg(unix)]
             root.open_file(&relative)
                 .and_then(|file| file.sync_all())
-                .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))?;
+                .map_err(receive_err)?;
         }
     }
-    root.sync_all()
-        .map_err(|error| ToolError::new("artifact.receiveFailed", error.to_string()))
+    root.sync_all().map_err(receive_err)
 }
 
 #[cfg(test)]
@@ -1039,502 +902,152 @@ mod recovery_tests {
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::symlink;
-
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+    use std::time::{Duration, Instant};
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-
-    use super::{
-        ArtifactReceiveBeginInput, ArtifactReceivePhase, ArtifactReceiveStore, MAX_ACTIVE_RECEIVES,
-        sibling_path,
-    };
+    use super::{ArtifactReceiveBeginInput, ArtifactReceiveBeginResult, ArtifactReceivePhase, ArtifactReceiveStore, MAX_ACTIVE_RECEIVES, sibling_path};
     use crate::capability::artifact::payload::{ArtifactPayloadDescriptor, ArtifactPayloadType};
+    use crate::capability::rpc::lease::OperationLeaseRegistry;
     use crate::instance::sandbox::policy::DisabledSecurityPolicy;
+    use crate::tool::{ToolCancellation, ToolError};
 
-    #[test]
-    fn active_receive_count_is_bounded_and_abort_releases_capacity() {
-        let root = crate::testing::temp_dir();
-        let workspace = root.path().join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let store = ArtifactReceiveStore::new(root.path().join("receives")).unwrap();
-        store.lock().unwrap().active_receives = MAX_ACTIVE_RECEIVES - 1;
-        let input = |target_path: &str| ArtifactReceiveBeginInput {
-            descriptor: ArtifactPayloadDescriptor {
-                payload_type: ArtifactPayloadType::File,
-                name: "empty.bin".to_string(),
-                media_type: "application/octet-stream".to_string(),
-                payload_bytes: 0,
-                payload_blake3: blake3::hash(b"").to_hex().to_string(),
-                logical_bytes: None,
-                entry_count: None,
-                manifest_blake3: None,
-            },
-            overwrite: false,
-            target_path: target_path.to_string(),
-        };
-
-        let admitted = store
-            .begin(
-                &crate::tool::ToolCancellation::default(),
-                &workspace,
-                &DisabledSecurityPolicy,
-                input("./admitted.bin"),
-            )
-            .unwrap();
-        let error = store
-            .begin(
-                &crate::tool::ToolCancellation::default(),
-                &workspace,
-                &DisabledSecurityPolicy,
-                input("./rejected.bin"),
-            )
-            .unwrap_err();
-        assert_eq!(error.code, "artifact.quotaExceeded");
-
-        store.abort(&admitted.receive_id).unwrap();
-        let reopened = store
-            .begin(
-                &crate::tool::ToolCancellation::default(),
-                &workspace,
-                &DisabledSecurityPolicy,
-                input("./reopened.bin"),
-            )
-            .unwrap();
-        store.abort(&reopened.receive_id).unwrap();
+    struct TestReceiveFixture { root: tempfile::TempDir, workspace: PathBuf, receive_root: PathBuf, store: Arc<ArtifactReceiveStore> }
+    impl TestReceiveFixture {
+        fn new() -> Self {
+            let root = crate::testing::temp_dir();
+            let (workspace, receive_root) = (root.path().join("workspace"), root.path().join("receives"));
+            fs::create_dir(&workspace).unwrap();
+            let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
+            Self { root, workspace, receive_root, store }
+        }
+        fn input(target_path: &str, payload: &[u8], overwrite: bool) -> ArtifactReceiveBeginInput {
+            let name = Path::new(target_path).file_name().and_then(|n| n.to_str()).unwrap_or("file.bin").into();
+            ArtifactReceiveBeginInput {
+                descriptor: ArtifactPayloadDescriptor {
+                    payload_type: ArtifactPayloadType::File, name, media_type: "application/octet-stream".into(),
+                    payload_bytes: payload.len(), payload_blake3: blake3::hash(payload).to_hex().to_string(),
+                    logical_bytes: None, entry_count: None, manifest_blake3: None,
+                },
+                overwrite, target_path: target_path.into(),
+            }
+        }
+        fn begin(&self, target: &str, payload: &[u8], overwrite: bool) -> ArtifactReceiveBeginResult {
+            self.store.begin(&ToolCancellation::default(), &self.workspace, &DisabledSecurityPolicy, Self::input(target, payload, overwrite)).unwrap()
+        }
+        fn begin_written(&self, target: &str, payload: &[u8], overwrite: bool) -> ArtifactReceiveBeginResult {
+            let b = self.begin(target, payload, overwrite);
+            self.store.write(&b.receive_id, 0, STANDARD.encode(payload)).unwrap();
+            b
+        }
+        fn stage_backup(&self, begun: &ArtifactReceiveBeginResult, target: &Path) -> PathBuf {
+            let mut m = self.store.load_metadata(&begun.receive_id).unwrap();
+            let backup = sibling_path(&m.target_path, &format!(".devshell-receive-{}.backup", begun.receive_id)).unwrap();
+            (m.phase, m.backup_path) = (ArtifactReceivePhase::Committing, Some(backup.clone()));
+            self.store.write_metadata(&m).unwrap();
+            fs::rename(target, &backup).unwrap();
+            backup
+        }
+        fn setup_dir_overwrite(&self, keep: &[u8]) -> ArtifactReceiveBeginResult {
+            fs::create_dir_all(self.workspace.join("target_dir")).unwrap();
+            fs::write(self.workspace.join("target_dir/keep.txt"), keep).unwrap();
+            self.begin_written("./target_dir", b"file-replacing-dir", true)
+        }
+        fn finish_failing_at(&self, id: &str, fail_at: usize, on_fail: impl Fn()) -> usize {
+            let checks = AtomicUsize::new(0);
+            let gate = || if checks.fetch_add(1, Ordering::SeqCst) >= fail_at { on_fail(); Err(ToolError::new("artifact.leaseExpired", "expired")) } else { Ok(()) };
+            assert_eq!(self.store.finish_cancellable(id, &ToolCancellation::default(), Some(&gate)).unwrap_err().code, "artifact.leaseExpired");
+            checks.load(Ordering::SeqCst)
+        }
     }
 
     #[test]
-    fn startup_restores_backup_when_commit_was_interrupted() {
-        let root = crate::testing::temp_dir();
-        let workspace = root.path().join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let target = workspace.join("result.bin");
+    fn active_receive_quota_and_startup_backup_restoration() {
+        let fx = TestReceiveFixture::new();
+        fx.store.lock().unwrap().active_receives = MAX_ACTIVE_RECEIVES - 1;
+        let admitted = fx.begin("./admitted.bin", b"", false);
+        assert_eq!(fx.store.begin(&ToolCancellation::default(), &fx.workspace, &DisabledSecurityPolicy, TestReceiveFixture::input("./rejected.bin", b"", false)).unwrap_err().code, "artifact.quotaExceeded");
+        fx.store.abort(&admitted.receive_id).unwrap();
+        let target = fx.workspace.join("result.bin");
         fs::write(&target, b"original").unwrap();
-        let receive_root = root.path().join("receives");
-        let bytes = b"replacement";
-        let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
-        let begun = store
-            .begin(
-                &crate::tool::ToolCancellation::default(),
-                &workspace,
-                &DisabledSecurityPolicy,
-                ArtifactReceiveBeginInput {
-                    descriptor: ArtifactPayloadDescriptor {
-                        payload_type: ArtifactPayloadType::File,
-                        name: "result.bin".to_string(),
-                        media_type: "application/octet-stream".to_string(),
-                        payload_bytes: bytes.len(),
-                        payload_blake3: blake3::hash(bytes).to_hex().to_string(),
-                        logical_bytes: None,
-                        entry_count: None,
-                        manifest_blake3: None,
-                    },
-                    overwrite: true,
-                    target_path: "./result.bin".to_string(),
-                },
-            )
-            .unwrap();
-        store
-            .write(&begun.receive_id, 0, STANDARD.encode(bytes))
-            .unwrap();
-
-        let mut metadata = store.load_metadata(&begun.receive_id).unwrap();
-        let backup = sibling_path(
-            &metadata.target_path,
-            &format!(".devshell-receive-{}.backup", begun.receive_id),
-        )
-        .unwrap();
-        metadata.phase = ArtifactReceivePhase::Committing;
-        metadata.backup_path = Some(backup.clone());
-        store.write_metadata(&metadata).unwrap();
-        fs::rename(&target, &backup).unwrap();
-        assert!(!target.exists());
-        drop(store);
-
+        let begun = fx.begin_written("./result.bin", b"replacement", true);
+        let backup = fx.stage_backup(&begun, &target);
+        let receive_root = fx.receive_root.clone();
+        drop(fx.store);
         drop(ArtifactReceiveStore::new(receive_root).unwrap());
         assert_eq!(fs::read(&target).unwrap(), b"original");
-        assert!(!backup.exists());
-        assert!(!begun.temporary_path.exists());
+        assert!(!backup.exists() && !begun.temporary_path.exists());
     }
 
     #[cfg(unix)]
     #[test]
-    fn startup_preserves_commit_recovery_state_when_the_workspace_was_rebound() {
-        let root = crate::testing::temp_dir();
-        let outside = crate::testing::temp_dir();
-        let workspace = root.path().join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let target = workspace.join("result.bin");
+    fn startup_and_finish_reject_rebound_workspaces_safely() {
+        let (fx, outside) = (TestReceiveFixture::new(), crate::testing::temp_dir());
+        fs::create_dir_all(fx.workspace.join("safe")).unwrap();
+        let rebound_fin = fx.begin_written("./safe/result.bin", b"received", false);
+        fs::rename(fx.workspace.join("safe"), fx.workspace.join("safe-old")).unwrap();
+        symlink(outside.path(), fx.workspace.join("safe")).unwrap();
+        assert_eq!(fx.store.finish(&rebound_fin.receive_id).unwrap_err().code, "artifact.targetChanged");
+        assert!(!outside.path().join("result.bin").exists() && !fx.workspace.join("safe-old/result.bin").exists());
+        fx.store.abort(&rebound_fin.receive_id).unwrap();
+        let target = fx.workspace.join("result.bin");
         fs::write(&target, b"original").unwrap();
-        let receive_root = root.path().join("receives");
-        let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
-        let begun = store
-            .begin(
-                &crate::tool::ToolCancellation::default(),
-                &workspace,
-                &DisabledSecurityPolicy,
-                ArtifactReceiveBeginInput {
-                    descriptor: ArtifactPayloadDescriptor {
-                        payload_type: ArtifactPayloadType::File,
-                        name: "result.bin".to_string(),
-                        media_type: "application/octet-stream".to_string(),
-                        payload_bytes: 0,
-                        payload_blake3: blake3::hash(b"").to_hex().to_string(),
-                        logical_bytes: None,
-                        entry_count: None,
-                        manifest_blake3: None,
-                    },
-                    overwrite: true,
-                    target_path: "./result.bin".to_string(),
-                },
-            )
-            .unwrap();
-        let mut metadata = store.load_metadata(&begun.receive_id).unwrap();
-        let backup = sibling_path(
-            &metadata.target_path,
-            &format!(".devshell-receive-{}.backup", begun.receive_id),
-        )
-        .unwrap();
-        metadata.phase = ArtifactReceivePhase::Committing;
-        metadata.backup_path = Some(backup.clone());
-        store.write_metadata(&metadata).unwrap();
-        fs::rename(&target, &backup).unwrap();
-        drop(store);
-
-        let moved_workspace = root.path().join("workspace-old");
-        fs::rename(&workspace, &moved_workspace).unwrap();
-        symlink(outside.path(), &workspace).unwrap();
-        let moved_backup = moved_workspace.join(backup.file_name().unwrap());
-
-        let error = match ArtifactReceiveStore::new(receive_root.clone()) {
-            Ok(_) => panic!("rebound commit recovery must not be discarded"),
-            Err(error) => error,
-        };
-        assert_eq!(error.code, "artifact.recoveryFailed");
-        assert!(moved_backup.exists());
-        assert!(
-            receive_root
-                .join(format!("{}.json", begun.receive_id))
-                .exists()
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn finish_rejects_a_workspace_target_rebound_to_an_outside_directory() {
-        let root = crate::testing::temp_dir();
-        let outside = crate::testing::temp_dir();
-        let workspace = root.path().join("workspace");
-        fs::create_dir_all(workspace.join("safe")).unwrap();
-        let bytes = b"received";
-        let store = ArtifactReceiveStore::new(root.path().join("receives")).unwrap();
-        let begun = store
-            .begin(
-                &crate::tool::ToolCancellation::default(),
-                &workspace,
-                &DisabledSecurityPolicy,
-                ArtifactReceiveBeginInput {
-                    descriptor: ArtifactPayloadDescriptor {
-                        payload_type: ArtifactPayloadType::File,
-                        name: "result.bin".to_string(),
-                        media_type: "application/octet-stream".to_string(),
-                        payload_bytes: bytes.len(),
-                        payload_blake3: blake3::hash(bytes).to_hex().to_string(),
-                        logical_bytes: None,
-                        entry_count: None,
-                        manifest_blake3: None,
-                    },
-                    overwrite: false,
-                    target_path: "./safe/result.bin".to_string(),
-                },
-            )
-            .unwrap();
-        store
-            .write(&begun.receive_id, 0, STANDARD.encode(bytes))
-            .unwrap();
-
-        fs::rename(workspace.join("safe"), workspace.join("safe-old")).unwrap();
-        symlink(outside.path(), workspace.join("safe")).unwrap();
-
-        let error = store.finish(&begun.receive_id).unwrap_err();
-        assert_eq!(error.code, "artifact.targetChanged");
-        assert!(!outside.path().join("result.bin").exists());
-        assert!(!workspace.join("safe-old/result.bin").exists());
-        store.abort(&begun.receive_id).unwrap();
+        let begun = fx.begin("./result.bin", b"", true);
+        let backup = fx.stage_backup(&begun, &target);
+        let (receive_root, moved) = (fx.receive_root.clone(), fx.root.path().join("workspace-old"));
+        drop(fx.store);
+        fs::rename(&fx.workspace, &moved).unwrap();
+        symlink(outside.path(), &fx.workspace).unwrap();
+        assert_eq!(ArtifactReceiveStore::new(receive_root.clone()).err().unwrap().code, "artifact.recoveryFailed");
+        assert!(moved.join(backup.file_name().unwrap()).exists() && receive_root.join(format!("{}.json", begun.receive_id)).exists());
     }
 
     #[test]
-    fn finish_aborts_and_cleans_staged_and_temp_files_when_cancelled_right_before_rename() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let root = crate::testing::temp_dir();
-        let workspace = root.path().join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let target = workspace.join("result.bin");
+    fn pre_commit_gates_lease_expiry_and_valid_renew_commit() {
+        let fx = TestReceiveFixture::new();
+        let target = fx.workspace.join("result.bin");
         fs::write(&target, b"original-content").unwrap();
-        let receive_root = root.path().join("receives");
-        let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
-        let replacement = b"replacement-content";
-        let begun = store
-            .begin(
-                &crate::tool::ToolCancellation::default(),
-                &workspace,
-                &DisabledSecurityPolicy,
-                ArtifactReceiveBeginInput {
-                    descriptor: ArtifactPayloadDescriptor {
-                        payload_type: ArtifactPayloadType::File,
-                        name: "result.bin".to_string(),
-                        media_type: "application/octet-stream".to_string(),
-                        payload_bytes: replacement.len(),
-                        payload_blake3: blake3::hash(replacement).to_hex().to_string(),
-                        logical_bytes: None,
-                        entry_count: None,
-                        manifest_blake3: None,
-                    },
-                    overwrite: true,
-                    target_path: "./result.bin".to_string(),
-                },
-            )
-            .unwrap();
-        store
-            .write(&begun.receive_id, 0, STANDARD.encode(replacement))
-            .unwrap();
-
-        // Pass pre-verify, pre-stage, and pre-commit gates, then fail right
-        // before the irreversible rename inside commit_locked.
-        let checks = AtomicUsize::new(0);
-        let cancellation = crate::tool::ToolCancellation::default();
-        let lease_check = || {
-            if checks.fetch_add(1, Ordering::SeqCst) >= 3 {
-                Err(crate::tool::ToolError::new(
-                    "artifact.leaseExpired",
-                    "Operation lease expired right before rename.",
-                ))
-            } else {
-                Ok(())
-            }
-        };
-        let error = store
-            .finish_cancellable(&begun.receive_id, &cancellation, Some(&lease_check))
-            .unwrap_err();
-        assert_eq!(error.code, "artifact.leaseExpired");
-        assert_eq!(checks.load(Ordering::SeqCst), 4);
+        let begun = fx.begin_written("./result.bin", b"replacement-content", true);
+        assert_eq!(fx.finish_failing_at(&begun.receive_id, 3, || {}), 4);
         assert_eq!(fs::read(&target).unwrap(), b"original-content");
-        assert_eq!(fs::read_dir(&receive_root).unwrap().count(), 0);
-        let workspace_entries: Vec<String> = fs::read_dir(&workspace)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(workspace_entries, vec!["result.bin".to_string()]);
-    }
-
-    #[test]
-    fn finish_commits_cleanly_when_lease_is_renewed_and_valid() {
-        use std::sync::Arc;
-        use std::sync::atomic::AtomicBool;
-        use crate::capability::rpc::lease::OperationLeaseRegistry;
-
-        let root = crate::testing::temp_dir();
-        let workspace = root.path().join("workspace");
-        fs::create_dir(&workspace).unwrap();
-        let receive_root = root.path().join("receives");
-        let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
-        let payload = b"committed-under-valid-lease";
-        let begun = store
-            .begin(
-                &crate::tool::ToolCancellation::default(),
-                &workspace,
-                &DisabledSecurityPolicy,
-                ArtifactReceiveBeginInput {
-                    descriptor: ArtifactPayloadDescriptor {
-                        payload_type: ArtifactPayloadType::File,
-                        name: "committed.bin".to_string(),
-                        media_type: "application/octet-stream".to_string(),
-                        payload_bytes: payload.len(),
-                        payload_blake3: blake3::hash(payload).to_hex().to_string(),
-                        logical_bytes: None,
-                        entry_count: None,
-                        manifest_blake3: None,
-                    },
-                    overwrite: false,
-                    target_path: "./committed.bin".to_string(),
-                },
-            )
-            .unwrap();
-        store
-            .write(&begun.receive_id, 0, STANDARD.encode(payload))
-            .unwrap();
-
+        let entries: Vec<_> = fs::read_dir(&fx.workspace).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(entries, vec!["result.bin"]);
         let leases = OperationLeaseRegistry::new(Arc::new(AtomicBool::new(false)));
-        let reg_id = leases.register("lease-valid", 80, None, || {}).unwrap();
+        let partial = fx.begin("./partial.bin", b"partial-transfer", false);
+        fx.store.write(&partial.receive_id, 0, STANDARD.encode(b"part")).unwrap();
+        let (abort_store, abort_id) = (Arc::clone(&fx.store), partial.receive_id.clone());
+        leases.register("expire-me", 30, None, move || { let _ = abort_store.abort(&abort_id); }).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && (leases.is_valid("expire-me", None) || partial.temporary_path.exists()) { std::thread::sleep(Duration::from_millis(5)); }
+        assert!(!partial.temporary_path.exists() && !fx.workspace.join("partial.bin").exists());
+        let committed = fx.begin_written("./committed.bin", b"valid-lease", false);
+        let reg = leases.register("lease-valid", 80, None, || {}).unwrap();
         leases.renew("lease-valid", 30_000, None).unwrap();
-        let lease_check = || {
-            if leases.is_valid("lease-valid", None) {
-                Ok(())
-            } else {
-                Err(crate::tool::ToolError::new(
-                    "artifact.leaseExpired",
-                    "Operation lease expired.",
-                ))
-            }
-        };
-        let finished = store
-            .finish_cancellable(
-                &begun.receive_id,
-                &crate::tool::ToolCancellation::default(),
-                Some(&lease_check),
-            )
-            .unwrap();
-        leases
-            .release_registration("lease-valid", None, reg_id)
-            .unwrap();
-
-        assert_eq!(finished.bytes, payload.len());
-        assert_eq!(fs::read(workspace.join("committed.bin")).unwrap(), payload);
-        assert_eq!(fs::read_dir(&receive_root).unwrap().count(), 0);
+        let ok_gate = || if leases.is_valid("lease-valid", None) { Ok(()) } else { Err(ToolError::new("artifact.leaseExpired", "expired")) };
+        assert_eq!(fx.store.finish_cancellable(&committed.receive_id, &ToolCancellation::default(), Some(&ok_gate)).unwrap().bytes, 11);
+        leases.release_registration("lease-valid", None, reg).unwrap();
+        assert_eq!(fs::read(fx.workspace.join("committed.bin")).unwrap(), b"valid-lease");
+        assert_eq!(fs::read_dir(&fx.receive_root).unwrap().count(), 0);
     }
 
     #[test]
-    fn overwrite_non_file_commit_restores_backup_when_second_gate_fails() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let root = crate::testing::temp_dir();
-        let workspace = root.path().join("workspace");
-        fs::create_dir_all(workspace.join("target_dir")).unwrap();
-        fs::write(workspace.join("target_dir/keep.txt"), b"keep-me").unwrap();
-        let receive_root = root.path().join("receives");
-        let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
-        let payload = b"file-replacing-dir";
-        let begun = store
-            .begin(
-                &crate::tool::ToolCancellation::default(),
-                &workspace,
-                &DisabledSecurityPolicy,
-                ArtifactReceiveBeginInput {
-                    descriptor: ArtifactPayloadDescriptor {
-                        payload_type: ArtifactPayloadType::File,
-                        name: "target_dir".to_string(),
-                        media_type: "application/octet-stream".to_string(),
-                        payload_bytes: payload.len(),
-                        payload_blake3: blake3::hash(payload).to_hex().to_string(),
-                        logical_bytes: None,
-                        entry_count: None,
-                        manifest_blake3: None,
-                    },
-                    overwrite: true,
-                    target_path: "./target_dir".to_string(),
-                },
-            )
-            .unwrap();
-        store
-            .write(&begun.receive_id, 0, STANDARD.encode(payload))
-            .unwrap();
-
-        // Checks 0..=3 pass (including pre-backup gate); check 4 fails after target moved to backup.
-        let checks = AtomicUsize::new(0);
-        let lease_check = || {
-            if checks.fetch_add(1, Ordering::SeqCst) >= 4 {
-                Err(crate::tool::ToolError::new(
-                    "artifact.leaseExpired",
-                    "Lease expired after moving target to backup.",
-                ))
-            } else {
-                Ok(())
-            }
-        };
-        let err = store
-            .finish_cancellable(
-                &begun.receive_id,
-                &crate::tool::ToolCancellation::default(),
-                Some(&lease_check),
-            )
-            .unwrap_err();
-        assert_eq!(err.code, "artifact.leaseExpired");
-        assert_eq!(checks.load(Ordering::SeqCst), 5);
-        assert_eq!(
-            fs::read(workspace.join("target_dir/keep.txt")).unwrap(),
-            b"keep-me"
-        );
-        assert_eq!(fs::read_dir(&receive_root).unwrap().count(), 0);
-        assert_eq!(store.lock().unwrap().active_receives, 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn overwrite_non_file_commit_preserves_backup_metadata_and_quota_when_restore_fails() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let root = crate::testing::temp_dir();
-        let outside = crate::testing::temp_dir();
-        let workspace = root.path().join("workspace");
-        let moved_workspace = root.path().join("workspace-old");
-        fs::create_dir_all(workspace.join("target_dir")).unwrap();
-        fs::write(workspace.join("target_dir/keep.txt"), b"precious").unwrap();
-        let receive_root = root.path().join("receives");
-        let store = ArtifactReceiveStore::new(receive_root.clone()).unwrap();
-        let payload = b"file-replacing-dir";
-        let begun = store
-            .begin(
-                &crate::tool::ToolCancellation::default(),
-                &workspace,
-                &DisabledSecurityPolicy,
-                ArtifactReceiveBeginInput {
-                    descriptor: ArtifactPayloadDescriptor {
-                        payload_type: ArtifactPayloadType::File,
-                        name: "target_dir".to_string(),
-                        media_type: "application/octet-stream".to_string(),
-                        payload_bytes: payload.len(),
-                        payload_blake3: blake3::hash(payload).to_hex().to_string(),
-                        logical_bytes: None,
-                        entry_count: None,
-                        manifest_blake3: None,
-                    },
-                    overwrite: true,
-                    target_path: "./target_dir".to_string(),
-                },
-            )
-            .unwrap();
-        store
-            .write(&begun.receive_id, 0, STANDARD.encode(payload))
-            .unwrap();
-
-        let checks = AtomicUsize::new(0);
-        let ws_clone = workspace.clone();
-        let moved_clone = moved_workspace.clone();
-        let outside_path = outside.path().to_path_buf();
-        let lease_check = || {
-            if checks.fetch_add(1, Ordering::SeqCst) >= 4 {
-                // Target has been moved to backup. Block backup.rename_to(target) with a
-                // non-empty directory at target, and rebind workspace so rollback fails safely.
-                fs::create_dir_all(ws_clone.join("target_dir/blocker")).unwrap();
-                fs::rename(&ws_clone, &moved_clone).unwrap();
-                symlink(&outside_path, &ws_clone).unwrap();
-                Err(crate::tool::ToolError::new(
-                    "artifact.leaseExpired",
-                    "Lease expired after moving target to backup.",
-                ))
-            } else {
-                Ok(())
-            }
-        };
-        let err = store
-            .finish_cancellable(
-                &begun.receive_id,
-                &crate::tool::ToolCancellation::default(),
-                Some(&lease_check),
-            )
-            .unwrap_err();
-        assert_eq!(err.code, "artifact.leaseExpired");
-
-        // Recovery metadata and backup must be preserved, and active_receives must NOT decrement.
-        let backup_name = format!(".devshell-receive-{}.backup", begun.receive_id);
-        assert_eq!(
-            fs::read(moved_workspace.join(&backup_name).join("keep.txt")).unwrap(),
-            b"precious"
-        );
-        assert!(
-            receive_root
-                .join(format!("{}.json", begun.receive_id))
-                .exists()
-        );
-        assert_eq!(store.lock().unwrap().active_receives, 1);
+    fn overwrite_non_file_backup_restore_and_failure_preservation() {
+        let fx = TestReceiveFixture::new();
+        let begun = fx.setup_dir_overwrite(b"keep-me");
+        assert_eq!(fx.finish_failing_at(&begun.receive_id, 4, || {}), 5);
+        assert_eq!(fs::read(fx.workspace.join("target_dir/keep.txt")).unwrap(), b"keep-me");
+        assert!(fs::read_dir(&fx.receive_root).unwrap().count() == 0 && fx.store.lock().unwrap().active_receives == 0);
+        #[cfg(unix)]
+        {
+            let (fx2, outside) = (TestReceiveFixture::new(), crate::testing::temp_dir());
+            let (moved, begun2) = (fx2.root.path().join("workspace-old"), fx2.setup_dir_overwrite(b"precious"));
+            fx2.finish_failing_at(&begun2.receive_id, 4, || {
+                fs::create_dir_all(fx2.workspace.join("target_dir/blocker")).unwrap();
+                fs::rename(&fx2.workspace, &moved).unwrap();
+                symlink(outside.path(), &fx2.workspace).unwrap();
+            });
+            assert_eq!(fs::read(moved.join(format!(".devshell-receive-{}.backup", begun2.receive_id)).join("keep.txt")).unwrap(), b"precious");
+            assert!(fx2.receive_root.join(format!("{}.json", begun2.receive_id)).exists() && fx2.store.lock().unwrap().active_receives == 1);
+        }
     }
 }
